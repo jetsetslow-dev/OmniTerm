@@ -53,7 +53,7 @@ import com.jetsetslow.omniterm.data.serial.SerialSettings
 import com.jetsetslow.omniterm.data.serial.SerialStopBits
 import com.jetsetslow.omniterm.data.serial.UsbSerialAdapter
 import com.jetsetslow.omniterm.data.telnet.TelnetSession
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
 /**
@@ -81,7 +81,7 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
                 Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScrollWithIndicators(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(stringResource(R.string.telnet_is_not_encrypted), fontSize = 12.sp, color = OmniColors.amber)
+                Text(stringResource(R.string.telnet_is_not_encrypted), fontSize = 12.sp, color = OmniTheme.status.warn)
                 if (saved.isNotEmpty()) {
                     saved.forEach { entry ->
                         Row(

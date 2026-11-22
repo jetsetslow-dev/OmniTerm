@@ -37,8 +37,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
+import com.jetsetslow.omniterm.ui.theme.OmniBlackPane
 
 /**
  * Full-screen in-app viewer for a remote image streamed into memory ([AppViewModel.imagePreview]).
@@ -69,7 +70,7 @@ fun ImagePreviewOverlay(preview: AppViewModel.RemoteImagePreview, onClose: () ->
                 when {
                     preview.error != null -> Text(
                         preview.error,
-                        color = OmniColors.red,
+                        color = OmniBlackPane.status.error,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(24.dp),
                     )

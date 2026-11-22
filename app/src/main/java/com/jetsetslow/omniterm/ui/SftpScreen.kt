@@ -1,6 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.graphics.toArgb
@@ -178,14 +178,14 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
             val isError = viewModel.networkShareMessageIsError
             OmniCard(
                 modifier = Modifier.fillMaxWidth().testTag("shares.message"),
-                leftAccent = if (isError) OmniColors.red else OmniColors.green,
+                leftAccent = if (isError) OmniTheme.status.error else OmniTheme.status.ok,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         message,
                         modifier = Modifier.weight(1f),
                         fontSize = 12.sp,
-                        color = if (isError) OmniColors.red else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isError) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     IconButton(onClick = { viewModel.dismissNetworkShareMessage() }) {
                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.dismiss), modifier = Modifier.size(16.dp))
@@ -415,7 +415,7 @@ private fun NetworkShareScanHitRow(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-            Icon(Icons.Filled.Lan, null, tint = OmniColors.green)
+            Icon(Icons.Filled.Lan, null, tint = OmniTheme.status.ok)
             Spacer(Modifier.width(8.dp))
             Column {
                 Text(title, fontFamily = OmniFonts.mono, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -507,7 +507,7 @@ private fun NetworkShareCard(
                         Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_share))
                     }
                     IconButton(onClick = onDelete) {
-                        Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_share), tint = Color.Red)
+                        Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_share), tint = OmniTheme.status.error)
                     }
                 }
             }
@@ -540,12 +540,14 @@ private fun NetworkShareCard(
 
 private data class ShareAvailabilityUi(val label: String, val color: Color)
 
+@Composable
+@ReadOnlyComposable
 private fun shareAvailabilityUi(status: String): ShareAvailabilityUi =
     when (status.lowercase(Locale.ROOT)) {
-        "online", "available", "ok" -> ShareAvailabilityUi("Available", OmniColors.green)
-        "checking", "testing" -> ShareAvailabilityUi("Checking", OmniColors.amber)
-        "unreachable", "offline", "failed", "error" -> ShareAvailabilityUi("Unavailable", Color.Red)
-        else -> ShareAvailabilityUi("Unknown", Color.Gray)
+        "online", "available", "ok" -> ShareAvailabilityUi("Available", OmniTheme.status.ok)
+        "checking", "testing" -> ShareAvailabilityUi("Checking", OmniTheme.status.warn)
+        "unreachable", "offline", "failed", "error" -> ShareAvailabilityUi("Unavailable", OmniTheme.status.error)
+        else -> ShareAvailabilityUi("Unknown", OmniTheme.status.muted)
     }
 
 /**
@@ -714,7 +716,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                             confirmLabel = confirm.str(R.string.delete),
                         ) { viewModel.shareDeleteSelected() }
                     },
-                ) { Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete), tint = Color.Red) }
+                ) { Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete), tint = OmniTheme.status.error) }
             }
         } else {
         // Header: back to the share list, identity, view/create/upload actions.
@@ -740,7 +742,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 Icon(
                     Icons.Filled.Search,
                     contentDescription = if (viewModel.shareSearchActive) stringResource(R.string.close_search) else stringResource(R.string.search),
-                    tint = if (viewModel.shareSearchActive) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (viewModel.shareSearchActive) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             // Sort menu.
@@ -749,7 +751,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                     Icon(
                         Icons.AutoMirrored.Filled.Sort,
                         contentDescription = stringResource(R.string.sort),
-                        tint = if (viewModel.shareSortOption != SftpSortOption.NameAsc) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (viewModel.shareSortOption != SftpSortOption.NameAsc) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 OverflowDropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
@@ -757,7 +759,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                         DropdownMenuItem(
                             text = { Text(option.label, fontSize = 13.sp) },
                             leadingIcon = {
-                                if (viewModel.shareSortOption == option) Icon(Icons.Filled.Check, null, tint = OmniColors.cyan)
+                                if (viewModel.shareSortOption == option) Icon(Icons.Filled.Check, null, tint = OmniTheme.status.info)
                             },
                             onClick = { viewModel.chooseShareSortOption(option); sortMenuExpanded = false },
                         )
@@ -785,7 +787,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
         // Search bar — non-recursive filters the listing live; recursive walks the tree.
         if (viewModel.shareSearchActive) {
             val currentDir = viewModel.sharePath.ifBlank { "/" }
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                 Column {
                     OutlinedTextField(
                         value = viewModel.shareSearchQuery,
@@ -845,7 +847,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                     if (viewModel.shareSearchTruncated) {
                         Text(
                             stringResource(R.string.showing_first_matches_narrow_the_pattern, viewModel.shareSearchResults?.size ?: 0),
-                            fontSize = 11.sp, color = OmniColors.amber,
+                            fontSize = 11.sp, color = OmniTheme.status.warn,
                         )
                     }
                 }
@@ -898,9 +900,9 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
 
         // Error banner with retry — connection/auth problems must be visible and recoverable.
         viewModel.shareError?.let { err ->
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.red) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.error) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.ErrorOutline, null, tint = OmniColors.red)
+                    Icon(Icons.Filled.ErrorOutline, null, tint = OmniTheme.status.error)
                     Spacer(Modifier.width(8.dp))
                     Text(err, fontSize = 12.sp, fontFamily = OmniFonts.mono, modifier = Modifier.weight(1f))
                     TextButton(onClick = { viewModel.loadShareDir(viewModel.sharePath.ifBlank { null }) }) { Text(stringResource(R.string.retry)) }
@@ -911,9 +913,9 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
 
         // Transient success banner.
         viewModel.shareStatus?.let {
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.green) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.ok) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.CheckCircle, null, tint = OmniColors.green)
+                    Icon(Icons.Filled.CheckCircle, null, tint = OmniTheme.status.ok)
                     Spacer(Modifier.width(8.dp))
                     Text(it, fontSize = 12.sp, fontFamily = OmniFonts.mono)
                 }
@@ -1052,7 +1054,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(if (isSelected) OmniColors.cyanDim else Color.Transparent)
+                                .background(if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                                 .combinedClickable(
                                     onClick = {
                                         when {
@@ -1070,7 +1072,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                 Icon(
                                     if (isSelected) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank,
                                     null,
-                                    tint = if (isSelected) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (isSelected) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Spacer(Modifier.width(8.dp))
                             }
@@ -1162,8 +1164,8 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                         },
                                     )
                                     DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.delete), color = Color.Red) },
-                                        leadingIcon = { Icon(Icons.Filled.Delete, null, tint = Color.Red) },
+                                        text = { Text(stringResource(R.string.delete), color = OmniTheme.status.error) },
+                                        leadingIcon = { Icon(Icons.Filled.Delete, null, tint = OmniTheme.status.error) },
                                         enabled = !viewModel.shareOpRunning,
                                         onClick = {
                                             menuForName = null
@@ -1231,7 +1233,7 @@ private fun CrossClipboardBar(
     modifier: Modifier = Modifier,
 ) {
     val hasFolders = viewModel.crossClipboard.any { it.isDirectory }
-    OmniCard(modifier = modifier.fillMaxWidth(), leftAccent = OmniColors.green) {
+    OmniCard(modifier = modifier.fillMaxWidth(), leftAccent = OmniTheme.status.ok) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1242,7 +1244,7 @@ private fun CrossClipboardBar(
                     Icon(
                         if (viewModel.crossClipboardIsMove) Icons.Filled.ContentCut else Icons.Filled.ContentCopy,
                         contentDescription = null,
-                        tint = OmniColors.green,
+                        tint = OmniTheme.status.ok,
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
@@ -1474,7 +1476,7 @@ private fun NetworkShareDialog(
                     if (protocol == "FTP") {
                         Text(stringResource(R.string.ftp_sends_usernames_and_passwords_in),
                             fontSize = 12.sp,
-                            color = OmniColors.amber,
+                            color = OmniTheme.status.warn,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -1504,7 +1506,7 @@ private fun NetworkShareDialog(
                 }
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
                 errorText?.let {
-                    Text(it, color = OmniColors.red, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
+                    Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
                 }
             }
         },
@@ -1564,13 +1566,15 @@ private fun shareUri(share: NetworkShareEntity): String {
     return "$scheme://${HostDisplay.address(share)}$port$path"
 }
 
+@Composable
+@ReadOnlyComposable
 private fun shareProtocolColor(protocol: String): Color = when (protocol.uppercase(Locale.ROOT)) {
-    "SMB" -> OmniColors.cyan
-    "FTP" -> OmniColors.green
-    "SFTP" -> OmniColors.amber
-    "NFS" -> OmniColors.purple
-    "WEBDAV" -> OmniColors.orange
-    else -> OmniColors.cyan
+    "SMB" -> OmniTheme.status.info
+    "FTP" -> OmniTheme.status.ok
+    "SFTP" -> OmniTheme.status.warn
+    "NFS" -> OmniTheme.status.accent
+    "WEBDAV" -> OmniTheme.status.caution
+    else -> OmniTheme.status.info
 }
 
 @OptIn(
@@ -1689,7 +1693,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(0.dp),
-            leftAccent = if (selectionMode) OmniColors.cyan else OmniColors.amber
+            leftAccent = if (selectionMode) OmniTheme.status.info else OmniTheme.status.warn
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1774,7 +1778,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 confirmLabel = confirm.str(R.string.delete),
                             ) { viewModel.sftpDeleteSelected() }
                         }) {
-                            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete), tint = Color.Red)
+                            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete), tint = OmniTheme.status.error)
                         }
                     }
                 } else {
@@ -1787,7 +1791,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             value = pathInput,
                             onValueChange = { pathInput = it },
                             textStyle = TextStyle(fontFamily = OmniFonts.mono, fontSize = 14.sp),
-                            leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = OmniColors.amber) },
+                            leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = OmniTheme.status.warn) },
                             imeAction = ImeAction.Go,
                             onImeAction = {
                                 RemoteCommands.resolveTypedPath(viewModel.sftpPath, pathInput)
@@ -1800,7 +1804,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                         RemoteCommands.resolveTypedPath(viewModel.sftpPath, pathInput)
                                             ?.let { viewModel.loadSftp(it) }
                                         editingPath = false
-                                    }) { Icon(Icons.Filled.Check, contentDescription = stringResource(R.string.go_to_path), tint = OmniColors.cyan) }
+                                    }) { Icon(Icons.Filled.Check, contentDescription = stringResource(R.string.go_to_path), tint = OmniTheme.status.info) }
                                     IconButton(onClick = { editingPath = false }) {
                                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_path_edit))
                                     }
@@ -1823,7 +1827,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         ) {
-                            Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = OmniColors.amber, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = OmniTheme.status.warn, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             // Long paths: keep the path on one line but horizontally scrollable, and
                             // auto-scroll to the end so the current (deepest) folder — the part that
@@ -1878,7 +1882,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             Icon(
                                 Icons.Filled.Search,
                                 contentDescription = if (viewModel.sftpSearchActive) stringResource(R.string.close_search) else stringResource(R.string.search_this_directory),
-                                tint = if (viewModel.sftpSearchActive) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (viewModel.sftpSearchActive) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Box {
@@ -1886,7 +1890,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.Sort,
                                     contentDescription = stringResource(R.string.sort_files),
-                                    tint = if (viewModel.sftpSortOption != SftpSortOption.NameAsc) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (viewModel.sftpSortOption != SftpSortOption.NameAsc) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             OverflowDropdownMenu(
@@ -1898,7 +1902,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                         text = { Text(option.label, fontSize = 13.sp) },
                                         leadingIcon = {
                                             if (viewModel.sftpSortOption == option) {
-                                                Icon(Icons.Filled.Check, contentDescription = null, tint = OmniColors.cyan)
+                                                Icon(Icons.Filled.Check, contentDescription = null, tint = OmniTheme.status.info)
                                             }
                                         },
                                         onClick = {
@@ -1915,14 +1919,14 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 contentDescription = stringResource(
                                     if (viewModel.showSftpHidden) R.string.hide_dotfiles else R.string.show_dotfiles,
                                 ),
-                                tint = if (viewModel.showSftpHidden) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (viewModel.showSftpHidden) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         CompactSftpIconToggleButton(checked = viewModel.showSftpFolderSizes, onCheckedChange = { viewModel.toggleSftpFolderSizes() }) {
                             Icon(
                                 Icons.Filled.Straighten,
                                 contentDescription = if (viewModel.showSftpFolderSizes) stringResource(R.string.hide_folder_sizes) else stringResource(R.string.show_folder_sizes),
-                                tint = if (viewModel.showSftpFolderSizes) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (viewModel.showSftpFolderSizes) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
 
@@ -1948,7 +1952,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             Icon(
                                 Icons.Filled.VerticalSplit,
                                 contentDescription = if (viewModel.dualPaneEnabled) stringResource(R.string.close_second_pane) else stringResource(R.string.open_second_pane),
-                                tint = if (viewModel.dualPaneEnabled) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (viewModel.dualPaneEnabled) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         CompactSftpIconToggleButton(checked = viewModel.sftpSudo, onCheckedChange = {
@@ -1963,7 +1967,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             Icon(
                                 Icons.Filled.AdminPanelSettings,
                                 contentDescription = if (viewModel.sftpSudo) stringResource(R.string.sudo_mode_on) else stringResource(R.string.sudo_mode_off),
-                                tint = if (viewModel.sftpSudo) OmniColors.red else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (viewModel.sftpSudo) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         run {
@@ -1990,7 +1994,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 Icon(
                                     if (bookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                                     contentDescription = if (bookmarked) stringResource(R.string.remove_bookmark_2) else stringResource(R.string.bookmark_this_directory),
-                                    tint = if (bookmarked) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (bookmarked) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -2003,7 +2007,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         // Search bar — non-recursive filters the listing live; recursive runs `find` host-side.
         if (viewModel.sftpSearchActive && !selectionMode) {
             Spacer(modifier = Modifier.height(8.dp))
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                 Column {
                     OutlinedTextField(
                         value = viewModel.sftpSearchQuery,
@@ -2068,7 +2072,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         Text(
                             stringResource(R.string.showing_first_matches_narrow_the_pattern_2, viewModel.sftpSearchResults?.size ?: 0),
                             fontSize = 11.sp,
-                            color = OmniColors.amber,
+                            color = OmniTheme.status.warn,
                         )
                     }
                 }
@@ -2123,9 +2127,9 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         // Sudo-mode notice — this elevates writes/deletes/copies, so make it unmistakable.
         if (viewModel.sftpSudo) {
             Spacer(modifier = Modifier.height(8.dp))
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.red) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.error) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.AdminPanelSettings, null, tint = OmniColors.red)
+                    Icon(Icons.Filled.AdminPanelSettings, null, tint = OmniTheme.status.error)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(stringResource(R.string.sudo_mode_edits_copy_move_and),
                         fontSize = 12.sp,
@@ -2139,7 +2143,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         // host. After switching hosts the cross-endpoint bar below takes over (streamed paste).
         if (viewModel.sftpClipboardIsLocal) {
             Spacer(modifier = Modifier.height(8.dp))
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.green) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.ok) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2149,7 +2153,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         Icon(
                             if (viewModel.sftpClipboardIsMove) Icons.Filled.ContentCut else Icons.Filled.ContentCopy,
                             contentDescription = null,
-                            tint = OmniColors.green,
+                            tint = OmniTheme.status.ok,
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
@@ -2225,9 +2229,9 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         // Transient success/info banner (save confirmed, copied, moved, deleted…).
         viewModel.sftpStatus?.let {
             Spacer(modifier = Modifier.height(8.dp))
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.green) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.ok) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.CheckCircle, null, tint = OmniColors.green)
+                    Icon(Icons.Filled.CheckCircle, null, tint = OmniTheme.status.ok)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(it, fontSize = 12.sp, fontFamily = OmniFonts.mono)
                 }
@@ -2237,7 +2241,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         Spacer(modifier = Modifier.height(12.dp))
 
         viewModel.sftpError?.let {
-            Text(it, color = Color.Red, fontSize = 12.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(bottom = 6.dp))
+            Text(it, color = OmniTheme.status.error, fontSize = 12.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(bottom = 6.dp))
         }
 
         // Live filter of the current listing (non-recursive search). Recursive results render
@@ -2293,7 +2297,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 Icon(
                                     imageVector = if (hit.isDirectory) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
                                     contentDescription = null,
-                                    tint = if (hit.isDirectory) OmniColors.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (hit.isDirectory) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
@@ -2345,7 +2349,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 items(displayedFiles, key = { it.name }) { file ->
                     val isSelected = file.name in viewModel.sftpSelected
                     OmniCard(
-                        leftAccent = if (isSelected) OmniColors.cyan else null,
+                        leftAccent = if (isSelected) OmniTheme.status.info else null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .combinedClickable(
@@ -2371,14 +2375,14 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                     Icon(
                                         imageVector = if (isSelected) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank,
                                         contentDescription = null,
-                                        tint = if (isSelected) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = if (isSelected) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                 }
                                 Icon(
                                     imageVector = if (file.isDirectory) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
                                     contentDescription = null,
-                                    tint = if (file.isDirectory) OmniColors.amber else MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = if (file.isDirectory) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
@@ -2435,7 +2439,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             Text(
                                 stringResource(R.string.size_on_disk_partial),
                                 fontSize = 12.sp,
-                                color = OmniColors.amber,
+                                color = OmniTheme.status.warn,
                             )
                         }
                     }
@@ -2627,9 +2631,9 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 ) { viewModel.sftpDelete(file) }
                             }
                         ) {
-                            Icon(Icons.Filled.Delete, null, tint = Color.Red)
+                            Icon(Icons.Filled.Delete, null, tint = OmniTheme.status.error)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.delete_node), color = Color.Red)
+                            Text(stringResource(R.string.delete_node), color = OmniTheme.status.error)
                         }
                     }
                 },
@@ -2666,7 +2670,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         showSudoConfirmDialog = false
                         // The sudo check comes before sudo actually turns on.
                         viewModel.toggleSftpSudo()
-                    }) { Text(stringResource(R.string.authenticate), color = OmniColors.red) }
+                    }) { Text(stringResource(R.string.authenticate), color = OmniTheme.status.error) }
                 },
                 dismissButton = {
                     TextButton(onClick = { showSudoConfirmDialog = false }) { Text(stringResource(R.string.cancel)) }
@@ -2753,7 +2757,7 @@ private fun SftpSplitHandle(onReset: () -> Unit, onDrag: (Float) -> Unit) {
         Box(
             Modifier.width(40.dp).height(4.dp)
                 .clip(RoundedCornerShape(2.dp))
-                .background(OmniColors.cyan),
+                .background(OmniTheme.status.info),
         )
     }
 }
@@ -2799,7 +2803,7 @@ private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, 
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp),
         )
         viewModel.paneBError?.let {
-            Text(it, color = OmniColors.red, fontSize = 11.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(horizontal = 4.dp))
+            Text(it, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(horizontal = 4.dp))
         }
 
         when {
@@ -2825,7 +2829,7 @@ private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, 
                         Icon(
                             if (file.isDirectory) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
                             null,
-                            tint = if (file.isDirectory) OmniColors.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (file.isDirectory) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(8.dp))
@@ -2877,10 +2881,10 @@ fun TransferAggregateBar(viewModel: AppViewModel, endpointId: Int? = null, modif
     } else {
         "Transferring ${agg.activeFiles} file${if (agg.activeFiles == 1) "" else "s"}"
     }
-    OmniCard(modifier = modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+    OmniCard(modifier = modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.SyncAlt, null, tint = OmniColors.cyan)
+                Icon(Icons.Filled.SyncAlt, null, tint = OmniTheme.status.info)
                 Spacer(Modifier.width(8.dp))
                 Text(
                     title,
@@ -2891,9 +2895,9 @@ fun TransferAggregateBar(viewModel: AppViewModel, endpointId: Int? = null, modif
             }
             Spacer(Modifier.height(6.dp))
             if (agg.hasKnownTotal) {
-                LinearProgressIndicator(progress = { agg.fraction }, modifier = Modifier.fillMaxWidth(), color = OmniColors.cyan)
+                LinearProgressIndicator(progress = { agg.fraction }, modifier = Modifier.fillMaxWidth(), color = OmniTheme.status.info)
             } else {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = OmniColors.cyan)
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = OmniTheme.status.info)
             }
             Spacer(Modifier.height(4.dp))
             Text(
@@ -2930,9 +2934,9 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.transfer_log_feed), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (hasRunningTransfers) {
-                    Text(stringResource(R.string.cancel_all), fontSize = 11.sp, color = OmniColors.amber, modifier = Modifier.clickable { viewModel.cancelAllRunningTransfers() })
+                    Text(stringResource(R.string.cancel_all), fontSize = 11.sp, color = OmniTheme.status.warn, modifier = Modifier.clickable { viewModel.cancelAllRunningTransfers() })
                 } else {
-                    Text(stringResource(R.string.clear_logs), fontSize = 11.sp, color = Color.Red, modifier = Modifier.clickable { confirmClearTransfers = true })
+                    Text(stringResource(R.string.clear_logs), fontSize = 11.sp, color = OmniTheme.status.error, modifier = Modifier.clickable { confirmClearTransfers = true })
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -2948,10 +2952,10 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
                 items(viewModel.sftpTransfers, key = { it.id }) { item ->
                     val cancelled = item.status == SftpTransferStatus.Failure && item.message == TRANSFER_CANCELLED_MESSAGE
                     val accent = when {
-                        cancelled -> OmniColors.amber
-                        item.status == SftpTransferStatus.Success -> OmniColors.green
-                        item.status == SftpTransferStatus.Failure -> OmniColors.red
-                        else -> OmniColors.cyan
+                        cancelled -> OmniTheme.status.warn
+                        item.status == SftpTransferStatus.Success -> OmniTheme.status.ok
+                        item.status == SftpTransferStatus.Failure -> OmniTheme.status.error
+                        else -> OmniTheme.status.info
                     }
                     val progress = if (item.totalBytes > 0) {
                         (item.bytesTransferred.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -2997,7 +3001,7 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
                                 )
                                 if (item.status == SftpTransferStatus.InProgress) {
                                     IconButton(onClick = { viewModel.cancelSftpTransfer(item.id) }, modifier = Modifier.size(28.dp)) {
-                                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_transfer), tint = OmniColors.amber, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_transfer), tint = OmniTheme.status.warn, modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
@@ -3017,7 +3021,7 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
                             }
                             if (item.retryable) {
                                 Spacer(Modifier.height(8.dp))
-                                OmniButton(stringResource(R.string.retry), onClick = { viewModel.retrySftpTransfer(item) }, small = true, color = OmniColors.amber)
+                                OmniButton(stringResource(R.string.retry), onClick = { viewModel.retrySftpTransfer(item) }, small = true, color = OmniTheme.status.warn)
                             }
                         }
                     }
@@ -3037,7 +3041,7 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
                         viewModel.sftpTransfers.clear()
                         confirmClearTransfers = false
                     }
-                ) { Text(stringResource(R.string.clear), color = Color.Red) }
+                ) { Text(stringResource(R.string.clear), color = OmniTheme.status.error) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearTransfers = false }) { Text(stringResource(R.string.cancel)) }
@@ -3108,7 +3112,7 @@ fun SftpFileEditor(
         onSave = { onSave(buffer) },
         subtitle = stringResource(R.string.lines_chars_2, lineCount, buffer.length) +
             (if (showPreview) " · preview" else if (!editMode) " · read-only" else "") + (if (sudo) " · sudo" else ""),
-        subtitleColor = if (sudo) OmniColors.red else null,
+        subtitleColor = if (sudo) OmniTheme.status.error else null,
         dirty = dirty,
         saving = saving,
         canSave = dirty && editMode,
@@ -3143,7 +3147,7 @@ fun SftpFileEditor(
                         Icon(
                             Icons.Filled.Preview,
                             contentDescription = if (showPreview) stringResource(R.string.markdown_preview_on) else stringResource(R.string.markdown_preview_off),
-                            tint = if (showPreview) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (showPreview) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -3155,7 +3159,7 @@ fun SftpFileEditor(
                     Icon(
                         if (editMode) Icons.Filled.Edit else Icons.Filled.EditOff,
                         contentDescription = if (editMode) stringResource(R.string.edit_mode_on) else stringResource(R.string.edit_mode_off_read_only),
-                        tint = if (editMode) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (editMode) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 if (showSudo) {
@@ -3163,7 +3167,7 @@ fun SftpFileEditor(
                         Icon(
                             Icons.Filled.AdminPanelSettings,
                             contentDescription = if (sudo) stringResource(R.string.save_as_root_on) else stringResource(R.string.save_as_root_off),
-                            tint = if (sudo) OmniColors.red else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (sudo) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -3248,7 +3252,7 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
                 val endpointColor = when {
                     bmk.shareId != null -> shareProtocolColor(share?.protocol ?: "")
                     bmk.serverId != null -> hostAccent(servers, bmk.serverId)
-                    else -> OmniColors.cyan
+                    else -> OmniTheme.status.info
                 }
                 OmniCard(
                     modifier = Modifier
@@ -3296,7 +3300,7 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
                                 viewModel.removeEndpointBookmark(bmk)
                             }
                         }) {
-                            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_bookmark), tint = Color.Red)
+                            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_bookmark), tint = OmniTheme.status.error)
                         }
                     }
                 }
@@ -3465,7 +3469,7 @@ fun PasteConflictDialog(viewModel: AppViewModel) {
                     Text(
                         stringResource(R.string.this_host_has_no_checksum_tool),
                         fontSize = 11.sp,
-                        color = OmniColors.amber,
+                        color = OmniTheme.status.warn,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -3489,10 +3493,10 @@ fun PasteConflictDialog(viewModel: AppViewModel) {
                                 conflictDetail(c),
                                 fontSize = 10.sp,
                                 color = when (c.verdict) {
-                                    ConflictVerdict.IDENTICAL -> OmniColors.green
-                                    ConflictVerdict.DIFFERENT -> OmniColors.red
-                                    ConflictVerdict.DIRECTORY -> OmniColors.cyan
-                                    ConflictVerdict.UNKNOWN -> OmniColors.amber
+                                    ConflictVerdict.IDENTICAL -> OmniTheme.status.ok
+                                    ConflictVerdict.DIFFERENT -> OmniTheme.status.error
+                                    ConflictVerdict.DIRECTORY -> OmniTheme.status.info
+                                    ConflictVerdict.UNKNOWN -> OmniTheme.status.warn
                                 },
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {

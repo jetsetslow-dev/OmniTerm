@@ -8,6 +8,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
@@ -17,8 +18,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
+import com.jetsetslow.omniterm.ui.theme.OmniBlackPane
 
 /** Colours of a [StreamOutputBox]. */
 enum class StreamOutputLook {
@@ -53,7 +55,7 @@ fun StreamOutputBox(
         StreamOutputLook.Plain -> Color.Transparent
     }
     val foreground = if (look == StreamOutputLook.Terminal) Color.White else MaterialTheme.colorScheme.onSurface
-    val muted = if (look == StreamOutputLook.Terminal) Color.Gray else MaterialTheme.colorScheme.onSurfaceVariant
+    val muted = if (look == StreamOutputLook.Terminal) OmniBlackPane.muted else MaterialTheme.colorScheme.onSurfaceVariant
     Box(
         modifier
             .fillMaxWidth()
@@ -80,14 +82,18 @@ fun StreamOutputBox(
     fontSize: TextUnit = 11.sp,
 ) = StreamOutputBox(AnnotatedString(text), modifier, placeholder, look, fontSize)
 
-/** [lines] as one text, with the lines [isFailure] picks out in red. */
-fun failureHighlighted(lines: List<String>, isFailure: (String) -> Boolean): AnnotatedString =
-    buildAnnotatedString {
+/** [lines] as one text, with the lines [isFailure] picks out in the theme's error colour. */
+@Composable
+@ReadOnlyComposable
+fun failureHighlighted(lines: List<String>, isFailure: (String) -> Boolean): AnnotatedString {
+    val failure = OmniTheme.status.error
+    return buildAnnotatedString {
         lines.forEachIndexed { index, line ->
             if (index > 0) append('\n')
-            if (isFailure(line)) withStyle(SpanStyle(color = OmniColors.red)) { append(line) } else append(line)
+            if (isFailure(line)) withStyle(SpanStyle(color = failure)) { append(line) } else append(line)
         }
     }
+}
 
 /** A ping output line that reports a failure. */
 internal fun isPingFailureLine(line: String): Boolean =

@@ -18,7 +18,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /** A tool screen's scrolling column of cards, as Automation and AI assistants lay them out. */
 @Composable
@@ -43,7 +43,7 @@ internal fun ToolSwitchCard(
     switchTag: String,
     below: @Composable ColumnScope.() -> Unit = {},
 ) {
-    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {

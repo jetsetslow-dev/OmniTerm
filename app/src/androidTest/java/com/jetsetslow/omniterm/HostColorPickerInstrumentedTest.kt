@@ -41,7 +41,7 @@ class HostColorPickerInstrumentedTest {
                     composeRule.onNodeWithTag("host.color.Default").assertIsNotSelected()
                 }
                 composeRule.onNodeWithTag("host.color.Default").performScrollTo().performClick().assertIsSelected()
-                composeRule.onNodeWithTag("host.color.Ocean").assertIsNotSelected()
+                composeRule.onNodeWithTag("host.color.Slate").assertIsNotSelected()
                 composeRule.onNodeWithText("Cancel").performClick()
             }
         } finally {

@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.QuickScriptEntity
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
 /**
@@ -88,7 +88,7 @@ fun ScriptPickerDialog(
                             ListItem(
                                 headlineContent = { Text("${script.emoji} ${script.name}", fontWeight = FontWeight.Bold) },
                                 trailingContent = if (scriptTargetsAnyHost(script)) null else {
-                                    { OmniTag(scriptTargetLabel(script), color = OmniColors.amber) }
+                                    { OmniTag(scriptTargetLabel(script), color = OmniTheme.status.warn) }
                                 },
                                 supportingContent = {
                                     Text(

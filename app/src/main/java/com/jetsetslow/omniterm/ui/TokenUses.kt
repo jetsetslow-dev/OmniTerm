@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.UseOutcome
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
 /**
@@ -69,9 +69,9 @@ internal fun TokenUseRow(
     by: String = "",
 ) {
     val (label, color) = when (outcome) {
-        UseOutcome.OK -> stringResource(R.string.token_use_ok) to OmniColors.green
-        UseOutcome.REFUSED -> stringResource(R.string.token_use_refused) to OmniColors.amber
-        else -> stringResource(R.string.token_use_failed) to OmniColors.red
+        UseOutcome.OK -> stringResource(R.string.token_use_ok) to OmniTheme.status.ok
+        UseOutcome.REFUSED -> stringResource(R.string.token_use_refused) to OmniTheme.status.warn
+        else -> stringResource(R.string.token_use_failed) to OmniTheme.status.error
     }
     val time = formatShortDateTime(at)
     OmniCard(
@@ -99,7 +99,7 @@ internal fun TokenUseRow(
                 Text(
                     stringResource(R.string.token_use_open_run),
                     fontSize = 11.sp,
-                    color = OmniColors.cyan,
+                    color = OmniTheme.status.info,
                     modifier = Modifier.testTag("$tag.run"),
                 )
             }

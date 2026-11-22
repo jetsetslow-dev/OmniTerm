@@ -1,0 +1,122 @@
+package com.jetsetslow.omniterm
+
+import androidx.compose.material3.ColorScheme
+import androidx.compose.ui.graphics.Color
+import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniThemeKind
+import com.jetsetslow.omniterm.ui.theme.contrastRatio
+import com.jetsetslow.omniterm.ui.theme.omniColorScheme
+import com.jetsetslow.omniterm.ui.theme.omniStatusColors
+import com.jetsetslow.omniterm.ui.theme.readableOn
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+/**
+ * Every app theme keeps its colours readable on its own surfaces. The status colours were one neon
+ * set for all five themes: green text on white was 1.5:1, white on the cyan NEW SESSION button 1.5:1,
+ * gauge tracks a navy band on white, gridlines invisible on dark cards, and High Contrast left its
+ * cards Material's default lavender.
+ */
+class ThemeContrastTest {
+
+    private fun ColorScheme.surfaces(): Map<String, Color> = mapOf(
+        "background" to background,
+        "surface" to surface,
+        "surfaceVariant" to surfaceVariant,
+        "surfaceContainerLowest" to surfaceContainerLowest,
+        "surfaceContainerLow" to surfaceContainerLow,
+        "surfaceContainer" to surfaceContainer,
+        "surfaceContainerHigh" to surfaceContainerHigh,
+        "surfaceContainerHighest" to surfaceContainerHighest,
+    )
+
+    private fun failures(check: (OmniThemeKind) -> List<String>): List<String> = OmniThemeKind.entries.flatMap(check)
+
+    private fun ratio(a: Color, b: Color) = contrastRatio(a, b)
+
+    @Test
+    fun statusTextIsReadableOnEverySurfaceOfItsTheme() {
+        val bad = failures { kind ->
+            val status = omniStatusColors(kind)
+            val text = mapOf(
+                "ok" to status.ok, "warn" to status.warn, "error" to status.error,
+                "info" to status.info, "accent" to status.accent, "caution" to status.caution,
+            )
+            omniColorScheme(kind).surfaces().flatMap { (surface, bg) ->
+                text.mapNotNull { (name, color) ->
+                    ratio(color, bg).takeIf { it < 4.5f }?.let { "$kind $name on $surface: %.2f".format(it) }
+                } + listOfNotNull(
+                    ratio(status.muted, bg).takeIf { it < 3f }?.let { "$kind muted on $surface: %.2f".format(it) },
+                )
+            }
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    @Test
+    fun textOnAFilledStatusColourIsReadable() {
+        val bad = failures { kind ->
+            val status = omniStatusColors(kind)
+            listOf(status.ok, status.warn, status.error, status.info, status.accent, status.caution).mapNotNull { fill ->
+                ratio(readableOn(fill), fill).takeIf { it < 4.5f }?.let { "$kind text on $fill: %.2f".format(it) }
+            } + omniColorScheme(kind).let { scheme ->
+                // A Material Button filled with the theme's primary keeps onPrimary for its text.
+                listOfNotNull(ratio(scheme.onPrimary, scheme.primary).takeIf { it < 4.5f }?.let { "$kind onPrimary: %.2f".format(it) })
+            }
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    @Test
+    fun theSelectedTabAccentIsReadableAndIsNotAStatusColour() {
+        val bad = failures { kind ->
+            val scheme = omniColorScheme(kind)
+            val status = omniStatusColors(kind)
+            listOf("surface" to scheme.surface, "background" to scheme.background).mapNotNull { (name, bg) ->
+                ratio(scheme.primary, bg).takeIf { it < 4.5f }?.let { "$kind primary on $name: %.2f".format(it) }
+            } + listOf(status.ok, status.warn, status.error).mapNotNull { if (it == scheme.primary) "$kind primary is a status colour" else null }
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    @Test
+    fun tracksAndGridlinesAreVisibleWithoutLookingFilled() {
+        val bad = failures { kind ->
+            val status = omniStatusColors(kind)
+            val card = omniColorScheme(kind).surfaceContainer
+            listOfNotNull(
+                ratio(status.grid, card).takeIf { it < 1.5f }?.let { "$kind gridlines on a card: %.2f".format(it) },
+                ratio(status.track, card).takeIf { it < 1.05f || it > 2.5f }?.let { "$kind track on a card: %.2f".format(it) },
+            ) + listOf(status.ok, status.warn, status.error, status.info, status.accent).mapNotNull { fill ->
+                ratio(fill, status.track).takeIf { it < 3f }?.let { "$kind bar $fill on its track: %.2f".format(it) }
+            }
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    @Test
+    fun highContrastCardsAreNeutralGrey() {
+        for (kind in listOf(OmniThemeKind.HighContrastLight, OmniThemeKind.HighContrastDark)) {
+            for ((name, color) in omniColorScheme(kind).surfaces()) {
+                val tint = maxOf(abs(color.red - color.green), abs(color.green - color.blue), abs(color.red - color.blue))
+                assertTrue("$kind $name is tinted ($color)", tint < 0.01f)
+            }
+        }
+    }
+
+    @Test
+    fun darkIsAVeryDarkGreyWithSteppedSurfacesAndAmoledStaysBlack() {
+        val dark = omniColorScheme(OmniThemeKind.Dark)
+        assertNotEquals("Dark's background is not pure black", Color.Black, dark.background)
+        assertTrue("Dark's background is very dark", ratio(dark.background, Color.Black) < 1.2f)
+        for (raised in listOf(dark.surfaceContainer, dark.surfaceContainerHigh, dark.surfaceContainerHighest)) {
+            assertTrue("$raised steps up from the background", ratio(raised, dark.background) >= 1.07f)
+        }
+        val amoled = omniColorScheme(OmniThemeKind.Amoled)
+        for ((name, color) in amoled.surfaces()) assertEquals("AMOLED $name", Color.Black, color)
+        assertEquals(OmniColors.bg0, Color.Black)
+    }
+}

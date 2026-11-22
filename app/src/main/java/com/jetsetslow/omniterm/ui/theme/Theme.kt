@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -13,7 +14,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 
 // OmniTerm dark scheme — maps the design tokens onto Material 3 colour roles so every screen
-// (cards, bars, chips, buttons) picks up the dark cyberpunk palette automatically.
+// (cards, bars, chips, buttons) picks up the dark palette automatically. The background is a very
+// dark grey (AMOLED is the pure-black choice); cards and raised surfaces step up from it.
 private val DarkColorScheme =
   darkColorScheme(
     primary = OmniColors.cyan,
@@ -26,7 +28,7 @@ private val DarkColorScheme =
     onSecondaryContainer = OmniColors.purple,
     tertiary = OmniColors.amber,
     onTertiary = OmniColors.bg0,
-    background = OmniColors.bg0,
+    background = OmniColors.bg1,
     onBackground = OmniColors.textPrimary,
     surface = OmniColors.bg1,
     onSurface = OmniColors.textPrimary,
@@ -34,20 +36,21 @@ private val DarkColorScheme =
     // Brighter than the raw OmniTerm textSecondary token so secondary text clears AA contrast on AMOLED black.
     onSurfaceVariant = Color(0xFF8FA2BC),
     surfaceContainerLowest = OmniColors.bg0,
-    surfaceContainerLow = OmniColors.bg1,
-    surfaceContainer = OmniColors.bg2,
-    surfaceContainerHigh = OmniColors.bg3,
-    surfaceContainerHighest = OmniColors.bg3,
-    error = OmniColors.red,
+    surfaceContainerLow = Color(0xFF0F1520),
+    surfaceContainer = Color(0xFF131B29),
+    surfaceContainerHigh = Color(0xFF182133),
+    surfaceContainerHighest = OmniColors.bg4,
+    error = DarkStatusColors.error,
     onError = OmniColors.bg0,
     outline = OmniColors.border,
     outlineVariant = OmniColors.border,
   )
 
-// OmniTerm light scheme — same accent identity (cyan/purple/amber) tuned for light surfaces.
+// OmniTerm light scheme — same accent identity (cyan/purple/amber) tuned for light surfaces. The
+// primary is deep enough for its own text on white and for white text on it (4.5:1 both ways).
 private val LightColorScheme =
   lightColorScheme(
-    primary = Color(0xFF0091A7),
+    primary = LightStatusColors.info,
     onPrimary = Color.White,
     primaryContainer = Color(0xFFB3EBF2),
     onPrimaryContainer = Color(0xFF00363F),
@@ -66,7 +69,7 @@ private val LightColorScheme =
     surfaceContainer = Color(0xFFEDF1F6),
     surfaceContainerHigh = Color(0xFFE6EAF0),
     surfaceContainerHighest = Color(0xFFDFE4EC),
-    error = Color(0xFFD32F2F),
+    error = LightStatusColors.error,
     onError = Color.White,
     outline = Color(0xFFC2CAD6),
     outlineVariant = Color(0xFFD7DDE6),
@@ -99,13 +102,15 @@ private val AmoledColorScheme =
     surfaceContainer = Color.Black,
     surfaceContainerHigh = Color.Black,
     surfaceContainerHighest = Color.Black,
-    error = OmniColors.red,
+    error = DarkStatusColors.error,
     onError = Color.Black,
     // Brighter than the standard border so cards/dividers stay visible against pure black.
     outline = OmniColors.borderHi,
     outlineVariant = OmniColors.border,
   )
 
+// High Contrast sets every role it relies on: Material's defaults for the unset ones are tinted
+// (lavender cards in High Contrast Light, grey-violet in High Contrast Dark). Cards are neutral greys.
 private val HighContrastDarkColorScheme =
   darkColorScheme(
     primary = Color(0xFF00FFFF),
@@ -114,14 +119,28 @@ private val HighContrastDarkColorScheme =
     onPrimaryContainer = Color(0xFF00FFFF),
     secondary = Color(0xFFFF00FF),
     onSecondary = Color.Black,
+    secondaryContainer = Color(0xFF333333),
+    onSecondaryContainer = Color.White,
+    tertiary = HighContrastDarkStatusColors.warn,
+    onTertiary = Color.Black,
+    tertiaryContainer = Color(0xFF333333),
+    onTertiaryContainer = Color.White,
     background = Color.Black,
     onBackground = Color.White,
     surface = Color.Black,
     onSurface = Color.White,
     surfaceVariant = Color(0xFF222222),
     onSurfaceVariant = Color.White,
-    error = Color.Red,
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF0A0A0A),
+    surfaceContainer = Color(0xFF121212),
+    surfaceContainerHigh = Color(0xFF1C1C1C),
+    surfaceContainerHighest = Color(0xFF262626),
+    surfaceTint = Color.Transparent,
+    error = HighContrastDarkStatusColors.error,
     onError = Color.Black,
+    errorContainer = Color(0xFF333333),
+    onErrorContainer = HighContrastDarkStatusColors.error,
     outline = Color.White,
     outlineVariant = Color.White,
   )
@@ -130,19 +149,44 @@ private val HighContrastLightColorScheme =
   lightColorScheme(
     primary = Color(0xFF0000EE),
     onPrimary = Color.White,
+    primaryContainer = Color(0xFFDDDDFF),
+    onPrimaryContainer = Color.Black,
     secondary = Color(0xFF5500AA),
     onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE0E0E0),
+    onSecondaryContainer = Color.Black,
+    tertiary = HighContrastLightStatusColors.warn,
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFE0E0E0),
+    onTertiaryContainer = Color.Black,
     background = Color.White,
     onBackground = Color.Black,
     surface = Color.White,
     onSurface = Color.Black,
     surfaceVariant = Color(0xFFEEEEEE),
     onSurfaceVariant = Color.Black,
-    error = Color(0xFFCC0000),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFFAFAFA),
+    surfaceContainer = Color(0xFFF5F5F5),
+    surfaceContainerHigh = Color(0xFFEEEEEE),
+    surfaceContainerHighest = Color(0xFFE6E6E6),
+    surfaceTint = Color.Transparent,
+    error = HighContrastLightStatusColors.error,
     onError = Color.White,
+    errorContainer = Color(0xFFE0E0E0),
+    onErrorContainer = HighContrastLightStatusColors.error,
     outline = Color.Black,
     outlineVariant = Color.Black,
   )
+
+/** The Material colour scheme of [kind]. */
+fun omniColorScheme(kind: OmniThemeKind): ColorScheme = when (kind) {
+  OmniThemeKind.Light -> LightColorScheme
+  OmniThemeKind.Dark -> DarkColorScheme
+  OmniThemeKind.Amoled -> AmoledColorScheme
+  OmniThemeKind.HighContrastLight -> HighContrastLightColorScheme
+  OmniThemeKind.HighContrastDark -> HighContrastDarkColorScheme
+}
 
 @Composable
 fun MyApplicationTheme(
@@ -156,18 +200,15 @@ fun MyApplicationTheme(
   fontScale: Float = 1f,
   content: @Composable () -> Unit,
 ) {
+  val dynamic = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+  // Dynamic colour keeps the light or dark status colours; it never chooses high contrast or AMOLED.
+  val kind = if (dynamic) omniThemeKind(darkTheme, highContrast = false, amoled = false) else omniThemeKind(darkTheme, highContrast, amoled)
   val colorScheme =
-    when {
-      dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-        val context = LocalContext.current
-        if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-      }
-
-      highContrast && darkTheme -> HighContrastDarkColorScheme
-      highContrast && !darkTheme -> HighContrastLightColorScheme
-      amoled && darkTheme -> AmoledColorScheme
-      darkTheme -> DarkColorScheme
-      else -> LightColorScheme
+    if (dynamic) {
+      val context = LocalContext.current
+      if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    } else {
+      omniColorScheme(kind)
     }
 
   // Override the density's fontScale so every `.sp` (including each screen's explicit sizes)
@@ -175,7 +216,9 @@ fun MyApplicationTheme(
   val base = androidx.compose.ui.platform.LocalDensity.current
   val scaled = androidx.compose.ui.unit.Density(base.density, base.fontScale * fontScale)
   androidx.compose.runtime.CompositionLocalProvider(
-    androidx.compose.ui.platform.LocalDensity provides scaled
+    androidx.compose.ui.platform.LocalDensity provides scaled,
+    LocalOmniStatusColors provides omniStatusColors(kind),
+    LocalOmniThemeKind provides kind,
   ) {
     MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)
   }

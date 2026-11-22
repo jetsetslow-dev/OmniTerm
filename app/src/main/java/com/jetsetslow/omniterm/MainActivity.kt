@@ -10,6 +10,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -35,6 +36,10 @@ class MainActivity : AppCompatActivity() {
     const val crashTimeKey = "last_crash_time"
     const val crashTtlMs = 7 * 24 * 60 * 60 * 1000L
     val crashRecorderInstalled = AtomicBoolean(false)
+
+    // The navigation bar's scrims under three-button navigation, as enableEdgeToEdge() draws them.
+    private val NAVIGATION_BAR_LIGHT_SCRIM = android.graphics.Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
+    private val NAVIGATION_BAR_DARK_SCRIM = android.graphics.Color.argb(0x80, 0x1b, 0x1b, 0x1b)
 
     fun crashEnvironment(): String =
       "App version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}), ${BuildConfig.DISTRIBUTION_NAME}\n" +
@@ -277,6 +282,15 @@ class MainActivity : AppCompatActivity() {
 
       val isSysDark = androidx.compose.foundation.isSystemInDarkTheme()
       val isDark = viewModel.isDarkModeEnabled ?: isSysDark
+      // The bars' icons follow the theme chosen here, not the phone's: a dark app theme on a light
+      // phone otherwise drew dark icons on its dark bar, and a light one white icons on white.
+      androidx.compose.runtime.DisposableEffect(isDark) {
+        enableEdgeToEdge(
+          statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { isDark },
+          navigationBarStyle = SystemBarStyle.auto(NAVIGATION_BAR_LIGHT_SCRIM, NAVIGATION_BAR_DARK_SCRIM) { isDark },
+        )
+        onDispose { }
+      }
 
       val textFontScale = when (viewModel.textScale) {
         "small" -> 0.8f

@@ -34,7 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.SshConfigFile
 import com.jetsetslow.omniterm.data.SshConfigHost
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /**
  * The hosts an ssh_config file names, to pick from and save. Hosts that are already saved start
@@ -136,7 +136,7 @@ private fun SshConfigHostRow(host: SshConfigHost, checked: Boolean, alreadySaved
             val port = if (host.port == 22) "" else ":${host.port}"
             val via = host.jump?.let { " via ${it.host}" }.orEmpty()
             Text("$user@${host.hostName}$port$via", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (alreadySaved) Text(stringResource(R.string.already_saved), fontSize = 12.sp, color = OmniColors.amber)
+            if (alreadySaved) Text(stringResource(R.string.already_saved), fontSize = 12.sp, color = OmniTheme.status.warn)
             host.notes.forEach { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }

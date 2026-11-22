@@ -53,7 +53,7 @@ import com.jetsetslow.omniterm.data.tunnel.TailscaleSettings
 import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import com.jetsetslow.omniterm.data.tunnel.TunnelStates
 import com.jetsetslow.omniterm.data.tunnel.TunnelStatus
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -79,10 +79,10 @@ fun VpnTunnelsToolView(viewModel: AppViewModel) {
 
     ToolScaffold(viewModel, stringResource(R.string.vpn_title)) {
         ToolCardColumn {
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.vpn_intro), fontSize = 13.sp)
-                    Text(stringResource(R.string.vpn_never_direct), fontSize = 12.sp, color = OmniColors.amber)
+                    Text(stringResource(R.string.vpn_never_direct), fontSize = 12.sp, color = OmniTheme.status.warn)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Button(onClick = { adding = TunnelKinds.WIREGUARD }, modifier = Modifier.testTag("vpn.add")) {
                             Text(stringResource(R.string.vpn_add_wireguard))
@@ -210,11 +210,11 @@ private fun TunnelCard(
                         stringResource(R.string.vpn_direct_on, directOn.joinToString(", "))
                     },
                     fontSize = 12.sp,
-                    color = if (wifi != null && wifi in directOn) OmniColors.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (wifi != null && wifi in directOn) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("vpn.direct.${tunnel.id}"),
                 )
                 if (!CurrentWifi.mayReadName(LocalContext.current)) {
-                    Text(stringResource(R.string.vpn_direct_wifi_blocked), fontSize = 12.sp, color = OmniColors.amber)
+                    Text(stringResource(R.string.vpn_direct_wifi_blocked), fontSize = 12.sp, color = OmniTheme.status.warn)
                 }
             }
             FlowRow {
@@ -405,7 +405,7 @@ private fun TailscaleEditDialog(viewModel: AppViewModel, existing: TunnelEntity?
         }
         before?.let { old ->
             if (!old.sameServerAs(settings)) {
-                Text(stringResource(R.string.vpn_ts_server_change), fontSize = 12.sp, color = OmniColors.amber, modifier = Modifier.testTag("vpn.ts.newnode"))
+                Text(stringResource(R.string.vpn_ts_server_change), fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("vpn.ts.newnode"))
             }
         }
         OmniPasswordField(
@@ -459,7 +459,7 @@ private fun AccessEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, o
             }
         }, onDone = onDone,
     ) {
-        Text(stringResource(R.string.vpn_access_privacy), fontSize = 12.sp, color = OmniColors.amber, modifier = Modifier.testTag("vpn.access.privacy"))
+        Text(stringResource(R.string.vpn_access_privacy), fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("vpn.access.privacy"))
         OutlinedTextField(
             value = hostname, onValueChange = { hostname = it }, singleLine = true,
             label = { Text(stringResource(R.string.vpn_access_hostname)) },
@@ -620,7 +620,7 @@ private fun TunnelDirectWifiEditor(names: List<String>, onChange: (List<String>)
                 Text(
                     stringResource(R.string.vpn_direct_wifi_permission),
                     fontSize = 11.sp,
-                    color = OmniColors.amber,
+                    color = OmniTheme.status.warn,
                     modifier = Modifier.weight(1f).testTag("vpn.wifi.permission"),
                 )
                 TextButton(onClick = { askPermission.launch(permissions) }, modifier = Modifier.testTag("vpn.wifi.allow")) {
@@ -628,7 +628,7 @@ private fun TunnelDirectWifiEditor(names: List<String>, onChange: (List<String>)
                 }
             }
             !CurrentWifi.locationOn(context) ->
-                Text(stringResource(R.string.vpn_direct_wifi_location_off), fontSize = 11.sp, color = OmniColors.amber)
+                Text(stringResource(R.string.vpn_direct_wifi_location_off), fontSize = 11.sp, color = OmniTheme.status.warn)
             else ->
                 Text(stringResource(R.string.vpn_direct_wifi_background), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -677,13 +677,13 @@ internal fun HostVpnTunnelPicker(
         if (tunnels.none { it.id == selected }) {
             Text(stringResource(R.string.vpn_host_tunnel_gone), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
         }
-        Text(stringResource(R.string.vpn_host_never_direct), fontSize = 11.sp, color = OmniColors.amber)
+        Text(stringResource(R.string.vpn_host_never_direct), fontSize = 11.sp, color = OmniTheme.status.warn)
         val directOn = TunnelNetworks.names(tunnels.firstOrNull { it.id == selected }?.directWifi.orEmpty())
         if (directOn.isNotEmpty()) {
             Text(
                 stringResource(R.string.vpn_host_direct_on_wifi, directOn.joinToString(", ")),
                 fontSize = 11.sp,
-                color = OmniColors.amber,
+                color = OmniTheme.status.warn,
                 modifier = Modifier.testTag("host.tunnel.directWifi"),
             )
         }

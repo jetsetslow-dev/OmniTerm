@@ -36,7 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.mcp.McpHttpServer
 import com.jetsetslow.omniterm.data.mcp.McpSettings
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
 /**
@@ -65,13 +65,13 @@ fun McpToolView(viewModel: AppViewModel) {
                 onCheckedChange = { on -> if (on) turningOn = true else viewModel.saveMcpEnabled(false) },
                 switchTag = "mcp.enabled",
             ) {
-                Text(stringResource(R.string.mcp_privacy), fontSize = 12.sp, color = OmniColors.amber, modifier = Modifier.testTag("mcp.privacy"))
+                Text(stringResource(R.string.mcp_privacy), fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("mcp.privacy"))
                 if (config.enabled) {
                     Text(mcpStatusText(state), fontSize = 12.sp, modifier = Modifier.testTag("mcp.status"))
                 }
             }
 
-            SettingsCardHeader(stringResource(R.string.mcp_token_header), "", OmniColors.cyan)
+            SettingsCardHeader(stringResource(R.string.mcp_token_header), "", OmniTheme.status.info)
             OmniCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -92,7 +92,7 @@ fun McpToolView(viewModel: AppViewModel) {
                 }
             }
 
-            SettingsCardHeader(stringResource(R.string.mcp_hosts_header), stringResource(R.string.mcp_hosts_help), OmniColors.cyan)
+            SettingsCardHeader(stringResource(R.string.mcp_hosts_header), stringResource(R.string.mcp_hosts_help), OmniTheme.status.info)
             OmniCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(vertical = 8.dp)) {
                     if (servers.isEmpty()) {
@@ -128,7 +128,7 @@ fun McpToolView(viewModel: AppViewModel) {
                 }
             }
 
-            SettingsCardHeader(stringResource(R.string.mcp_reach_header), stringResource(R.string.mcp_reach_help), OmniColors.cyan)
+            SettingsCardHeader(stringResource(R.string.mcp_reach_header), stringResource(R.string.mcp_reach_help), OmniTheme.status.info)
             OmniCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(vertical = 8.dp)) {
                     ReachRow(stringResource(R.string.mcp_reach_phone_only), config.tunnelHostId == null, "mcp.reach.none") {
@@ -165,7 +165,7 @@ fun McpToolView(viewModel: AppViewModel) {
                 }
             }
 
-            SettingsCardHeader(stringResource(R.string.mcp_calls_header), stringResource(R.string.mcp_calls_help), OmniColors.cyan)
+            SettingsCardHeader(stringResource(R.string.mcp_calls_header), stringResource(R.string.mcp_calls_help), OmniTheme.status.info)
             if (calls.isEmpty()) {
                 Text(stringResource(R.string.mcp_no_calls), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("mcp.calls.empty"))
             } else {

@@ -34,7 +34,7 @@ import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.ServerEntity
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
 /**
@@ -63,7 +63,7 @@ fun AutomationToolView(viewModel: AppViewModel) {
                 Text(stringResource(R.string.automation_rules), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
-            SettingsCardHeader(stringResource(R.string.automation_tokens), "", OmniColors.cyan)
+            SettingsCardHeader(stringResource(R.string.automation_tokens), "", OmniTheme.status.info)
             if (grants.isEmpty()) {
                 Text(
                     stringResource(R.string.automation_no_tokens),

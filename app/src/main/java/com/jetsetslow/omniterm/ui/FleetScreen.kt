@@ -1,6 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -131,10 +131,10 @@ fun FleetSummaryBar(viewModel: AppViewModel, srvList: List<ServerEntity>) {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.fleet_2), fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 16.sp, letterSpacing = 1.sp)
-                Text(stringResource(R.string.avg_score, if (avgScore < 0) "—" else avgScore), fontSize = 12.sp, color = OmniColors.cyan, fontWeight = FontWeight.Bold)
-                Text(stringResource(R.string.online_2, online, total), fontSize = 12.sp, color = if (critical > 0) OmniColors.red else OmniColors.green)
+                Text(stringResource(R.string.avg_score, if (avgScore < 0) "—" else avgScore), fontSize = 12.sp, color = OmniTheme.status.info, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.online_2, online, total), fontSize = 12.sp, color = if (critical > 0) OmniTheme.status.error else OmniTheme.status.ok)
             }
-            RefreshCountdown(viewModel.lastTelemetryStartMs, viewModel.telemetryIntervalMs, size = 16.dp, color = OmniColors.green)
+            RefreshCountdown(viewModel.lastTelemetryStartMs, viewModel.telemetryIntervalMs, size = 16.dp, color = OmniTheme.status.ok)
         }
     }
 }
@@ -156,9 +156,9 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                 val (total, online, critical, avgScore) = fleetTotals(viewModel, allHosts)
 
                 OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = "$total", label = stringResource(R.string.hosts)) }
-                OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = "$online", label = stringResource(R.string.online_3), color = OmniColors.green) }
-                OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = "$critical", label = stringResource(R.string.critical), color = if (critical > 0) OmniColors.red else MaterialTheme.colorScheme.onSurfaceVariant) }
-                OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = if (avgScore < 0) "—" else "$avgScore", label = stringResource(R.string.avg_score_2), color = OmniColors.cyan) }
+                OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = "$online", label = stringResource(R.string.online_3), color = OmniTheme.status.ok) }
+                OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = "$critical", label = stringResource(R.string.critical), color = if (critical > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant) }
+                OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = if (avgScore < 0) "—" else "$avgScore", label = stringResource(R.string.avg_score_2), color = OmniTheme.status.info) }
             }
         }
 
@@ -180,7 +180,7 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                     ) {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                StatusDot(online = s.status == "online", color = accentColor, size = 8.dp)
+                                StatusDot(online = s.status == "online", size = 8.dp)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(s.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, fontFamily = OmniFonts.mono)
                             }
@@ -243,10 +243,10 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                             // i = 0 is 24h ago … 23 is the current hour.
                             val hoursAgo = 23 - i
                             val color = when {
-                                !haveData -> Color.Gray.copy(alpha = 0.25f)              // unknown
-                                upHours > hoursAgo -> Color(0xFF10B981).copy(alpha = 0.85f) // up this hour
-                                upHours == hoursAgo -> OmniColors.amber.copy(alpha = 0.8f)  // booted this hour
-                                else -> Color.Gray.copy(alpha = 0.25f)                    // before boot: unknown
+                                !haveData -> OmniTheme.status.muted.copy(alpha = 0.25f)              // unknown
+                                upHours > hoursAgo -> OmniTheme.status.ok.copy(alpha = 0.85f) // up this hour
+                                upHours == hoursAgo -> OmniTheme.status.warn.copy(alpha = 0.8f)  // booted this hour
+                                else -> OmniTheme.status.muted.copy(alpha = 0.25f)                    // before boot: unknown
                             }
                             Box(
                                 modifier = Modifier
@@ -617,7 +617,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                 label = if (viewModel.isBroadcastExecuting) "STOP BROADCAST" else "RUN ON $selectedTargetCount HOSTS",
                 onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast() },
                 modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.run"),
-                color = if (viewModel.isBroadcastExecuting) OmniColors.red else OmniColors.cyan,
+                color = if (viewModel.isBroadcastExecuting) OmniTheme.status.error else OmniTheme.status.info,
                 enabled = canRunOrStop,
             )
         } else {
@@ -625,7 +625,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                 label = if (viewModel.isBroadcastExecuting) "STOP" else "RUN $selectedTargetCount",
                 onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast() },
                 modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.run"),
-                color = if (viewModel.isBroadcastExecuting) OmniColors.red else OmniColors.cyan,
+                color = if (viewModel.isBroadcastExecuting) OmniTheme.status.error else OmniTheme.status.info,
                 small = true,
                 enabled = canRunOrStop,
             )
@@ -654,7 +654,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                         Text(
                             stringResource(R.string.broadcast_retry_failed, retryable),
                             fontSize = 11.sp,
-                            color = OmniColors.amber,
+                            color = OmniTheme.status.warn,
                             modifier = Modifier.clickable { confirmRetryFailed() }.padding(vertical = 4.dp).testTag("fleet.broadcast.retry"),
                         )
                     }
@@ -668,7 +668,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                     Text(
                         stringResource(R.string.clear_outputs),
                         fontSize = 11.sp,
-                        color = Color.Red,
+                        color = OmniTheme.status.error,
                         modifier = Modifier.clickable { confirmClearOutputs = true }.padding(vertical = 4.dp),
                     )
             }
@@ -801,7 +801,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                         viewModel.clearBroadcastOutputs()
                         confirmClearOutputs = false
                     }
-                ) { Text(stringResource(R.string.clear), color = Color.Red) }
+                ) { Text(stringResource(R.string.clear), color = OmniTheme.status.error) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearOutputs = false }) { Text(stringResource(R.string.cancel)) }
@@ -990,7 +990,7 @@ private fun BroadcastTargetPicker(
             Text(stringResource(R.string.clear),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.Red,
+                color = OmniTheme.status.error,
                 modifier = Modifier.clickable {
                     viewModel.broadcastTargetServerIds.clear()
                     viewModel.broadcastTargetGroups.clear()
@@ -1209,7 +1209,7 @@ private fun FleetPushDialog(viewModel: AppViewModel, targetCount: Int, onPush: (
                     )
                 }
                 viewModel.fleetPushError?.let {
-                    Text(it, color = OmniColors.red, fontSize = 12.sp, modifier = Modifier.testTag("fleet.push.error"))
+                    Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.testTag("fleet.push.error"))
                 }
                 OutlinedTextField(
                     value = viewModel.fleetPushDestination,
@@ -1250,7 +1250,7 @@ fun MetricLineChart(
     points: List<Float>,
     timestamps: List<Long> = emptyList(),
     modifier: Modifier = Modifier,
-    color: Color = OmniColors.cyan,
+    color: Color = OmniTheme.status.info,
     label: String = "CPU",
     unit: String = "%",
     maxY: Float = 100f,
@@ -1283,11 +1283,12 @@ fun MetricLineChart(
                 Text("${(maxY / 2).toInt()}", fontSize = 10.sp, color = axisColor, fontFamily = OmniFonts.mono)
                 Text("0", fontSize = 10.sp, color = axisColor, fontFamily = OmniFonts.mono)
             }
+            val grid = OmniTheme.status.grid
             Canvas(Modifier.fillMaxHeight().weight(1f)) {
                 // Baseline gridlines at 0 / 50 / 100.
                 listOf(0f, 0.5f, 1f).forEach { f ->
                     val y = size.height * f
-                    drawLine(OmniColors.border, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                    drawLine(grid, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
                 }
                 if (points.size > 1) {
                     val path = Path()
@@ -1367,10 +1368,10 @@ private fun shareFleetReport(context: android.content.Context, report: String) {
 /** A host's status colour on its result card. */
 @Composable
 private fun broadcastAccent(status: BroadcastStatus): Color = when (status) {
-    BroadcastStatus.Running -> OmniColors.cyan
-    BroadcastStatus.Success -> OmniColors.green
-    BroadcastStatus.Failure -> OmniColors.red
-    BroadcastStatus.Reconnecting, BroadcastStatus.Detached, BroadcastStatus.NeedsTmux, BroadcastStatus.NotRun -> OmniColors.amber
+    BroadcastStatus.Running -> OmniTheme.status.info
+    BroadcastStatus.Success -> OmniTheme.status.ok
+    BroadcastStatus.Failure -> OmniTheme.status.error
+    BroadcastStatus.Reconnecting, BroadcastStatus.Detached, BroadcastStatus.NeedsTmux, BroadcastStatus.NotRun -> OmniTheme.status.warn
     BroadcastStatus.Waiting -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
@@ -1611,10 +1612,10 @@ private fun FleetRunHistoryDialog(viewModel: AppViewModel, allHosts: List<Server
                 ) {
                     items(shown, key = { it.run.id }) { summary ->
                         val accent = when {
-                            summary.running > 0 -> OmniColors.cyan
-                            summary.hosts > 0 && summary.succeeded == summary.hosts -> OmniColors.green
-                            summary.succeeded == 0 -> OmniColors.red
-                            else -> OmniColors.amber
+                            summary.running > 0 -> OmniTheme.status.info
+                            summary.hosts > 0 && summary.succeeded == summary.hosts -> OmniTheme.status.ok
+                            summary.succeeded == 0 -> OmniTheme.status.error
+                            else -> OmniTheme.status.warn
                         }
                         OmniCard(
                             modifier = Modifier.fillMaxWidth().testTag("fleet.history.run.${summary.run.id}"),
@@ -1640,7 +1641,7 @@ private fun FleetRunHistoryDialog(viewModel: AppViewModel, allHosts: List<Server
         dismissButton = {
             if (runs.isNotEmpty()) {
                 TextButton(onClick = { confirmClear = true }, modifier = Modifier.testTag("fleet.history.clear")) {
-                    Text(stringResource(R.string.fleet_history_clear), color = Color.Red)
+                    Text(stringResource(R.string.fleet_history_clear), color = OmniTheme.status.error)
                 }
             }
         },
@@ -1657,7 +1658,7 @@ private fun FleetRunHistoryDialog(viewModel: AppViewModel, allHosts: List<Server
                         confirmClear = false
                     },
                     modifier = Modifier.testTag("fleet.history.clear.confirm"),
-                ) { Text(stringResource(R.string.clear), color = Color.Red) }
+                ) { Text(stringResource(R.string.clear), color = OmniTheme.status.error) }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.cancel)) } },
         )
@@ -1769,7 +1770,7 @@ private fun FleetRunDetailsDialog(
             Row {
                 // A run still going would only save itself again; it can go once it ends.
                 TextButton(onClick = { confirmDelete = true }, enabled = !running, modifier = Modifier.testTag("fleet.history.delete")) {
-                    Text(stringResource(R.string.delete), color = if (running) Color.Unspecified else Color.Red)
+                    Text(stringResource(R.string.delete), color = if (running) Color.Unspecified else OmniTheme.status.error)
                 }
                 TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
             }
@@ -1788,7 +1789,7 @@ private fun FleetRunDetailsDialog(
                         onBack()
                     },
                     modifier = Modifier.testTag("fleet.history.delete.confirm"),
-                ) { Text(stringResource(R.string.delete), color = Color.Red) }
+                ) { Text(stringResource(R.string.delete), color = OmniTheme.status.error) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) } },
         )

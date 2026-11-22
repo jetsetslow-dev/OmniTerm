@@ -66,7 +66,7 @@ import com.jetsetslow.omniterm.data.KubeService
 import com.jetsetslow.omniterm.data.KubeSnapshot
 import com.jetsetslow.omniterm.data.KubeView
 import com.jetsetslow.omniterm.data.ServerEntity
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
 /**
@@ -158,8 +158,8 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
             )
             if (cluster != null) {
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.kube_remove_cluster, cluster.name), color = OmniColors.red, fontSize = 13.sp) },
-                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = OmniColors.red) },
+                    text = { Text(stringResource(R.string.kube_remove_cluster, cluster.name), color = OmniTheme.status.error, fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = OmniTheme.status.error) },
                     onClick = {
                         open = false
                         confirm.ask(
@@ -222,7 +222,7 @@ private fun KubeImportDialog(contexts: List<KubeContextConfig>, onDismiss: () ->
                         Text(context.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 13.sp)
                     }
                     if (!usable) {
-                        Text(context.unsupported.orEmpty(), fontSize = 11.sp, color = OmniColors.red)
+                        Text(context.unsupported.orEmpty(), fontSize = 11.sp, color = OmniTheme.status.error)
                     } else if (context.name in chosen) {
                         OutlinedTextField(
                             value = addresses[context.name].orEmpty(),
@@ -364,9 +364,9 @@ private val KubeView.label: Int
 
 @Composable
 private fun healthColor(health: KubeHealth): Color = when (health) {
-    KubeHealth.Ok -> OmniColors.green
-    KubeHealth.Progressing -> OmniColors.amber
-    KubeHealth.Failed -> OmniColors.red
+    KubeHealth.Ok -> OmniTheme.status.ok
+    KubeHealth.Progressing -> OmniTheme.status.warn
+    KubeHealth.Failed -> OmniTheme.status.error
     KubeHealth.Idle -> MaterialTheme.colorScheme.outline
 }
 
@@ -461,7 +461,7 @@ private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>,
                         OmniButton(stringResource(R.string.logs), onClick = { viewModel.kubePodLogs(serverId, pod) }, small = true)
                         OmniButton(stringResource(R.string.follow), onClick = { viewModel.kubePodLogs(serverId, pod, follow = true) }, small = true)
                         if (pod.restarts > 0) {
-                            OmniButton(stringResource(R.string.kube_previous_logs), onClick = { viewModel.kubePodLogs(serverId, pod, previous = true) }, color = OmniColors.amber, small = true)
+                            OmniButton(stringResource(R.string.kube_previous_logs), onClick = { viewModel.kubePodLogs(serverId, pod, previous = true) }, color = OmniTheme.status.warn, small = true)
                         }
                         PodShellButton(enabled = pod.status == "Running", containers = pod.containers) { container ->
                             viewModel.kubeExec(serverId, pod, container)
@@ -476,7 +476,7 @@ private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>,
                                     confirmLabel = confirm.str(R.string.delete),
                                 ) { viewModel.kubeDeletePod(serverId, pod) }
                             },
-                            color = OmniColors.red,
+                            color = OmniTheme.status.error,
                             small = true,
                         )
                     }
@@ -494,7 +494,7 @@ private fun PodShellButton(enabled: Boolean, containers: List<String>, onOpen: (
         OmniButton(
             stringResource(R.string.shell),
             onClick = { if (containers.size > 1) choosing = true else onOpen(null) },
-            color = OmniColors.green,
+            color = OmniTheme.status.ok,
             small = true,
             enabled = enabled,
         )
@@ -562,7 +562,7 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
                     }
                     KubeActions {
                         OmniButton(stringResource(R.string.logs), onClick = { viewModel.kubeDeploymentLogs(serverId, deployment) }, small = true)
-                        OmniButton(stringResource(R.string.scale), onClick = { scaling = deployment }, color = OmniColors.green, small = true)
+                        OmniButton(stringResource(R.string.scale), onClick = { scaling = deployment }, color = OmniTheme.status.ok, small = true)
                         OmniButton(
                             stringResource(R.string.restart),
                             onClick = {
@@ -573,7 +573,7 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
                                     destructive = false,
                                 ) { viewModel.kubeRestart(serverId, deployment) }
                             },
-                            color = OmniColors.amber,
+                            color = OmniTheme.status.warn,
                             small = true,
                         )
                         OmniButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "deployment", deployment.namespace, deployment.name) }, small = true)
@@ -621,9 +621,9 @@ private fun ServiceList(viewModel: AppViewModel, serverId: Int, services: List<K
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (services.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_services)) }
         items(services, key = { "${it.namespace}/${it.name}" }) { service ->
-            OmniCard(modifier = Modifier.fillMaxWidth().testTag("kube.service.${service.namespace}.${service.name}"), leftAccent = OmniColors.cyan) {
+            OmniCard(modifier = Modifier.fillMaxWidth().testTag("kube.service.${service.namespace}.${service.name}"), leftAccent = OmniTheme.status.info) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                    KubeCardHeader(name = service.name, detail = service.namespace, state = service.type, stateColor = OmniColors.cyan)
+                    KubeCardHeader(name = service.name, detail = service.namespace, state = service.type, stateColor = OmniTheme.status.info)
                     if (service.clusterIp.isNotBlank() && service.clusterIp != "None") {
                         KubeLine(stringResource(R.string.kube_cluster_ip, service.clusterIp))
                     }
@@ -662,7 +662,7 @@ private fun NodeList(viewModel: AppViewModel, serverId: Int, nodes: List<KubeNod
                     )
                     if (node.roles.isNotEmpty()) {
                         Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            node.roles.forEach { OmniTag(it, color = OmniColors.cyan) }
+                            node.roles.forEach { OmniTag(it, color = OmniTheme.status.info) }
                         }
                     }
                     KubeLine(
@@ -681,11 +681,11 @@ private fun NodeList(viewModel: AppViewModel, serverId: Int, nodes: List<KubeNod
                                         confirmLabel = confirm.str(R.string.kube_cordon),
                                     ) { viewModel.kubeCordon(serverId, node, cordon = true) }
                                 },
-                                color = OmniColors.amber,
+                                color = OmniTheme.status.warn,
                                 small = true,
                             )
                         } else {
-                            OmniButton(stringResource(R.string.kube_uncordon), onClick = { viewModel.kubeCordon(serverId, node, cordon = false) }, color = OmniColors.green, small = true)
+                            OmniButton(stringResource(R.string.kube_uncordon), onClick = { viewModel.kubeCordon(serverId, node, cordon = false) }, color = OmniTheme.status.ok, small = true)
                         }
                     }
                 }

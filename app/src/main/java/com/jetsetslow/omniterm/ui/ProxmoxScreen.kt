@@ -37,7 +37,7 @@ import com.jetsetslow.omniterm.data.AlertSubjects
 import com.jetsetslow.omniterm.data.Proxmox
 import com.jetsetslow.omniterm.data.ProxmoxApi
 import com.jetsetslow.omniterm.data.ProxmoxServerEntity
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import java.text.DateFormat
 import java.util.Date
@@ -57,7 +57,7 @@ fun ProxmoxToolView(viewModel: AppViewModel) {
 
     ToolScaffold(viewModel, stringResource(R.string.proxmox_title)) {
         ToolCardColumn {
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.proxmox_intro), fontSize = 13.sp)
                     OmniButton(
@@ -104,9 +104,9 @@ private fun ProxmoxServerCard(
     val view = viewModel.proxmoxViews[server.id]
     LaunchedEffect(server) { viewModel.refreshProxmox(server) }
     val accent = when {
-        view?.untrusted != null -> OmniColors.amber
-        view?.error != null -> OmniColors.red
-        view?.overview != null -> OmniColors.green
+        view?.untrusted != null -> OmniTheme.status.warn
+        view?.error != null -> OmniTheme.status.error
+        view?.overview != null -> OmniTheme.status.ok
         else -> MaterialTheme.colorScheme.outlineVariant
     }
     OmniCard(modifier = Modifier.fillMaxWidth().testTag("proxmox.server.${server.id}"), leftAccent = accent) {
@@ -120,7 +120,7 @@ private fun ProxmoxServerCard(
                 Spacer(Modifier.width(6.dp))
                 OmniButton(stringResource(R.string.edit), onEdit, small = true, modifier = Modifier.testTag("proxmox.edit.${server.id}"))
                 Spacer(Modifier.width(6.dp))
-                OmniButton(stringResource(R.string.delete), onDelete, small = true, color = OmniColors.red, modifier = Modifier.testTag("proxmox.delete.${server.id}"))
+                OmniButton(stringResource(R.string.delete), onDelete, small = true, color = OmniTheme.status.error, modifier = Modifier.testTag("proxmox.delete.${server.id}"))
             }
             DeviceAlertsLine(viewModel, AlertSubjects.proxmox(server.id), "proxmox.alerts.${server.id}")
             val untrusted = view?.untrusted
@@ -129,7 +129,7 @@ private fun ProxmoxServerCard(
                     Text(stringResource(R.string.proxmox_trust_title), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Text(
                         stringResource(if (untrusted.changed) R.string.proxmox_trust_changed else R.string.proxmox_trust_new, server.host),
-                        fontSize = 12.sp, color = if (untrusted.changed) OmniColors.red else MaterialTheme.colorScheme.onSurface,
+                        fontSize = 12.sp, color = if (untrusted.changed) OmniTheme.status.error else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.testTag("proxmox.status.${server.id}"),
                     )
                     SelectionContainer {
@@ -138,11 +138,11 @@ private fun ProxmoxServerCard(
                     OmniButton(
                         stringResource(R.string.proxmox_trust),
                         { viewModel.trustProxmoxCertificate(server, untrusted.fingerprint) },
-                        small = true, color = if (untrusted.changed) OmniColors.red else OmniColors.cyan,
+                        small = true, color = if (untrusted.changed) OmniTheme.status.error else OmniTheme.status.info,
                         modifier = Modifier.testTag("proxmox.trust.${server.id}"),
                     )
                 }
-                view?.error != null -> Text(view.error, fontSize = 12.sp, color = OmniColors.red, modifier = Modifier.testTag("proxmox.status.${server.id}"))
+                view?.error != null -> Text(view.error, fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("proxmox.status.${server.id}"))
                 view?.overview == null -> Text(stringResource(R.string.proxmox_loading), fontSize = 12.sp, modifier = Modifier.testTag("proxmox.status.${server.id}"))
             }
             view?.overview?.let { ProxmoxOverviewView(server.id, it, onGuest) }
@@ -162,7 +162,7 @@ private fun ProxmoxOverviewView(id: Int, overview: Proxmox.Overview, onGuest: (P
         )
         Text(
             stringResource(R.string.proxmox_node_line, n.name, parts.joinToString(" · ")),
-            fontSize = 11.sp, fontFamily = OmniFonts.mono, color = if (n.online) MaterialTheme.colorScheme.onSurface else OmniColors.red,
+            fontSize = 11.sp, fontFamily = OmniFonts.mono, color = if (n.online) MaterialTheme.colorScheme.onSurface else OmniTheme.status.error,
             modifier = Modifier.testTag("proxmox.node.$id.${n.name}"),
         )
     }
@@ -193,8 +193,8 @@ private fun ProxmoxOverviewView(id: Int, overview: Proxmox.Overview, onGuest: (P
             fontSize = 11.sp, fontFamily = OmniFonts.mono,
             color = when {
                 t.running -> MaterialTheme.colorScheme.onSurface
-                t.ok -> OmniColors.green
-                else -> OmniColors.red
+                t.ok -> OmniTheme.status.ok
+                else -> OmniTheme.status.error
             },
             modifier = Modifier.testTag("proxmox.backup.$id.$i"),
         )
@@ -268,17 +268,17 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
                                     confirmLabel = confirm.str(R.string.proxmox_stop)) {
                                     run(confirm.str(R.string.proxmox_stopping, guest.label)) { power(guest, Proxmox.Power.STOP) }
                                 }
-                            }, small = true, color = OmniColors.red, enabled = enabled, modifier = Modifier.testTag("proxmox.power.stop"))
+                            }, small = true, color = OmniTheme.status.error, enabled = enabled, modifier = Modifier.testTag("proxmox.power.stop"))
                         }
                     }
                 }
                 busy?.let { Text(it, fontSize = 12.sp, modifier = Modifier.testTag("proxmox.busy")) }
                 result?.let { (ok, text) ->
-                    Text(text, fontSize = 12.sp, color = if (ok) OmniColors.green else OmniColors.red, modifier = Modifier.testTag("proxmox.result"))
+                    Text(text, fontSize = 12.sp, color = if (ok) OmniTheme.status.ok else OmniTheme.status.error, modifier = Modifier.testTag("proxmox.result"))
                 }
                 Spacer(Modifier.size(4.dp))
                 Text(stringResource(R.string.proxmox_snapshots), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                snapshotsError?.let { Text(it, fontSize = 12.sp, color = OmniColors.red, modifier = Modifier.testTag("proxmox.snap.error")) }
+                snapshotsError?.let { Text(it, fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("proxmox.snap.error")) }
                 val list = snapshots
                 if (list != null && list.isEmpty()) Text(stringResource(R.string.proxmox_no_snapshots), fontSize = 12.sp)
                 list?.forEach { s ->
@@ -292,14 +292,14 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
                                     confirmLabel = confirm.str(R.string.proxmox_rollback)) {
                                     run(confirm.str(R.string.proxmox_rolling_back, guest.label, s.name)) { rollback(guest, s.name) }
                                 }
-                            }, small = true, color = OmniColors.amber, enabled = busy == null, modifier = Modifier.testTag("proxmox.snap.rollback.${s.name}"))
+                            }, small = true, color = OmniTheme.status.warn, enabled = busy == null, modifier = Modifier.testTag("proxmox.snap.rollback.${s.name}"))
                             Spacer(Modifier.width(6.dp))
                             OmniButton(stringResource(R.string.delete), {
                                 confirm.ask(confirm.str(R.string.proxmox_delete_snapshot_title, guest.label, s.name), confirm.str(R.string.proxmox_delete_snapshot_text),
                                     confirmLabel = confirm.str(R.string.delete)) {
                                     run(confirm.str(R.string.proxmox_deleting_snapshot, guest.label, s.name)) { deleteSnapshot(guest, s.name) }
                                 }
-                            }, small = true, color = OmniColors.red, enabled = busy == null, modifier = Modifier.testTag("proxmox.snap.delete.${s.name}"))
+                            }, small = true, color = OmniTheme.status.error, enabled = busy == null, modifier = Modifier.testTag("proxmox.snap.delete.${s.name}"))
                         }
                     }
                 }
@@ -307,7 +307,7 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
                     OutlinedTextField(newName, { newName = it.trim() }, label = { Text(stringResource(R.string.proxmox_snapshot_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.snap.name"))
                     OutlinedTextField(newDescription, { newDescription = it }, label = { Text(stringResource(R.string.proxmox_snapshot_description)) }, modifier = Modifier.fillMaxWidth().testTag("proxmox.snap.description"))
                     val nameProblem = newName.takeIf { it.isNotEmpty() }?.let(Proxmox::snapshotNameProblem)
-                    nameProblem?.let { Text(it, fontSize = 11.sp, color = OmniColors.amber) }
+                    nameProblem?.let { Text(it, fontSize = 11.sp, color = OmniTheme.status.warn) }
                     OmniButton(stringResource(R.string.proxmox_take_snapshot), {
                         val name = newName
                         val description = newDescription

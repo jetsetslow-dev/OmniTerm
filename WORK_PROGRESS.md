@@ -1,8 +1,9 @@
-# Term screen sessions and App Lock after an exit — 2026-11-22
+# Fixes from the owner's 2026-11-22 report
 
 Scope: fixes from the owner's 2026-11-22 report against main after #154. Branch
 `kotlin-fixes-nov22`. The private investigation is in the internal docs as
-`BUG_INVESTIGATION_2026-11-22.md` (items 1, 9 and 10, and the host-key finding). The previous
+`BUG_INVESTIGATION_2026-11-22.md` (items 1, 9 and 10, and the host-key finding; items 3, 5, 7 and 8:
+themes, Fleet swiping, the history chart and the host and tunnel editors). The previous
 round's tracker (#154) is archived in the internal docs. Review and merge remain the owner's.
 
 ## User-visible changes
@@ -26,8 +27,91 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   a new screen no longer asks again. Settings shows, under "Keep sessions alive in background",
   whether notification access and the battery-optimization exemption are on, with Grant Permissions
   while either is off.
+- Every theme has its own status colours, tuned to its surfaces: green, amber, red and cyan text
+  is readable on white in Light and High Contrast Light (it was neon, 1.5:1 on white), and High
+  Contrast Dark uses brighter ones. Buttons filled with a status colour, such as Term's NEW
+  SESSION, pick black or white text to match. Gauge tracks, chart gridlines and greyed-out text are
+  visible in every theme; the empty part of a gauge is no longer a navy band on white.
+- The phone's status and navigation bar icons follow OmniTerm's theme, not the phone's: a dark
+  OmniTerm on a light phone no longer hides the clock and battery, nor a light one on a dark phone.
+- Dark is a very dark grey, with cards a step lighter; AMOLED stays pure black. High Contrast cards
+  are neutral greys (High Contrast Light's were lavender).
+- The selected tab, and the dot before "OMNITERM", use the theme's one accent. Each tab had its
+  own colour, so Tools was red and Fleet green, as if they had failed or succeeded.
+- A host's status dot always shows its status: green online, red offline, amber connecting, grey
+  not known yet. The host's own colour is the stripe on its card, or a short bar before its name in
+  pickers and menus. On the Servers and Fleet cards the dot was the host's colour, so a host
+  coloured Copper looked like a warning.
+- Host colours keep to the 2026-11-01 rule again: Blue, Magenta, Indigo, Pink, Violet, Purple,
+  Lilac and Slate, none near a status colour (#137 had brought in Gold 4 degrees from amber, Teal
+  next to cyan, Copper next to orange). What an existing host's colour becomes is listed under
+  Fixes.
+- Terminal: Solarized Dark uses Solarized's own 16 colours for text and backgrounds; High
+  Contrast Dark's "App theme" terminal makes every coloured text 6.9:1 or more on black. Dark and
+  AMOLED keep the standard xterm colours.
 
 ## Fixes
+
+### Theme colours and behaviour (item 3)
+
+- **Cause.** Screens painted status colours straight from one neon palette, about 650 places
+  (`OmniColors.green/red/amber/cyan`, `Color.Red`, raw hex), the same in all five themes: green
+  text on Light's cards was 1.47:1, white on NEW SESSION's cyan 1.54:1, Light's primary 3.74:1 on
+  white. Gauge tracks were the dark theme's border on every theme (12.23:1 on Light's cards, a navy
+  band), gridlines 1.31:1 on Dark's cards, muted text 1.65:1. High Contrast set no
+  `surfaceContainer*` roles, so cards took Material's lavender defaults. `enableEdgeToEdge()`
+  followed the phone's night mode, not the app's theme. Each navigation item had its own colour
+  (Tools red, Fleet green, Monitor amber). Status dots took the host's colour when online, and #137
+  brought host colours back next to status hues.
+- **Fix.** `OmniTheme.status` gives each theme its own `ok`, `warn`, `error`, `info`, `accent`,
+  `caution`, `muted`, `track` and `grid`; Dark and AMOLED keep today's hues (red and purple lifted
+  slightly, same hue, for 4.5:1 on raised cards), Light and High Contrast Light take deeper ones,
+  High Contrast Dark brighter ones. Every screen reads them from the theme; panes that are black in
+  every theme (logs, the lock screen, terminal-look output) use one fixed palette. Buttons filled
+  with a status colour share `statusButtonColors`, which picks black or white text from the fill.
+  The schemes set every surface role (Dark's background is `bg1`, a very dark grey, with stepped
+  containers; AMOLED stays black; High Contrast containers are neutral greys) and error roles; the
+  Light primary is `#006F7C` (5.89:1 both ways). The system bars follow the app's theme. Navigation
+  uses the scheme's `primary`. `StatusDot` takes a state (online, offline, warning, unknown) and no
+  colour; rows without a card stripe use one shared `HostStatusMark` (identity bar, then status
+  dot). The terminal palettes moved into the theme as one function: Solarized Dark's ANSI table
+  for text and cell backgrounds, and a High Contrast Dark text table.
+- **Host colours.** New palette, each colour 30 degrees or more of hue from every status colour in
+  every theme and 4.78:1 or more on every surface. A saved host keeps a stable colour:
+
+  | Saved colour | Now |
+  | --- | --- |
+  | Blue (#137, and Nov 1) | Blue |
+  | Copper (#137) | Magenta |
+  | Teal (#137) | Indigo |
+  | Rose (#137) | Pink |
+  | Gold (#137) | Violet |
+  | Plum (#137) | Purple |
+  | Olive (#137) | Lilac |
+  | Ocean (#137) | Slate |
+  | Indigo, Violet, Purple, Magenta, Pink (Nov 1) | unchanged |
+  | Cyan, Green, Amber, Orange, Red (before Nov 1) | Blue, Indigo, Violet, Magenta, Pink |
+  | Automatic | by id, in the same place: the colour its #137 default maps to above |
+
+  A second, greyer slate (the report's suggestion) sat on High Contrast's grey for "unknown", so the
+  eighth colour is Lilac.
+- **Evidence.** `ThemeContrastTest` (every theme, token and surface role: text 4.5:1, muted 3:1,
+  text on a filled status colour and on `primary` 4.5:1, gridlines and tracks visible, High
+  Contrast cards neutral, Dark grey with steps, AMOLED black). `StatusColorGuardTest` (no direct
+  status colour outside the theme, no status dot given a colour, no status-filled button with
+  default text). `SystemBarsFollowAppThemeRobolectricTest` (dark app on a light phone, light app on
+  a dark phone, and following the phone). `HostColorsTest` (hue gap, perceptual distance from
+  every theme's status colours, contrast on every surface, the mapping above, and Automatic).
+  `TerminalPaletteTest` (Solarized's table for text and backgrounds, High Contrast Dark 4.5:1 or
+  more for ANSI 1 to 15, Dark and AMOLED unchanged).
+- **Negative control.** With the token layer in place but every theme given today's neon values,
+  `ThemeContrastTest` failed on all six checks (Light green 1.67:1, info 1.54:1, onPrimary 3.74:1,
+  a tinted High Contrast card, Dark gridlines 1.31:1, Light track 12.23:1, a pure-black Dark
+  background), the guard found 646 direct uses and 9 status dots given a colour, and the bar test
+  failed both directions. On #137's palette `HostColorsTest` failed the hue gap (Light Blue 26.7
+  degrees from cyan) and the mapping. With the palettes moved but unchanged, `TerminalPaletteTest`
+  failed (no Solarized table; High Contrast Dark ANSI 1 at 3.60:1, 5 at 4.48:1, 8 at 2.48:1). The
+  button guard found the 6 status-filled buttons before they moved.
 
 ### The tmux choice on every host, remembered per host (item 1)
 

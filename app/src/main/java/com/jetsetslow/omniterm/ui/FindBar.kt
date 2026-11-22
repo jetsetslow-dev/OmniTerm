@@ -28,7 +28,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
 /**
@@ -89,7 +89,7 @@ internal fun FindBarInput(
             onValueChange = onChange,
             singleLine = true,
             textStyle = TextStyle(fontFamily = OmniFonts.mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface),
-            cursorBrush = SolidColor(OmniColors.amber),
+            cursorBrush = SolidColor(OmniTheme.status.warn),
             keyboardOptions = if (onSearch != null) KeyboardOptions(imeAction = ImeAction.Search) else KeyboardOptions.Default,
             keyboardActions = KeyboardActions(onSearch = { onSearch?.invoke() }),
             modifier = Modifier.fillMaxWidth().then(fieldModifier),

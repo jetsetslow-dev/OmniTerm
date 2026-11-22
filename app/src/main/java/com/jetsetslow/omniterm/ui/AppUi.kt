@@ -5,6 +5,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.annotation.StringRes
 import android.content.res.Resources
 import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -79,6 +80,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.ui.theme.OmniBlackPane
 
 fun Context.getActivity(): AppCompatActivity? = when (this) {
     is AppCompatActivity -> this
@@ -212,7 +214,7 @@ fun ServerSelectorBar(
                 if (leadingContent != null) {
                     leadingContent()
                 }
-                StatusDot(online = viewModel.isPickableHost(srv), color = accent, size = 8.dp)
+                HostStatusMark(identity = accent, state = if (viewModel.isPickableHost(srv)) DotState.Online else DotState.Offline)
                 Text(srv.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 Text(
                     subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
@@ -249,7 +251,7 @@ fun ServerSelectorBar(
                 val checkedForSplit = s.id in splitSelection
                 DropdownMenuItem(
                     text = { Text("${HostDisplay.name(s)} — ${HostDisplay.userAtHost(s)}", fontFamily = OmniFonts.mono) },
-                    leadingIcon = { StatusDot(online = s.status == "online", color = getServerColor(s), size = 8.dp) },
+                    leadingIcon = { HostStatusMark(identity = getServerColor(s), state = if (s.status == "online") DotState.Online else DotState.Offline) },
                     trailingIcon = if (!allowSplitSelection && !viewModel.isPickableHost(s)) {
                         { Text("offline", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     } else if (allowSplitSelection) {
@@ -385,15 +387,15 @@ fun HealthBreakdownDialog(viewModel: AppViewModel, server: ServerEntity, onDismi
                 when {
                     breakdown.score < 0 -> Text(stringResource(R.string.waiting_for_verified_cpu_memory_and))
                     breakdown.offline ->
-                        Text(stringResource(R.string.host_is_offline_or_unreachable_score), color = Color.Red, fontSize = 14.sp)
+                        Text(stringResource(R.string.host_is_offline_or_unreachable_score), color = OmniTheme.status.error, fontSize = 14.sp)
                     breakdown.healthy ->
-                        Text(stringResource(R.string.all_metrics_within_healthy_thresholds_no), color = OmniColors.green, fontSize = 14.sp)
+                        Text(stringResource(R.string.all_metrics_within_healthy_thresholds_no), color = OmniTheme.status.ok, fontSize = 14.sp)
                     else -> {
                         Text(stringResource(R.string.starting_from_100_the_following_deductions), fontSize = 14.sp)
                         breakdown.factors.forEach { f ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(f.label, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                Text("-${f.penalty}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = OmniColors.red)
+                                Text("-${f.penalty}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
                             }
                         }
                     }
@@ -522,7 +524,7 @@ fun ConfirmHost(controller: ConfirmController) {
             TextButton(onClick = {
                 controller.confirm()
             }, modifier = Modifier.testTag("confirm.ok")) {
-                Text(req.confirmLabel, color = if (req.destructive) OmniColors.red else MaterialTheme.colorScheme.primary)
+                Text(req.confirmLabel, color = if (req.destructive) OmniTheme.status.error else MaterialTheme.colorScheme.primary)
             }
         },
         dismissButton = { TextButton(onClick = { controller.dismiss() }, modifier = Modifier.testTag("confirm.cancel")) { Text(stringResource(R.string.cancel)) } },
@@ -587,7 +589,7 @@ internal fun AppPinField(pin: String, onPinChange: (String) -> Unit, error: Stri
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
         modifier = Modifier.fillMaxWidth(),
     )
-    error?.let { Text(it, color = OmniColors.red, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
+    error?.let { Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
 }
 
 /**
@@ -771,7 +773,7 @@ fun MainAppScreen(viewModel: AppViewModel) {
                         exitApp()
                     }
                 ) {
-                    Text(stringResource(R.string.terminate_exit), color = Color.Red)
+                    Text(stringResource(R.string.terminate_exit), color = OmniTheme.status.error)
                 }
             },
             dismissButton = {
@@ -1095,7 +1097,7 @@ fun PinLockGateway(viewModel: AppViewModel) {
             )
             Text(
                 text = viewModel.lockScreenError ?: "Enter PIN to unlock",
-                color = if (viewModel.lockScreenError != null) Color.Red else Color.Gray,
+                color = if (viewModel.lockScreenError != null) OmniBlackPane.status.error else OmniBlackPane.muted,
                 fontSize = 16.sp,
                 modifier = Modifier.padding(bottom = 28.dp)
             )
@@ -1142,13 +1144,13 @@ fun BiometricUnlockButton(onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
         modifier = Modifier.heightIn(min = 48.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, OmniColors.cyan),
+        border = androidx.compose.foundation.BorderStroke(1.dp, OmniTheme.status.info),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
     ) {
         Icon(
             Icons.Filled.Fingerprint,
             contentDescription = stringResource(R.string.use_fingerprint_to_unlock),
-            tint = OmniColors.cyan,
+            tint = OmniTheme.status.info,
             modifier = Modifier.size(28.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
@@ -1184,21 +1186,20 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
 
     val navItems = remember {
         listOf(
-            OmniNavItem(Screen.Servers, "Servers", Icons.Filled.Dns, OmniColors.cyan),
-            OmniNavItem(Screen.Fleet, "Fleet", Icons.Filled.Hub, OmniColors.green),
-            OmniNavItem(Screen.Monitor, "Monitor", Icons.Filled.Speed, OmniColors.amber),
-            OmniNavItem(Screen.Shell, "Term", Icons.Filled.Terminal, OmniColors.cyan),
+            OmniNavItem(Screen.Servers, "Servers", Icons.Filled.Dns),
+            OmniNavItem(Screen.Fleet, "Fleet", Icons.Filled.Hub),
+            OmniNavItem(Screen.Monitor, "Monitor", Icons.Filled.Speed),
+            OmniNavItem(Screen.Shell, "Term", Icons.Filled.Terminal),
             // The screen is more than SFTP now (transfers, cross-endpoint bookmarks, SMB/FTP/
             // WebDAV shares) — "Files" names what it does; SFTP is its first subtab.
-            OmniNavItem(Screen.SFTP, "Files", Icons.Filled.FolderZip, OmniColors.orange),
-            OmniNavItem(Screen.Infra, "Containers", Icons.Filled.Layers, OmniColors.purple),
-            OmniNavItem(Screen.Tools, "Tools", Icons.Filled.Build, OmniColors.red),
+            OmniNavItem(Screen.SFTP, "Files", Icons.Filled.FolderZip),
+            OmniNavItem(Screen.Infra, "Containers", Icons.Filled.Layers),
+            OmniNavItem(Screen.Tools, "Tools", Icons.Filled.Build),
         )
     }
     val current = viewModel.currentScreen
     val configuredServers by viewModel.servers.collectAsStateWithLifecycle()
     fun activeFor(key: Any) = key == current || (key == Screen.Tools && isToolSubScreen(current))
-    val activeColor = navItems.firstOrNull { activeFor(it.key) }?.color ?: OmniColors.cyan
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val visibleAlertCount = if (viewModel.alertsEnabled) {
         alerts.count { !it.acknowledged && it.mutedUntil < System.currentTimeMillis() }
@@ -1228,7 +1229,6 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
         topBar = {
             if (!compactTerminalIme && !landscapeRail) Column {
                 OmniAppBar(
-                    activeColor = activeColor,
                     alertCount = visibleAlertCount,
                     keepScreenOn = viewModel.isKeepScreenOnEnabled,
                     onHome = { viewModel.navigateTo(Screen.Servers) },
@@ -1276,7 +1276,6 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                     items = navItems,
                     isActive = { activeFor(it) },
                     onNavigate = { viewModel.navigateTo(it as Screen) },
-                    activeColor = activeColor,
                     alertCount = visibleAlertCount,
                     keepScreenOn = viewModel.isKeepScreenOnEnabled,
                     showFreePlan = showFreePlan,
@@ -1343,7 +1342,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                 Icon(
                                     Icons.Filled.Notifications,
                                     contentDescription = stringResource(R.string.open_alerts_popup),
-                                    tint = if (visibleAlertCount > 0) OmniColors.red else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (visibleAlertCount > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -1502,7 +1501,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                             count > 1 -> "Disconnect all"
                                             else -> "Disconnect"
                                         },
-                                        color = Color.Red,
+                                        color = OmniTheme.status.error,
                                     )
                                 }
                             },
@@ -1553,7 +1552,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                         viewModel.cancelPendingDisconnect()
                                     }
                                 ) {
-                                    Text(if (session?.persistent == true) stringResource(R.string.terminate) else stringResource(R.string.disconnect), color = Color.Red)
+                                    Text(if (session?.persistent == true) stringResource(R.string.terminate) else stringResource(R.string.disconnect), color = OmniTheme.status.error)
                                 }
                             },
                             dismissButton = {
@@ -1574,7 +1573,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                         viewModel.cancelPendingDisconnect()
                                     }
                                 ) {
-                                    Text(stringResource(R.string.disconnect_all), color = Color.Red)
+                                    Text(stringResource(R.string.disconnect_all), color = OmniTheme.status.error)
                                 }
                             },
                             dismissButton = {
@@ -1731,7 +1730,7 @@ private fun SavedSessionRemovalDialog(viewModel: AppViewModel, saved: Persistent
                     ),
                 )
                 viewModel.savedSessionRemovalError?.let { error ->
-                    Text(error, color = OmniColors.red, fontSize = 13.sp)
+                    Text(error, color = OmniTheme.status.error, fontSize = 13.sp)
                 }
                 if (ending) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
@@ -1742,7 +1741,7 @@ private fun SavedSessionRemovalDialog(viewModel: AppViewModel, saved: Persistent
                     Text(stringResource(R.string.forget))
                 }
                 TextButton(enabled = !ending, onClick = { viewModel.endSavedSession(saved.serverId, saved.tmuxName) }) {
-                    Text(stringResource(R.string.end_session), color = if (ending) Color.Unspecified else OmniColors.red)
+                    Text(stringResource(R.string.end_session), color = if (ending) Color.Unspecified else OmniTheme.status.error)
                 }
             }
         },
@@ -1839,13 +1838,13 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(OmniColors.cyan.copy(alpha = 0.12f))
-            .border(1.dp, OmniColors.cyan.copy(alpha = 0.28f))
+            .background(OmniTheme.status.info.copy(alpha = 0.12f))
+            .border(1.dp, OmniTheme.status.info.copy(alpha = 0.28f))
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = OmniColors.cyan, modifier = Modifier.size(18.dp))
+                Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = OmniTheme.status.info, modifier = Modifier.size(18.dp))
                 Text(
                     // Reflect what the free build actually is: ad-supported and limited to 1 host until
                     // ads are removed; once ads are gone it's just the host/credential limit.
@@ -1893,7 +1892,7 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
                             else -> "Remove ads"
                         },
                         fontSize = 11.sp,
-                        color = OmniColors.green,
+                        color = OmniTheme.status.ok,
                     )
                 }
             }
@@ -1919,7 +1918,7 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
             Text(
                 msg,
                 fontSize = 11.sp,
-                color = OmniColors.amber,
+                color = OmniTheme.status.warn,
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
@@ -1928,7 +1927,7 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
 
 @Composable
 private fun AdBanner() {
-    Column(modifier = Modifier.fillMaxWidth().background(OmniColors.bg1)) {
+    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         // Just the ad — a single anchored adaptive banner (Play Store build only; nothing in the
         // source-available build). The "Remove ads" purchase lives in the top FreePlanBanner alongside
         // "Unlock unlimited", so the bottom is only the ad + nav with no empty upsell strip.
@@ -2014,7 +2013,7 @@ fun KeepAlivePermissionsRow(viewModel: AppViewModel) {
         Text(
             stringResource(if (missing) R.string.keep_alive_permissions_missing else R.string.keep_alive_permissions_granted),
             fontSize = 10.sp,
-            color = if (missing) OmniColors.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (missing) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (missing) {
             TextButton(onClick = {
@@ -2122,9 +2121,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     OmniStatBox(value = "$total", label = stringResource(R.string.total_2), modifier = Modifier.weight(1f))
-                    OmniStatBox(value = "$online", label = stringResource(R.string.online_3), modifier = Modifier.weight(1f), color = OmniColors.green)
-                    OmniStatBox(value = "$offline", label = stringResource(R.string.offline), modifier = Modifier.weight(1f), color = if (offline > 0) OmniColors.red else MaterialTheme.colorScheme.onSurfaceVariant)
-                    OmniStatBox(value = "$groups", label = stringResource(R.string.groups), modifier = Modifier.weight(1f), color = OmniColors.cyan)
+                    OmniStatBox(value = "$online", label = stringResource(R.string.online_3), modifier = Modifier.weight(1f), color = OmniTheme.status.ok)
+                    OmniStatBox(value = "$offline", label = stringResource(R.string.offline), modifier = Modifier.weight(1f), color = if (offline > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    OmniStatBox(value = "$groups", label = stringResource(R.string.groups), modifier = Modifier.weight(1f), color = OmniTheme.status.info)
                 }
             }
 
@@ -2161,7 +2160,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         Icon(
                             Icons.AutoMirrored.Filled.Sort,
                             contentDescription = stringResource(R.string.sort_hosts),
-                            tint = if (viewModel.hostSort != HostSort.Name) MaterialTheme.colorScheme.primary else Color.Gray,
+                            tint = if (viewModel.hostSort != HostSort.Name) MaterialTheme.colorScheme.primary else OmniTheme.status.muted,
                         )
                     }
                     DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
@@ -2199,7 +2198,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                     Icon(
                         if (viewModel.isMultiSelectMode) Icons.Filled.Checklist else Icons.Outlined.Checklist,
                         contentDescription = stringResource(R.string.multi_select),
-                        tint = if (viewModel.isMultiSelectMode) MaterialTheme.colorScheme.primary else Color.Gray
+                        tint = if (viewModel.isMultiSelectMode) MaterialTheme.colorScheme.primary else OmniTheme.status.muted
                     )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
@@ -2279,7 +2278,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 Icon(
                                     Icons.Filled.Delete,
                                     contentDescription = stringResource(R.string.delete_selected),
-                                    tint = if (viewModel.selectedServerIdsForBulk.isNotEmpty()) Color.Red else Color.Gray,
+                                    tint = if (viewModel.selectedServerIdsForBulk.isNotEmpty()) OmniTheme.status.error else OmniTheme.status.muted,
                                 )
                             }
                             IconButton(onClick = { viewModel.clearBulkSelect() }) { Icon(Icons.Filled.Close, "Cancel") }
@@ -2306,7 +2305,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Filled.Dns, contentDescription = null, modifier = Modifier.size(64.dp), tint = Color.LightGray)
+                        Icon(Icons.Filled.Dns, contentDescription = null, modifier = Modifier.size(64.dp), tint = OmniTheme.status.muted)
                         Spacer(modifier = Modifier.height(8.dp))
                         if (srvList.isEmpty()) {
                             // True first run (no hosts at all): a short checklist instead of a
@@ -2403,12 +2402,13 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
                                             }
+                                            // The card's stripe carries the host's colour; the dot only its state.
                                             StatusDot(
-                                                online = server.status == "online" || server.status == "connecting",
-                                                color = when {
-                                                    server.status == "connecting" -> OmniColors.amber
-                                                    liveMetrics == null -> OmniColors.textMuted
-                                                    else -> identityColor
+                                                state = when {
+                                                    server.status == "connecting" -> DotState.Warning
+                                                    server.status != "online" -> DotState.Offline
+                                                    liveMetrics == null -> DotState.Unknown
+                                                    else -> DotState.Online
                                                 },
                                                 size = 8.dp,
                                             )
@@ -2492,17 +2492,17 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         // (login vs trust vs network), raw error underneath.
                                         Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(Icons.Filled.Warning, contentDescription = null, tint = OmniColors.red, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Filled.Warning, contentDescription = null, tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(
                                                     stringResource(R.string.online, sshFailureSummary(server.authError)),
-                                                    color = OmniColors.red, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                                    color = OmniTheme.status.error, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                                 )
                                                 Spacer(Modifier.weight(1f))
                                                 OmniButton(
                                                     label = stringResource(R.string.retry),
                                                     onClick = { viewModel.refreshServer(server.id) },
-                                                    color = OmniColors.red,
+                                                    color = OmniTheme.status.error,
                                                     small = true
                                                 )
                                             }
@@ -2516,7 +2516,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             }
                                         }
                                     } else if (server.status == "online" && liveMetrics == null) {
-                                        Text(viewModel.metricsErrorsById[server.id] ?: "Waiting for verified metrics…", color = OmniColors.textMuted, fontSize = 12.sp)
+                                        Text(viewModel.metricsErrorsById[server.id] ?: "Waiting for verified metrics…", color = OmniTheme.status.muted, fontSize = 12.sp)
                                         OmniButton(label = stringResource(R.string.retry), onClick = { viewModel.refreshServer(server.id) }, small = true)
                                     } else if (server.status == "online") {
                                         Row(
@@ -2546,10 +2546,10 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            StatusDot(online = true, color = identityColor, size = 5.dp)
+                                            StatusDot(if (server.authStatus == "ok") DotState.Online else DotState.Warning, size = 5.dp, contentDescription = "")
                                             Text(
                                                 if (server.authStatus == "ok") stringResource(R.string.authenticated) else stringResource(R.string.online_ssh_not_verified_yet),
-                                                color = if (server.authStatus == "ok") OmniColors.green else OmniColors.amber,
+                                                color = if (server.authStatus == "ok") OmniTheme.status.ok else OmniTheme.status.warn,
                                                 fontFamily = OmniFonts.mono, fontSize = 11.sp,
                                             )
                                             Spacer(Modifier.weight(1f))
@@ -2614,7 +2614,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(stringResource(R.string.automatic_ssh_check_failed), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.Red)
+                                                Text(stringResource(R.string.automatic_ssh_check_failed), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
                                                 Text(
                                                     stringResource(
                                                         R.string.automatic_ssh_check_failed_detail,
@@ -2637,7 +2637,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                     OmniButton(
                                                         label = stringResource(R.string.wake_2),
                                                         onClick = { confirmAndWake(confirm, viewModel, target, context) },
-                                                        color = OmniColors.green,
+                                                        color = OmniTheme.status.ok,
                                                         small = true,
                                                     )
                                                 }
@@ -2662,7 +2662,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 OmniButton(
                                                     label = stringResource(R.string.retry),
                                                     onClick = { viewModel.refreshServer(server.id) },
-                                                    color = OmniColors.red,
+                                                    color = OmniTheme.status.error,
                                                     small = true,
                                                 )
                                             }
@@ -2876,9 +2876,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 ) { endTmux -> viewModel.deleteServer(srv, endTmuxSessions = endTmux) }
                             }
                         ) {
-                            Icon(Icons.Filled.Delete, null, tint = Color.Red)
+                            Icon(Icons.Filled.Delete, null, tint = OmniTheme.status.error)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.delete_server_host_connection), color = Color.Red)
+                            Text(stringResource(R.string.delete_server_host_connection), color = OmniTheme.status.error)
                         }
                     }
                 },
@@ -2980,7 +2980,7 @@ private fun StoredSecretField(
                     if (forgetStored) stringResource(R.string.saved_password_will_be_removed_when)
                     else stringResource(R.string.a_password_is_saved_never_shown),
                     fontSize = 11.sp,
-                    color = if (forgetStored) Color.Red else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (forgetStored) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = { onForgetStoredChange(!forgetStored) }) {
@@ -3242,7 +3242,7 @@ fun AddServerSheet(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 errorText?.let {
-                    Text(it, color = Color.Red, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                    Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
                 }
 
                 if (activeTab == 0) {
@@ -3356,7 +3356,7 @@ fun AddServerSheet(
                                 Text(stringResource(R.string.save_securely_to_credential_store), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (saveProfile) {
-                                Text(stringResource(R.string.a_new_credentials_profile_will_be), fontSize = 11.sp, color = Color(0xFF10B981), modifier = Modifier.padding(start = 12.dp))
+                                Text(stringResource(R.string.a_new_credentials_profile_will_be), fontSize = 11.sp, color = OmniTheme.status.ok, modifier = Modifier.padding(start = 12.dp))
                             } else {
                                 Text(stringResource(R.string.either_way_the_password_is_stored),
                                     fontSize = 11.sp,
@@ -3408,7 +3408,7 @@ fun AddServerSheet(
 
                         // REAL SSH connection + credential test (not just a TCP ping).
                         testResultText?.let {
-                            Text(it, color = if (it == "Connection OK") Color(0xFF10B981) else Color.Red, fontSize = 12.sp)
+                            Text(it, color = if (it == "Connection OK") OmniTheme.status.ok else OmniTheme.status.error, fontSize = 12.sp)
                         }
                         Button(
                             onClick = {
@@ -3700,13 +3700,13 @@ internal fun ManualRefreshErrorBanner(viewModel: AppViewModel, modifier: Modifie
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(OmniColors.red.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+            .background(OmniTheme.status.error.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
             .padding(start = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(message, color = OmniColors.red, fontSize = OmniTextSize.Meta, modifier = Modifier.weight(1f))
+        Text(message, color = OmniTheme.status.error, fontSize = OmniTextSize.Meta, modifier = Modifier.weight(1f))
         IconButton(onClick = viewModel::dismissManualRefreshError) {
-            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.dismiss_refresh_error), tint = OmniColors.red)
+            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.dismiss_refresh_error), tint = OmniTheme.status.error)
         }
     }
 }

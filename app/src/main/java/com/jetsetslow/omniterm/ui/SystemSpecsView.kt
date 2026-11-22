@@ -61,7 +61,7 @@ import com.jetsetslow.omniterm.data.SpecItem
 import com.jetsetslow.omniterm.data.SpecKind
 import com.jetsetslow.omniterm.data.SpecNotice
 import com.jetsetslow.omniterm.data.SpecSection
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
 @Composable
@@ -134,7 +134,7 @@ fun SystemSpecsContent(
             if (state?.loading == true && specs != null) LinearProgressIndicator(Modifier.fillMaxWidth())
             when {
                 specs == null && state?.error != null -> Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(stringResource(R.string.could_not_read_specs, state.error), color = OmniColors.red, fontSize = OmniTextSize.Meta)
+                    Text(stringResource(R.string.could_not_read_specs, state.error), color = OmniTheme.status.error, fontSize = OmniTextSize.Meta)
                     TextButton(onClick = { viewModel.loadSystemSpecs(srv) }) { Text(stringResource(R.string.retry)) }
                 }
                 specs == null -> Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
@@ -146,7 +146,7 @@ fun SystemSpecsContent(
                 }
                 else -> LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.error?.let { error ->
-                        item { Text(stringResource(R.string.could_not_read_specs, error), color = OmniColors.red, fontSize = OmniTextSize.Meta) }
+                        item { Text(stringResource(R.string.could_not_read_specs, error), color = OmniTheme.status.error, fontSize = OmniTextSize.Meta) }
                     }
                     if (specs.wouldGainFromSudo || specs.sudoError != null) {
                         item { SudoBanner(viewModel, srv, specs.sudoError) }
@@ -170,12 +170,12 @@ private fun SudoBanner(viewModel: AppViewModel, srv: ServerEntity, sudoError: St
     Column(
         Modifier
             .fillMaxWidth()
-            .background(OmniColors.amber.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+            .background(OmniTheme.status.warn.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
             .padding(10.dp),
     ) {
         Text(stringResource(R.string.some_specs_need_root), fontSize = OmniTextSize.Meta)
         sudoError?.let {
-            Text(stringResource(R.string.sudo_refused, it), color = OmniColors.red, fontSize = OmniTextSize.Meta, modifier = Modifier.padding(top = 4.dp))
+            Text(stringResource(R.string.sudo_refused, it), color = OmniTheme.status.error, fontSize = OmniTextSize.Meta, modifier = Modifier.padding(top = 4.dp))
             if (srv.sudoPassword.isBlank()) {
                 Text(stringResource(R.string.save_a_sudo_password_for_specs), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = OmniTextSize.Meta)
             }
@@ -238,7 +238,7 @@ private fun ExpandableHeader(
 ) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = OmniColors.cyan, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = null, tint = OmniTheme.status.info, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(10.dp))
         }
         Column(Modifier.weight(1f)) {

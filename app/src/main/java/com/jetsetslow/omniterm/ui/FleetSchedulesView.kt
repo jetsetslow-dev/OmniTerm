@@ -50,7 +50,7 @@ import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.UnattendedScripts
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import java.text.DateFormatSymbols
 import java.util.Locale
 
@@ -81,7 +81,7 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
                     Icon(Icons.Default.Add, contentDescription = null)
                     Text(stringResource(R.string.fleet_schedule_new))
                 }
-                notice?.let { Text(it, fontSize = 12.sp, color = OmniColors.cyan, modifier = Modifier.testTag("fleet.schedules.notice")) }
+                notice?.let { Text(it, fontSize = 12.sp, color = OmniTheme.status.info, modifier = Modifier.testTag("fleet.schedules.notice")) }
                 if (schedules.isEmpty()) {
                     Text(stringResource(R.string.fleet_schedules_empty), fontSize = 12.sp, modifier = Modifier.testTag("fleet.schedules.empty"))
                 }
@@ -115,7 +115,7 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
                         deleting = null
                     },
                     modifier = Modifier.testTag("fleet.schedule.delete.confirm"),
-                ) { Text(stringResource(R.string.delete), color = OmniColors.red) }
+                ) { Text(stringResource(R.string.delete), color = OmniTheme.status.error) }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
         )
@@ -134,14 +134,14 @@ private fun FleetScheduleCard(
 ) {
     val tag = "fleet.schedule.${schedule.id}"
     val toggleLabel = stringResource(R.string.fleet_schedule_toggle_cd, schedule.name)
-    OmniCard(modifier = Modifier.fillMaxWidth().testTag(tag), leftAccent = if (schedule.enabled) OmniColors.cyan else null) {
+    OmniCard(modifier = Modifier.fillMaxWidth().testTag(tag), leftAccent = if (schedule.enabled) OmniTheme.status.info else null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(schedule.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Text(
                     script?.name ?: stringResource(R.string.fleet_schedule_script_gone),
                     fontSize = 12.sp,
-                    color = if (script == null) OmniColors.red else MaterialTheme.colorScheme.onSurface,
+                    color = if (script == null) OmniTheme.status.error else MaterialTheme.colorScheme.onSurface,
                 )
                 Text(scheduleTiming(schedule), fontSize = 12.sp, modifier = Modifier.testTag("$tag.timing"))
                 Text(
@@ -263,7 +263,7 @@ private fun FleetScheduleEditor(
                         }
                     }
                 }
-                problem?.let { Text(it, fontSize = 12.sp, color = OmniColors.amber, modifier = Modifier.testTag("fleet.schedule.problem")) }
+                problem?.let { Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("fleet.schedule.problem")) }
                 Text(stringResource(R.string.fleet_schedules_unattended), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 Text(stringResource(R.string.fleet_schedule_hosts), fontWeight = FontWeight.Bold, fontSize = 13.sp)

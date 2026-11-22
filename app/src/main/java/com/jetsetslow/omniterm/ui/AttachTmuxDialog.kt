@@ -32,7 +32,7 @@ import com.jetsetslow.omniterm.data.HostTool
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.RemoteTmuxSession
 import com.jetsetslow.omniterm.data.ServerEntity
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 
 /** Hosts ⋮ › Attach existing tmux…: the tmux sessions running on a host, to attach one here. */
@@ -57,7 +57,7 @@ fun AttachTmuxDialog(viewModel: AppViewModel) {
                     }
                     listing.error != null -> Text(
                         listing.error,
-                        color = OmniColors.red,
+                        color = OmniTheme.status.error,
                         fontSize = OmniTextSize.Dense,
                         modifier = Modifier.testTag("tmux.attach.error"),
                     )
@@ -124,7 +124,7 @@ private fun TmuxSessionRow(viewModel: AppViewModel, srv: ServerEntity, session: 
                 fontFamily = OmniFonts.mono,
             )
             if (!attachable) {
-                Text(stringResource(R.string.rename_this_tmux_session_to_attach), fontSize = OmniTextSize.Meta, color = OmniColors.amber)
+                Text(stringResource(R.string.rename_this_tmux_session_to_attach), fontSize = OmniTextSize.Meta, color = OmniTheme.status.warn)
             }
         }
     }

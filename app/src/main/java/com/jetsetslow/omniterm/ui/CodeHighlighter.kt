@@ -6,12 +6,13 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /**
  * Theme-aware highlight palette: one of two fixed palettes, picked by the luminance of the current
  * MaterialTheme's surface. Dark/AMOLED (and dark high-contrast) get bright accents on near-black;
  * light (and light high-contrast) get deeper accents readable on white; both keep a comment colour
- * with real contrast (the old fixed `OmniColors.textMuted` was near-invisible).
+ * with real contrast (the old fixed `OmniTheme.status.muted` was near-invisible).
  */
 @androidx.compose.runtime.Composable
 fun rememberHighlightPalette(): HighlightPalette {

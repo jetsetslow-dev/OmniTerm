@@ -116,6 +116,7 @@ import com.jetsetslow.omniterm.data.term.TermRow
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.data.term.TerminalSnapshot
 import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -126,6 +127,8 @@ import kotlin.math.ceil
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.ui.theme.TerminalPalette
+import com.jetsetslow.omniterm.ui.theme.terminalPalette
 
 /**
  * [srv]'s own sessions: open in the background, and saved tmux sessions to resume, with a new
@@ -157,8 +160,8 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                         },
                         leftAccent = when {
                             s.isConnected -> hostAccent(servers, s.serverId)
-                            s.reconnecting -> OmniColors.amber
-                            else -> Color.Gray
+                            s.reconnecting -> OmniTheme.status.warn
+                            else -> OmniTheme.status.muted
                         }
                     ) {
                         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -183,20 +186,20 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                     },
                                     fontSize = 12.sp,
                                     color = when {
-                                        s.isConnected -> OmniColors.green
-                                        s.reconnecting -> OmniColors.amber
-                                        else -> Color.Gray
+                                        s.isConnected -> OmniTheme.status.ok
+                                        s.reconnecting -> OmniTheme.status.warn
+                                        else -> OmniTheme.status.muted
                                     }
                                 )
                             }
                             // Manual reconnect for a dropped session whose auto-retry gave up.
                             if (!s.isConnected && !s.reconnecting && s.endedExitStatus == null) {
                                 IconButton(onClick = { viewModel.retrySession(s.id) }) {
-                                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reconnect), tint = OmniColors.cyan)
+                                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reconnect), tint = OmniTheme.status.info)
                                 }
                             }
                             IconButton(onClick = { viewModel.requestDisconnectSession(s.id) }) {
-                                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.close), tint = OmniColors.red)
+                                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.close), tint = OmniTheme.status.error)
                             }
                         }
                     }
@@ -231,13 +234,13 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                         fontFamily = OmniFonts.mono,
                                     )
                                     SessionAgeLine(s.createdAt, s.backgroundedAt, ageNowMs, fontSize = 12.sp, color = chrome.mutedText)
-                                    Text(stringResource(R.string.tap_to_reattach_tmux_session), fontSize = 12.sp, color = OmniColors.amber)
+                                    Text(stringResource(R.string.tap_to_reattach_tmux_session), fontSize = 12.sp, color = OmniTheme.status.warn)
                                 }
                                 IconButton(onClick = { viewModel.resumePersistentSession(s.serverId, s.tmuxName) }) {
-                                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.resume), tint = OmniColors.cyan)
+                                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.resume), tint = OmniTheme.status.info)
                                 }
                                 IconButton(onClick = { viewModel.requestRemoveSavedSession(s.serverId, s.tmuxName) }) {
-                                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniColors.red)
+                                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniTheme.status.error)
                                 }
                             }
                         }
@@ -249,7 +252,7 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
         Button(
             onClick = { viewModel.connectTerminal() },
             modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = OmniColors.cyan)
+            colors = statusButtonColors(OmniTheme.status.info)
         ) {
             Text(stringResource(R.string.new_session_2, srv.name), fontWeight = FontWeight.Bold)
         }
@@ -297,19 +300,6 @@ private val TerminalTextStyle = TextStyle(
     letterSpacing = 0.sp,
 )
 
-private data class TerminalPalette(
-    val background: Color,
-    val foreground: Color,
-    val cursor: Color,
-    /**
-     * Optional replacement for the 16 base ANSI colours when used as *text*. The emulator's palette
-     * is tuned for dark backgrounds; on a light background those bright tones (yellow, white, cyan…)
-     * wash out to near-invisible. Only the foreground role is remapped — coloured background blocks
-     * stay saturated and visible on either background.
-     */
-    val ansiFgOverride: IntArray? = null,
-)
-
 private data class ShellChromePalette(
     val background: Color,
     val bar: Color,
@@ -347,27 +337,6 @@ private fun shellChromePalette(): ShellChromePalette {
     )
 }
 
-// ANSI-16 text colours for the light terminal theme: same hue identity as the dark palette but deep
-// enough to clear contrast on the near-white background (bright yellow/white/cyan were unreadable).
-private val LIGHT_ANSI_FG = intArrayOf(
-    0xFF000000.toInt(), // 0 black
-    0xFFC42B1C.toInt(), // 1 red
-    0xFF0E7A0B.toInt(), // 2 green
-    0xFF8A6A00.toInt(), // 3 yellow → dark amber
-    0xFF0451A5.toInt(), // 4 blue
-    0xFFA1259E.toInt(), // 5 magenta
-    0xFF067A8C.toInt(), // 6 cyan
-    0xFF555F6E.toInt(), // 7 white → readable grey
-    0xFF66707F.toInt(), // 8 bright black
-    0xFFD13438.toInt(), // 9 bright red
-    0xFF10893E.toInt(), // 10 bright green
-    0xFF9A7100.toInt(), // 11 bright yellow
-    0xFF2563EB.toInt(), // 12 bright blue
-    0xFFB4009E.toInt(), // 13 bright magenta
-    0xFF038387.toInt(), // 14 bright cyan
-    0xFF24292F.toInt(), // 15 bright white → near-black
-)
-
 /**
  * Recover the ANSI-16 index from a cell's resolved ARGB, or -1 if the colour didn't come from the
  * base palette (cube/truecolour). Cells store resolved ints, so this value scan is how the renderer
@@ -379,21 +348,8 @@ private fun ansi16Index(argb: Int): Int {
 }
 
 @Composable
-private fun terminalPalette(key: String): TerminalPalette {
-    val scheme = MaterialTheme.colorScheme
-    val appIsLight = relativeLuminance(scheme.background.toArgb()) > 0.5f
-    return when (key) {
-    "solarized_dark" -> TerminalPalette(Color(0xFF002B36), Color(0xFFEEE8D5), Color(0xFFB58900))
-    "matrix" -> TerminalPalette(Color(0xFF050805), Color(0xFF8CFF9A), Color(0xFF00FF41))
-    "omni_dark" -> TerminalPalette(OmniColors.bg0, OmniColors.textPrimary, OmniColors.cyan)
-    "light" -> TerminalPalette(Color(0xFFFFFFFF), Color(0xFF111827), Color(0xFF005FCC), LIGHT_ANSI_FG)
-    else -> if (appIsLight) {
-        TerminalPalette(Color(0xFFFFFFFF), Color(0xFF111827), scheme.primary, LIGHT_ANSI_FG)
-    } else {
-        TerminalPalette(scheme.background, scheme.onBackground, scheme.primary)
-    }
-    }
-}
+private fun currentTerminalPalette(key: String): TerminalPalette =
+    terminalPalette(key, OmniTheme.kind, MaterialTheme.colorScheme)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -503,7 +459,7 @@ fun ShellScreen(viewModel: AppViewModel) {
         if (viewModel.isTerminalConnecting && viewModel.isMultiSsh) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(viewModel.terminalConnectionPhase, Modifier.weight(1f), color = OmniColors.cyan)
+                Text(viewModel.terminalConnectionPhase, Modifier.weight(1f), color = OmniTheme.status.info)
                 TextButton(onClick = { viewModel.cancelConnect() }) { Text(stringResource(R.string.cancel)) }
             }
         }
@@ -512,7 +468,7 @@ fun ShellScreen(viewModel: AppViewModel) {
         if (!viewModel.isTerminalConnecting && body != TermBody.ConnectCard) {
             viewModel.terminalConnectError?.let { error ->
                 Column(Modifier.fillMaxWidth().padding(8.dp)) {
-                    Text(error, Modifier.fillMaxWidth().heightIn(max = 90.dp).verticalScrollWithIndicators(rememberScrollState()), color = OmniColors.red)
+                    Text(error, Modifier.fillMaxWidth().heightIn(max = 90.dp).verticalScrollWithIndicators(rememberScrollState()), color = OmniTheme.status.error)
                     Row {
                         TextButton(onClick = { viewModel.retryTerminalConnectError() }) { Text(stringResource(R.string.retry)) }
                         TextButton(onClick = { viewModel.dismissTerminalConnectError() }) { Text(stringResource(R.string.dismiss)) }
@@ -1139,7 +1095,7 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 .border(1.dp, chrome.border, RoundedCornerShape(12.dp))
                 .padding(28.dp),
         ) {
-            Text(">_", color = OmniColors.cyan, fontSize = 34.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold)
+            Text(">_", color = OmniTheme.status.info, fontSize = 34.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
             Text(srv.name, color = chrome.text, fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = OmniFonts.mono)
             Text(
@@ -1153,12 +1109,12 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .background(OmniColors.red.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
-                        .border(1.dp, OmniColors.red.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .background(OmniTheme.status.error.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                        .border(1.dp, OmniTheme.status.error.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
                     Text(stringResource(R.string.connection_failed),
-                        color = OmniColors.red,
+                        color = OmniTheme.status.error,
                         fontSize = 11.sp,
                         fontFamily = OmniFonts.mono,
                         fontWeight = FontWeight.Bold,
@@ -1205,7 +1161,7 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
             if (viewModel.isQuickConnectAvailable) {
                 Spacer(Modifier.height(10.dp))
                 TextButton(onClick = { viewModel.quickConnectSheetOpen = true }) {
-                    Text(stringResource(R.string.quick_connect_to_another_host), fontSize = 12.sp, color = OmniColors.cyan)
+                    Text(stringResource(R.string.quick_connect_to_another_host), fontSize = 12.sp, color = OmniTheme.status.info)
                 }
             }
         }
@@ -1374,7 +1330,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     )
                     "key" -> if (savedKeys.isEmpty()) {
-                        Text(stringResource(R.string.no_saved_ssh_keys_add_one), fontSize = 11.sp, color = OmniColors.red)
+                        Text(stringResource(R.string.no_saved_ssh_keys_add_one), fontSize = 11.sp, color = OmniTheme.status.error)
                     } else {
                         OverflowLazyColumn(modifier = Modifier.heightIn(max = 120.dp)) {
                             items(savedKeys) { key ->
@@ -1393,7 +1349,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                         }
                     }
                     else -> if (savedProfiles.isEmpty()) {
-                        Text(stringResource(R.string.no_credential_profiles_saved), fontSize = 11.sp, color = OmniColors.red)
+                        Text(stringResource(R.string.no_credential_profiles_saved), fontSize = 11.sp, color = OmniTheme.status.error)
                     } else {
                         OverflowLazyColumn(modifier = Modifier.heightIn(max = 120.dp)) {
                             items(savedProfiles) { profile ->
@@ -1498,7 +1454,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                 }
 
                 errorText?.let {
-                    Text(it, color = OmniColors.red, fontSize = 12.sp)
+                    Text(it, color = OmniTheme.status.error, fontSize = 12.sp)
                 }
             }
         },
@@ -1542,12 +1498,12 @@ private fun ConnectingView(phase: String, onCancel: () -> Unit) {
     val chrome = shellChromePalette()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(color = OmniColors.cyan, strokeWidth = 2.dp)
+            CircularProgressIndicator(color = OmniTheme.status.info, strokeWidth = 2.dp)
             Spacer(Modifier.height(12.dp))
             Text(phase, color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 14.sp)
             Spacer(Modifier.height(16.dp))
             TextButton(onClick = onCancel) {
-                Text(stringResource(R.string.cancel), color = OmniColors.red)
+                Text(stringResource(R.string.cancel), color = OmniTheme.status.error)
             }
         }
     }
@@ -1660,7 +1616,7 @@ fun TerminalPaneFrame(
             .clip(RoundedCornerShape(6.dp))
             .border(
                 width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) OmniColors.cyan else chrome.border,
+                color = if (isFocused) OmniTheme.status.info else chrome.border,
                 shape = RoundedCornerShape(6.dp),
             )
             .background(chrome.paneBackground)
@@ -1744,10 +1700,10 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, paneIndex: Int, session:
         Box(
             Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(
                 when {
-                    session?.isConnected == true -> OmniColors.green
-                    session?.reconnecting == true -> OmniColors.amber
-                    session != null -> OmniColors.red
-                    else -> Color.Gray
+                    session?.isConnected == true -> OmniTheme.status.ok
+                    session?.reconnecting == true -> OmniTheme.status.warn
+                    session != null -> OmniTheme.status.error
+                    else -> OmniTheme.status.muted
                 }
             )
         )
@@ -1918,7 +1874,7 @@ private fun MultiSshPanePicker(
                                 )
                             }
                         },
-                        leadingIcon = { StatusDot(online = true, color = getServerColor(server), size = 8.dp) },
+                        leadingIcon = { HostStatusMark(identity = getServerColor(server), state = DotState.Online) },
                         enabled = !viewModel.isTerminalConnecting,
                         onClick = {
                             currentSession?.let { viewModel.leaveOrBackgroundSession(it.id) }
@@ -1953,12 +1909,12 @@ private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            CircularProgressIndicator(color = OmniColors.cyan, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+            CircularProgressIndicator(color = OmniTheme.status.info, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
             Spacer(Modifier.height(10.dp))
             Text(viewModel.terminalConnectionPhase, color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 12.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = { viewModel.cancelConnect() }) {
-                Text(stringResource(R.string.cancel), color = OmniColors.red, fontSize = 12.sp)
+                Text(stringResource(R.string.cancel), color = OmniTheme.status.error, fontSize = 12.sp)
             }
         }
         return
@@ -1977,7 +1933,7 @@ private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
         if (viewModel.multiSshFocusedPane == paneIndex) {
             viewModel.terminalConnectError?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(it, color = OmniColors.red, fontSize = 11.sp, fontFamily = OmniFonts.mono, textAlign = TextAlign.Center)
+                Text(it, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, textAlign = TextAlign.Center)
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -2026,7 +1982,7 @@ private fun PaneTerminalContent(
     val currentSession = session
     val sessionId = currentSession.id
     val snapshot = currentSession.terminalScreen
-    val palette = terminalPalette(viewModel.terminalTheme)
+    val palette = currentTerminalPalette(viewModel.terminalTheme)
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val linkContext = LocalContext.current
@@ -2449,11 +2405,11 @@ private fun PaneTerminalContent(
                             onClick = { viewModel.requestDisconnectSession(currentSession.id) },
                             modifier = Modifier.testTag("shell.dismiss"),
                         ) {
-                            Text(stringResource(R.string.dismiss), color = OmniColors.cyan, fontSize = 11.sp)
+                            Text(stringResource(R.string.dismiss), color = OmniTheme.status.info, fontSize = 11.sp)
                         }
                     } else if (!reconnecting && !currentSession.isConnected) {
                         TextButton(onClick = { viewModel.retrySession(currentSession.id) }) {
-                            Text(stringResource(R.string.retry), color = OmniColors.cyan, fontSize = 11.sp)
+                            Text(stringResource(R.string.retry), color = OmniTheme.status.info, fontSize = 11.sp)
                         }
                     }
                 }
@@ -3147,6 +3103,9 @@ private fun TerminalCanvas(
     val foregroundArgb = palette.foreground.toArgb()
     val cursorArgb = palette.cursor.toArgb()
     val ansiFg = palette.ansiFgOverride
+    val ansiBg = palette.ansiBgOverride
+    val findArgb = OmniTheme.status.warn.copy(alpha = 0.4f).toArgb()
+    val findBorderArgb = OmniTheme.status.warn.toArgb()
     Canvas(modifier.background(palette.background)) {
         val rowsToDraw = ceil(size.height / cellHeightPx).toInt().coerceAtLeast(1)
         val end = rowsToDraw.coerceAtMost(snapshot.rows.size)
@@ -3172,11 +3131,11 @@ private fun TerminalCanvas(
                 color = cursorArgb
             }
             // Laid over the text, light enough to read through; the current match also gets a border.
-            val findPaint = Paint().apply { style = Paint.Style.FILL; color = OmniColors.amber.copy(alpha = 0.4f).toArgb() }
+            val findPaint = Paint().apply { style = Paint.Style.FILL; color = findArgb }
             val findBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 2.dp.toPx()
-                color = OmniColors.amber.toArgb()
+                color = findBorderArgb
             }
             val fm = regularPaint.fontMetrics
             val baselineOffset = (cellHeightPx - fm.ascent - fm.descent) / 2f
@@ -3196,9 +3155,10 @@ private fun TerminalCanvas(
                     // Cell background: theme background for the default, theme foreground for an
                     // inverse-of-default block, raw colour otherwise. (DEFAULT_FG can't collide with
                     // a palette value — 0xFFC8D4E8 is not in the xterm 256 table.)
-                    val effectiveBg = when (bgInt) {
-                        TerminalEmulator.DEFAULT_BG -> backgroundArgb
-                        TerminalEmulator.DEFAULT_FG -> foregroundArgb
+                    val effectiveBg = when {
+                        bgInt == TerminalEmulator.DEFAULT_BG -> backgroundArgb
+                        bgInt == TerminalEmulator.DEFAULT_FG -> foregroundArgb
+                        ansiBg != null -> ansi16Index(bgInt).let { if (it >= 0) ansiBg[it] else bgInt }
                         else -> bgInt
                     }
                     val resolvedFg = when {
@@ -3363,11 +3323,11 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     listOf("~", "_", ".", ":", ";", "'", "\"", "`", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "|").forEach { symbol ->
                         KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                     }
-                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniColors.purple) {
+                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) {
                         showSymbols = false
                         viewModel.isFunctionSetVisible = false
                     }
-                    KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniColors.amber) {
+                    KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) {
                         showSymbols = false
                         viewModel.isFunctionSetVisible = true
                     }
@@ -3387,11 +3347,11 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     KeyCap("END", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.END) }
                     KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
                     KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
-                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniColors.purple) {
+                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) {
                         viewModel.isFunctionSetVisible = false
                         showSymbols = true
                     }
-                    KeyCap("NAV", Modifier.weight(1f), active = true, activeColor = OmniColors.amber) { viewModel.isFunctionSetVisible = false }
+                    KeyCap("NAV", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) { viewModel.isFunctionSetVisible = false }
                 }
                 else -> {
                     // Same left-to-right zone order as the two-row bar, flattened onto one line. An
@@ -3421,8 +3381,8 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
                     KeyCap("DEL", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DELETE) }
                     KeyCap("↵", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ENTER) }
-                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniColors.purple) { showSymbols = true }
-                    KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniColors.amber) { viewModel.isFunctionSetVisible = true }
+                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) { showSymbols = true }
+                    KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) { viewModel.isFunctionSetVisible = true }
                 }
             }
         }
@@ -3443,7 +3403,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 listOf("~", "_", ".", ":", ";", "'", "\"", "`", "|", "\\").forEach { symbol ->
                     KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                 }
-                KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniColors.amber) {
+                KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) {
                     showSymbols = false
                     viewModel.isFunctionSetVisible = true
                 }
@@ -3453,7 +3413,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 listOf("\$", "&", "*", "(", ")", "[", "]", "{", "}", "!").forEach { symbol ->
                     KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                 }
-                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniColors.purple) {
+                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) {
                     showSymbols = false
                     viewModel.isFunctionSetVisible = false
                 }
@@ -3485,7 +3445,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("PGUP", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_UP) }
                 KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
                 KeyCap("DEL", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DELETE) }
-                KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniColors.amber) { viewModel.isFunctionSetVisible = true }
+                KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) { viewModel.isFunctionSetVisible = true }
             }
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
@@ -3499,7 +3459,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("PGDN", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_DOWN) }
                 KeyCap("↵", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ENTER) }
                 KeyCap("SHFT", Modifier.weight(1f), active = viewModel.isShiftPressed) { viewModel.isShiftPressed = !viewModel.isShiftPressed }
-                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniColors.purple) { showSymbols = true }
+                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) { showSymbols = true }
             }
         } else {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
@@ -3513,7 +3473,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("HOME", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.HOME) }
                 KeyCap("↑", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.UP) }
                 KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
-                KeyCap("NAV", Modifier.weight(1f), active = true, activeColor = OmniColors.amber) { viewModel.isFunctionSetVisible = false }
+                KeyCap("NAV", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) { viewModel.isFunctionSetVisible = false }
             }
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
@@ -3527,7 +3487,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("END", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.END) }
                 KeyCap("↓", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DOWN) }
                 KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
-                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniColors.purple) {
+                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) {
                     viewModel.isFunctionSetVisible = false
                     showSymbols = true
                 }
@@ -3541,7 +3501,7 @@ private fun KeyCap(
     label: String,
     modifier: Modifier = Modifier,
     active: Boolean = false,
-    activeColor: Color = OmniColors.amber,
+    activeColor: Color = OmniTheme.status.warn,
     repeatable: Boolean = false,
     onClick: () -> Unit
 ) {
@@ -3675,7 +3635,7 @@ private fun SavedSessionMenuItem(
         onClick = onResume,
         trailingIcon = {
             IconButton(onClick = onRemove) {
-                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniColors.red)
+                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniTheme.status.error)
             }
         },
     )
