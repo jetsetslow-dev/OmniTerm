@@ -137,18 +137,29 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
 
 ## Device checks
 
-API 35 emulator, repo SSH fixtures. Filled in as each check runs.
+API 35 emulator (clean install of this branch's debug build), repo SSH fixtures only. App Lock set
+to a 60 s window with a throwaway test PIN. Device suites are opt-in; each ran with the arguments
+shown and none was skipped.
 
 | Check | Result |
 | --- | --- |
-| App Lock: Back twice, reopen inside the window | pending |
-| App Lock: swipe from Recents, keep-alive on | pending |
-| App Lock: swipe from Recents, keep-alive off | pending |
-| App Lock: Home, return inside the window | pending |
-| App Lock: `kill -9`, reopen inside the window | pending |
-| tmux: 01a to 01d, the choice on the session list and on a second host | pending |
-| Migration test 30 to 31 on API 35 | pending |
-| One Retry on a host that fails to sign in | pending |
-| Resume after a host key change: trust prompt | pending |
-| Keep-alive question: answer, rotate, Back and reopen, change in Settings | pending |
-| Leave a kept tmux session on a slow link | pending |
+| App Lock: Back twice, reopen inside the window | locked |
+| App Lock: swipe from Recents, keep-alive on (session open, same process) | locked |
+| App Lock: swipe from Recents, keep-alive off (process ended) | locked |
+| App Lock: Home, return inside the window | unlocked |
+| App Lock: `kill -9` in the background, reopen inside the window | unlocked (new process) |
+| App Lock: rotate twice while unlocked | unlocked |
+| `E2eAppLockWindowTest` (`omniterm_e2e_applock_window=yes`) | 1 of 1 passed |
+| tmux 01a: a persistent host with no sessions shows its connect card with the choice | passed |
+| tmux 01b: ticked on that host, connects; the host keeps the choice | passed |
+| tmux 01c: after Leave, Term lists that host's own session, with the choice under New session | passed |
+| tmux 01d: a second persistent host, while the first has a saved session, shows its own card, unticked | passed |
+| tmux: the Open menu offers the choice under New session | passed |
+| tmux: a control-mode session resumed after its host's choice was unticked is saved again as control mode | passed |
+| `AppDatabaseMigrationTest`, 30 to 31 included | 15 of 15 passed |
+| One Retry on a host that fails to sign in; Dismiss clears it | passed |
+| Resume after a host key change: "Host Key Changed", Remove & Reconnect, trust prompt with the fingerprint, same session resumed | passed |
+| Keep-alive question: asked once; Not now; rotation; Back exit and reopen with a new session | not asked again |
+| Keep-alive question in Settings: Grant Permissions asks Android, the answer becomes "grant", the service notification posts; the row says "on" once both are granted; switching keep-alive off stops the service | passed |
+| Leave a kept tmux session on a GPRS-delay, GSM-speed link: LEAVE, and leaving Term | 0.57 s and 0.39 s |
+| `E2eTerminalStressTest` (`omniterm_e2e_terminal=yes`, 3 s leave bound; its "E2E Split Persistent" host added by hand, as no fixture step creates it) | 1 of 1 passed |
