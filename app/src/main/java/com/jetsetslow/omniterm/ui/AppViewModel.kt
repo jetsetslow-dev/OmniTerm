@@ -5946,10 +5946,21 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * "Remove & reconnect" on the changed-key warning: forgets [server]'s pinned key and tries again
+     * what failed on it, a saved session's resume or a new session, which then asks to trust the
+     * new key with its fingerprint. Always [server], not whichever host is selected by then.
+     */
     fun removeTrustedKeyAndRetry(server: com.jetsetslow.omniterm.data.ServerEntity) {
         SshHostKeyTrust.removeHost(server.host, server.port)
         hostKeyChangedServer = null
-        connectTerminal()
+        val resume = terminalTmuxRetry?.takeIf { it.serverId == server.id }
+        if (resume != null) {
+            resumePersistentSession(resume.serverId, resume.tmuxName)
+        } else {
+            selectedServerId = server.id
+            connectTerminal()
+        }
     }
 
     // CRUDS FOR TOOLS SETUP
@@ -8326,6 +8337,9 @@ class AppViewModel @JvmOverloads constructor(
         }
 
         if (isTerminalConnecting) return
+        // The user is resuming it: a host key they turned down earlier is asked about again, with
+        // its fingerprint, as a new connection asks (security fix, 2026-11-22).
+        allowHostKeyPromptAgain(srv)
         val targetMultiSshPane = multiSshFocusedPane.takeIf { activeSshTab == 1 }
         isTerminalConnecting = true
         terminalConnectError = null

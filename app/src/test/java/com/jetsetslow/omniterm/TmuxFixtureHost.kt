@@ -18,9 +18,10 @@ import java.util.Collections
  *
  * With [hostKey], signing in checks that key against the app's real trust store, as JSch does: a
  * first key asks the user, a key unlike the pinned one is "changed", a key the user turned down
- * fails. A test then sees the same prompts and failures a phone would.
+ * fails. A test then sees the same prompts and failures a phone would; changing [hostKey] is the
+ * host getting a new key.
  */
-internal class TmuxFixtureHost(private val hostKey: ByteArray? = null) : SshTransport {
+internal class TmuxFixtureHost(@Volatile var hostKey: ByteArray? = null) : SshTransport {
     /** Each sign-in's host, in order. */
     val signIns: MutableList<String> = Collections.synchronizedList(mutableListOf())
 

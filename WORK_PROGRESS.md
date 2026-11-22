@@ -13,6 +13,11 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   host remembers it, and a saved tmux session resumes the way it was started.
 - A failed connection on a host's connect card shows its error once, with one Retry and a Dismiss
   in the card. Elsewhere (a session list, a live terminal, split view) the error row above stays.
+- Resuming a saved tmux session asks about the host key the way a new connection does: a key you
+  turned down earlier is asked about again, and after a key change "Remove & reconnect" resumes
+  that session on that host, asking you to trust the new key. Before, resume failed with "Host key
+  verification failed" and no prompt, and Remove & reconnect opened a new session on whichever
+  host was selected.
 - App Lock now asks again after you close the app (Back twice, or swiping it away in Recents), even
   inside the time you chose. Switching apps, Home, turning the screen off, rotating, and Android
   closing OmniTerm in the background keep it unlocked for that time, as before.
@@ -43,6 +48,24 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   place but resume still taking Settings' default, both resume tests failed (a control-mode
   session came back plain). Dropping the database write fails the restart check; dropping either
   backup field fails the round trip.
+
+### Host key check on resume (security fix)
+
+- **Cause.** Resuming a saved tmux session never cleared a key rejection, as a new connection
+  does, so a key turned down earlier (by you, or answered "no" from a background check) failed the
+  resume with "Host key verification failed" and no prompt, and Retry did the same. After a changed
+  key, "Remove & reconnect" opened a new session on the selected host, which could be another one.
+- **Fix.** Resume clears the rejection for its host before connecting, so the first-key prompt,
+  with the key's fingerprint, appears as for a new connection; nothing is accepted without it.
+  "Remove & reconnect" forgets that host's key and retries what failed on that host: the resume of
+  its saved session, or a new session there.
+- **Evidence.** `ResumeHostKeyRobolectricTest` runs the real trust store: a key turned down by a
+  background check is asked about again on resume (same fingerprint) and the session resumes once
+  trusted; a changed key on resume, with another host selected, is replaced through the prompt for
+  the new key and the same session on the same host resumes.
+- **Negative control.** On the code before the fix, the first test saw no prompt ("Host key
+  verification failed. The saved tmux recovery entry was kept.") and the second saw the prompt for
+  the selected host instead of the session's.
 
 ### One Retry for a failed connection (item 10b)
 
@@ -94,3 +117,4 @@ API 35 emulator, repo SSH fixtures. Filled in as each check runs.
 | tmux: 01a to 01d, the choice on the session list and on a second host | pending |
 | Migration test 30 to 31 on API 35 | pending |
 | One Retry on a host that fails to sign in | pending |
+| Resume after a host key change: trust prompt | pending |
