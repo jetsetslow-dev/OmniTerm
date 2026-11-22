@@ -110,8 +110,9 @@ class E2eTerminalStressTest {
             assertEquals(2, vm.pendingTerminalNavigationSessions.size)
             vm.completeTerminalNavigation(disconnect = false)
 
-            // Keeping a tmux session saves its recovery first and only then leaves the screen.
-            await("navigation after the recovery save", 10_000) { vm.currentScreen == Screen.Infra }
+            // Keeping a tmux session saves its recovery first and only then leaves the screen. The
+            // save is one local database write, so leaving must not stall (item 10a): 3 s at most.
+            await("navigation after the recovery save", 3_000) { vm.currentScreen == Screen.Infra }
             assertFalse(vm.showDisconnectTerminalDialog)
             assertNotNull(vm.activeSessions.find { it.id == direct.id })
             await("tmux parked and restorable", 10_000) {

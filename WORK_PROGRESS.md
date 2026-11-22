@@ -128,6 +128,13 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   again on the new screen, and Grant Permissions left the dialog up. Not saving the answer fails
   both again; leaving it out of backups fails the restore ("expected not_now but was null").
 
+### Leaving with a kept tmux session (item 10a)
+
+- **Cause.** None found: the investigation measured 0.58-0.66 s on a 14.4 kbit/s link, and leaving
+  only writes the recovery to the local database. The 10 s seen was the device test's own bound.
+- **Fix.** `E2eTerminalStressTest` now allows 3 s for the leave, so a real stall fails it. No
+  progress UI was added.
+
 ## Device checks
 
 API 35 emulator, repo SSH fixtures. Filled in as each check runs.
@@ -144,3 +151,4 @@ API 35 emulator, repo SSH fixtures. Filled in as each check runs.
 | One Retry on a host that fails to sign in | pending |
 | Resume after a host key change: trust prompt | pending |
 | Keep-alive question: answer, rotate, Back and reopen, change in Settings | pending |
+| Leave a kept tmux session on a slow link | pending |
