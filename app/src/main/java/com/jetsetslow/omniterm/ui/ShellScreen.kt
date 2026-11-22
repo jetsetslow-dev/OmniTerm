@@ -481,6 +481,18 @@ fun ShellScreen(viewModel: AppViewModel) {
         }
     }
 
+    val body = when {
+        // Split view takes priority: it manages its own connecting/empty panes, so it stays
+        // mounted even while one pane is mid-connect.
+        viewModel.isMultiSsh -> TermBody.Split
+        viewModel.isTerminalConnecting -> TermBody.Connecting
+        currentSession != null -> TermBody.Terminal
+        // Per host (owner, 2026-11-22): the shown host's own sessions, or its connect card when it
+        // has none, whatever other hosts have.
+        hostHasSessions(viewModel, srv) -> TermBody.Sessions
+        else -> TermBody.ConnectCard
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -495,7 +507,9 @@ fun ShellScreen(viewModel: AppViewModel) {
                 TextButton(onClick = { viewModel.cancelConnect() }) { Text(stringResource(R.string.cancel)) }
             }
         }
-        if (!viewModel.isTerminalConnecting) {
+        // The connect card shows a failed connect itself, with its own Retry and Dismiss; this row is
+        // for the views without one (a session list, a live terminal, split view).
+        if (!viewModel.isTerminalConnecting && body != TermBody.ConnectCard) {
             viewModel.terminalConnectError?.let { error ->
                 Column(Modifier.fillMaxWidth().padding(8.dp)) {
                     Text(error, Modifier.fillMaxWidth().heightIn(max = 90.dp).verticalScrollWithIndicators(rememberScrollState()), color = OmniColors.red)
@@ -513,16 +527,12 @@ fun ShellScreen(viewModel: AppViewModel) {
                 val density = LocalDensity.current
                 var headerHeight by remember(compactIme) { mutableStateOf(if (compactIme) 0.dp else 64.dp) }
                 Box(Modifier.fillMaxSize().padding(top = headerHeight)) {
-                    when {
-                        // Split view takes priority: it manages its own connecting/empty panes, so
-                        // it stays mounted even while one pane is mid-connect.
-                        viewModel.isMultiSsh -> MultiSshTerminalView(viewModel, confirm)
-                        viewModel.isTerminalConnecting -> ConnectingView(viewModel.terminalConnectionPhase) { viewModel.cancelConnect() }
-                        currentSession != null -> ActiveTerminal(viewModel, confirm)
-                        // Per host (owner, 2026-11-22): the shown host's own sessions, or its connect
-                        // card when it has none, whatever other hosts have.
-                        hostHasSessions(viewModel, srv) -> SessionPicker(viewModel, srv)
-                        else -> ConnectPrompt(srv, viewModel)
+                    when (body) {
+                        TermBody.Split -> MultiSshTerminalView(viewModel, confirm)
+                        TermBody.Connecting -> ConnectingView(viewModel.terminalConnectionPhase) { viewModel.cancelConnect() }
+                        TermBody.Terminal -> ActiveTerminal(viewModel, confirm)
+                        TermBody.Sessions -> SessionPicker(viewModel, srv)
+                        TermBody.ConnectCard -> ConnectPrompt(srv, viewModel)
                     }
                 }
                 if (!compactIme) ServerSelectorBar(
@@ -913,6 +923,9 @@ private fun TerminalHeaderAction(
  * ages have minute resolution, so ticking faster would only cost recompositions; when the menu is
  * closed the clock stops entirely.
  */
+/** What the Term screen shows below its header. */
+private enum class TermBody { Split, Connecting, Terminal, Sessions, ConnectCard }
+
 /** Whether [srv] has a session open in the background or saved to resume. */
 private fun hostHasSessions(viewModel: AppViewModel, srv: ServerEntity): Boolean =
     viewModel.activeSessions.any { it.serverId == srv.id } ||
@@ -1159,6 +1172,11 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                         fontFamily = OmniFonts.mono,
                         textAlign = TextAlign.Center,
                     )
+                    if (viewModel.terminalConnectError != null) {
+                        TextButton(onClick = { viewModel.dismissTerminalConnectError() }) {
+                            Text(stringResource(R.string.dismiss), fontSize = 12.sp)
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(18.dp))

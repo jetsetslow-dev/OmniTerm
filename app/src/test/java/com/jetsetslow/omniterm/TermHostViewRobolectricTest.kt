@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -24,6 +25,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
@@ -74,6 +77,34 @@ class TermHostViewRobolectricTest {
         composeTestRule.onNodeWithText("NEW SESSION → $HOST_A").assertExists()
         composeTestRule.onNodeWithText(CHOICE).assertExists()
         assertTrue("B's saved session is not A's to show", nodes(B_SESSION).isEmpty())
+    }
+
+    /**
+     * A failed connect on a host with no sessions shows its connect card with the error: one Retry,
+     * in the card, which also offers Dismiss. The row above the screen said the same again, with a
+     * second Retry (item 10b).
+     */
+    @Test
+    fun aFailedConnectShowsOneRetryAndCanBeDismissed() = withTerm(savedOnB = false) { model, main, _, b ->
+        withContext(main) { model.terminalConnectError = FAILURE }
+        show(model, main, b)
+        composeTestRule.onNodeWithText(FAILURE).assertExists()
+        assertEquals("one Retry", 1, nodes("Retry").size)
+        composeTestRule.onNodeWithText("Dismiss").performClick()
+        composeTestRule.waitForIdle()
+        assertTrue("dismissed", nodes(FAILURE).isEmpty() && nodes("Retry").isEmpty())
+        assertNull(withContext(main) { model.terminalConnectError })
+    }
+
+    /** Where no connect card shows, here a host's session list, the error row above stays. */
+    @Test
+    fun theErrorRowStaysWhereThereIsNoConnectCard() = withTerm(savedOnB = false) { model, main, a, _ ->
+        withContext(main) { model.terminalConnectError = FAILURE }
+        show(model, main, a)
+        composeTestRule.waitUntil(10_000) { nodes(A_SESSION).isNotEmpty() }
+        composeTestRule.onNodeWithText(FAILURE).assertExists()
+        assertEquals(1, nodes("Retry").size)
+        assertEquals(1, nodes("Dismiss").size)
     }
 
     private fun nodes(text: String) = composeTestRule.onAllNodesWithText(text).fetchSemanticsNodes()
@@ -139,5 +170,6 @@ class TermHostViewRobolectricTest {
         const val A_SESSION = "calm otter"
         const val B_SESSION = "brave heron"
         const val CHOICE = "Attach in control mode"
+        const val FAILURE = "Authentication failed: the fixture refused the password."
     }
 }

@@ -11,6 +11,8 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   "Attach in control mode" is there for every persistent host even while another host has
   sessions. The choice is also under New session in the session list and in the Open menu, each
   host remembers it, and a saved tmux session resumes the way it was started.
+- A failed connection on a host's connect card shows its error once, with one Retry and a Dismiss
+  in the card. Elsewhere (a session list, a live terminal, split view) the error row above stays.
 - App Lock now asks again after you close the app (Back twice, or swiping it away in Recents), even
   inside the time you chose. Switching apps, Home, turning the screen off, rotating, and Android
   closing OmniTerm in the background keep it unlocked for that time, as before.
@@ -41,6 +43,17 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   place but resume still taking Settings' default, both resume tests failed (a control-mode
   session came back plain). Dropping the database write fails the restart check; dropping either
   backup field fails the round trip.
+
+### One Retry for a failed connection (item 10b)
+
+- **Cause.** A failed connect showed the error twice on a host's connect card: in the row above
+  the screen, with Retry and Dismiss, and in the card, with a second Retry.
+- **Fix.** The Term screen decides once what it shows below its header. With the connect card the
+  row above is left out; the card's error box gains Dismiss. The row stays for the other views.
+- **Evidence.** `TermHostViewRobolectricTest`: one Retry, Dismiss clears the error; the row is kept
+  on a session list.
+- **Negative control.** On the code before the fix the error showed twice (two nodes). Hiding the
+  row everywhere fails the session list test.
 
 ### App Lock after you close the app (item 9)
 
@@ -80,3 +93,4 @@ API 35 emulator, repo SSH fixtures. Filled in as each check runs.
 | App Lock: `kill -9`, reopen inside the window | pending |
 | tmux: 01a to 01d, the choice on the session list and on a second host | pending |
 | Migration test 30 to 31 on API 35 | pending |
+| One Retry on a host that fails to sign in | pending |
