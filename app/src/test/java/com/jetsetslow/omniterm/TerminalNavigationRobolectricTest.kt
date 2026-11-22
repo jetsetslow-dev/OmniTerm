@@ -110,6 +110,38 @@ class TerminalNavigationRobolectricTest {
         }
     }
 
+    /**
+     * Swiping walks every Fleet tab: the swipe count said 2 while the bar shows 3, so Schedules was
+     * skipped going forward. A swipe back from the next screen lands on the previous screen's last
+     * subtab, the one next to it, not its first.
+     */
+    @Test
+    fun swipesWalkEveryFleetTabAndASwipeBackLandsOnTheLastSubtab() {
+        viewModel.navigateTo(Screen.Fleet)
+        viewModel.fleetTabIndex = 0
+        val forward = (1..3).map {
+            viewModel.swipeNavigate(forward = true)
+            viewModel.currentScreen to viewModel.fleetTabIndex
+        }
+        assertEquals(listOf(Screen.Fleet to 1, Screen.Fleet to 2, Screen.Monitor to 2), forward)
+
+        viewModel.swipeNavigate(forward = false)
+        assertEquals(Screen.Fleet, viewModel.currentScreen)
+        assertEquals("back from Monitor lands on Schedules", 2, viewModel.fleetTabIndex)
+
+        viewModel.navigateTo(Screen.Infra)
+        viewModel.activeSftpTab = 0
+        viewModel.swipeNavigate(forward = false)
+        assertEquals(Screen.SFTP, viewModel.currentScreen)
+        assertEquals("back from Containers lands on Files' last tab", 3, viewModel.activeSftpTab)
+
+        viewModel.navigateTo(Screen.Servers)
+        viewModel.fleetTabIndex = 2
+        viewModel.swipeNavigate(forward = true)
+        assertEquals(Screen.Fleet, viewModel.currentScreen)
+        assertEquals("forward from Servers lands on Fleet's first tab", 0, viewModel.fleetTabIndex)
+    }
+
     @Test
     fun singleSessionKeepCompletesNavigationWithoutReopeningDialog() {
         val session = addSession("single")

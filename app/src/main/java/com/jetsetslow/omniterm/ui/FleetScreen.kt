@@ -51,9 +51,15 @@ import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.data.*
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.annotation.StringRes
 import com.jetsetslow.omniterm.R
 
-internal const val FLEET_TAB_COUNT = 2
+/** Fleet's tabs, in order: the tab bar and swiping between them both walk this list. */
+internal enum class FleetTab(@StringRes val label: Int, val testTag: String) {
+    Dashboard(R.string.dashboard, "fleet.tab.dashboard"),
+    Broadcast(R.string.broadcast, "fleet.tab.broadcast"),
+    Schedules(R.string.fleet_tab_schedules, "fleet.tab.schedules"),
+}
 
 @Composable
 fun FleetScreen(viewModel: AppViewModel) {
@@ -74,19 +80,13 @@ fun FleetScreen(viewModel: AppViewModel) {
         if (!typingInLandscape()) {
             FleetSummaryBar(viewModel, srvList)
             PrimaryTabRow(selectedTabIndex = viewModel.fleetTabIndex) {
-                Tab(
-                    selected = viewModel.fleetTabIndex == 0,
-                    onClick = { viewModel.fleetTabIndex = 0 }
-                ) { Text(stringResource(R.string.dashboard), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-                Tab(
-                    selected = viewModel.fleetTabIndex == 1,
-                    onClick = { viewModel.fleetTabIndex = 1 }
-                ) { Text(stringResource(R.string.broadcast), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-                Tab(
-                    selected = viewModel.fleetTabIndex == 2,
-                    onClick = { viewModel.fleetTabIndex = 2 },
-                    modifier = Modifier.testTag("fleet.tab.schedules"),
-                ) { Text(stringResource(R.string.fleet_tab_schedules), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+                FleetTab.entries.forEach { tab ->
+                    Tab(
+                        selected = viewModel.fleetTabIndex == tab.ordinal,
+                        onClick = { viewModel.fleetTabIndex = tab.ordinal },
+                        modifier = Modifier.testTag(tab.testTag),
+                    ) { Text(stringResource(tab.label), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+                }
             }
         }
 
@@ -96,10 +96,10 @@ fun FleetScreen(viewModel: AppViewModel) {
                 .weight(1f)
                 .padding(12.dp)
         ) {
-            when (viewModel.fleetTabIndex) {
-                1 -> FleetBroadcastView(viewModel, onlineSrvList, allHosts = srvList)
-                2 -> FleetSchedulesView(viewModel, allHosts = srvList)
-                else -> FleetDashboardView(viewModel, onlineSrvList, allHosts = srvList)
+            when (FleetTab.entries.getOrNull(viewModel.fleetTabIndex)) {
+                FleetTab.Broadcast -> FleetBroadcastView(viewModel, onlineSrvList, allHosts = srvList)
+                FleetTab.Schedules -> FleetSchedulesView(viewModel, allHosts = srvList)
+                FleetTab.Dashboard, null -> FleetDashboardView(viewModel, onlineSrvList, allHosts = srvList)
             }
         }
     }

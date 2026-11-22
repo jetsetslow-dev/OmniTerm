@@ -4930,7 +4930,7 @@ class AppViewModel @JvmOverloads constructor(
     private fun subtabCount(screen: Screen): Int = when (screen) {
         Screen.Monitor -> if (servers.value.any { it.status == "online" }) MonitorTab.entries.size else 0
         Screen.Infra -> if (servers.value.any { it.id == selectedServerId || it.status == "online" }) INFRA_TAB_COUNT else 0
-        Screen.Fleet -> FLEET_TAB_COUNT
+        Screen.Fleet -> FleetTab.entries.size
         Screen.SFTP -> 4
         Screen.Network -> 9
         Screen.Alerts -> 3
@@ -4985,8 +4985,10 @@ class AppViewModel @JvmOverloads constructor(
         val nextIdx = if (forward) idx + 1 else idx - 1
         if (nextIdx !in swipeNavOrder.indices) return
         val target = swipeNavOrder[nextIdx]
-        // Always land on the new tab's first subtab, regardless of swipe direction.
-        if (subtabCount(target) > 1) setSubtab(target, 0)
+        // Land on the subtab next to where the swipe came from: the first going forward, the last
+        // going back, so a swipe back then forward returns to the same place.
+        val targetCount = subtabCount(target)
+        if (targetCount > 1) setSubtab(target, if (forward) 0 else targetCount - 1)
         navigateTo(target)
     }
 
@@ -5325,7 +5327,7 @@ class AppViewModel @JvmOverloads constructor(
                 ExternalLaunchRequest.OpenNetworkTools -> navigateTo(Screen.Network)
                 ExternalLaunchRequest.OpenFleet -> navigateTo(Screen.Fleet)
                 ExternalLaunchRequest.OpenFleetSchedules -> {
-                    fleetTabIndex = 2
+                    fleetTabIndex = FleetTab.Schedules.ordinal
                     navigateTo(Screen.Fleet)
                 }
                 ExternalLaunchRequest.OpenAlerts -> openAlertsPopup()
@@ -5515,7 +5517,7 @@ class AppViewModel @JvmOverloads constructor(
             val rule = repository.getAllRules().find { it.id == ruleId } ?: return@launch
             val script = rule.runbookScriptId?.let { id -> repository.getAllScripts().find { it.id == id } } ?: return@launch
             if (repository.getServerById(serverId) == null) return@launch
-            fleetTabIndex = 1
+            fleetTabIndex = FleetTab.Broadcast.ordinal
             if (isBroadcastExecuting) {
                 navigateTo(Screen.Fleet)
                 return@launch
@@ -14603,7 +14605,7 @@ class AppViewModel @JvmOverloads constructor(
     fun openFleetRun(runKey: String) {
         openFleetRunKey = runKey
         // The history is on Fleet's Broadcast tab.
-        fleetTabIndex = 1
+        fleetTabIndex = FleetTab.Broadcast.ordinal
         navigateTo(Screen.Fleet)
     }
 

@@ -5,7 +5,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.ui.AppViewModel
-import com.jetsetslow.omniterm.ui.FLEET_TAB_COUNT
+import com.jetsetslow.omniterm.ui.FleetTab
 import com.jetsetslow.omniterm.ui.INFRA_TAB_COUNT
 import com.jetsetslow.omniterm.ui.MonitorTab
 import com.jetsetslow.omniterm.ui.Screen
@@ -38,6 +38,7 @@ class E2eAppSurfaceStressTest {
 
         val originalDark = vm.isDarkModeEnabled
         val originalAmoled = vm.isAmoledEnabled
+        val originalHighContrast = vm.isAccessibilityEnabled
         val originalTerminalTheme = vm.terminalTheme
         try {
             // Every route, including non-bottom-nav tool routes, must compose without a stale-state
@@ -57,7 +58,7 @@ class E2eAppSurfaceStressTest {
 
             // Render every nested tab; this catches tab-specific LaunchedEffect, empty/error state,
             // and compact-layout crashes without duplicating the dedicated network/compose suites.
-            renderSubtabs(vm, Screen.Fleet, FLEET_TAB_COUNT) { vm.fleetTabIndex = it }
+            renderSubtabs(vm, Screen.Fleet, FleetTab.entries.size) { vm.fleetTabIndex = it }
             renderSubtabs(vm, Screen.Monitor, MonitorTab.entries.size) { vm.activeMonitorTab = it }
             renderSubtabs(vm, Screen.SFTP, 4) { vm.activeSftpTab = it }
             renderSubtabs(vm, Screen.Infra, INFRA_TAB_COUNT) { vm.activeInfraTab = it }
@@ -74,6 +75,14 @@ class E2eAppSurfaceStressTest {
             vm.saveAmoledToggle(true)
             await("AMOLED theme", 5_000) { vm.isAmoledEnabled }
             vm.saveAmoledToggle(false)
+            // High contrast, light and dark.
+            for (dark in listOf(false, true)) {
+                vm.saveDarkModeToggle(dark)
+                vm.saveAccessibilityToggle(true)
+                await("high contrast, dark $dark", 5_000) { vm.isAccessibilityEnabled && vm.isDarkModeEnabled == dark }
+                composeRule.waitForIdle()
+            }
+            vm.saveAccessibilityToggle(originalHighContrast)
             for (theme in listOf("system", "omni_dark", "solarized_dark", "matrix", "light")) {
                 vm.saveTerminalTheme(theme)
                 assertEquals(theme, vm.terminalTheme)
@@ -125,6 +134,29 @@ class E2eAppSurfaceStressTest {
             composeRule.runOnUiThread { vm.discardSettingsAndLeave() }
             assertEquals(Screen.About, vm.currentScreen)
 
+            // Swipe through every Fleet tab into Monitor, and back: a swipe back lands on the tab
+            // next to where it came from (Fleet's last, Monitor's last).
+            composeRule.runOnUiThread {
+                vm.navigateTo(Screen.Fleet)
+                vm.fleetTabIndex = 0
+            }
+            for (expected in 1 until FleetTab.entries.size) {
+                composeRule.runOnUiThread { vm.swipeNavigate(forward = true) }
+                assertEquals(Screen.Fleet, vm.currentScreen)
+                assertEquals(expected, vm.fleetTabIndex)
+            }
+            composeRule.runOnUiThread { vm.swipeNavigate(forward = true) }
+            assertEquals(Screen.Monitor, vm.currentScreen)
+            assertEquals(0, vm.activeMonitorTab)
+            composeRule.runOnUiThread { vm.swipeNavigate(forward = false) }
+            assertEquals(Screen.Fleet, vm.currentScreen)
+            assertEquals(FleetTab.entries.lastIndex, vm.fleetTabIndex)
+            composeRule.runOnUiThread { vm.navigateTo(Screen.Shell) }
+            composeRule.waitUntil(15_000) { vm.currentScreen == Screen.Shell }
+            composeRule.runOnUiThread { vm.swipeNavigate(forward = false) }
+            assertEquals(Screen.Monitor, vm.currentScreen)
+            assertEquals(MonitorTab.entries.lastIndex, vm.activeMonitorTab)
+
             composeRule.runOnUiThread {
                 vm.navigateTo(Screen.Monitor)
                 vm.activeMonitorTab = MonitorTab.entries.lastIndex
@@ -143,6 +175,7 @@ class E2eAppSurfaceStressTest {
         } finally {
             vm.saveDarkModeToggle(originalDark)
             vm.saveAmoledToggle(originalAmoled)
+            vm.saveAccessibilityToggle(originalHighContrast)
             vm.saveTerminalTheme(originalTerminalTheme)
             vm.settingsDirty = false
         }

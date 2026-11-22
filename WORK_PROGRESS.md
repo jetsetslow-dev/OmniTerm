@@ -49,8 +49,27 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
 - Terminal: Solarized Dark uses Solarized's own 16 colours for text and backgrounds; High
   Contrast Dark's "App theme" terminal makes every coloured text 6.9:1 or more on black. Dark and
   AMOLED keep the standard xterm colours.
+- Swiping on Fleet goes through all three tabs (Dashboard, Broadcast, Schedules); Schedules was
+  skipped. Swiping back into a screen lands on its last tab, the one next to where you came from,
+  so swiping back and forth returns to the same place.
 
 ## Fixes
+
+### Fleet swiping (item 5)
+
+- **Cause.** The swipe code kept its own Fleet tab count, 2, while the bar shows 3 tabs, so a swipe
+  from Broadcast left Fleet and Schedules was never reached by swiping. A swipe back into any
+  screen landed on its first subtab rather than the one next to where it came from.
+- **Fix.** Fleet's tabs are one list (`FleetTab`) that both the tab bar and the swipe count read;
+  the model's own jumps to Broadcast or Schedules name the tab. A swipe back lands on the target's
+  last subtab. `E2eAppSurfaceStressTest` renders the real tab list, walks Fleet's tabs into Monitor
+  and back, lands back on Monitor's last tab from Term, and now also renders both High Contrast
+  themes.
+- **Evidence.** `TerminalNavigationRobolectricTest.swipesWalkEveryFleetTabAndASwipeBackLandsOnTheLastSubtab`
+  (Fleet forward through all three, back from Monitor to Schedules, back from Containers to Files'
+  last tab, forward from Servers to Fleet's first).
+- **Negative control.** On the code before the fix, the test failed at its first swipe: Broadcast
+  went to Monitor, then Term.
 
 ### Theme colours and behaviour (item 3)
 
