@@ -42,7 +42,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     // against the exact prior shape. Versions ≤7 predate schema export (several v5 builds shipped
     // with differing schemas), so upgrades from those still fall back to a destructive wipe — but
     // from v8 on, a version bump without a Migration must fail loudly instead of deleting data.
-    version = 30,
+    version = 31,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -389,6 +389,18 @@ abstract class AppDatabase : RoomDatabase() {
         // Fleet run used sudo. Whether an alert rule runs its runbook on its own, and the run an
         // incident's runbook made. The Wi-Fi networks a tunnel is not needed on, and a Tailscale
         // tunnel's node state. A Backup Age rule's repository password, encrypted.
+        /**
+         * Each host remembers its tmux control-mode choice, and each saved tmux session the mode it
+         * was started in. Both start unknown (NULL): a host follows Settings' default, and a session
+         * saved before resumes in its host's mode.
+         */
+        private val MIGRATION_30_31 = object : Migration(30, 31) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `servers` ADD COLUMN `tmuxControlMode` INTEGER")
+                db.execSQL("ALTER TABLE `persistent_sessions` ADD COLUMN `controlMode` INTEGER")
+            }
+        }
+
         private val MIGRATION_29_30 = object : Migration(29, 30) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `automation_grants` ADD COLUMN `notify` TEXT NOT NULL DEFAULT 'failures'")
@@ -514,6 +526,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_27_28,
             MIGRATION_28_29,
             MIGRATION_29_30,
+            MIGRATION_30_31,
         )
 
         fun getDatabase(context: Context): AppDatabase {

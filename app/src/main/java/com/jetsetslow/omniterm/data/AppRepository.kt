@@ -35,6 +35,7 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun updateReachability(id: Int, status: String, latency: Int) =
         db.serverDao().updateReachability(id, status, latency)
     suspend fun updateHealthScore(id: Int, health: Int) = db.serverDao().updateHealthScore(id, health)
+    suspend fun updateTmuxControlMode(id: Int, controlMode: Boolean?) = db.serverDao().updateTmuxControlMode(id, controlMode)
     suspend fun updateAuthState(id: Int, authStatus: String, authError: String?) =
         db.serverDao().updateAuthState(id, authStatus, authError)
     suspend fun deleteServer(server: ServerEntity) = db.serverDao().deleteServer(server)

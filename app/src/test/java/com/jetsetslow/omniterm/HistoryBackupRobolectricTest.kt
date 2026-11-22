@@ -66,7 +66,8 @@ class HistoryBackupRobolectricTest {
     @Test
     fun historyFollowsItsHostsToAnotherPhoneAndIsNotAddedTwice() = withModel { model, main, repo, db ->
         val minute = System.currentTimeMillis() / 60_000 * 60_000 - 3 * 60 * 60_000L
-        val web = repo.insertServer(host("web")).toInt()
+        // web's new tmux sessions start in control mode, as last chosen there.
+        val web = repo.insertServer(host("web").copy(tmuxControlMode = true)).toInt()
         val dbHost = repo.insertServer(host("db")).toInt()
         repo.recordFleetRun(
             // A push, written with sudo: the file by name, where it went as the command.
@@ -79,7 +80,7 @@ class HistoryBackupRobolectricTest {
             ),
         )
         repo.recordFleetRun(FleetRunEntity(runKey = "run-2", startedAt = minute + 60_000, finishedAt = minute + 61_000, command = "df -h"), emptyList())
-        repo.upsertPersistentSession(PersistentSessionEntity(tmuxName = "omniterm-abc", serverId = web, serverName = "web", createdAt = minute))
+        repo.upsertPersistentSession(PersistentSessionEntity(tmuxName = "omniterm-abc", serverId = web, serverName = "web", createdAt = minute, controlMode = true))
         repo.upsertStacks(listOf(StackRegistryEntity(serverId = dbHost, runtime = "docker", project = "media", workingDir = "/srv/media", configFiles = "/srv/media/compose.yml", lastSeenAt = minute)))
         // Two samples in one minute become their average; the next minute is a point of its own.
         repo.insertMetric(sample(web, minute, cpu = 10f))
@@ -123,7 +124,12 @@ class HistoryBackupRobolectricTest {
         assertTrue("a host not on this phone matches none of its hosts", hosts.getValue("retired").serverId < 0)
         assertEquals("up 3 days", hosts.getValue("web").output)
 
-        assertEquals(listOf(webHere to "omniterm-abc"), repo.getPersistentSessions().map { it.serverId to it.tmuxName })
+        assertEquals(
+            "a saved session comes back with the mode it started in",
+            listOf(Triple(webHere, "omniterm-abc", true)),
+            repo.getPersistentSessions().map { Triple(it.serverId, it.tmuxName, it.controlMode) },
+        )
+        assertEquals("and its host with its tmux choice", true, repo.getAllServers().single { it.name == "web" }.tmuxControlMode)
         waitWhileOnMain(main) { model.restorablePersistentSessions.isEmpty() }
         assertEquals("media", repo.getAllStacks().single { it.serverId == dbHere }.project)
 

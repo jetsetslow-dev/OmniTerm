@@ -127,12 +127,16 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
 
+/**
+ * [srv]'s own sessions: open in the background, and saved tmux sessions to resume, with a new
+ * session (and its tmux choice) below. Other hosts' sessions are in the header's Open menu.
+ */
 @Composable
-private fun SessionPicker(viewModel: AppViewModel) {
+private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
     val chrome = shellChromePalette()
-    val sessions = viewModel.activeSessions
+    val sessions = viewModel.activeSessions.filter { it.serverId == srv.id }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
-    val restorableSessions = viewModel.resumableSavedSessions
+    val restorableSessions = viewModel.resumableSavedSessions.filter { it.serverId == srv.id }
     val ageNowMs = rememberSessionAgeClock(active = true)
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text(stringResource(R.string.active_sessions), color = chrome.text, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.display, fontSize = 20.sp)
@@ -242,13 +246,46 @@ private fun SessionPicker(viewModel: AppViewModel) {
             }
         }
         Spacer(Modifier.height(16.dp))
-        val targetName = viewModel.selectedServer?.name ?: "server"
         Button(
             onClick = { viewModel.connectTerminal() },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = OmniColors.cyan)
         ) {
-            Text(stringResource(R.string.new_session_2, targetName), fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.new_session_2, srv.name), fontWeight = FontWeight.Bold)
+        }
+        PersistentSessionOptions(srv, viewModel, Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp))
+    }
+}
+
+/**
+ * Whether a new tmux session on [srv] attaches in control mode. Offered wherever one can be
+ * started on a persistent host (its connect card, its session list, the Open menu's New session)
+ * and remembered for that host; a host never chosen for follows Settings' default.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel, modifier: Modifier = Modifier) {
+    // Only a persistent (tmux) session has a control mode to choose.
+    if (!srv.persistentSession) return
+    val chrome = shellChromePalette()
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
+        Checkbox(
+            checked = viewModel.tmuxControlModeFor(srv),
+            onCheckedChange = { viewModel.rememberTmuxControlMode(srv, it) },
+        )
+        Text(stringResource(R.string.attach_in_control_mode), fontSize = 11.sp, color = chrome.text)
+        Spacer(Modifier.width(4.dp))
+        TooltipBox(
+            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+            tooltip = { PlainTooltip { Text(stringResource(R.string.control_mode_explanation)) } },
+            state = rememberTooltipState(),
+        ) {
+            Icon(
+                Icons.Outlined.Info,
+                contentDescription = stringResource(R.string.control_mode_explanation),
+                tint = chrome.mutedText,
+                modifier = Modifier.size(14.dp),
+            )
         }
     }
 }
@@ -482,15 +519,10 @@ fun ShellScreen(viewModel: AppViewModel) {
                         viewModel.isMultiSsh -> MultiSshTerminalView(viewModel, confirm)
                         viewModel.isTerminalConnecting -> ConnectingView(viewModel.terminalConnectionPhase) { viewModel.cancelConnect() }
                         currentSession != null -> ActiveTerminal(viewModel, confirm)
-                        else -> {
-                            val activeHasAny = viewModel.activeSessions.isNotEmpty()
-                            val restorableHasAny = viewModel.resumableSavedSessions.isNotEmpty()
-                            if (activeHasAny || restorableHasAny) {
-                                SessionPicker(viewModel)
-                            } else {
-                                ConnectPrompt(srv, viewModel)
-                            }
-                        }
+                        // Per host (owner, 2026-11-22): the shown host's own sessions, or its connect
+                        // card when it has none, whatever other hosts have.
+                        hostHasSessions(viewModel, srv) -> SessionPicker(viewModel, srv)
+                        else -> ConnectPrompt(srv, viewModel)
                     }
                 }
                 if (!compactIme) ServerSelectorBar(
@@ -881,6 +913,11 @@ private fun TerminalHeaderAction(
  * ages have minute resolution, so ticking faster would only cost recompositions; when the menu is
  * closed the clock stops entirely.
  */
+/** Whether [srv] has a session open in the background or saved to resume. */
+private fun hostHasSessions(viewModel: AppViewModel, srv: ServerEntity): Boolean =
+    viewModel.activeSessions.any { it.serverId == srv.id } ||
+        viewModel.resumableSavedSessions.any { it.serverId == srv.id }
+
 @Composable
 private fun rememberSessionAgeClock(active: Boolean): Long =
     produceState(initialValue = System.currentTimeMillis(), active) {
@@ -1020,6 +1057,9 @@ private fun TerminalOpenPicker(
                     expanded = false
                 },
             )
+            viewModel.selectedServer?.let { target ->
+                PersistentSessionOptions(target, viewModel, Modifier.padding(start = 8.dp))
+            }
             // Opening a session to somewhere that isn't in the hosts list belongs in the same menu
             // as every other "open a session" action, rather than as another chip in a row that
             // already divides its width five ways. Unlock-only: the free build has to save a host
@@ -1074,7 +1114,6 @@ private fun unsavedSessionSubtitle(session: ShellSession): String? {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
     val chrome = shellChromePalette()
@@ -1142,29 +1181,7 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                     letterSpacing = 1.sp,
                 )
             }
-            // Only a persistent (tmux) session has a control mode to choose.
-            if (srv.persistentSession) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
-                    Checkbox(
-                        checked = viewModel.attachInControlMode,
-                        onCheckedChange = { viewModel.attachInControlMode = it },
-                    )
-                    Text(stringResource(R.string.attach_in_control_mode), fontSize = 11.sp, color = chrome.text)
-                    Spacer(Modifier.width(4.dp))
-                    TooltipBox(
-                        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                        tooltip = { PlainTooltip { Text(stringResource(R.string.control_mode_explanation)) } },
-                        state = rememberTooltipState(),
-                    ) {
-                        Icon(
-                            Icons.Outlined.Info,
-                            contentDescription = stringResource(R.string.control_mode_explanation),
-                            tint = chrome.mutedText,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-            }
+            PersistentSessionOptions(srv, viewModel, Modifier.padding(top = 6.dp))
             // Absent on the free build, like the other Quick connect entries: shown and refused
             // would be a button that does nothing.
             if (viewModel.isQuickConnectAvailable) {

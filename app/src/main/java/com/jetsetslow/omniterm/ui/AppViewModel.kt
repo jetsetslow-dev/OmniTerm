@@ -2788,21 +2788,28 @@ class AppViewModel @JvmOverloads constructor(
 
     fun saveTmuxControlMode(enabled: Boolean) {
         tmuxControlMode = enabled
-        attachInControlModeOverride = null
         viewModelScope.launch { repository.insertSetting("tmux_control_mode", enabled.toString()) }
     }
 
     /**
-     * The connect card's "Attach in control mode" checkbox: a choice for the next persistent session
-     * opened here, not a saved setting. It starts at the Settings default and drops back to it when
-     * that default changes.
+     * Each host's "Attach in control mode" choice as just made, ahead of the hosts list catching up
+     * with the database. Keyed by host id; a host not here has its saved choice or none.
      */
-    private var attachInControlModeOverride by mutableStateOf<Boolean?>(null)
-    var attachInControlMode: Boolean
-        get() = attachInControlModeOverride ?: tmuxControlMode
-        set(value) {
-            attachInControlModeOverride = value.takeIf { it != tmuxControlMode }
-        }
+    private val hostTmuxControlModes = mutableStateMapOf<Int, Boolean>()
+
+    /**
+     * Whether a new tmux session on [server] starts in control mode: the choice last made for that
+     * host (owner, 2026-11-22: remembered per host), else Settings' default.
+     */
+    fun tmuxControlModeFor(server: ServerEntity): Boolean =
+        hostTmuxControlModes[server.id] ?: server.tmuxControlMode ?: tmuxControlMode
+
+    /** The control-mode choice on [server]'s connect card or session list: kept for that host. */
+    fun rememberTmuxControlMode(server: ServerEntity, enabled: Boolean) {
+        hostTmuxControlModes[server.id] = enabled
+        // A Quick connect host has no row to keep it in; it lasts as long as this screen.
+        if (server.id > 0) viewModelScope.launch { repository.updateTmuxControlMode(server.id, enabled) }
+    }
 
     // How tapped links open: true = in-app Chrome Custom Tab (page slides over the terminal, back
     // returns straight to it); false = hand off to the external browser app. Custom Tabs fall back
@@ -3203,7 +3210,6 @@ class AppViewModel @JvmOverloads constructor(
                     linkOpenInApp = it == "true"
                 }
                 list.find { it.key == "tmux_control_mode" }?.value?.let {
-                    if (tmuxControlMode != (it == "true")) attachInControlModeOverride = null
                     tmuxControlMode = it == "true"
                 }
                 alertHistoryLimit = list.find { it.key == "alert_history_limit" }?.value
@@ -7773,7 +7779,7 @@ class AppViewModel @JvmOverloads constructor(
                 // re-attaches the SAME session (and any running command keeps going server-side),
                 // and multiple persistent shells to one host don't collide on a shared name.
                 if (usePersistence) {
-                    shellSession.controlMode = attachInControlMode
+                    shellSession.controlMode = tmuxControlModeFor(srv)
                     // A regular tmux attach is itself an alternate-screen TUI, so capture its
                     // repaint history. Control mode feeds the pane application's raw bytes and
                     // must retain normal terminal semantics (vim/htop alt frames are not history).
@@ -8372,7 +8378,8 @@ class AppViewModel @JvmOverloads constructor(
                 shellSession.persistent = true
                 shellSession.tmuxName = tmuxName
                 shellSession.adopted = sessionEntity.adopted
-                shellSession.controlMode = tmuxControlMode
+                // The mode it was started in; one saved before that was recorded takes its host's.
+                shellSession.controlMode = sessionEntity.controlMode ?: tmuxControlModeFor(srv)
                 // Age the resumed shell from when the tmux session was first created, not from
                 // this re-attach — the remote session (and whatever runs in it) is that old.
                 shellSession.startedAtMs = sessionEntity.createdAt
@@ -8699,6 +8706,7 @@ class AppViewModel @JvmOverloads constructor(
                             ?: shellSession.startedAtMs,
                         backgroundedAt = System.currentTimeMillis(),
                         adopted = shellSession.adopted,
+                        controlMode = shellSession.controlMode,
                     ))
                 }
                 repository.getPersistentSessions()
@@ -16501,6 +16509,7 @@ class AppViewModel @JvmOverloads constructor(
                 s.tunnelId?.let { put("tunnelId", it) }
                 put("tunnelHost", s.tunnelHost)
                 put("tags", s.tags)
+                s.tmuxControlMode?.let { put("tmuxControlMode", it) }
             })
         }
         val keyArr = org.json.JSONArray()
@@ -17538,6 +17547,7 @@ class AppViewModel @JvmOverloads constructor(
                                     tunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { tunnelIdMap[it] ?: MISSING_TUNNEL_ID },
                                     tunnelHost = o.optString("tunnelHost", ""),
                                     tags = HostTags.format(HostTags.parse(o.optString("tags", ""))),
+                                    tmuxControlMode = jsonNullableBoolean(o, "tmuxControlMode"),
                                 )
                             ).toInt()
                             if (oldId != 0) serverIdMap[oldId] = newId
@@ -18090,6 +18100,8 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun jsonNullableString(obj: org.json.JSONObject, key: String): String? =
         if (!obj.has(key) || obj.isNull(key)) null else obj.optString(key)
+
+    private fun jsonNullableBoolean(obj: org.json.JSONObject, key: String): Boolean? = BackupHistory.nullableBoolean(obj, key)
 }
 
 internal fun activeHttpProbe(target: String, port: Int): String {

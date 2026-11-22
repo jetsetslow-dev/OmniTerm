@@ -154,12 +154,7 @@ class HostKeyRejectionRobolectricTest {
     private companion object {
         const val HOST = "key-fixture.invalid"
 
-        /** An ssh-ed25519 public key blob: the type name, then a 32-byte key. */
-        val ED25519_KEY: ByteArray = run {
-            val type = "ssh-ed25519".toByteArray()
-            fun length(n: Int) = byteArrayOf(0, 0, 0, n.toByte())
-            length(type.size) + type + length(32) + ByteArray(32) { it.toByte() }
-        }
+        val ED25519_KEY: ByteArray = HostKeyFixture.ed25519()
 
         fun checkFixtureKey(): Int = SshHostKeyTrust.repository().check(HOST, ED25519_KEY)
     }

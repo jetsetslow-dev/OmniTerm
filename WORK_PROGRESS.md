@@ -7,11 +7,40 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
 
 ## User-visible changes
 
+- The Term tab shows the selected host's own sessions, or its connect card when it has none, so
+  "Attach in control mode" is there for every persistent host even while another host has
+  sessions. The choice is also under New session in the session list and in the Open menu, each
+  host remembers it, and a saved tmux session resumes the way it was started.
 - App Lock now asks again after you close the app (Back twice, or swiping it away in Recents), even
   inside the time you chose. Switching apps, Home, turning the screen off, rotating, and Android
   closing OmniTerm in the background keep it unlocked for that time, as before.
 
 ## Fixes
+
+### The tmux choice on every host, remembered per host (item 1)
+
+- **Cause.** With no open terminal, Term showed one picker of every host's sessions as soon as any
+  host had a background or saved session, so every other host lost its connect card and with it
+  the only "Attach in control mode" checkbox; the picker's New session, and the Open menu's, never
+  offered it. The checkbox was a one-off value for the whole app, and a resumed session took
+  Settings' default instead of the mode it was started in.
+- **Fix.** Term shows the selected host's own sessions, or its connect card when it has none;
+  other hosts' sessions stay in the Open menu. One shared control-mode choice sits on the connect
+  card, under the session list's New session and under the Open menu's New session, for a
+  persistent host. Each host remembers its choice; a host never chosen for follows Settings. Each
+  saved tmux session records the mode it was started in and resumes in it (one saved before
+  follows its host). Database version 31 adds both as empty (NULL) columns; backups carry both,
+  and an older backup restores with none.
+- **Evidence.** `TermHostViewRobolectricTest` (Term screen, 2), `TmuxSessionModeRobolectricTest`
+  (connect, leave, resume through the ViewModel, 2), `AttachInControlModeRobolectricTest` (per
+  host, default changes, restart), `HistoryBackupRobolectricTest` (backup round trip of both
+  fields), `AppDatabaseMigrationTest` (30 to 31, and the full chain from 8). Shared test fixtures
+  replace 16 copies of an idle shell and 7 of a test lifecycle.
+- **Negative control.** On the code before the fix, both Term screen tests failed: no checkbox on
+  host B while host A had a saved session, and none on the session list. With the new columns in
+  place but resume still taking Settings' default, both resume tests failed (a control-mode
+  session came back plain). Dropping the database write fails the restart check; dropping either
+  backup field fails the round trip.
 
 ### App Lock after you close the app (item 9)
 
@@ -49,3 +78,5 @@ API 35 emulator, repo SSH fixtures. Filled in as each check runs.
 | App Lock: swipe from Recents, keep-alive off | pending |
 | App Lock: Home, return inside the window | pending |
 | App Lock: `kill -9`, reopen inside the window | pending |
+| tmux: 01a to 01d, the choice on the session list and on a second host | pending |
+| Migration test 30 to 31 on API 35 | pending |

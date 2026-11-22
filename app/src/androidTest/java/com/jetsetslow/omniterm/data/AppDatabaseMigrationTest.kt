@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 class AppDatabaseMigrationTest {
     private companion object {
         /** Keep in step with AppDatabase's @Database(version = …). */
-        const val CURRENT_VERSION = 30
+        const val CURRENT_VERSION = 31
     }
 
     @get:Rule
@@ -622,6 +622,64 @@ class AppDatabaseMigrationTest {
                 assertEquals("monitor@pve!phone", cursor.getString(1))
                 assertEquals(4, cursor.getInt(2))
                 assertEquals("100.64.0.9", cursor.getString(3))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /**
+     * Hosts and saved tmux sessions from before have no tmux mode: a host follows Settings'
+     * default, and a session resumes in its host's mode. Each then keeps one.
+     */
+    @Test
+    fun migrationToThirtyOneGivesHostsAndSavedSessionsNoTmuxMode() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-30-tmux-mode"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 30).use { db ->
+            db.execSQL(
+                "INSERT INTO servers (name, host, port, username, serverColor, authType, sudoPassword, notes, keepAlive, " +
+                    "sshCompression, persistentSession, proxyCommand, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword, " +
+                    "agentForwarding, healthScore, lastLatency, status, authStatus, tunnelHost, tags) VALUES ('nas', '192.168.1.5', 22, 'u', " +
+                    "'Default', 'password', '', '', 30, 0, 1, '', 'none', '', 0, '', '', 0, -1, 0, 'offline', 'unknown', '', 'prod')"
+            )
+            db.execSQL(
+                "INSERT INTO persistent_sessions (tmuxName, serverId, serverName, createdAt, backgroundedAt, adopted) " +
+                    "VALUES ('omniterm-calm-otter', 1, 'nas', 1000, 2000, 0)"
+            )
+        }
+
+        helper.runMigrationsAndValidate(
+            databaseName,
+            CURRENT_VERSION,
+            true,
+            *AppDatabase.ALL_MIGRATIONS,
+        ).use { db ->
+            db.query("SELECT persistentSession, tags, tmuxControlMode FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(1, cursor.getInt(0))
+                assertEquals("prod", cursor.getString(1))
+                assertTrue("an upgraded host follows Settings' default", cursor.isNull(2))
+            }
+            db.query("SELECT tmuxName, createdAt, backgroundedAt, controlMode FROM persistent_sessions").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("omniterm-calm-otter", cursor.getString(0))
+                assertEquals(1000L, cursor.getLong(1))
+                assertEquals(2000L, cursor.getLong(2))
+                assertTrue("an upgraded session's mode is unknown", cursor.isNull(3))
+            }
+            db.execSQL("UPDATE servers SET tmuxControlMode = 1 WHERE name = 'nas'")
+            db.execSQL(
+                "INSERT INTO persistent_sessions (tmuxName, serverId, serverName, createdAt, backgroundedAt, adopted, controlMode) " +
+                    "VALUES ('omniterm-brave-heron', 1, 'nas', 1, 1, 0, 0)"
+            )
+            db.query("SELECT controlMode FROM persistent_sessions WHERE tmuxName = 'omniterm-brave-heron'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0, cursor.getInt(0))
+            }
+            db.query("SELECT tmuxControlMode FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(1, cursor.getInt(0))
             }
         }
         context.deleteDatabase(databaseName)

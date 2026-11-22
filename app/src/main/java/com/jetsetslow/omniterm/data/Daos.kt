@@ -36,6 +36,9 @@ interface ServerDao {
     @Query("UPDATE servers SET healthScore = :health WHERE id = :id")
     suspend fun updateHealthScore(id: Int, health: Int)
 
+    @Query("UPDATE servers SET tmuxControlMode = :controlMode WHERE id = :id")
+    suspend fun updateTmuxControlMode(id: Int, controlMode: Boolean?)
+
     @Query("UPDATE servers SET authStatus = :authStatus, authError = :authError WHERE id = :id")
     suspend fun updateAuthState(id: Int, authStatus: String, authError: String?)
 

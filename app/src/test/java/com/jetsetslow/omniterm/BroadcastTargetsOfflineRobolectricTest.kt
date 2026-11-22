@@ -8,9 +8,6 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -26,8 +23,6 @@ import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -125,11 +120,6 @@ class BroadcastTargetsOfflineRobolectricTest {
         System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
             System.getProperty("os.arch").equals("aarch64", ignoreCase = true)
 
-    /** A resumed lifecycle that may be observed from the test's own main thread. */
-    private object AnyThreadLifecycle : LifecycleOwner {
-        override val lifecycle: Lifecycle = LifecycleRegistry.createUnsafe(this).apply { currentState = Lifecycle.State.RESUMED }
-    }
-
     /** Hosts that answer nothing; the test sets their status itself. */
     private class QuietHosts : SshTransport {
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = ""
@@ -149,15 +139,5 @@ class BroadcastTargetsOfflineRobolectricTest {
             rows: Int,
             onPhaseChange: ((String) -> Unit)?,
         ): TerminalSession = IdleShell()
-    }
-
-    private class IdleShell : TerminalSession {
-        override val output = MutableSharedFlow<ByteArray>(replay = 1)
-        override val closed = MutableStateFlow(false)
-        override val exitStatus = MutableStateFlow<Int?>(null)
-        override val remoteExited = MutableStateFlow(false)
-        override suspend fun write(bytes: ByteArray) = Unit
-        override suspend fun resize(cols: Int, rows: Int) = Unit
-        override fun close() { closed.value = true }
     }
 }

@@ -31,6 +31,11 @@ data class PersistentSessionEntity(
      * user's other tmux clients share them.
      */
     val adopted: Boolean = false,
+    /**
+     * Whether the session was started in tmux control mode, so it resumes the way it was started.
+     * Null for a session saved before OmniTerm recorded it: it resumes in its host's mode.
+     */
+    val controlMode: Boolean? = null,
 )
 
 /**
@@ -106,6 +111,9 @@ data class ServerEntity(
     // The user's tags, as HostTags.format writes them ("db, prod"): a host has one group and any
     // number of tags, and Fleet can target hosts by tag.
     val tags: String = "",
+    // New tmux sessions on this host start in control mode (true) or as a plain terminal (false),
+    // as last chosen on its connect card or session list; null follows Settings' default.
+    val tmuxControlMode: Boolean? = null,
 )
 
 /**
