@@ -135,6 +135,19 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
 - **Fix.** `E2eTerminalStressTest` now allows 3 s for the leave, so a real stall fails it. No
   progress UI was added.
 
+### Two screen tests that depended on timing (found by the quick gate)
+
+- **Cause.** The gate repeats changed test classes on one processor. `TermHostViewRobolectricTest`
+  drew Term before the model's first host checks had brought both hosts back online; Term shows,
+  and selects, an online host in place of a selected one that is not, so it sometimes showed the
+  other host (3 of 8 runs alone). `FleetOutputsCollapsedRobolectricTest`, touched here only by the
+  shared fixtures, could read an earlier class's `broadcast_in_tmux=true` after turning it off, and
+  a run in tmux never shows "complete" in it (1 of 5 gate repeats).
+- **Fix.** The Term test starts once both hosts are checked and online, as the SFTP host test does;
+  the Fleet test saves `broadcast_in_tmux=false` before its model reads settings.
+- **Evidence.** The Term test passed 10 of 10 runs on one processor. With tmux on, the Fleet test
+  fails exactly as in the gate (no "complete" within 10 s).
+
 ## Device checks
 
 API 35 emulator (clean install of this branch's debug build), repo SSH fixtures only. App Lock set

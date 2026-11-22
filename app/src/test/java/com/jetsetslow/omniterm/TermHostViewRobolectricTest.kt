@@ -146,6 +146,14 @@ class TermHostViewRobolectricTest {
             waitWhileOnMain(main, 10_000) {
                 model.servers.value.size < 2 || model.resumableSavedSessions.size < if (savedOnB) 2 else 1
             }
+            // The model marks every host offline as it starts and its first check brings each back
+            // online in turn. Term shows, and selects, an online host in place of a selected one that
+            // is not, so a screen drawn in between showed the other host. Start once both are back.
+            waitWhileOnMain(main, 10_000) {
+                listOf(a, b).any { id ->
+                    model.probedServerIds[id] != true || model.servers.value.none { it.id == id && it.status == "online" }
+                }
+            }
             body(model, main, a, b)
         } finally {
             try {

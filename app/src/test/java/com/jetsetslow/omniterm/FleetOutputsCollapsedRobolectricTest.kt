@@ -61,6 +61,9 @@ class FleetOutputsCollapsedRobolectricTest {
                 id = repo.insertServer(
                     ServerEntity(name = "Collapsed fixture", host = "fixture.invalid", username = "fixture", status = "online"),
                 ).toInt()
+                // Before the model reads its settings: a run in tmux never shows "complete" here, and
+                // an earlier class's broadcast_in_tmux=true, read after the switch below, ran one.
+                repo.insertSetting("broadcast_in_tmux", "false")
                 val model = withContext(main) { AppViewModel(application, AnsweringHost()) }
                 store.put("test", model)
                 waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
