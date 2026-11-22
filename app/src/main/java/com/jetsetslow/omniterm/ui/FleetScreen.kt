@@ -38,6 +38,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -1244,6 +1247,11 @@ fun StatBox(value: String, label: String, tint: Color = MaterialTheme.colorSchem
 /**
  * Compact line chart with a labelled Y axis (0..[maxY]), baseline gridlines, the current value,
  * and real endpoint timestamps — so the trend reads clearly instead of being a bare line.
+ *
+ * With a [window] (start and end times) the points are placed by their time in it, each standing
+ * for [bucketMs]: a stretch with no data breaks the line and is shaded, a lone point is a dot, and
+ * the labels are the window's ends. Without one, points are evenly spaced (a live sparkline).
+ * [countText] replaces the "N samples" heading, and the chart is read out as what it holds.
  */
 @Composable
 fun MetricLineChart(
@@ -1254,15 +1262,25 @@ fun MetricLineChart(
     label: String = "CPU",
     unit: String = "%",
     maxY: Float = 100f,
+    window: Pair<Long, Long>? = null,
+    bucketMs: Long = HOUR_MS,
+    countText: String? = null,
 ) {
     val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val endpointLabels = remember(timestamps) { chartEndpointLabels(timestamps) }
+    val endpointLabels = remember(timestamps, window) {
+        chartEndpointLabels(window?.let { listOf(it.first, it.second) } ?: timestamps)
+    }
+    val layout = remember(points, timestamps, window, bucketMs, maxY) {
+        window?.let { (start, end) ->
+            chartLayout(points.zip(timestamps) { value, ts -> TimedMetricPoint(ts, value) }, start, end, bucketMs, maxY)
+        }
+    }
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             // "1 samples" is the first thing shown after connecting to a host, which is exactly
             // when someone is deciding whether this app is careful.
             Text(
-                "$label · ${points.size} ${if (points.size == 1) "sample" else "samples"}",
+                "$label · ${countText ?: "${points.size} ${if (points.size == 1) "sample" else "samples"}"}",
                 fontSize = 10.sp,
                 color = axisColor,
                 fontFamily = OmniFonts.mono,
@@ -1284,13 +1302,43 @@ fun MetricLineChart(
                 Text("0", fontSize = 10.sp, color = axisColor, fontFamily = OmniFonts.mono)
             }
             val grid = OmniTheme.status.grid
-            Canvas(Modifier.fillMaxHeight().weight(1f)) {
+            val gapShade = grid.copy(alpha = 0.3f)
+            val description = layout?.let {
+                stringResource(
+                    R.string.history_chart_description,
+                    label,
+                    countText ?: points.size.toString(),
+                    pluralStringResource(R.plurals.history_runs, it.segments.size, it.segments.size),
+                )
+            }
+            val described = if (description != null) Modifier.semantics { contentDescription = description } else Modifier
+            Canvas(Modifier.fillMaxHeight().weight(1f).then(described)) {
+                // Spans with no data, under everything else.
+                layout?.gaps?.forEach { (from, to) ->
+                    drawRect(gapShade, topLeft = Offset(from * size.width, 0f), size = Size((to - from) * size.width, size.height))
+                }
                 // Baseline gridlines at 0 / 50 / 100.
                 listOf(0f, 0.5f, 1f).forEach { f ->
                     val y = size.height * f
                     drawLine(grid, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
                 }
-                if (points.size > 1) {
+                if (layout != null) {
+                    val stroke = 1.5.dp.toPx()
+                    layout.segments.forEach { run ->
+                        if (run.size == 1) {
+                            val p = run.single()
+                            drawCircle(color, radius = stroke * 1.5f, center = Offset(p.x * size.width, size.height - p.y * size.height))
+                        } else {
+                            val path = Path()
+                            run.forEachIndexed { i, p ->
+                                val x = p.x * size.width
+                                val y = size.height - p.y * size.height
+                                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            drawPath(path, color = color, style = Stroke(width = stroke))
+                        }
+                    }
+                } else if (points.size > 1) {
                     val path = Path()
                     val dx = size.width / (points.size - 1)
                     points.forEachIndexed { i, p ->

@@ -1,8 +1,14 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
+import com.jetsetslow.omniterm.ui.ChartPoint
+import com.jetsetslow.omniterm.ui.HistoryRange
+import com.jetsetslow.omniterm.ui.TimedMetricPoint
 import com.jetsetslow.omniterm.ui.buildHourlyMetricSeries
 import com.jetsetslow.omniterm.ui.chartEndpointLabels
+import com.jetsetslow.omniterm.ui.chartLayout
+import com.jetsetslow.omniterm.ui.defaultHistoryDays
+import com.jetsetslow.omniterm.ui.historyRanges
 import java.util.Locale
 import java.util.TimeZone
 import org.junit.Assert.assertEquals
@@ -18,7 +24,7 @@ class MonitorHistoryTest {
             metric(timestamp = 3_600_500, cpu = 80f, ram = 90f, temperature = null),
         )
 
-        val series = buildHourlyMetricSeries(history)
+        val series = buildHourlyMetricSeries(history, utc)
 
         assertEquals(listOf(30f, 80f), series.cpu.map { it.value })
         assertEquals(listOf(50f, 90f), series.ram.map { it.value })
@@ -32,15 +38,80 @@ class MonitorHistoryTest {
             listOf(
                 metric(timestamp = 1_000, cpu = 20f, ram = 40f, temperature = null),
                 metric(timestamp = 3_600_500, cpu = 30f, ram = 50f, temperature = null),
-            )
+            ),
+            utc,
         )
 
         assertTrue(series.temperature.isEmpty())
     }
 
+    /**
+     * Hours are the phone's clock hours. They were cut in UTC, so in India (UTC+5:30) 10:00 and
+     * 10:40 fell in two hours, drawn at 09:30 and 10:30.
+     */
+    @Test
+    fun hoursAreThePhonesClockHours() {
+        val india = TimeZone.getTimeZone("Asia/Kolkata")
+        val tenIst = 1_763_872_200_000L // 2025-11-23 10:00 IST (04:30 UTC)
+        val history = listOf(
+            metric(timestamp = tenIst, cpu = 20f, ram = 40f, temperature = null),
+            metric(timestamp = tenIst + 40 * MINUTE, cpu = 40f, ram = 60f, temperature = null),
+            metric(timestamp = tenIst + 60 * MINUTE, cpu = 90f, ram = 90f, temperature = null),
+        )
+        val previous = TimeZone.getDefault()
+        val series = try {
+            TimeZone.setDefault(india)
+            buildHourlyMetricSeries(history)
+        } finally {
+            TimeZone.setDefault(previous)
+        }
+        assertEquals(listOf(tenIst, tenIst + HOUR), series.cpu.map { it.timestamp })
+        assertEquals(listOf(30f, 90f), series.cpu.map { it.value })
+    }
+
+    /** Points sit at their time, not their index: hours with no data take their room and break the line. */
+    @Test
+    fun pointsArePlacedByTimeAndMissingHoursBreakTheLine() {
+        val hours = listOf(0, 1, 2, 6, 7, 9).map { TimedMetricPoint(it * HOUR, 50f) }
+        val layout = chartLayout(hours, start = 0, end = 10 * HOUR, bucketMs = HOUR, maxY = 100f)
+        assertEquals(
+            listOf(listOf(0f, 0.1f, 0.2f), listOf(0.6f, 0.7f), listOf(0.9f)),
+            layout.segments.map { run -> run.map { it.x.round() } },
+        )
+        assertEquals(listOf(0.2f to 0.6f, 0.7f to 0.9f), layout.gaps.map { it.first.round() to it.second.round() })
+        assertTrue(layout.segments.flatten().all { it.y == 0.5f })
+    }
+
+    @Test
+    fun timeBeforeTheFirstPointAndAfterTheLastIsAGap() {
+        val day = 24 * HOUR
+        val layout = chartLayout(
+            listOf(TimedMetricPoint(6 * HOUR, 150f), TimedMetricPoint(7 * HOUR, -5f)),
+            start = 0, end = day, bucketMs = HOUR, maxY = 100f,
+        )
+        assertEquals(listOf(listOf(ChartPoint(0.25f, 1f), ChartPoint(7f / 24, 0f))), layout.segments)
+        assertEquals(listOf(0f to 0.25f, 7f / 24 to 1f), layout.gaps)
+        val empty = chartLayout(emptyList(), start = 0, end = day, bucketMs = HOUR, maxY = 100f)
+        assertTrue(empty.segments.isEmpty())
+        assertEquals(listOf(0f to 1f), empty.gaps)
+    }
+
+    /** The picker offers 1, 7 and 30 days; longer than history keeps is off, and the kept length is offered. */
+    @Test
+    fun historyRangesStopAtWhatIsKept() {
+        assertEquals(listOf(HistoryRange(1, true), HistoryRange(7, true), HistoryRange(30, false)), historyRanges(7))
+        assertEquals(
+            listOf(HistoryRange(1, true), HistoryRange(3, true), HistoryRange(7, false), HistoryRange(30, false)),
+            historyRanges(3),
+        )
+        assertEquals(listOf(HistoryRange(1, true), HistoryRange(7, true), HistoryRange(30, true)), historyRanges(30))
+        assertEquals(listOf(HistoryRange(1, true), HistoryRange(7, false), HistoryRange(30, false)), historyRanges(1))
+        assertEquals(7, defaultHistoryDays(30))
+        assertEquals(3, defaultHistoryDays(3))
+    }
+
     @Test
     fun endpointLabelsShowRealTimesAndAddDatesAcrossDays() {
-        val utc = TimeZone.getTimeZone("UTC")
         assertEquals(
             "00:00:01" to "00:00:31",
             chartEndpointLabels(listOf(1_000, 31_000), Locale.US, utc),
@@ -54,6 +125,10 @@ class MonitorHistoryTest {
             ),
         )
     }
+
+    private val utc = TimeZone.getTimeZone("UTC")
+
+    private fun Float.round() = Math.round(this * 1000) / 1000f
 
     private fun metric(
         timestamp: Long,
@@ -71,4 +146,9 @@ class MonitorHistoryTest {
         networkOut = 0f,
         cpuTemperatureC = temperature,
     )
+
+    private companion object {
+        const val MINUTE = 60_000L
+        const val HOUR = 60 * MINUTE
+    }
 }

@@ -718,7 +718,6 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
     LaunchedEffect(srv.id) {
         viewModel.seedHostMetricsFromCache(srv.id)
         viewModel.loadHostMetrics()
-        viewModel.loadMetricsHistory(srv.id)
     }
     val currentMetrics = viewModel.currentMetricsForServer(srv.id)
     val metricsAvailable = currentMetrics != null
@@ -909,50 +908,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
         }
 
         }
-        val history = viewModel.metricsHistory
-        if (history.size >= 2) {
-            item {
-                OmniCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.str_7_day_history), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    val series = remember(history) { buildHourlyMetricSeries(history) }
-                    MetricLineChart(
-                        points = series.cpu.map { it.value },
-                        timestamps = series.cpu.map { it.timestamp },
-                        color = accent,
-                        label = stringResource(R.string.cpu_hourly_avg),
-                        unit = "%",
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    MetricLineChart(
-                        points = series.ram.map { it.value },
-                        timestamps = series.ram.map { it.timestamp },
-                        color = OmniTheme.status.warn,
-                        label = stringResource(R.string.ram_hourly_avg),
-                        unit = "%",
-                    )
-                    if (series.temperature.isNotEmpty()) {
-                        val displayedTemperatures = series.temperature.map {
-                            celsiusToDisplay(it.value, measurementSystem)
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        MetricLineChart(
-                            points = displayedTemperatures,
-                            timestamps = series.temperature.map { it.timestamp },
-                            color = OmniTheme.status.error,
-                            label = stringResource(R.string.temperature_hourly_avg),
-                            unit = temperatureUnit(measurementSystem),
-                            maxY = maxOf(
-                                celsiusToDisplay(100f, measurementSystem),
-                                displayedTemperatures.max(),
-                            ),
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(stringResource(R.string.data_points_over_the_last_7, history.size), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
+        item { MetricHistoryCard(viewModel, srv, accent) }
     }
 }
 

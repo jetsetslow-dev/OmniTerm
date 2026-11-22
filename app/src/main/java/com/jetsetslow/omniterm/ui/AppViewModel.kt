@@ -2151,7 +2151,6 @@ class AppViewModel @JvmOverloads constructor(
 
     var hostMetrics by mutableStateOf(HostMetrics.EMPTY); private set
     var metricsLoading by mutableStateOf(false); private set
-    var metricsHistory by mutableStateOf<List<MetricHistoryEntity>>(emptyList()); private set
 
     /** User-tunable health-scoring thresholds/weights (Settings). Drives the score and breakdown. */
     var healthConfig by mutableStateOf(HealthScoringConfig.DEFAULT); private set
@@ -2167,12 +2166,20 @@ class AppViewModel @JvmOverloads constructor(
         hostMetricsById[serverId]?.let { hostMetrics = it }
     }
 
-    fun loadMetricsHistory(serverId: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val since = System.currentTimeMillis() - 7 * 24 * 60 * 60 * 1000L
-            val rows = repository.getMetricsSince(serverId, since)
-            withContext(Dispatchers.Main) { metricsHistory = rows }
-        }
+    /** Bumped for a host each time a sample of its history is stored, so open history charts reload. */
+    private val metricHistoryRevisions = mutableStateMapOf<Int, Int>()
+
+    fun metricHistoryRevision(serverId: Int): Int = metricHistoryRevisions[serverId] ?: 0
+
+    internal fun noteMetricHistoryChanged(serverId: Int) {
+        metricHistoryRevisions[serverId] = metricHistoryRevision(serverId) + 1
+    }
+
+    /** [serverId]'s stored history for the last [days] days, up to now. */
+    suspend fun loadMetricHistory(serverId: Int, days: Int): MetricHistoryWindow = withContext(Dispatchers.IO) {
+        val end = System.currentTimeMillis()
+        val start = end - days * DAY_MS
+        MetricHistoryWindow(start, end, repository.getMetricsSince(serverId, start))
     }
 
     var sftpPath by mutableStateOf(""); private set
@@ -3771,6 +3778,7 @@ class AppViewModel @JvmOverloads constructor(
                 cpuTemperatureC = metrics.cpuTempC,
             )
         )
+        withContext(Dispatchers.Main) { noteMetricHistoryChanged(srv.id) }
         evaluateAlertRules(
             srv,
             metrics.cpuPercent,

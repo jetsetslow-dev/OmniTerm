@@ -55,7 +55,13 @@
     <string name="disk_mounts">"Disk Mounts"</string>
     <string name="network">"Network"</string>
     <string name="per_interface_rates_appear_after_the">"Per-interface rates appear after the next refresh."</string>
-    <string name="str_7_day_history">"7-DAY HISTORY"</string>
+    <string name="history_title_days">"%1$d-DAY HISTORY"</string>
+    <string name="history_range_days">"%1$dd"</string>
+    <string name="history_none">"No history for this host in this range yet. OmniTerm records it while it checks the host."</string>
+    <string name="history_loading">"Loading history…"</string>
+    <string name="history_footer">"%1$s with data · %2$s"</string>
+    <string name="history_chart_description">"%1$s: %2$s with data, %3$s"</string>
+    <string name="host_history_title">"%1$s history"</string>
     <string name="cpu">"↓ CPU"</string>
     <string name="mem">"↓ MEM"</string>
     <string name="cpu_2">"CPU"</string>
@@ -617,7 +623,6 @@
     <string name="per_core">"PER-CORE (%1$s)"</string>
     <string name="tcp">"TCP: %1$s"</string>
     <string name="total">"total ↓%1$s ↑%2$s"</string>
-    <string name="data_points_over_the_last_7">"%1$s data points over the last 7 days"</string>
     <string name="reading_the_process_list">"Reading the process list…"</string>
     <string name="procs">"%1$s Procs"</string>
     <string name="the_process_list_came_back_empty">"The process list came back empty — this host may not support the command, or its output was not understood."</string>
@@ -693,6 +698,22 @@
     <string name="terminal_input">"Terminal input"</string>
     <string name="use_this_when_an_incognito_keyboard">"Use this when an incognito keyboard does not expose clipboard history."</string>
     <string name="terminal_paste">"Terminal paste"</string>
+    <plurals name="history_hours">
+        <item quantity="one">"%1$d hour"</item>
+        <item quantity="other">"%1$d hours"</item>
+    </plurals>
+    <plurals name="history_samples">
+        <item quantity="one">"%1$d sample"</item>
+        <item quantity="other">"%1$d samples"</item>
+    </plurals>
+    <plurals name="history_runs">
+        <item quantity="one">"in %1$d stretch"</item>
+        <item quantity="other">"in %1$d stretches"</item>
+    </plurals>
+    <plurals name="history_range_limited">
+        <item quantity="one">"History keeps %1$d day (Settings → Retention Window), so longer ranges are off."</item>
+        <item quantity="other">"History keeps %1$d days (Settings → Retention Window), so longer ranges are off."</item>
+    </plurals>
     <plurals name="paste_characters">
         <item quantity="one">"Paste %1$d character?"</item>
         <item quantity="other">"Paste %1$d characters?"</item>

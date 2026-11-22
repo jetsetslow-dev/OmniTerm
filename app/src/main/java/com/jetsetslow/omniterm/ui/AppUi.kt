@@ -2073,6 +2073,8 @@ fun ServersMainView(viewModel: AppViewModel) {
     // Source host for a "Duplicate": opens the add-sheet pre-filled from it (see AddServerSheet).
     var duplicatingFrom by remember { mutableStateOf<ServerEntity?>(null) }
     var selectedForActionSheet by remember { mutableStateOf<ServerEntity?>(null) }
+    // A host's stored history, which needs no connection, so it opens for an offline host too.
+    var historyFor by remember { mutableStateOf<ServerEntity?>(null) }
     var showBulkGroupDialog by remember { mutableStateOf(false) }
     var bulkGroupName by remember { mutableStateOf("") }
     var scoreDialogServer by remember { mutableStateOf<ServerEntity?>(null) }
@@ -2713,6 +2715,7 @@ fun ServersMainView(viewModel: AppViewModel) {
             AddServerSheet(viewModel = viewModel, serverToEdit = null, prefillFrom = s) { duplicatingFrom = null }
         }
 
+        historyFor?.let { srv -> MetricHistoryDialog(viewModel, srv, getServerColor(srv)) { historyFor = null } }
         // Host ellipsis parameters selector actions drawer drawer
         selectedForActionSheet?.let { srv ->
             AlertDialog(
@@ -2852,6 +2855,17 @@ fun ServersMainView(viewModel: AppViewModel) {
                             Icon(Icons.Filled.Speed, null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.monitor_live_metrics))
+                        }
+                        TextButton(
+                            onClick = {
+                                selectedForActionSheet = null
+                                historyFor = srv
+                            },
+                            modifier = Modifier.testTag("hosts.history"),
+                        ) {
+                            Icon(Icons.Filled.Timeline, null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.history))
                         }
                         TextButton(
                             onClick = {

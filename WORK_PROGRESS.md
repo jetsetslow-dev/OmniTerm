@@ -52,8 +52,38 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
 - Swiping on Fleet goes through all three tabs (Dashboard, Broadcast, Schedules); Schedules was
   skipped. Swiping back into a screen lands on its last tab, the one next to where you came from,
   so swiping back and forth returns to the same place.
+- Monitor's history chart places each hour at its time: hours with no data (the host was off, or
+  OmniTerm was not checking it) break the line and are shaded, instead of the hours either side
+  being joined. Hours are your phone's clock hours (in India they showed as ":30"). Pick 1, 7 or 30
+  days; ranges longer than Settings keeps are off, with the reason, and the kept length is offered
+  when it is none of those. The chart updates while it is open, the counts agree (hours with data,
+  and samples), and every line is in the host's colour rather than amber and red. A host's history
+  also opens from its Servers card (⋮ → History), offline or not.
 
 ## Fixes
+
+### History chart (item 7)
+
+- **Cause.** `MetricLineChart` spaced points by index, so a day with no data took no room and the
+  hours either side were joined. Hours were cut in UTC (`timestamp / HOUR`), so in a zone off UTC by
+  half an hour every point was at ":30" and a clock hour's samples were split. The range was fixed
+  at 7 days whatever Settings keeps. History loaded once when Monitor opened. The heading counted
+  hourly points as "samples" while the footer counted stored rows as "data points". RAM was drawn
+  amber and temperature red. History was only in Monitor, which lists online hosts.
+- **Fix.** `chartLayout` places points by time in the range, breaks the line where two points are
+  more than one and a half hours apart, shades those spans (and the time before the first point and
+  after the last), and draws a lone point as a dot. Hours are the phone's clock hours. One shared
+  `MetricHistoryCard` has a 1/7/30-day picker capped at the retention setting (longer ranges off,
+  with the reason; the kept length added when it is none of them), reloads when a sample is stored
+  (at most once a minute), counts hours and samples by name, and draws every series in the host's
+  colour. Monitor uses it, and the Servers card's menu opens it in a dialog for any host.
+- **Evidence.** `MonitorHistoryTest` (clock hours in India, points by time with breaks, leading and
+  trailing gaps, an empty range, the ranges per retention), `MetricHistoryCardRobolectricTest` (an
+  open card shows a sample stored after it opened, for an offline host).
+- **Negative control.** With today's behaviour behind the new functions, `MonitorHistoryTest`
+  failed four ways: 10:00 and 10:40 in India in two hours at 09:30 and 10:30, points at even
+  steps, no leading gap, and only a 7-day range. A card that loads once failed the reload test
+  (still 2 samples after the third was stored).
 
 ### Fleet swiping (item 5)
 
