@@ -433,6 +433,8 @@
     <string name="scales_text_across_all_screens">"Scales text across all screens."</string>
     <string name="keep_sessions_alive_in_background">"Keep sessions alive in background"</string>
     <string name="maintain_active_ssh_sftp_sessions_when">"Maintain active SSH/SFTP sessions when app is minimized"</string>
+    <string name="keep_alive_permissions_missing">"Notification access or the battery-optimization exemption is off, so Android may stop background sessions."</string>
+    <string name="keep_alive_permissions_granted">"Notification access and the battery-optimization exemption are on."</string>
     <string name="theme">"Theme"</string>
     <string name="applies_to_new_terminal_sessions_existing">"Applies to new terminal sessions. Existing sessions keep their current buffer."</string>
     <string name="smart_swipe_input">"Smart swipe input"</string>

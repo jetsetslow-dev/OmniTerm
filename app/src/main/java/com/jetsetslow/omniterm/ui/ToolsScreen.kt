@@ -4526,6 +4526,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             }
                             Switch(checked = draftBgKeepAlive, onCheckedChange = { draftBgKeepAlive = it })
                         }
+                        if (draftBgKeepAlive) KeepAlivePermissionsRow(viewModel)
                     }
                 }
 

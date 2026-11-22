@@ -9,6 +9,7 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.KEEP_ALIVE_PROMPT_SETTING
 import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.delay
@@ -55,6 +56,7 @@ class E2eForegroundServiceProofTest {
                 vm.navigateTo(Screen.About)
             }
             await("background keep-alive setting", 5_000) { vm.isBackgroundKeepAlive }
+            askKeepAliveQuestionAgain(vm)
             composeRule.runOnUiThread { vm.saveFlagSecureToggle(false) }
             await("recording-safe About window", 5_000) { !vm.isFlagSecureEnabled }
             composeRule.waitForIdle()
@@ -193,6 +195,7 @@ class E2eForegroundServiceProofTest {
                 vm.navigateTo(Screen.About)
             }
             await("background keep-alive setting", 5_000) { vm.isBackgroundKeepAlive }
+            askKeepAliveQuestionAgain(vm)
             composeRule.runOnUiThread { vm.saveFlagSecureToggle(false) }
             await("recording-safe About window", 5_000) { !vm.isFlagSecureEnabled }
             composeRule.waitForIdle()
@@ -287,6 +290,16 @@ class E2eForegroundServiceProofTest {
 
     private fun latestHeartbeat(buffer: String): Int =
         Regex("session heartbeat (\\d{4})").findAll(buffer).lastOrNull()?.groupValues?.get(1)?.toIntOrNull() ?: -1
+
+    /**
+     * "Keep sessions active in background?" is asked once and its answer kept (owner, 2026-11-22).
+     * A recording shows it being asked, so forget an answer from an earlier run first.
+     */
+    private suspend fun askKeepAliveQuestionAgain(vm: AppViewModel) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        AppRepository(AppDatabase.getDatabase(context)).deleteSetting(KEEP_ALIVE_PROMPT_SETTING)
+        await("keep-alive question unanswered", 5_000) { !vm.keepAlivePromptAnswered }
+    }
 
     private suspend fun await(label: String, timeoutMs: Long, predicate: () -> Boolean) {
         try {

@@ -1319,6 +1319,9 @@ internal val fleetPresetWindowsScripts: Map<String, String> = mapOf(
  * off, so it never lets other apps or AI assistants run scripts the user did not allow on this
  * phone. App Lock travels with the settings but comes back only to turn a lock on.
  */
+/** The answer to "Keep sessions active in background?": "grant" or "not_now"; absent until asked. */
+internal const val KEEP_ALIVE_PROMPT_SETTING = "background_keep_alive_prompt"
+
 internal val DEVICE_LOCAL_SETTINGS = setOf(
     "biometrics_enabled", "pin_failed_attempts", "pin_locked_until",
     Automation.SETTING_ENABLED,
@@ -1492,6 +1495,21 @@ class AppViewModel @JvmOverloads constructor(
     private var initialKeepScreenOnLoaded = false
     var isKeepScreenOnEnabled by mutableStateOf(false)
     var isBackgroundKeepAlive by mutableStateOf(false)
+
+    /**
+     * Whether "Keep sessions active in background?" was answered (Grant Permissions or Not now). It
+     * is asked once (owner, 2026-11-22), so the answer is kept with the keep-alive setting and comes
+     * back with a backup; Settings offers the permissions again.
+     */
+    var keepAlivePromptAnswered by mutableStateOf(false)
+        private set
+
+    fun answerKeepAlivePrompt(grant: Boolean) {
+        keepAlivePromptAnswered = true
+        viewModelScope.launch {
+            repository.insertSetting(KEEP_ALIVE_PROMPT_SETTING, if (grant) "grant" else "not_now")
+        }
+    }
     var isDarkModeEnabled by mutableStateOf<Boolean?>(null)
     // AMOLED dark variant: pure-black surfaces. Only takes effect while dark mode is active.
     var isAmoledEnabled by mutableStateOf(false)
@@ -3303,6 +3321,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 isBackgroundKeepAlive = backgroundKeepAlive
                 TerminalSessionManager.isBackgroundKeepAlive = backgroundKeepAlive
+                keepAlivePromptAnswered = list.any { it.key == KEEP_ALIVE_PROMPT_SETTING }
                 isDarkModeEnabled = darkModePref?.toBooleanStrictOrNull()
 
                 // Lock the screen on the first REAL settings emission (cold start). The settings

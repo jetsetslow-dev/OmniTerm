@@ -1621,18 +1621,16 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             )
 
                     // Background-session permissions are separate and only become relevant for an active
-                    // keep-alive session.
+                    // keep-alive session. They are asked about once; the answer is kept in settings.
                     var needsPermissions by remember { mutableStateOf(false) }
-                    var permissionPromptDismissed by rememberSaveable { mutableStateOf(false) }
+                    // Registered here, not in the dialog: answering closes the dialog, and Android's
+                    // answer to the request must still reach a screen that is listening.
+                    val requestKeepAlivePermissions = rememberKeepAlivePermissionRequest(viewModel)
                     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
                     val backgroundKeepAlive = viewModel.isBackgroundKeepAlive
                     val activeSessionCount = viewModel.activeSessions.size
                     fun refreshPermissionNeed() {
-                        val hasNotif = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
-                            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                        val pm = context.getSystemService(android.os.PowerManager::class.java)
-                        val hasBatt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-                        needsPermissions = backgroundKeepAlive && activeSessionCount > 0 && (!hasNotif || !hasBatt)
+                        needsPermissions = backgroundKeepAlive && activeSessionCount > 0 && keepAlivePermissionsMissing(context)
                     }
                     // The lifecycle observer is installed after the Activity's initial ON_RESUME. React to
                     // in-app state changes too, otherwise enabling keep-alive for an already-connected
@@ -1668,8 +1666,14 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             },
                             onNotNow = { localNetworkPromptDismissed = true },
                         )
-                    } else if (needsPermissions && !permissionPromptDismissed) {
-                        FirstRunDialog(viewModel) { permissionPromptDismissed = true }
+                    } else if (needsPermissions && !viewModel.keepAlivePromptAnswered) {
+                        FirstRunDialog(
+                            onGrant = {
+                                viewModel.answerKeepAlivePrompt(grant = true)
+                                requestKeepAlivePermissions()
+                            },
+                            onNotNow = { viewModel.answerKeepAlivePrompt(grant = false) },
+                        )
                     }
                 }
                 // A landscape keyboard leaves no height to spare: the ad steps aside while the user
@@ -1932,8 +1936,25 @@ private fun AdBanner() {
     }
 }
 
+/**
+ * Whether what keeps background sessions reliable is missing: notification access (Android 13 and
+ * later) or the battery-optimization exemption.
+ */
+fun keepAlivePermissionsMissing(context: android.content.Context): Boolean {
+    val hasNotif = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    val pm = context.getSystemService(android.os.PowerManager::class.java)
+    val hasBatt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    return !hasNotif || !hasBatt
+}
+
+/**
+ * Asks for notification access, then opens Android's battery-optimization list; returns the action
+ * that starts it. Remember it in a composable that stays on screen until Android answers: the
+ * keep-alive question's dialog closes as soon as it is answered.
+ */
 @Composable
-fun FirstRunDialog(viewModel: AppViewModel, onNotNow: () -> Unit = {}) {
+fun rememberKeepAlivePermissionRequest(viewModel: AppViewModel): () -> Unit {
     val context = androidx.compose.ui.platform.LocalContext.current
     fun launchBatteryOptimizationSettings() {
         // Open Android's neutral settings list. Requesting a direct package exemption requires a
@@ -1965,7 +1986,48 @@ fun FirstRunDialog(viewModel: AppViewModel, onNotNow: () -> Unit = {}) {
             }
         }
     }
+    return {
+        val needsNotificationPermission = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (needsNotificationPermission) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            launchBatteryOptimizationSettings()
+        }
+    }
+}
 
+/**
+ * Settings' way to change the answer to "Keep sessions active in background?": what is missing,
+ * and Grant Permissions, re-read each time Settings is shown again (after Android's own screens).
+ */
+@Composable
+fun KeepAlivePermissionsRow(viewModel: AppViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val request = rememberKeepAlivePermissionRequest(viewModel)
+    var missing by remember { mutableStateOf(keepAlivePermissionsMissing(context)) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        missing = keepAlivePermissionsMissing(context)
+        onPauseOrDispose { }
+    }
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Text(
+            stringResource(if (missing) R.string.keep_alive_permissions_missing else R.string.keep_alive_permissions_granted),
+            fontSize = 10.sp,
+            color = if (missing) OmniColors.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (missing) {
+            TextButton(onClick = {
+                viewModel.answerKeepAlivePrompt(grant = true)
+                request()
+            }) { Text(stringResource(R.string.grant_permissions)) }
+        }
+    }
+}
+
+/** "Keep sessions active in background?": asked once, when a kept-alive session lacks permissions. */
+@Composable
+fun FirstRunDialog(onGrant: () -> Unit, onNotNow: () -> Unit) {
     AlertDialog(
         onDismissRequest = onNotNow,
         title = { Text(stringResource(R.string.keep_sessions_active_in_background)) },
@@ -1977,17 +2039,7 @@ fun FirstRunDialog(viewModel: AppViewModel, onNotNow: () -> Unit = {}) {
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val needsNotificationPermission = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                    if (needsNotificationPermission) {
-                        notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        launchBatteryOptimizationSettings()
-                    }
-                }
-            ) {
+            Button(onClick = onGrant) {
                 Text(stringResource(R.string.grant_permissions))
             }
         },

@@ -21,6 +21,11 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
 - App Lock now asks again after you close the app (Back twice, or swiping it away in Recents), even
   inside the time you chose. Switching apps, Home, turning the screen off, rotating, and Android
   closing OmniTerm in the background keep it unlocked for that time, as before.
+- "Keep sessions active in background?" is asked once. Its answer (Grant Permissions or Not now) is
+  kept with the app's settings and comes back with a backup, so rotating, closing and reopening, or
+  a new screen no longer asks again. Settings shows, under "Keep sessions alive in background",
+  whether notification access and the battery-optimization exemption are on, with Grant Permissions
+  while either is off.
 
 ## Fixes
 
@@ -103,6 +108,26 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   rotation as leaving locks the rebuilt screen under "Immediately", and letting a stop after the
   exit open a window writes one to disk.
 
+### "Keep sessions active in background?" asked once (owner, 2026-11-22)
+
+- **Cause.** Whether the question had been answered lived only in the screen's saved state, so a
+  new screen (Back and reopen, a new task) asked again, and Grant Permissions recorded nothing at
+  all: the dialog stayed up behind Android's permission screen, and was still there after it while a
+  permission was missing.
+- **Fix.** The answer is a setting, `background_keep_alive_prompt` ("grant" or "not_now"), beside
+  the keep-alive switch's `background_keep_alive`; there is no second switch. The dialog shows only
+  while it is unset. The permission request moved out of the dialog into the main screen, so
+  Android's answer still arrives after the dialog closes, and the same request backs a new Grant
+  Permissions row in Settings under the existing keep-alive switch (shown while keep-alive is on
+  and a permission is missing). The setting is in backups like the others. The two Play-recording
+  device tests forget the answer before they record the question.
+- **Evidence.** `KeepAlivePromptRobolectricTest` drives the real `MainActivity`: Not now, then a
+  rotation and a new screen; Grant Permissions, then a new screen; neither asks again.
+  `HistoryBackupRobolectricTest` restores the answer from a backup.
+- **Negative control.** On the code before the fix both screen tests failed: Not now was asked
+  again on the new screen, and Grant Permissions left the dialog up. Not saving the answer fails
+  both again; leaving it out of backups fails the restore ("expected not_now but was null").
+
 ## Device checks
 
 API 35 emulator, repo SSH fixtures. Filled in as each check runs.
@@ -118,3 +143,4 @@ API 35 emulator, repo SSH fixtures. Filled in as each check runs.
 | Migration test 30 to 31 on API 35 | pending |
 | One Retry on a host that fails to sign in | pending |
 | Resume after a host key change: trust prompt | pending |
+| Keep-alive question: answer, rotate, Back and reopen, change in Settings | pending |

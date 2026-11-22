@@ -22,6 +22,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BackupContents
 import com.jetsetslow.omniterm.ui.BackupHistory
 import com.jetsetslow.omniterm.ui.BackupSelection
+import com.jetsetslow.omniterm.ui.KEEP_ALIVE_PROMPT_SETTING
 import com.jetsetslow.omniterm.ui.backupTooLargeToRestore
 import com.jetsetslow.omniterm.ui.hashPinForStorage
 import kotlinx.coroutines.CompletableDeferred
@@ -29,6 +30,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -225,6 +227,23 @@ class HistoryBackupRobolectricTest {
         restore(model, main, backup, BackupSelection(automation = false))
         assertEquals(emptyList<Any>(), repo.getAutomationGrants())
         assertNull(repo.getSetting(McpSettings.TOKEN_HASH))
+    }
+
+    /** The answer to "Keep sessions active in background?" comes back with the settings. */
+    @Test
+    fun theKeepAliveAnswerComesBackWithTheSettings() = withModel { model, main, repo, db ->
+        repo.insertSetting("background_keep_alive", "true")
+        withContext(main) { model.answerKeepAlivePrompt(grant = false) }
+        waitWhileOnMain(main) { !model.keepAlivePromptAnswered }
+        withTimeout(5_000) { while (repo.getSetting(KEEP_ALIVE_PROMPT_SETTING) == null) delay(10) }
+        val backup = export(model, main, BackupSelection())
+
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        waitWhileOnMain(main) { model.keepAlivePromptAnswered }
+        restore(model, main, backup, BackupSelection())
+        assertEquals("not_now", repo.getSetting(KEEP_ALIVE_PROMPT_SETTING))
+        assertEquals("true", repo.getSetting("background_keep_alive"))
+        waitWhileOnMain(main) { !model.keepAlivePromptAnswered }
     }
 
     @Test
