@@ -59,8 +59,38 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   when it is none of those. The chart updates while it is open, the counts agree (hours with data,
   and samples), and every line is in the host's colour rather than amber and red. A host's history
   also opens from its Servers card (⋮ → History), offline or not.
+- The host editor and the tunnel editors have Cancel, Test and Save at the bottom of every tab and
+  page. Save checks every tab, so jumping straight to Advanced and saving no longer keeps a port of
+  70000: it opens Connection and says what to fix, and a tab you left with a problem is marked.
+  Test tries the host as typed so far, from any tab. A tap outside or Back asks before it throws
+  away unsaved changes; Cancel still closes at once. Next still walks a new host through the tabs.
 
 ## Fixes
+
+### Editor buttons (item 8)
+
+- **Cause.** The host editor put Save only on its last tab and Test only on Credentials; the other
+  tabs had Back and Next. Its checks ran only in Next, and the SSH port only when leaving
+  Credentials, so jumping to Advanced and saving kept 70000 (and a number too long to read was saved
+  as 22). The tunnel editors had their Test inside the part that scrolls. A tap outside or Back
+  dropped every unsaved change at once.
+- **Fix.** One shared `EditorActionBar` (Cancel, Test, Save; Next for a new host) and `EditorDialog`
+  (the bar outside the scrolling part, and a discard question on a tap outside or Back when
+  something changed) are used by the host editor and all four tunnel editors. `hostDraftProblems`
+  is the one check behind Save, Next and the tabs: Save opens the first problem's tab, a tab left
+  with a problem is marked, and ports are parsed strictly once it passes. Test runs from every tab
+  with the draft as it stands, and refuses only without an address or with a port out of range.
+  Nebula and Cloudflare Access have Test in the bar; WireGuard and Tailscale have no test before a
+  tunnel is saved, so their bar has Cancel and Save. Whether anything changed is read when Back is
+  pressed, so a keystroke made just before it is not lost.
+- **Evidence.** `HostEditorActionsRobolectricTest`: saving from Advanced with port 70000 opens
+  Connection with "SSH port: Must be 1-65535" and saves nothing; Cancel and one Test on each tab,
+  each testing the typed address and port; Back closes an untouched editor, asks for a changed one,
+  keeps it on Cancel and closes it on Discard. The tunnel tests that tapped Test or Back now use the
+  bar.
+- **Negative control.** On today's editor (with only the tunnel list collected outside the dialog,
+  which the test needs), all three failed: Save went on to "Save without testing?" with port
+  70000, the Connection tab had no Test, and Back closed a changed editor without asking.
 
 ### History chart (item 7)
 

@@ -94,7 +94,7 @@ class E2eNebulaTunnelTest {
             rule.onNodeWithTag("vpn.config").performTextReplacement(config)
             rule.waitUntil(10_000) { !visible("vpn.check") }
             rule.onNodeWithTag("vpn.nebula.host").performScrollTo().performTextInput("10.88.0.3")
-            rule.onNodeWithTag("vpn.nebula.test").performScrollTo().performClick()
+            rule.onNodeWithTag("vpn.nebula.test").performClick()
             rule.waitUntil(30_000) { visible("vpn.nebula.result") }
             rule.onNodeWithTag("vpn.nebula.result").assert(hasText("Connected through Nebula", substring = true))
             assertTrue("Nebula alone must register for Android network changes", TailscaleNetwork.followingChanges)
@@ -139,7 +139,7 @@ class E2eNebulaTunnelTest {
                 rule.onNodeWithTag("vpn.config").performTextReplacement(config)
                 rule.waitUntil(10_000) { !visible("vpn.check") }
                 rule.onNodeWithTag("vpn.nebula.host").performScrollTo().performTextInput("10.88.0.3")
-                rule.onNodeWithTag("vpn.nebula.test").performScrollTo().performClick()
+                rule.onNodeWithTag("vpn.nebula.test").performClick()
                 rule.waitUntil(30_000) { visible("vpn.nebula.result") }
                 rule.onNodeWithTag("vpn.nebula.result").assert(hasText("already running", substring = true))
                 open.output.write("SSH-2.0-OmniTermE2e\r\n".toByteArray())

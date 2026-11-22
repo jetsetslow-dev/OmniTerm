@@ -301,12 +301,38 @@ private fun TunnelEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, k
     LaunchedEffect(config) {
         checkMessage = if (config.isBlank()) null else withContext(Dispatchers.Default) { viewModel.checkTunnelConfig(config, kind) }
     }
+    // Nebula can test the pasted configuration; WireGuard has no test before it is saved.
+    val nebulaTarget = remember { NebulaTestTarget() }
+    var testing by remember { mutableStateOf(false) }
+    var testResult by remember(config, nebulaTarget.host, nebulaTarget.port) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val scope = rememberCoroutineScope()
+    val nebulaOk = stringResource(R.string.vpn_nebula_test_ok)
+    val nebulaOkRunning = stringResource(R.string.vpn_nebula_test_ok_running)
     TunnelEditorFrame(
         title = stringResource(if (existing != null) R.string.vpn_edit_title else if (kind == TunnelKinds.NEBULA) R.string.vpn_nebula_add_title else R.string.vpn_add_title),
         name = name,
         onName = { name = it },
         saving = saving,
         canSave = !saving && checkMessage == null,
+        hasChanges = rememberEditorChanges { listOf(name, config, directWifi) },
+        test = if (kind != TunnelKinds.NEBULA) null else EditorTest(
+            onTest = {
+                testing = true
+                val draft = config
+                val host = nebulaTarget.host
+                val port = nebulaTarget.port
+                scope.launch {
+                    testResult = testNebulaDraft(draft, host, port, nebulaOk, nebulaOkRunning)
+                    testing = false
+                }
+            },
+            running = testing,
+            enabled = checkMessage == null && config.isNotBlank() && nebulaTarget.host.isNotBlank(),
+            result = testResult?.second,
+            passed = testResult?.first == true,
+            tag = "vpn.nebula.test",
+            resultTag = "vpn.nebula.result",
+        ),
         onSave = {
             saving = true
             problem = null
@@ -334,7 +360,7 @@ private fun TunnelEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, k
         problem?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.problem")) }
         TunnelDirectWifiEditor(directWifi) { directWifi = it }
         if (kind == TunnelKinds.NEBULA) {
-            NebulaConfigTest(config, checkMessage == null && config.isNotBlank())
+            NebulaTestFields(nebulaTarget)
             Text(stringResource(R.string.vpn_nebula_privacy), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             Text(stringResource(R.string.vpn_privacy), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -382,6 +408,7 @@ private fun TailscaleEditDialog(viewModel: AppViewModel, existing: TunnelEntity?
         onName = { name = it },
         saving = saving,
         canSave = loaded && !saving && checkMessage == null,
+        hasChanges = rememberEditorChanges(ready = loaded) { listOf(name, control, authKey, device, directWifi) },
         onSave = {
             saving = true
             problem = null
@@ -438,9 +465,10 @@ private fun AccessEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, o
     var clientId by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(existing == null) }
-    var busy by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
-    var result by remember(hostname, clientId, secret) { mutableStateOf<String?>(null) }
+    var result by remember(hostname, clientId, secret) { mutableStateOf<Pair<Boolean, String>?>(null) }
     var directWifi by remember { mutableStateOf(TunnelNetworks.names(existing?.directWifi.orEmpty())) }
     val scope = rememberCoroutineScope()
     val success = stringResource(R.string.vpn_access_test_ok)
@@ -450,14 +478,35 @@ private fun AccessEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, o
     val settings = CloudflareAccessSettings(hostname, clientId, secret)
     TunnelEditorFrame(
         title = stringResource(if (existing == null) R.string.vpn_add_access else R.string.vpn_edit_title),
-        name = name, onName = { name = it }, saving = busy, canSave = loaded && !busy,
+        name = name, onName = { name = it }, saving = saving, canSave = loaded && !saving,
+        hasChanges = rememberEditorChanges(ready = loaded) { listOf(name, hostname, clientId, secret, directWifi) },
         onSave = {
-            busy = true
+            saving = true
             viewModel.saveAccessTunnel(existing?.id, name, settings, directWifi) { err ->
-                busy = false
+                saving = false
                 if (err == null) onDone() else problem = err
             }
         }, onDone = onDone,
+        test = EditorTest(
+            onTest = {
+                testing = true
+                result = null
+                scope.launch {
+                    val config = viewModel.accessConfig(existing?.id, settings)
+                    result = withContext(Dispatchers.IO) {
+                        runCatching { TunnelProbe.access(config, hostname.trim()) }
+                            .fold({ true to success }, { false to (it.message ?: "Connection failed.") })
+                    }
+                    testing = false
+                }
+            },
+            running = testing,
+            enabled = loaded,
+            result = result?.second,
+            passed = result?.first == true,
+            tag = "vpn.access.test",
+            resultTag = "vpn.access.result",
+        ),
     ) {
         Text(stringResource(R.string.vpn_access_privacy), fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("vpn.access.privacy"))
         OutlinedTextField(
@@ -476,25 +525,17 @@ private fun AccessEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, o
             )
         }
         Text(stringResource(if (existing == null) R.string.vpn_access_token_help else R.string.vpn_access_keep), fontSize = 11.sp)
-        TextButton(enabled = loaded && !busy, modifier = Modifier.testTag("vpn.access.test"), onClick = {
-            busy = true
-            result = null
-            scope.launch {
-                val config = viewModel.accessConfig(existing?.id, settings)
-                result = withContext(Dispatchers.IO) {
-                    runCatching { TunnelProbe.access(config, hostname.trim()) }.fold({ success }, { it.message ?: "Connection failed." })
-                }
-                busy = false
-            }
-        }) { Text(stringResource(R.string.vpn_access_test)) }
-        result?.let { Text(it, modifier = Modifier.testTag("vpn.access.result"), fontSize = 12.sp) }
         problem?.let { Text(it, modifier = Modifier.testTag("vpn.problem"), color = MaterialTheme.colorScheme.error) }
         TunnelDirectWifiEditor(directWifi) { directWifi = it }
         Text(stringResource(R.string.vpn_access_host_help), fontSize = 11.sp)
     }
 }
 
-/** What both tunnel editors share: the title, the tunnel's name above [fields], and Save and Cancel. */
+/**
+ * What every tunnel editor shares: the title, the tunnel's name above [fields], and the editors'
+ * [EditorActionBar] with Cancel, Save and, for a kind that can test a draft, [test]. With unsaved
+ * changes ([hasChanges]) a tap outside or Back asks first.
+ */
 @Composable
 private fun TunnelEditorFrame(
     title: String,
@@ -502,14 +543,29 @@ private fun TunnelEditorFrame(
     onName: (String) -> Unit,
     saving: Boolean,
     canSave: Boolean,
+    hasChanges: () -> Boolean,
     onSave: () -> Unit,
     onDone: () -> Unit,
+    test: EditorTest? = null,
     fields: @Composable ColumnScope.() -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDone() },
-        title = { Text(title) },
-        text = {
+    EditorDialog(
+        title = title,
+        hasChanges = hasChanges,
+        saving = saving,
+        onClose = onDone,
+        actions = {
+            EditorActionBar(
+                onCancel = onDone,
+                onSave = onSave,
+                saveLabel = stringResource(R.string.vpn_save),
+                saving = saving,
+                saveEnabled = canSave,
+                saveTag = "vpn.save",
+                test = test,
+            )
+        },
+        content = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = name,
@@ -521,10 +577,6 @@ private fun TunnelEditorFrame(
                 fields()
             }
         },
-        confirmButton = {
-            TextButton(enabled = canSave, onClick = onSave, modifier = Modifier.testTag("vpn.save")) { Text(stringResource(R.string.vpn_save)) }
-        },
-        dismissButton = { TextButton(onClick = onDone, enabled = !saving) { Text(stringResource(R.string.vpn_cancel)) } },
     )
 }
 

@@ -3107,6 +3107,8 @@ fun AddServerSheet(
 
     val savedKeys by viewModel.keys.collectAsStateWithLifecycle()
     val savedProfiles by viewModel.profiles.collectAsStateWithLifecycle()
+    // Collected here, outside the dialog: the dialog's window has a lifecycle of its own.
+    val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
 
     // Resolve what each secret should be on save: typed text wins, otherwise the stored value is
     // kept unless the user asked to forget it. Also used by Test Connection so a blank field
@@ -3140,6 +3142,67 @@ fun AddServerSheet(
         mutableStateOf(if (serverToEdit != null) connectionSignature() else null)
     }
 
+    // Every problem in the draft, by tab: Save, Next and the tabs run this one check. A tab's problems
+    // show once the user has left it, and every tab's once Save was pressed.
+    val problems = hostDraftProblems(name, host, port, user, authType, selectedProfileId, selectedKey, proxyType, proxyPort)
+    var checkedTabs by remember { mutableStateOf(emptySet<Int>()) }
+    // Why Test could not run; it goes once the problem is fixed.
+    var testRefusal by remember { mutableStateOf<String?>(null) }
+    val shownTestResult = testRefusal?.takeIf { refusal -> problems.any { it.message == refusal } } ?: testResultText
+    val hasChanges = rememberEditorChanges {
+        listOf(
+            name, host, port, user, group, tags, serverColor, authType, password, forgetPassword, selectedKey,
+            selectedProfileId, saveProfile, notes, keepAlive, compression, persistentSession, agentForwarding,
+            sudoPassword, forgetSudoPassword, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword,
+            forgetProxyPassword, proxyKeyAlias, tunnelId, tunnelHost,
+        )
+    }
+
+    fun goToTab(tab: Int) {
+        checkedTabs = checkedTabs + activeTab
+        errorText = null
+        activeTab = tab
+    }
+
+    // Next, for a new host: on to the next tab once this one has no problem left.
+    fun next() {
+        checkedTabs = checkedTabs + activeTab
+        errorText = null
+        if (problems.none { it.tab.ordinal == activeTab }) activeTab += 1
+    }
+
+    // A REAL SSH connection and credential test (not just a TCP ping) of the draft as it stands, from any tab.
+    fun testDraft() {
+        problems.firstOrNull { it.stopsTest }?.let { problem ->
+            checkedTabs = checkedTabs + problem.tab.ordinal
+            testRefusal = problem.message
+            return
+        }
+        testRefusal = null
+        testingConnection = true
+        testResultText = null
+        // Bind the eventual OK to the fields as they were when the test
+        // started — edits made while it runs still require a retest.
+        val signatureAtStart = connectionSignature()
+        dismissKeyboard()
+        viewModel.testConnectionDraft(
+            host = host, port = checkedPort(port), username = user,
+            displayName = name.trim(),
+            authType = authType, password = effectivePassword(),
+            keyAlias = selectedKey, profileId = selectedProfileId,
+            proxyType = proxyType, proxyHost = proxyHost,
+            proxyPort = checkedProxyPort(proxyPort),
+            proxyUser = proxyUser, proxyPassword = effectiveProxyPassword(),
+            proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
+            tunnelId = tunnelId,
+            tunnelHost = tunnelHost.takeIf { tunnelId != null }.orEmpty(),
+        ) { err ->
+            testingConnection = false
+            testResultText = err?.let { "Connection failed: $it" } ?: "Connection OK"
+            if (err == null) testedOkSignature = signatureAtStart
+        }
+    }
+
     fun saveServerDraft() {
         if (savingServer) return
         savingServer = true
@@ -3148,7 +3211,7 @@ fun AddServerSheet(
                 serverToEdit.copy(
                     name = name,
                     host = host,
-                    port = port.toIntOrNull() ?: 22,
+                    port = checkedPort(port),
                     username = user,
                     groupName = group,
                     tags = HostTags.format(HostTags.parse(tags)),
@@ -3166,7 +3229,7 @@ fun AddServerSheet(
                     sudoPassword = effectiveSudoPassword(),
                     proxyType = proxyType,
                     proxyHost = proxyHost,
-                    proxyPort = proxyPort.toIntOrNull() ?: 0,
+                    proxyPort = checkedProxyPort(proxyPort),
                     proxyUser = proxyUser,
                     proxyPassword = effectiveProxyPassword(),
                     proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
@@ -3186,7 +3249,7 @@ fun AddServerSheet(
             viewModel.addServer(
                 name = name,
                 host = host,
-                port = port.toIntOrNull() ?: 22,
+                port = checkedPort(port),
                 username = user,
                 group = group,
                 authType = authType,
@@ -3204,7 +3267,7 @@ fun AddServerSheet(
                 sudoPassword = sudoPassword,
                 proxyType = proxyType,
                 proxyHost = proxyHost,
-                proxyPort = proxyPort.toIntOrNull() ?: 0,
+                proxyPort = checkedProxyPort(proxyPort),
                 proxyUser = proxyUser,
                 proxyPassword = proxyPassword,
                 proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
@@ -3230,10 +3293,65 @@ fun AddServerSheet(
         if (serverToEdit == null && duplicate != null) confirmDuplicateHost = duplicate else saveServerDraft()
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!savingServer) onDismiss() },
-        title = { Text(if (isDuplicate) stringResource(R.string.duplicate_host) else if (serverToEdit == null) stringResource(R.string.add_linux_remote_host) else stringResource(R.string.edit_linux_remote_host)) },
-        text = {
+    // Save checks every tab, from any tab, and opens the first one with a problem.
+    fun trySave() {
+        checkedTabs = HostEditorTab.entries.map { it.ordinal }.toSet()
+        problems.firstOrNull()?.let { problem ->
+            errorText = null
+            activeTab = problem.tab.ordinal
+            return
+        }
+        val candidate = ServerEntity(
+            id = serverToEdit?.id ?: 0, name = name, host = host,
+            port = checkedPort(port), username = user,
+            authType = authType, authProfileId = selectedProfileId,
+            tunnelId = tunnelId, tunnelHost = tunnelHost.trim().takeIf { tunnelId != null }.orEmpty(),
+        )
+        val identity = com.jetsetslow.omniterm.data.serverIdentity(candidate, savedProfiles)
+        val sameLogin = if (identity == null) null else allServers.firstOrNull {
+            it.id != candidate.id && com.jetsetslow.omniterm.data.serverIdentity(it, savedProfiles) == identity
+        }
+        if (sameLogin != null) {
+            errorText = com.jetsetslow.omniterm.data.duplicateServerMessage(sameLogin.name)
+            return
+        }
+        errorText = null
+        // An untested configuration can still be saved, but only deliberately: a host
+        // may be reachable through a route this phone's check cannot reproduce. The
+        // real SSH handshake still asks to trust the host key on first connect.
+        if (connectionSignature() != testedOkSignature) {
+            confirmUnverifiedSave = true
+            return
+        }
+        saveAfterVerification()
+    }
+
+    EditorDialog(
+        title = if (isDuplicate) stringResource(R.string.duplicate_host) else if (serverToEdit == null) stringResource(R.string.add_linux_remote_host) else stringResource(R.string.edit_linux_remote_host),
+        hasChanges = hasChanges,
+        saving = savingServer,
+        onClose = onDismiss,
+        actions = {
+            EditorActionBar(
+                onCancel = onDismiss,
+                onSave = { trySave() },
+                saveLabel = stringResource(if (serverToEdit != null) R.string.update_server else R.string.save_server),
+                saving = savingServer,
+                savingLabel = stringResource(R.string.saving_server),
+                test = EditorTest(
+                    onTest = { testDraft() },
+                    running = testingConnection,
+                    result = shownTestResult,
+                    passed = shownTestResult == "Connection OK",
+                ),
+                onNext = if (serverToEdit == null && activeTab < HostEditorTab.entries.lastIndex) {
+                    { next() }
+                } else {
+                    null
+                },
+            )
+        },
+        content = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3248,15 +3366,34 @@ fun AddServerSheet(
                     }
                 }
                 PrimaryTabRow(selectedTabIndex = activeTab) {
-                    Tab(selected = activeTab == 0, onClick = { activeTab = 0 }) { Text(stringResource(R.string.connection), fontSize = 12.sp, modifier = Modifier.padding(8.dp)) }
-                    Tab(selected = activeTab == 1, onClick = { activeTab = 1 }) { Text(stringResource(R.string.credentials), fontSize = 12.sp, modifier = Modifier.padding(8.dp)) }
-                    Tab(selected = activeTab == 2, onClick = { activeTab = 2 }) { Text(stringResource(R.string.advanced), fontSize = 12.sp, modifier = Modifier.padding(8.dp)) }
+                    HostEditorTab.entries.forEach { tab ->
+                        // A tab the user left with a problem on it is marked.
+                        val flagged = tab.ordinal in checkedTabs && problems.any { it.tab == tab }
+                        Tab(
+                            selected = activeTab == tab.ordinal,
+                            onClick = { goToTab(tab.ordinal) },
+                            modifier = Modifier.testTag("serverForm.tab.${tab.name.lowercase()}"),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(8.dp)) {
+                                if (flagged) {
+                                    Icon(
+                                        Icons.Filled.Error,
+                                        contentDescription = stringResource(R.string.editor_tab_problem),
+                                        tint = OmniTheme.status.error,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Text(stringResource(tab.label), fontSize = 12.sp, color = if (flagged) OmniTheme.status.error else Color.Unspecified)
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                errorText?.let {
-                    Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                (errorText ?: problems.firstOrNull { it.tab.ordinal == activeTab && activeTab in checkedTabs }?.message)?.let {
+                    Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp).testTag("serverForm.problem"))
                 }
 
                 if (activeTab == 0) {
@@ -3419,45 +3556,6 @@ fun AddServerSheet(
                                 }
                             }
                         }
-
-                        // REAL SSH connection + credential test (not just a TCP ping).
-                        testResultText?.let {
-                            Text(it, color = if (it == "Connection OK") OmniTheme.status.ok else OmniTheme.status.error, fontSize = 12.sp)
-                        }
-                        Button(
-                            onClick = {
-                                testingConnection = true
-                                testResultText = null
-                                // Bind the eventual OK to the fields as they were when the test
-                                // started — edits made while it runs still require a retest.
-                                val signatureAtStart = connectionSignature()
-                                dismissKeyboard()
-                                viewModel.testConnectionDraft(
-                                    host = host, port = port.toIntOrNull() ?: 22, username = user,
-                                    displayName = name.trim(),
-                                    authType = authType, password = effectivePassword(),
-                                    keyAlias = selectedKey, profileId = selectedProfileId,
-                                    proxyType = proxyType, proxyHost = proxyHost,
-                                    proxyPort = proxyPort.toIntOrNull() ?: 0,
-                                    proxyUser = proxyUser, proxyPassword = effectiveProxyPassword(),
-                                    proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
-                                    tunnelId = tunnelId,
-                                    tunnelHost = tunnelHost.takeIf { tunnelId != null }.orEmpty(),
-                                ) { err ->
-                                    testingConnection = false
-                                    testResultText = err?.let { "Connection failed: $it" } ?: "Connection OK"
-                                    if (err == null) testedOkSignature = signatureAtStart
-                                }
-                            },
-                            modifier = Modifier.align(Alignment.End),
-                            enabled = !testingConnection
-                        ) {
-                            if (testingConnection) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text(stringResource(R.string.test_connection))
-                            }
-                        }
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3515,7 +3613,7 @@ fun AddServerSheet(
 
                         Spacer(Modifier.height(12.dp))
                         HostVpnTunnelPicker(
-                            tunnels = viewModel.tunnels.collectAsStateWithLifecycle().value,
+                            tunnels = savedTunnels,
                             selected = tunnelId,
                             onSelect = { tunnelId = it },
                             tunnelHost = tunnelHost,
@@ -3586,69 +3684,6 @@ fun AddServerSheet(
                 }
             }
         },
-        confirmButton = {
-            if (activeTab < 2) {
-                // Tabs 1 & 2 are mandatory steps → advance with Next (with light validation).
-                Button(onClick = {
-                    errorText = null
-                    if (activeTab == 0) {
-                        if (name.isBlank() || host.isBlank()) { errorText = "Name and host are required."; return@Button }
-                        activeTab = 1
-                    } else {
-                        // Ports and keep-alive silently fell back to defaults when unparseable,
-                        // which saved a host that connects somewhere the user never typed.
-                        portError(port)?.let { errorText = "SSH port: $it"; return@Button }
-                        if (proxyType != "none" && proxyPort.isNotBlank()) {
-                            portError(proxyPort)?.let { errorText = "Proxy port: $it"; return@Button }
-                        }
-                        if (authType != "profile" && user.isBlank()) { errorText = "SSH username is required."; return@Button }
-                        if (authType == "profile" && selectedProfileId == null) { errorText = "Select a credential profile."; return@Button }
-                        if (authType == "key" && selectedKey.isBlank()) { errorText = "Select a key."; return@Button }
-                        activeTab = 2
-                    }
-                }) { Text(stringResource(R.string.next)) }
-            } else {
-                Button(
-                    enabled = !savingServer,
-                    onClick = {
-                        val candidate = ServerEntity(
-                            id = serverToEdit?.id ?: 0, name = name, host = host,
-                            port = port.toIntOrNull() ?: 22, username = user,
-                            authType = authType, authProfileId = selectedProfileId,
-                            tunnelId = tunnelId, tunnelHost = tunnelHost.trim().takeIf { tunnelId != null }.orEmpty(),
-                        )
-                        val identity = com.jetsetslow.omniterm.data.serverIdentity(candidate, savedProfiles)
-                        val sameLogin = if (identity == null) null else allServers.firstOrNull {
-                            it.id != candidate.id && com.jetsetslow.omniterm.data.serverIdentity(it, savedProfiles) == identity
-                        }
-                        if (sameLogin != null) {
-                            errorText = com.jetsetslow.omniterm.data.duplicateServerMessage(sameLogin.name)
-                            return@Button
-                        }
-                        errorText = null
-                        // An untested configuration can still be saved, but only deliberately: a host
-                        // may be reachable through a route this phone's check cannot reproduce. The
-                        // real SSH handshake still asks to trust the host key on first connect.
-                        if (connectionSignature() != testedOkSignature) {
-                            confirmUnverifiedSave = true
-                            return@Button
-                        }
-                        saveAfterVerification()
-                    }
-                ) {
-                    if (savingServer) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.saving_server))
-                    } else Text(if (serverToEdit != null) stringResource(R.string.update_server) else stringResource(R.string.save_server))
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(enabled = !savingServer, onClick = { if (activeTab > 0) activeTab -= 1 else onDismiss() }) {
-                Text(if (activeTab > 0) stringResource(R.string.back) else stringResource(R.string.cancel))
-            }
-        }
     )
 
     if (confirmUnverifiedSave) {

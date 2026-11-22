@@ -73,7 +73,7 @@ class E2eCloudflareAccessTunnelTest {
         }
         fun testEditor(host: String, expected: String) {
             rule.onNodeWithTag("vpn.access.hostname").performScrollTo().performTextReplacement(host)
-            rule.onNodeWithTag("vpn.access.test").performScrollTo().performClick()
+            rule.onNodeWithTag("vpn.access.test").performClick()
             rule.waitUntil(20_000) { shown("vpn.access.result") }
             rule.onNodeWithTag("vpn.access.result").assert(hasText(expected, substring = true))
         }
@@ -106,7 +106,7 @@ class E2eCloudflareAccessTunnelTest {
             rule.onNodeWithTag("host.tunnel.${tunnel.id}").performScrollTo().performClick()
             rule.onNodeWithTag("host.tunnelHost").performScrollTo().performTextInput(settings.hostname)
             rule.onNodeWithTag("host.tunnelHost").assert(hasText("Cloudflare selects the SSH destination", substring = true))
-            repeat(2) { rule.onNodeWithText(context.getString(R.string.back)).performClick() }
+            // Cancel is on every tab and discards the draft without asking.
             rule.onNodeWithText(context.getString(R.string.cancel)).performClick()
             rule.runOnUiThread { vm.navigateTo(Screen.VpnTunnels) }
             rule.waitUntil(15_000) { shown("vpn.edit.${tunnel.id}") }
