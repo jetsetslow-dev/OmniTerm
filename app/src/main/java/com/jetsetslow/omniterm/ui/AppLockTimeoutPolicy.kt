@@ -84,5 +84,20 @@ private fun parseAppLockCustomDuration(value: String, unit: String): Long? {
     return (amount * multiplier).takeIf { it in 1L..MAX_APP_LOCK_BACKGROUND_TIMEOUT_MS }
 }
 
-internal fun shouldRecordAppBackground(isChangingConfigurations: Boolean): Boolean =
-    !isChangingConfigurations
+/** What a main screen stopping or being destroyed means for App Lock's window. */
+internal enum class AppLockLeave {
+    /** A rotation or another configuration change: neither leaving nor closing the app. */
+    NONE,
+
+    /** Home, another app, the screen turning off, or Android dropping the screen: the window opens. */
+    LEFT,
+
+    /** The screen finishes for good: Back twice, or a swipe out of Recents. The next open asks. */
+    USER_EXIT,
+}
+
+internal fun appLockLeaveOf(isFinishing: Boolean, isChangingConfigurations: Boolean): AppLockLeave = when {
+    isChangingConfigurations -> AppLockLeave.NONE
+    isFinishing -> AppLockLeave.USER_EXIT
+    else -> AppLockLeave.LEFT
+}

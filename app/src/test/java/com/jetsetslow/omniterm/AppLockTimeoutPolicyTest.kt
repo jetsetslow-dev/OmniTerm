@@ -9,7 +9,8 @@ import com.jetsetslow.omniterm.ui.PreviousExit
 import com.jetsetslow.omniterm.ui.DEFAULT_APP_LOCK_BACKGROUND_TIMEOUT_MS
 import com.jetsetslow.omniterm.ui.MAX_APP_LOCK_BACKGROUND_TIMEOUT_MS
 import com.jetsetslow.omniterm.ui.normalizeAppLockBackgroundTimeout
-import com.jetsetslow.omniterm.ui.shouldRecordAppBackground
+import com.jetsetslow.omniterm.ui.AppLockLeave
+import com.jetsetslow.omniterm.ui.appLockLeaveOf
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -92,8 +93,8 @@ class AppLockTimeoutPolicyTest {
 
     @Test
     fun configurationChangeDoesNotStartBackgroundTimer() {
-        assertFalse(shouldRecordAppBackground(isChangingConfigurations = true))
-        assertTrue(shouldRecordAppBackground(isChangingConfigurations = false))
+        assertEquals(AppLockLeave.NONE, appLockLeaveOf(isFinishing = false, isChangingConfigurations = true))
+        assertEquals(AppLockLeave.LEFT, appLockLeaveOf(isFinishing = false, isChangingConfigurations = false))
     }
 
     @Test

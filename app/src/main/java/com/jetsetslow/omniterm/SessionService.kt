@@ -262,6 +262,10 @@ class SessionService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
+        // The user swiped OmniTerm out of Recents: the next open asks for App Lock, even inside its
+        // window. MainActivity's finishing destroy normally says so first; this also covers a
+        // screen Android had already dropped while the process lived on.
+        com.jetsetslow.omniterm.ui.AppLockGrace.noteUserExit(this)
         // Swiping the app away from Recents must NOT drop active SSH sessions. The live connections
         // run on a process-scoped singleton (TerminalSessionManager.scope), so they survive Activity/
         // ViewModel death — but only while the process lives. Re-assert the foreground service + renew

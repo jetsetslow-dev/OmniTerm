@@ -95,7 +95,10 @@ internal enum class PreviousExit {
     /** Android closed it to free memory or tidy up cached apps: the window still holds. */
     CLOSED_BY_SYSTEM,
 
-    /** Force stop, a crash, an update, a permission change, or a reason the phone does not give. */
+    /**
+     * The user closed it (a swipe out of Recents, `am kill`, Force stop), a crash, an update, a
+     * permission change, or a reason the phone does not give.
+     */
     LOCKS,
 }
 
@@ -125,26 +128,19 @@ internal const val EXIT_REASON_USER_REQUESTED = 10
  *
  * - Android 10 and older keep no exit reasons, so a force stop or a crash cannot be told apart from
  *   the system closing the app: every new process locks there, as it always has.
- * - Android 11 to 14 report Force stop, `am kill`, and swiping the app out of Recents all as
- *   REASON_USER_REQUESTED, so all three lock.
- * - Android 15 and later also say whether this start followed a force stop
- *   ([android.app.ApplicationStartInfo.wasForceStopped]). A force stop locks; the other
- *   user-requested ends (Recents, `am kill`) keep the window like any other close.
+ * - Android 11 and later report swiping the app out of Recents, `am kill` and Force stop as
+ *   REASON_USER_REQUESTED. The user closed OmniTerm, so all three lock (owner, 2026-11-22: a user
+ *   exit asks again even inside the window). Android 15's
+ *   [android.app.ApplicationStartInfo.wasForceStopped] adds nothing to that, but a force stop
+ *   locks whatever reason it gives.
+ * - Only [CLOSED_BY_SYSTEM_REASONS] keep the window: a `kill -9`, the low-memory killer, the freezer.
  * - With no exit record at all for that process, it locks.
  */
 internal fun classifyPreviousExit(sdkInt: Int, exitReason: Int?, forceStopped: Boolean?): PreviousExit {
     if (sdkInt < Build.VERSION_CODES.R) return PreviousExit.LOCKS
     if (forceStopped == true) return PreviousExit.LOCKS
     val reason = exitReason ?: return PreviousExit.LOCKS
-    if (reason in CLOSED_BY_SYSTEM_REASONS) return PreviousExit.CLOSED_BY_SYSTEM
-    if (
-        reason == EXIT_REASON_USER_REQUESTED &&
-        sdkInt >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
-        forceStopped == false
-    ) {
-        return PreviousExit.CLOSED_BY_SYSTEM
-    }
-    return PreviousExit.LOCKS
+    return if (reason in CLOSED_BY_SYSTEM_REASONS) PreviousExit.CLOSED_BY_SYSTEM else PreviousExit.LOCKS
 }
 
 internal class SystemPreviousExitReader(context: Context) : PreviousExitReader {
@@ -183,10 +179,10 @@ internal class SystemPreviousExitReader(context: Context) : PreviousExitReader {
  * The window opens when OmniTerm stops being visible while unlocked (never for a rotation or other
  * configuration change) and closes when it is visible again: within the chosen time it stays
  * unlocked, after it, it locks. One instance serves every Activity and ViewModel in the process,
- * so a screen rebuilt behind the user's back (Don't keep activities, the task removed and reopened
- * from a notification, Back to exit and open again) sees the same window. When the time is longer
- * than zero, the window is also written to disk, so it survives Android closing the process in the
- * background. It never survives a reboot, an update, a force stop or a crash (see
+ * so a screen Android rebuilt behind the user's back (Don't keep activities) sees the same window.
+ * When the time is longer than zero, the window is also written to disk, so it survives Android
+ * closing the process in the background. It never survives the user closing OmniTerm (Back twice,
+ * a swipe out of Recents: [noteUserExit]), a reboot, an update, a force stop or a crash (see
  * [classifyPreviousExit]), and "Immediately" (zero) keeps nothing on disk.
  */
 internal class AppLockGraceWindow(
@@ -198,6 +194,9 @@ internal class AppLockGraceWindow(
 ) {
     private var leftAtMs: Long? = null
     private var restoreChecked = false
+
+    /** The user closed OmniTerm since it was last unlocked or locked: whatever comes back locks. */
+    private var userExited = false
 
     fun nowMs(): Long = clock.elapsedRealtimeMs()
 
@@ -214,6 +213,8 @@ internal class AppLockGraceWindow(
             close()
             return
         }
+        // A screen stopping after the user closed OmniTerm opens no window.
+        if (userExited) return
         // Keep the earliest unmatched stop if Android delivers duplicate lifecycle callbacks.
         val since = leftAtMs ?: nowMs.also { leftAtMs = it }
         val boot = clock.bootCount()
@@ -224,7 +225,10 @@ internal class AppLockGraceWindow(
         }
     }
 
-    /** OmniTerm is visible again. True when the time away used up the window: lock now. */
+    /**
+     * OmniTerm is visible again. True when the time away used up the window, or the user closed
+     * OmniTerm meanwhile: lock now.
+     */
     @Synchronized
     fun shouldRelockOnReturn(
         timeoutMs: Long,
@@ -233,15 +237,17 @@ internal class AppLockGraceWindow(
         nowMs: Long = nowMs(),
     ): Boolean {
         restoreFromPreviousProcess()
-        val since = leftAtMs ?: return false
+        val exited = userExited
+        val since = leftAtMs
+        if (!exited && since == null) return false
         close()
         if (!lockEnabled || !hasPin) return false
-        return !withinWindow(since, timeoutMs, nowMs)
+        return exited || since == null || !withinWindow(since, timeoutMs, nowMs)
     }
 
     /**
      * A new screen is deciding whether it starts locked. True only while a window is open and still
-     * within its time; the window is used up either way.
+     * within its time, and the user has not closed OmniTerm since; the window is used up either way.
      */
     @Synchronized
     fun startsUnlocked(
@@ -251,15 +257,30 @@ internal class AppLockGraceWindow(
         nowMs: Long = nowMs(),
     ): Boolean {
         restoreFromPreviousProcess()
-        val since = leftAtMs ?: return false
+        val exited = userExited
+        val since = leftAtMs
+        if (!exited && since == null) return false
         close()
-        return lockEnabled && hasPin && withinWindow(since, timeoutMs, nowMs)
+        return !exited && since != null && lockEnabled && hasPin && withinWindow(since, timeoutMs, nowMs)
+    }
+
+    /**
+     * The user closed OmniTerm: Back twice, or a swipe out of Recents while the process lives on.
+     * The next screen, or this one if it comes back, asks again even inside the window, and
+     * nothing is left on disk for a new process (owner, 2026-11-22).
+     */
+    @Synchronized
+    fun noteUserExit() {
+        leftAtMs = null
+        userExited = true
+        store.clear()
     }
 
     /** Unlock, lock, Lock now, App Lock off or a new PIN: no window is open after any of them. */
     @Synchronized
     fun close() {
         leftAtMs = null
+        userExited = false
         store.clear()
     }
 
@@ -296,6 +317,14 @@ internal object AppLockGrace {
         window ?: synchronized(this) {
             window ?: create(context.applicationContext).also { window = it }
         }
+
+    /**
+     * The user closed OmniTerm ([AppLockGraceWindow.noteUserExit]). Called from the Back-twice exit,
+     * from MainActivity finishing for good, and from SessionService when the task is swiped away.
+     */
+    fun noteUserExit(context: Context) {
+        get(context).noteUserExit()
+    }
 
     /**
      * Called from the crash handler: a crash never leaves a window open for the next start. Must

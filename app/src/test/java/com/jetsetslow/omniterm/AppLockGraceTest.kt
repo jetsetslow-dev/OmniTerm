@@ -9,7 +9,8 @@ import com.jetsetslow.omniterm.ui.CLOSED_BY_SYSTEM_REASONS
 import com.jetsetslow.omniterm.ui.EXIT_REASON_USER_REQUESTED
 import com.jetsetslow.omniterm.ui.PreviousExit
 import com.jetsetslow.omniterm.ui.classifyPreviousExit
-import com.jetsetslow.omniterm.ui.shouldRecordAppBackground
+import com.jetsetslow.omniterm.ui.AppLockLeave
+import com.jetsetslow.omniterm.ui.appLockLeaveOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,16 +24,18 @@ import org.junit.Test
  * - (a) switch apps and come back within the window: unlocked, in the same process;
  * - (b) come back after it, or exactly at it: locked;
  * - (c) rotation, theme or font change: never starts the countdown;
- * - (d) a new screen in the same process (Don't keep activities, Back to exit, the task removed and
- *   reopened from a notification while the keep-alive service runs): the same window;
+ * - (d) a new screen in the same process after Android dropped the last one (Don't keep
+ *   activities): the same window;
  * - (e) Android closing the process in the background (low memory, the freezer, cached-app trims,
- *   `am kill` on Android 15+), reopened within or after the window;
+ *   `kill -9`), reopened within or after the window;
  * - (f) a phone restart: locked;
  * - (g) a force stop: locked;
  * - (h) a crash: locked;
  * - (i) an update or reinstall: locked;
  * - (j) Lock now, leaving while locked, "Immediately", App Lock off, time running backwards: no
  *   window, or locked.
+ * - (l) the user closing OmniTerm (Back twice, a swipe out of Recents, `am kill`): locked, even
+ *   inside the window (owner, 2026-11-22). The Activity's side is in AppLockUserExitRobolectricTest.
  */
 class AppLockGraceTest {
     private val windows = listOf(10 * MINUTE, 60 * MINUTE)
@@ -120,8 +123,45 @@ class AppLockGraceTest {
 
     @Test
     fun c_aConfigurationChangeNeverStartsTheCountdown() {
-        assertFalse(shouldRecordAppBackground(isChangingConfigurations = true))
-        assertTrue(shouldRecordAppBackground(isChangingConfigurations = false))
+        assertEquals(AppLockLeave.NONE, appLockLeaveOf(isFinishing = false, isChangingConfigurations = true))
+        assertEquals(AppLockLeave.LEFT, appLockLeaveOf(isFinishing = false, isChangingConfigurations = false))
+    }
+
+    /** Only a screen that finishes for good, and is not being rebuilt, is the user closing OmniTerm. */
+    @Test
+    fun l_onlyAFinishingScreenIsAUserExit() {
+        assertEquals(AppLockLeave.USER_EXIT, appLockLeaveOf(isFinishing = true, isChangingConfigurations = false))
+        assertEquals(AppLockLeave.NONE, appLockLeaveOf(isFinishing = true, isChangingConfigurations = true))
+    }
+
+    /**
+     * After the user closes OmniTerm, whatever comes back asks: a new screen, a new process, or
+     * the same screen returning. A screen stopping afterwards opens no new window. Unlocking (or
+     * any lock) clears it, so the window works as before afterwards.
+     */
+    @Test
+    fun l_aUserExitLocksWhateverComesBackInsideTheWindow() {
+        for (timeout in windows) {
+            val clock = FakeClock()
+            val store = MemoryStore()
+            val app = Process(clock, store, pid = 1000)
+            app.leaveUnlocked(timeout)
+            app.window.noteUserExit()
+            assertNull("nothing on disk for a new process", store.record)
+            clock.now += MINUTE
+            assertFalse("a new process", Process(clock, store, pid = 2000).newScreenUnlocked(timeout))
+            assertFalse("a new screen", app.newScreenUnlocked(timeout))
+
+            app.window.noteUserExit()
+            app.leaveUnlocked(timeout)
+            assertNull("a stop after the exit opens no window", store.record)
+            assertTrue("the same screen coming back", app.returns(timeout))
+
+            app.window.close()
+            app.leaveUnlocked(timeout)
+            clock.now += MINUTE
+            assertFalse("after an unlock the window holds again", app.returns(timeout))
+        }
     }
 
     @Test
@@ -225,16 +265,27 @@ class AppLockGraceTest {
     }
 
     @Test
-    fun g_forceStopIsToldApartOnlyWhereAndroidSaysSo() {
+    fun g_aForceStopLocksWhateverReasonItGives() {
         // Android 15+: the start says whether a force stop came before it.
         assertEquals(PreviousExit.LOCKS, classifyPreviousExit(35, EXIT_REASON_USER_REQUESTED, forceStopped = true))
-        assertEquals(PreviousExit.CLOSED_BY_SYSTEM, classifyPreviousExit(35, EXIT_REASON_USER_REQUESTED, forceStopped = false))
         assertEquals(PreviousExit.LOCKS, classifyPreviousExit(36, ApplicationExitInfo.REASON_LOW_MEMORY, forceStopped = true))
-        // Without the start's answer, a user-requested end locks.
-        assertEquals(PreviousExit.LOCKS, classifyPreviousExit(35, EXIT_REASON_USER_REQUESTED, forceStopped = null))
-        // Android 11–14 report Force stop, Recents and am kill alike: all lock.
-        for (sdk in 30..34) {
-            assertEquals(PreviousExit.LOCKS, classifyPreviousExit(sdk, EXIT_REASON_USER_REQUESTED, forceStopped = null))
+    }
+
+    /**
+     * A swipe out of Recents, `am kill` and Force stop all end as USER_REQUESTED: the user closed
+     * OmniTerm, so the next open asks again (owner, 2026-11-22), on Android 15 and later too,
+     * whether or not the start says it followed a force stop.
+     */
+    @Test
+    fun l_aUserRequestedEndLocksOnEveryVersion() {
+        for (sdk in 30..37) {
+            for (forceStopped in listOf(null, false, true)) {
+                assertEquals(
+                    "API $sdk, force stopped $forceStopped",
+                    PreviousExit.LOCKS,
+                    classifyPreviousExit(sdk, EXIT_REASON_USER_REQUESTED, forceStopped),
+                )
+            }
             assertEquals(PreviousExit.CLOSED_BY_SYSTEM, classifyPreviousExit(sdk, ApplicationExitInfo.REASON_LOW_MEMORY, null))
         }
     }

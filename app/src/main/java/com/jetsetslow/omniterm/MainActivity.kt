@@ -15,9 +15,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import com.jetsetslow.omniterm.incoming.Incoming
+import com.jetsetslow.omniterm.ui.AppLockGrace
+import com.jetsetslow.omniterm.ui.AppLockLeave
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ExternalLaunchRequest
 import com.jetsetslow.omniterm.ui.MainAppScreen
+import com.jetsetslow.omniterm.ui.appLockLeaveOf
 import com.jetsetslow.omniterm.ui.flavorRequestInAppReview
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import java.util.concurrent.atomic.AtomicBoolean
@@ -119,10 +122,13 @@ class MainActivity : AppCompatActivity() {
 
   override fun onStop() {
     super.onStop()
-    // Rotation/theme recreation must not count as leaving the app. Any other stop opens App Lock's
-    // window (AppLockGrace), which a later screen or process in that window takes over.
-    if (com.jetsetslow.omniterm.ui.shouldRecordAppBackground(isChangingConfigurations)) {
-      appViewModel?.noteAppBackgrounded()
+    // Rotation/theme recreation must not count as leaving the app. A stop on the way out (Back
+    // twice) closes App Lock's window; any other stop opens it (AppLockGrace), and a later screen
+    // or process in that window takes it over.
+    when (appLockLeaveOf(isFinishing, isChangingConfigurations)) {
+      AppLockLeave.LEFT -> appViewModel?.noteAppBackgrounded()
+      AppLockLeave.USER_EXIT -> AppLockGrace.noteUserExit(this)
+      AppLockLeave.NONE -> Unit
     }
     // Clear focus from whatever text field is active before the activity stops. Backgrounding (e.g.
     // tapping a notification) tears down the IME text-input session; if a Compose text field is still
@@ -145,6 +151,12 @@ class MainActivity : AppCompatActivity() {
     // changes skip this — androidx restores the live prompt and its retained callback across them.
     if (isFinishing) {
       com.jetsetslow.omniterm.data.BiometricCryptoGate.onHostActivityFinished()
+    }
+    // Finishing for good is the user closing OmniTerm: Back twice, or a swipe out of Recents while
+    // the process lives on (the keep-alive service). The next open asks for App Lock even inside
+    // its window. A stop that came first, as Recents makes, had opened the window.
+    if (appLockLeaveOf(isFinishing, isChangingConfigurations) == AppLockLeave.USER_EXIT) {
+      AppLockGrace.noteUserExit(this)
     }
   }
 

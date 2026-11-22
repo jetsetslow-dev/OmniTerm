@@ -18,6 +18,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.SftpFile
+import com.jetsetslow.omniterm.ui.AppLockAwayRecord
+import com.jetsetslow.omniterm.ui.AppLockAwayStore
 import com.jetsetslow.omniterm.ui.AppLockClock
 import com.jetsetslow.omniterm.ui.AppLockGrace
 import com.jetsetslow.omniterm.ui.AppLockGraceWindow
@@ -100,31 +102,26 @@ class E2eAppLockWindowTest {
             vm = modelOf(scenario)
             assertStaysUnlocked(vm, "recreated")
 
-            // (d) The Activity finishes (Back to exit, or the task removed while the keep-alive
-            // service keeps the process) and is opened again in the same process.
+            // (d) The user closes OmniTerm (Back twice, or a swipe out of Recents while the
+            // keep-alive service keeps the process): the Activity finishes, and opening it again
+            // in the same process asks at once, inside the window (owner, 2026-11-22).
             scenario.close()
-            clock.now += 59 * MINUTE
+            clock.now += MINUTE
             scenario = ActivityScenario.launch(MainActivity::class.java)
             vm = modelOf(scenario)
-            await("new screen settled", 10_000) { vm.securitySettingsLoaded }
-            assertStaysUnlocked(vm, "new screen after 59 min")
-            scenario.close()
-            clock.now += 60 * MINUTE
-            scenario = ActivityScenario.launch(MainActivity::class.java)
-            vm = modelOf(scenario)
-            await("new screen after 60 min locks", 10_000) { vm.securitySettingsLoaded && vm.isAppLocked }
+            await("a new screen after a user exit locks", 10_000) { vm.securitySettingsLoaded && vm.isAppLocked }
             unlock(vm, pin)
 
             // (e) Android closes the process in the background: a new process takes over the
             // window from disk.
-            scenario.close()
+            processKilledInTheBackground(scenario, store)
             AppLockGrace.replaceForTests(process(pid = 2))
             clock.now += 59 * MINUTE
             scenario = ActivityScenario.launch(MainActivity::class.java)
             vm = modelOf(scenario)
             await("new process settled", 10_000) { vm.securitySettingsLoaded }
             assertStaysUnlocked(vm, "new process after 59 min")
-            scenario.close()
+            processKilledInTheBackground(scenario, store)
             AppLockGrace.replaceForTests(process(pid = 3))
             clock.now += 60 * MINUTE
             scenario = ActivityScenario.launch(MainActivity::class.java)
@@ -171,6 +168,30 @@ class E2eAppLockWindowTest {
                 if (original == null) repository.deleteSetting(key) else repository.insertSetting(key, original.value)
             }
         }
+    }
+
+    /**
+     * The screen stops, which writes the window to disk, and then its process is gone. The real
+     * process would never run the screen's destroy; this test's process must close the scenario,
+     * and that finishing destroy (a user exit) may not reach the record the next process reads.
+     */
+    private fun processKilledInTheBackground(scenario: ActivityScenario<MainActivity>, store: PrefsAppLockAwayStore) {
+        scenario.moveToState(Lifecycle.State.CREATED)
+        checkNotNull(store.read()) { "leaving unlocked writes the window" }
+        AppLockGrace.replaceForTests(
+            AppLockGraceWindow(
+                MovableClock(0L),
+                object : AppLockAwayStore {
+                    override fun read(): AppLockAwayRecord? = null
+                    override fun write(record: AppLockAwayRecord) = Unit
+                    override fun clear() = Unit
+                },
+                { PreviousExit.LOCKS },
+                pid = 99,
+                installStamp = 1L,
+            ),
+        )
+        scenario.close()
     }
 
     private fun modelOf(scenario: ActivityScenario<MainActivity>): AppViewModel {

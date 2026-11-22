@@ -731,6 +731,12 @@ fun MainAppScreen(viewModel: AppViewModel) {
     var backPressDisabledTime by remember { mutableStateOf(0L) }
     var showExitDialog by remember { mutableStateOf(false) }
     val fullScreenEditorHost = remember { FullScreenEditorHost() }
+    // Back twice closes OmniTerm: App Lock asks again on the next open, even inside its window.
+    // MainActivity says so again when it finishes; saying it first covers a late destroy.
+    fun exitApp() {
+        AppLockGrace.noteUserExit(context)
+        context.getActivity()?.finish()
+    }
 
     BackHandler(
         enabled = fullScreenEditorHost.content == null &&
@@ -743,7 +749,7 @@ fun MainAppScreen(viewModel: AppViewModel) {
                 if (viewModel.activeSessions.any { it.isConnected }) {
                     showExitDialog = true
                 } else {
-                    context.getActivity()?.finish()
+                    exitApp()
                 }
             } else {
                 backPressDisabledTime = currentTime
@@ -762,7 +768,7 @@ fun MainAppScreen(viewModel: AppViewModel) {
                     onClick = {
                         viewModel.closeAllSessions()
                         showExitDialog = false
-                        context.getActivity()?.finish()
+                        exitApp()
                     }
                 ) {
                     Text(stringResource(R.string.terminate_exit), color = Color.Red)

@@ -322,9 +322,9 @@ Open **Tools → App backup** to export or restore a selective backup of OmniTer
   custom time up to 24 hours. The time counts from when you left. Switching apps, rotating the
   phone, or Android closing OmniTerm in the background to free memory does not lock it sooner, and
   changing the phone's clock does not change the time. It always locks when the time is up, when
-  the phone restarts, after a force stop, a crash or an update, and when you tap **Lock now** in
-  Settings. On Android 10 and older, and on Android 11 to 14 after you swipe OmniTerm away in
-  Recents, a fresh start always locks, because those versions do not say why the app closed.
+  you close OmniTerm yourself (Back twice, or swiping it away in Recents), when the phone restarts,
+  after a force stop, a crash or an update, and when you tap **Lock now** in Settings. On Android 10
+  and older, a fresh start always locks, because those versions do not say why the app closed.
 - **Authenticated sudo** — everything that runs with sudo asks first, every time: Read with sudo, installing a helper program or tmux, reboot, service control, and turning on sudo mode in Files. With App Lock on, OmniTerm asks for your App Lock fingerprint or PIN; otherwise your phone's own screen lock (on Android 11 and later, a fingerprint or a face unlock Android rates as secure also works); and on a phone without a screen lock, it asks you to confirm.
 - **Automation is opt-in** — other apps can run your scripts only after you turn on **Tools → Automation** and give them a token, and then only that token's script on its hosts. A request with a token OmniTerm does not know gets no answer at all.
 - **VPN tunnels stay inside OmniTerm** — a tunnel's configuration, with its private key, auth key or service token, is stored encrypted on the phone; the app talks only to the peer it names, or for a Tailscale tunnel to the control server you chose, the relays it lists and the tailnet's devices, or for a Nebula tunnel only to your own lighthouses and nodes, or for Cloudflare Access to Cloudflare at your published hostname with your service token, and a host with a tunnel is never dialled directly, except on a Wi-Fi you listed on the tunnel. The Wi-Fi's name, which Android gives only with the Location permission, is read on the phone and never leaves it; your location is never read.

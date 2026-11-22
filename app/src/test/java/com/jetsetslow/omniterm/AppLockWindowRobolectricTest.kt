@@ -143,8 +143,8 @@ class AppLockWindowRobolectricTest {
             withContext(main) { first.noteAppBackgrounded() }
             assertNotNull("leaving unlocked writes the record", store.record)
             clock.now += 59 * 60_000L
-            // Same process: Don't keep activities, Back to exit, or the task removed while the
-            // keep-alive service ran, then reopened from its notification.
+            // Same process: Android dropped the stopped screen (Don't keep activities). The user
+            // closing OmniTerm is AppLockUserExitRobolectricTest's.
             assertFalse(open().isAppLocked)
         }
     }
