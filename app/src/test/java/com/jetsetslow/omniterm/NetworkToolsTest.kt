@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.ANDROID_PING_BINARY
+import com.jetsetslow.omniterm.data.SystemPingEngine
+import com.jetsetslow.omniterm.data.tracerouteHop
 import com.jetsetslow.omniterm.data.serializeDnsQuery
 import com.jetsetslow.omniterm.ui.*
 import org.junit.Assert.*
@@ -327,7 +329,7 @@ class NetworkToolsTest {
             --- 8.8.8.8 ping statistics ---
             1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 0ms
         """.trimIndent()
-        val hop = parseTracerouteHop(3, out, 12.6)
+        val hop = tracerouteHop(3, SystemPingEngine.parse(out), 12.6)
         assertFalse(hop.reachedDestination)
         assertEquals(" 3  103.57.86.5  ~13 ms", hop.line)
     }
@@ -335,7 +337,7 @@ class NetworkToolsTest {
     @Test
     fun testTracerouteHopTtlExceededWithColon() {
         val out = "From 192.168.1.1: icmp_seq=1 Time to live exceeded"
-        val hop = parseTracerouteHop(1, out, 2.4)
+        val hop = tracerouteHop(1, SystemPingEngine.parse(out), 2.4)
         assertFalse(hop.reachedDestination)
         assertEquals(" 1  192.168.1.1  ~2 ms", hop.line)
     }
@@ -346,7 +348,7 @@ class NetworkToolsTest {
             PING 8.8.8.8 (8.8.8.8) 56(84) bytes of data.
             64 bytes from 8.8.8.8: icmp_seq=1 ttl=115 time=26.4 ms
         """.trimIndent()
-        val hop = parseTracerouteHop(12, out, 30.0)
+        val hop = tracerouteHop(12, SystemPingEngine.parse(out), 30.0)
         assertTrue(hop.reachedDestination)
         assertEquals("12  8.8.8.8  26.4 ms", hop.line)
     }
@@ -355,7 +357,7 @@ class NetworkToolsTest {
     fun testTracerouteHopEchoReplyIpv6() {
         // The IPv6 address's own colons must stay in the capture; the delimiter colon must not.
         val out = "64 bytes from 2404:6800:4002:80e::200e: icmp_seq=1 ttl=118 time=30.9 ms"
-        val hop = parseTracerouteHop(9, out, 33.0)
+        val hop = tracerouteHop(9, SystemPingEngine.parse(out), 33.0)
         assertTrue(hop.reachedDestination)
         assertEquals(" 9  2404:6800:4002:80e::200e  30.9 ms", hop.line)
     }
@@ -363,7 +365,7 @@ class NetworkToolsTest {
     @Test
     fun testTracerouteHopIpv6TtlExceeded() {
         val out = "From 2a00:1450:8000::1 icmp_seq=1 Time exceeded: Hop limit"
-        val hop = parseTracerouteHop(4, out, 18.2)
+        val hop = tracerouteHop(4, SystemPingEngine.parse(out), 18.2)
         assertFalse(hop.reachedDestination)
         assertEquals(" 4  2a00:1450:8000::1  ~18 ms", hop.line)
     }
@@ -376,7 +378,7 @@ class NetworkToolsTest {
             --- 8.8.8.8 ping statistics ---
             1 packets transmitted, 0 received, 100% packet loss, time 0ms
         """.trimIndent()
-        val hop = parseTracerouteHop(7, out, 2000.0)
+        val hop = tracerouteHop(7, SystemPingEngine.parse(out), 2000.0)
         assertFalse(hop.reachedDestination)
         assertEquals(" 7  *", hop.line)
     }

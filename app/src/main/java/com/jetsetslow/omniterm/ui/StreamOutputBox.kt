@@ -97,7 +97,8 @@ fun failureHighlighted(lines: List<String>, isFailure: (String) -> Boolean): Ann
 
 /** A ping output line that reports a failure. */
 internal fun isPingFailureLine(line: String): Boolean =
-    line.contains("failed", true) || line.contains("unreachable", true) || line.contains("100% packet loss")
+    line.contains("failed", true) || line.contains("unreachable", true) || line.contains("100% packet loss") ||
+        line.startsWith("No reply", true) || line.startsWith("ping:", true) || line.contains("isn't available yet")
 
 /** A traceroute output line that reports a failure. */
 internal fun isTracerouteFailureLine(line: String): Boolean =

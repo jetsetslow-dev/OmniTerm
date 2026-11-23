@@ -5,6 +5,7 @@ import com.google.common.truth.Truth.assertWithMessage
 import com.jcraft.jsch.JSchException
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.PingEngine
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
@@ -239,10 +240,19 @@ class TunnelRoutingTest {
             assertWithMessage(own.summary).that(own.value!!).isAtLeast(0f)
             assertThat(asked).containsExactly("10.9.0.7:22")
 
-            // Ping cannot go through it yet, so the host is not pinged directly instead.
-            val ping = EndpointChecks.run(rule(EndpointChecks.PING, ""), "nas.lan", tunnel = tunnel, tunnelHost = "10.9.0.7")
+            // Ping cannot go through it yet, so the host is not pinged directly instead, and the
+            // reason names the tunnel. Nothing is pinged: the engine would fail the test.
+            val ping = EndpointChecks.run(
+                rule(EndpointChecks.PING, ""), "nas.lan", tunnel = tunnel, tunnelHost = "10.9.0.7", tunnelName = "home-wg",
+                pings = object : PingEngine {
+                    override fun echo(target: String, count: Int, timeoutMs: Int, ttl: Int?) = error("pinged $target directly")
+                    override suspend fun reachable(target: String, timeoutMs: Int) = error("probed $target directly")
+                },
+            )
             assertThat(ping.value).isNull()
-            assertThat(ping.summary).isEqualTo(EndpointChecks.NOT_THROUGH_TUNNEL)
+            assertThat(ping.summary).isEqualTo(
+                "Not checked: ping through home-wg isn't available yet. TCP port and certificate checks go through it.",
+            )
 
             // Another address the rule names is checked as before, directly.
             val other = EndpointChecks.run(rule(EndpointChecks.TCP_PORT, "127.0.0.1:${direct.port}"), "nas.lan", tunnel = tunnel, tunnelHost = "10.9.0.7")

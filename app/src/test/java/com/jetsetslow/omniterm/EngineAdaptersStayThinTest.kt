@@ -5,11 +5,11 @@ import org.junit.Test
 import java.io.File
 
 /**
- * SNMP and Proxmox reach their libraries through one thin adapter each, so a later engine (the Go
- * core on iOS, say) replaces that file alone: SNMP4J only in `Snmp4jEngine.kt`, and Proxmox's HTTP
- * and TLS only in `ProxmoxOkHttp.kt`. The rest of each feature talks to a plain Kotlin interface
- * with plain data classes. A source scan of imports and fully qualified names, so a new use
- * anywhere fails here.
+ * SNMP, Proxmox and ping reach their libraries through one thin adapter each, so a later engine
+ * (the Go core on iOS, say) replaces that file alone: SNMP4J only in `Snmp4jEngine.kt`, Proxmox's
+ * HTTP and TLS only in `ProxmoxOkHttp.kt`, and the phone's `ping` only in `SystemPingEngine.kt`.
+ * The rest of each feature talks to a plain Kotlin interface with plain data classes. A source
+ * scan of imports and fully qualified names, so a new use anywhere fails here.
  */
 class EngineAdaptersStayThinTest {
     private val sources = generateSequence(File("").absoluteFile) { it.parentFile }
@@ -34,5 +34,23 @@ class EngineAdaptersStayThinTest {
         }
         assertWithMessage("Proxmox files that use OkHttp").that(naming("okhttp3").filter { "Proxmox" in it })
             .containsExactly("ProxmoxOkHttp.kt")
+    }
+
+    /**
+     * Every ping (Tools, a host's Ping, ping checks, traceroute's hops, Wake-on-LAN and Host Scan)
+     * goes through [com.jetsetslow.omniterm.data.PingEngine]: only its adapter runs `ping`, reads
+     * its output, probes reachability or is named, so the Go core's engine replaces that file alone.
+     */
+    @Test
+    fun pingStaysInItsAdapter() {
+        fun using(pattern: String) = texts.filterValues { Regex(pattern).containsMatchIn(it) }.keys
+        assertWithMessage("files that run the platform's ping").that(using("""/system/bin/ping\b|ANDROID_PING_BINARY"""))
+            .containsExactly("SystemPingEngine.kt")
+        assertWithMessage("files that read ping's output").that(using("""packets transmitted|no answer yet|icmp_seq=\(|bytes from \("""))
+            .containsExactly("SystemPingEngine.kt")
+        assertWithMessage("files that probe reachability").that(using("""\.isReachable\("""))
+            .containsExactly("SystemPingEngine.kt")
+        assertWithMessage("files that make or import the engine itself").that(using("""\bSystemPingEngine\s*\(|\.SystemPingEngine\b"""))
+            .containsExactly("SystemPingEngine.kt")
     }
 }

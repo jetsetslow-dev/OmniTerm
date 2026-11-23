@@ -250,6 +250,9 @@ data class AlertRuleEntity(
     // A Backup Age rule's repository password, encrypted here and decrypted by AppRepository;
     // sent to the host on the check's standard input only. Blank for every other rule.
     val secret: String = "",
+    // How many pings a Ping check sends each time, 1 to EndpointChecks.MAX_PING_COUNT; one before
+    // version 32. Unused by the other metrics.
+    val pingCount: Int = 1,
 )
 
 @Entity(

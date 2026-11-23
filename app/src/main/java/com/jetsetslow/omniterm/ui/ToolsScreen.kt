@@ -61,6 +61,7 @@ import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
 import com.jetsetslow.omniterm.R
 
 /**
@@ -1025,6 +1026,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
         var windowSelect by remember(existing) { mutableStateOf(existing?.triggerWindow ?: "5m") }
         var notesInput by remember(existing) { mutableStateOf(existing?.notes ?: "") }
         var targetInput by remember(existing) { mutableStateOf(existing?.target ?: "") }
+        var pingCountInput by remember(existing) { mutableStateOf((existing?.pingCount ?: 1).toString()) }
         var checkScriptId by remember(existing) {
             mutableStateOf(existing?.takeIf { it.metricName == HostChecks.SCRIPT_CHECK }?.let(ScriptChecks::scriptId))
         }
@@ -1056,6 +1058,11 @@ fun AlertsToolView(viewModel: AppViewModel) {
         // user expects it to, so refuse to save instead of guessing.
         val thresholdError = alertThresholdError(threshInput, metricSelect, measurementSystem)
         val targetError = alertTargetError(metricSelect, targetInput, selectedSrvIds)
+        val pingCountError = if (metricSelect == EndpointChecks.PING) {
+            pingCountInput.trim().toIntOrNull()?.let(EndpointChecks::pingCountProblem) ?: stringResource(R.string.ping_count_check_required)
+        } else {
+            null
+        }
         // A check runs unattended every minute, so only a script that reads can be one.
         val scriptError = if (metricSelect == HostChecks.SCRIPT_CHECK) {
             ScriptChecks.problem(checkScript, checkScript?.let { commandDangerHits(it.command) }.orEmpty())
@@ -1198,6 +1205,18 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             supportingText = (targetError ?: field.hint?.takeIf { targetInput.isBlank() || field.hintAlways }?.let { stringResource(it) })
                                 ?.let { { Text(it) } },
                         )
+                        if (metricSelect == EndpointChecks.PING) {
+                            OutlinedTextField(
+                                value = pingCountInput,
+                                onValueChange = { pingCountInput = it.filter(Char::isDigit).take(2) },
+                                label = { Text(stringResource(R.string.ping_count_check_label)) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("alertRule.pingCount"),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                isError = pingCountError != null,
+                                supportingText = { Text(pingCountError ?: stringResource(R.string.ping_count_check_hint)) },
+                            )
+                        }
                         Text(
                             stringResource(R.string.endpoint_checked_from_phone),
                             fontSize = 11.sp,
@@ -1266,7 +1285,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
             confirmButton = {
                 Button(
                     enabled = (deviceMetric || selectedSrvIds.isNotEmpty()) && thresholdError == null && targetError == null && scriptError == null &&
-                        runbookError == null && backupError == null && deviceError == null,
+                        runbookError == null && backupError == null && deviceError == null && pingCountError == null,
                     onClick = {
                         val enteredThreshold = threshInput.trim().toFloatOrNull() ?: return@Button
                         val thresh = if (metricSelect == "Temperature") {
@@ -1287,6 +1306,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                         } else {
                             ""
                         }
+                        val pings = if (metricSelect == EndpointChecks.PING) pingCountInput.trim().toIntOrNull() ?: 1 else 1
                         // A runbook deleted while the dialog was open is not saved.
                         val runbookToSave = runbook?.id?.takeIf { !deviceMetric }
                         val autoToSave = runbookAuto && runbookToSave != null
@@ -1301,10 +1321,10 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             // One rule per picked host ("All hosts" collapses to a single id-0 rule).
                             val targets = if (0 in selectedSrvIds) listOf(0) else selectedSrvIds.toList()
                             targets.forEach { srvId ->
-                                viewModel.addAlertRule(srvId, metricSelect, "/", thresh, severitySelect, windowSelect, notesInput.trim(), target, runbookToSave, autoToSave, runbookNotify, secret)
+                                viewModel.addAlertRule(srvId, metricSelect, "/", thresh, severitySelect, windowSelect, notesInput.trim(), target, runbookToSave, autoToSave, runbookNotify, secret, pings)
                             }
                         } else {
-                            viewModel.updateAlertRule(existing.copy(serverId = selectedSrvIds.first(), metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = runbookToSave, runbookAuto = autoToSave, runbookNotify = runbookNotify, secret = secret))
+                            viewModel.updateAlertRule(existing.copy(serverId = selectedSrvIds.first(), metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = runbookToSave, runbookAuto = autoToSave, runbookNotify = runbookNotify, secret = secret, pingCount = pings))
                         }
                         showCreateRuleDialog = false
                         editRule = null
@@ -2107,7 +2127,11 @@ private fun ScannedHostActionsSheet(
                     ) { act { viewModel.addServerFromScan(host) } }
                 }
 
-                HostActionRow(Icons.Filled.NetworkPing, "Ping", "4 echo requests from this device") {
+                val pingDetail = when (val count = viewModel.toolPingCountOrNull() ?: DEFAULT_PING_COUNT) {
+                    0 -> stringResource(R.string.ping_scan_until_stopped)
+                    else -> pluralStringResource(R.plurals.ping_scan_requests, count, count)
+                }
+                HostActionRow(Icons.Filled.NetworkPing, "Ping", pingDetail) {
                     act { viewModel.pingTargetFromScan(host.ip) }
                 }
                 HostActionRow(Icons.Filled.Route, "Traceroute", "Trace the path to this host") {
@@ -2274,40 +2298,28 @@ private fun TargetHostFields(viewModel: AppViewModel) {
 // ── Ping (device-side ICMP) ──
 @Composable
 private fun PingTab(viewModel: AppViewModel) {
-    var pingTries by remember { mutableStateOf("4") }
     val dismissKeyboard = rememberDismissKeyboard()
+    val run = viewModel.toolPing
+    // A ping runs while this tab is on screen, and stops when it goes.
+    StopPingWhenLeft { why -> viewModel.stopPing(why) }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TargetHostFields(viewModel)
-        // 0 is meaningful here (ping until stopped), so the floor is 0 rather than 1.
-        val pingTriesError = countError(pingTries, min = 0, max = 9_999)
-        OutlinedTextField(
-            value = pingTries,
-            onValueChange = { pingTries = it.filter { c -> c.isDigit() }.take(4) },
-            label = { Text(stringResource(R.string.tries_0_keep_pinging_until_stopped)) },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            isError = pingTriesError != null,
-            supportingText = pingTriesError?.let { { Text(it) } },
-        )
+        PingCountField(viewModel.toolPingCount, { viewModel.toolPingCount = it })
+        val count = viewModel.toolPingCountOrNull()
         Button(
             onClick = {
-                if (viewModel.pingRunning) {
+                if (run.running) {
                     viewModel.stopPing()
                 } else {
                     dismissKeyboard()
-                    viewModel.startPing(
-                        viewModel.portScannerTarget,
-                        pingTries.trim().toIntOrNull() ?: return@Button,
-                    )
+                    viewModel.startPing(viewModel.portScannerTarget, count ?: return@Button)
                 }
             },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = viewModel.pingRunning ||
-                (viewModel.portScannerTarget.isNotBlank() && pingTriesError == null),
+            modifier = Modifier.fillMaxWidth().testTag("ping.start"),
+            enabled = run.running || (viewModel.portScannerTarget.isNotBlank() && count != null),
         ) {
-            if (viewModel.pingRunning) {
+            if (run.running) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
@@ -2315,14 +2327,15 @@ private fun PingTab(viewModel: AppViewModel) {
                 Text(stringResource(R.string.start_ping))
             }
         }
+        PingProgressLine(run)
         Text(stringResource(R.string.pings_are_sent_from_this_device),
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (viewModel.pingLines.isNotEmpty()) {
+        if (run.lines.isNotEmpty()) {
             OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 StreamOutputBox(
-                    failureHighlighted(viewModel.pingLines, ::isPingFailureLine),
+                    failureHighlighted(run.lines, ::isPingFailureLine),
                     modifier = Modifier.fillMaxSize(),
                     look = StreamOutputLook.Plain,
                 )

@@ -30,6 +30,11 @@ import com.jetsetslow.omniterm.data.*
 import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
+import com.jetsetslow.omniterm.data.PingEngine
+import com.jetsetslow.omniterm.data.PingEvent
+import com.jetsetslow.omniterm.data.phonePingEngine
+import com.jetsetslow.omniterm.data.tracerouteHop
+import kotlinx.coroutines.flow.toList
 import com.jetsetslow.omniterm.data.tunnel.LiveRoute
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.data.tunnel.TailscaleNetwork
@@ -382,7 +387,14 @@ private const val NETWORK_SHARE_PROBE_INTERVAL_MS = 60_000L
 // Slow Wi-Fi -> mobile handoffs can take well over a minute before the OS has a usable route again.
 private const val RECONNECT_BASE_DELAY_MS = 1_000L
 /** Tries a host's ping pop-up sends, as Tools → Ping does by default. */
-private const val HOST_PING_COUNT = 4
+/** A ping's count until the user picks one: today's 4 tries. */
+internal const val DEFAULT_PING_COUNT = 4
+
+/** The most tries a ping the user runs takes; 0 pings until stopped. */
+internal const val MAX_INTERACTIVE_PING_COUNT = 9_999
+
+private const val TOOL_PING_COUNT_KEY = "ping_count_tools"
+private const val HOST_PING_COUNT_KEY = "ping_count_host"
 
 /** Orders for Monitor → Processes. Disk and GPU apply only when the host reports them. */
 enum class ProcessSort { Cpu, Mem, Disk, Gpu }
@@ -3069,8 +3081,23 @@ class AppViewModel @JvmOverloads constructor(
     var broadcastSudo by mutableStateOf(false)
         private set
 
+    // Above init, which loads the counts: the pings from the phone (see "PING" below).
+    /** How the phone pings: Android's own `ping`. Tests put in their own. */
+    internal var pingEngine: PingEngine = phonePingEngine()
+
+    /** Tools' Ping tab. */
+    val toolPing = PingRun(viewModelScope) { pingEngine }
+
+    /** The Hosts tab's Ping pop-up, apart from the Ping tab's: one never stops the other. */
+    val hostPing = PingRun(viewModelScope) { pingEngine }
+
+    /** The Ping tab's count as typed, and the host pop-up's: each remembers the last one used. */
+    var toolPingCount by mutableStateOf(DEFAULT_PING_COUNT.toString())
+    var hostPingCount by mutableStateOf(DEFAULT_PING_COUNT.toString())
+
     init {
         resumeMcpServer()
+        loadPingCounts()
         TunnelManager.attach(repository)
         TunnelManager.follow(application)
         // A tunnel may not be needed on some Wi-Fi (TunnelNetworks): as the phone joins or leaves
@@ -4141,6 +4168,8 @@ class AppViewModel @JvmOverloads constructor(
                                 rule, srv.host,
                                 tunnel = tunnelNow?.let { id -> { com.jetsetslow.omniterm.data.tunnel.TunnelSocketFactory.javaSocket(id, com.jetsetslow.omniterm.data.tunnel.TunnelUse.OTHER) } },
                                 tunnelHost = srv.tunnelHost.takeIf { tunnelNow != null }.orEmpty(),
+                                tunnelName = tunnelNow?.let { repository.getTunnel(it)?.name }.orEmpty(),
+                                pings = pingEngine,
                             )
                             val now = System.currentTimeMillis()
                             val breached = result.value?.let { EndpointChecks.breached(rule, it) } == true
@@ -5249,7 +5278,7 @@ class AppViewModel @JvmOverloads constructor(
                     isRefreshing = false
                 }
             }
-            2 -> if (!pingRunning && portScannerTarget.isNotBlank()) startPing(portScannerTarget, 4)
+            2 -> if (!pingRunning && portScannerTarget.isNotBlank()) toolPingCountOrNull()?.let { startPing(portScannerTarget, it) }
             3 -> if (!tracerouteRunning && portScannerTarget.isNotBlank()) startTraceroute(portScannerTarget)
             4 -> if (!isPortScannerScanning && portScannerTarget.isNotBlank()) runPortScanner()
             5 -> if (!isDnsLookupRunning && dnsLookupTarget.isNotBlank()) runDnsLookup()
@@ -6376,10 +6405,12 @@ class AppViewModel @JvmOverloads constructor(
         runbookAuto: Boolean = false,
         runbookNotify: String = RunNotify.FAILURES,
         secret: String = "",
+        pingCount: Int = 1,
     ) {
         viewModelScope.launch {
             val rule = AlertRuleEntity(
                 secret = secret,
+                pingCount = pingCount.takeIf { metricName == EndpointChecks.PING && EndpointChecks.pingCountProblem(it) == null } ?: 1,
                 serverId = serverId,
                 metricName = metricName,
                 mountPoint = mountPoint,
@@ -6632,11 +6663,8 @@ class AppViewModel @JvmOverloads constructor(
     suspend fun pingWolHost(ip: String): Boolean = withContext(Dispatchers.IO) {
         val target = ip.trim()
         if (target.isBlank()) return@withContext false
-        try {
-            if (java.net.InetAddress.getByName(target).isReachable(800)) return@withContext true
-        } catch (_: Exception) {
-            // fall through to ARP-cache check
-        }
+        if (pingEngine.reachable(target, 800)) return@withContext true
+        // Not answering: fall through to the ARP-cache check.
         try {
             java.io.File("/proc/net/arp").useLines { lines ->
                 lines.drop(1).any { line ->
@@ -6919,13 +6947,19 @@ class AppViewModel @JvmOverloads constructor(
         if (currentScreen != Screen.Network) navigateTo(Screen.Network)
     }
 
-    /** Ping [ip] from the phone (4 tries), on the Ping tab. */
+    /** Ping [ip] from the phone on the Ping tab, with its count. */
     fun pingTargetFromScan(ip: String) {
         portScannerTarget = ip
         openNetworkTab(NetworkTab.PING)
-        stopPing()
-        startPing(ip, 4)
+        viewModelScope.launch {
+            toolPing.stop()
+            toolPing.join()
+            toolPingCountOrNull()?.let { startPing(ip, it) }
+        }
     }
+
+    /** The Ping tab's count, or null while what is typed is not one. */
+    fun toolPingCountOrNull(): Int? = toolPingCount.trim().toIntOrNull()?.takeIf { it in 0..MAX_INTERACTIVE_PING_COUNT }
 
     /** Traceroute to [ip] from the phone, on the Traceroute tab. */
     fun tracerouteTargetFromScan(ip: String) {
@@ -7103,9 +7137,7 @@ class AppViewModel @JvmOverloads constructor(
                 async {
                     limiter.withPermit {
                         val target = "$base.$i"
-                        try {
-                            if (java.net.InetAddress.getByName(target).isReachable(400)) online.add(target)
-                        } catch (_: Exception) {}
+                        if (pingEngine.reachable(target, 400)) online.add(target)
                     }
                 }
             }.awaitAll()
@@ -11276,72 +11308,49 @@ class AppViewModel @JvmOverloads constructor(
         saveCron(next, onResult)
     }
 
-    // ── PING (device-side ICMP via the system ping binary) ──
+    // ── PING (from the phone, through [pingEngine]) ──
 
-    var pingRunning by mutableStateOf(false); private set
-    var pingLines by mutableStateOf<List<String>>(emptyList()); private set
-    private var pingJob: Job? = null
-    // @Volatile because the IO coroutine publishes the handle and stopPing() reads it from Main.
-    // Without it Main can read a stale null, skip destroy(), and leave the reader coroutine parked
-    // in a blocking readLine() that cancellation alone cannot interrupt — which is the very thing
-    // holding this handle is for.
-    @Volatile private var pingProcess: Process? = null
+    val pingRunning: Boolean get() = toolPing.running
+    val pingLines: List<String> get() = toolPing.lines
 
-    /**
-     * Ping [host] from the phone itself ([count] tries, 0 = until stopped). Runs the platform
-     * `ping` binary so results are real ICMP, streamed line by line. The process handle is kept
-     * so [stopPing] can destroy it — cancellation alone can't interrupt a blocked readLine().
-     */
-    fun startPing(host: String, count: Int) {
-        if (pingRunning) return
-        val target = EndpointChecks.pingHost(host)
-        if (target == null) {
-            pingLines = listOf("Enter a valid hostname or IP address.")
-            return
-        }
-        pingRunning = true
-        pingLines = emptyList()
-        pingJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val cmd = buildList {
-                    add(ANDROID_PING_BINARY)
-                    if (count > 0) { add("-c"); add(count.toString()) }
-                    add("-W"); add("3")
-                    add(target)
-                }
-                val process = ProcessBuilder(cmd).redirectErrorStream(true).start()
-                pingProcess = process
-                // stopPing() may have run between start() and the assignment above, in which case it
-                // saw a null handle and destroyed nothing. Re-check now that the handle is published.
-                if (!isActive) {
-                    process.destroy()
-                    return@launch
-                }
-                val reader = process.inputStream.bufferedReader()
-                while (isActive) {
-                    val line = reader.readLine() ?: break
-                    if (line.isBlank()) continue
-                    withContext(Dispatchers.Main) { pingLines = (pingLines + line).takeLast(200) }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                withContext(NonCancellable + Dispatchers.Main) {
-                    pingLines = pingLines + "ping failed: ${e.message}"
-                }
-            } finally {
-                pingProcess?.destroy()
-                pingProcess = null
-                withContext(NonCancellable + Dispatchers.Main) { pingRunning = false }
-            }
-        }
+    private fun loadPingCounts() = viewModelScope.launch {
+        repository.getSetting(TOOL_PING_COUNT_KEY)?.let { toolPingCount = it }
+        repository.getSetting(HOST_PING_COUNT_KEY)?.let { hostPingCount = it }
     }
 
-    fun stopPing() {
-        // Destroy first: it unblocks the reader thread stuck in readLine(), letting the
-        // cancelled coroutine actually finish.
-        pingProcess?.destroy()
-        pingJob?.cancel()
+    /**
+     * Pings [host] from the phone on the Ping tab ([count] tries, 0 = until stopped), and keeps
+     * [count] for next time. Refused for a host that goes only through its VPN tunnel now.
+     */
+    fun startPing(host: String, count: Int) {
+        toolPing.start(host, count) { pingRefusal(it, HostCheck.Ping) }
+        if (toolPing.running) rememberPingCount(TOOL_PING_COUNT_KEY, count)
+    }
+
+    fun stopPing(why: PingStop = PingStop.User) = toolPing.stop(why)
+
+    private fun rememberPingCount(key: String, count: Int) {
+        viewModelScope.launch { repository.insertSetting(key, count.toString()) }
+    }
+
+    /**
+     * Why [target] must not get [check] from the phone now: it is a saved host reached only through
+     * its VPN tunnel here, and pings and traces do not go through tunnels yet. On a Wi-Fi the tunnel
+     * is not needed on the host is direct, and null lets it run.
+     */
+    private suspend fun pingRefusal(target: String, check: HostCheck): String? {
+        val address = target.trim().removeSurrounding("[", "]")
+        for (srv in repository.getAllServers()) {
+            if (srv.tunnelId == null || !srv.host.trim().removeSurrounding("[", "]").equals(address, ignoreCase = true)) continue
+            val tunnel = HostRoute.tunnelNow(repository, srv.tunnelId) ?: continue
+            val name = repository.getTunnel(tunnel)?.name ?: "its VPN tunnel"
+            val app = getApplication<Application>()
+            return when (check) {
+                HostCheck.Ping -> app.getString(R.string.ping_through_tunnel_unavailable, name)
+                HostCheck.Traceroute -> app.getString(R.string.traceroute_through_tunnel_unavailable, name)
+            }
+        }
+        return null
     }
 
     private fun noteSeen(serverId: Int, at: Long) {
@@ -11371,34 +11380,37 @@ class AppViewModel @JvmOverloads constructor(
 
     val hostCheckRunning: Boolean
         get() = when (hostCheck?.kind) {
-            HostCheck.Ping -> pingRunning
+            HostCheck.Ping -> hostPing.running
             HostCheck.Traceroute -> tracerouteRunning
             null -> false
         }
 
     val hostCheckLines: List<String>
         get() = when (hostCheck?.kind) {
-            HostCheck.Ping -> pingLines
+            HostCheck.Ping -> hostPing.lines
             HostCheck.Traceroute -> tracerouteLines
             null -> emptyList()
         }
 
     /**
-     * Pings or traces [server]'s address from this device, whatever its status: an offline host is
-     * exactly when this helps. Uses the Tools tab's ping and traceroute, replacing a run of the
-     * same tool still going there.
+     * Opens the pop-up that pings or traces [server]'s address from this device, whatever its
+     * status: an offline host is exactly when this helps. A ping starts at once with the pop-up's
+     * remembered count ([count] when given); a trace uses the Tools tab's, replacing a run of it
+     * still going there. Neither goes direct to a host reached only through its tunnel.
      */
-    fun runHostCheck(server: ServerEntity, kind: HostCheck) {
+    fun runHostCheck(server: ServerEntity, kind: HostCheck, count: Int? = null) {
         val request = HostCheckRequest(server, kind)
         hostCheck = request
         viewModelScope.launch {
             when (kind) {
                 HostCheck.Ping -> {
-                    if (pingRunning) {
-                        stopPing()
-                        pingJob?.join()
+                    hostPing.stop()
+                    hostPing.join()
+                    val tries = count ?: hostPingCount.trim().toIntOrNull()?.takeIf { it in 0..MAX_INTERACTIVE_PING_COUNT } ?: DEFAULT_PING_COUNT
+                    if (hostCheck == request) {
+                        hostPing.start(server.host, tries) { pingRefusal(it, HostCheck.Ping) }
+                        if (hostPing.running) rememberPingCount(HOST_PING_COUNT_KEY, tries)
                     }
-                    if (hostCheck == request) startPing(server.host, HOST_PING_COUNT)
                 }
                 HostCheck.Traceroute -> {
                     if (tracerouteRunning) {
@@ -11411,16 +11423,16 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    fun stopHostCheck() {
+    fun stopHostCheck(why: PingStop = PingStop.User) {
         when (hostCheck?.kind) {
-            HostCheck.Ping -> stopPing()
+            HostCheck.Ping -> hostPing.stop(why)
             HostCheck.Traceroute -> stopTraceroute()
             null -> Unit
         }
     }
 
-    fun closeHostCheck() {
-        stopHostCheck()
+    fun closeHostCheck(why: PingStop = PingStop.User) {
+        stopHostCheck(why)
         hostCheck = null
     }
 
@@ -11428,14 +11440,16 @@ class AppViewModel @JvmOverloads constructor(
     var tracerouteRunning by mutableStateOf(false); private set
     var tracerouteLines by mutableStateOf<List<String>>(emptyList()); private set
     private var tracerouteJob: Job? = null
-    /** @Volatile for the same cross-thread publication reason as [pingProcess]. */
+    // @Volatile because the IO coroutine publishes the handle and stopTraceroute() reads it from
+    // Main. Without it Main can read a stale null, skip destroy(), and leave the reader coroutine
+    // parked in a blocking readLine() that cancellation alone cannot interrupt.
     @Volatile private var tracerouteProcess: Process? = null
 
     /**
      * Trace the route to [host] from the phone, streaming each hop. Runs the platform `traceroute`
      * binary if present; many Android builds ship it (toybox), but not all. If it can't be launched
-     * we surface a clear message rather than failing silently. Same process/cancel handling as
-     * [startPing] — the handle lets [stopTraceroute] interrupt a blocked readLine().
+     * we surface a clear message rather than failing silently. The process handle lets
+     * [stopTraceroute] interrupt a blocked readLine().
      */
     fun startTraceroute(host: String) {
         if (tracerouteRunning) return
@@ -11449,6 +11463,11 @@ class AppViewModel @JvmOverloads constructor(
         tracerouteLines = emptyList()
         tracerouteJob = viewModelScope.launch(Dispatchers.IO) {
             try {
+                // A trace from the phone goes direct, so a host reached only through its tunnel gets none.
+                pingRefusal(target, HostCheck.Traceroute)?.let { refused ->
+                    withContext(Dispatchers.Main) { tracerouteLines = listOf(refused) }
+                    return@launch
+                }
                 // Prefer numeric, capped hops, then a bare invocation when flags are unsupported.
                 // Every candidate is an absolute trusted system path; never search an inherited PATH.
                 var process: Process? = null
@@ -11473,8 +11492,8 @@ class AppViewModel @JvmOverloads constructor(
                     return@launch
                 }
                 tracerouteProcess = process
-                // Same publication window as startPing: a stop that landed before this assignment
-                // destroyed nothing, so re-check before entering the uninterruptible read loop.
+                // A stop that landed before this assignment destroyed nothing, so re-check before
+                // entering the uninterruptible read loop.
                 if (!isActive) {
                     process.destroy()
                     return@launch
@@ -11509,10 +11528,10 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Rootless traceroute: one `ping -c 1 -t <ttl>` per hop. Routers that drop the probe reply with
-     * "From <ip> ... Time to live exceeded", which ping prints — that IP is the hop. The destination
-     * answers with a normal echo reply. Intermediate-hop RTT is approximated by process wall time
-     * (ping doesn't print a time for TTL-exceeded replies); the final hop uses ping's own time.
+     * Rootless traceroute: one ping per hop with its time to live set to the hop's number. A router
+     * that drops it says so ([PingEvent.Expired]): that address is the hop. The destination answers
+     * with a normal reply. A dropped ping has no time of its own, so an intermediate hop's time is
+     * the ping's wall time; the last hop uses the reply's own.
      */
     private suspend fun pingSteppedTraceroute(target: String) {
         withContext(Dispatchers.Main) {
@@ -11522,32 +11541,21 @@ class AppViewModel @JvmOverloads constructor(
         for (ttl in 1..30) {
             if (!currentCoroutineContext().isActive) return
             val startedNs = System.nanoTime()
-            val output = try {
-                val p = ProcessBuilder(ANDROID_PING_BINARY, "-c", "1", "-W", "2", "-t", ttl.toString(), target)
-                    .redirectErrorStream(true).start()
-                tracerouteProcess = p
-                val text = p.inputStream.bufferedReader().readText()
-                p.waitFor()
-                text
-            } catch (e: java.io.IOException) {
+            val events = pingEngine.echo(target, count = 1, timeoutMs = 2_000, ttl = ttl).toList()
+            val failed = events.filterIsInstance<PingEvent.Failed>().firstOrNull()
+            if (failed != null && ttl == 1) {
+                val why = failed.reason
                 withContext(NonCancellable + Dispatchers.Main) {
-                    tracerouteLines = tracerouteLines + "ping is not available on this device — cannot trace."
+                    tracerouteLines = tracerouteLines + when {
+                        why.contains("unknown host", ignoreCase = true) || why.contains("Name or service not known", ignoreCase = true) ->
+                            "Cannot resolve $target."
+                        else -> "Cannot trace: $why"
+                    }
                 }
-                return
-            } finally {
-                // Destroy, don't just drop the handle. On the cancellation path readText() unblocks
-                // only because stopTraceroute() destroyed the process; on every other early exit
-                // (unresolvable host, loop abandoned) nulling the field alone would strand a live
-                // `ping` child with nobody holding a reference to it.
-                tracerouteProcess?.destroy()
-                tracerouteProcess = null
-            }
-            if (ttl == 1 && (output.contains("unknown host", ignoreCase = true) || output.contains("Name or service not known", ignoreCase = true))) {
-                withContext(NonCancellable + Dispatchers.Main) { tracerouteLines = tracerouteLines + "Cannot resolve $target." }
                 return
             }
             val elapsedMs = (System.nanoTime() - startedNs) / 1e6
-            val hop = parseTracerouteHop(ttl, output, elapsedMs)
+            val hop = tracerouteHop(ttl, events, elapsedMs)
             reached = hop.reachedDestination
             withContext(Dispatchers.Main) { tracerouteLines = (tracerouteLines + hop.line).takeLast(200) }
             if (reached) break
@@ -16760,6 +16768,8 @@ class AppViewModel @JvmOverloads constructor(
                 put("runbookNotify", RunNotify.of(r.runbookNotify))
                 // A backup check's repository password; the backup file itself is encrypted.
                 if (r.secret.isNotEmpty()) put("secret", r.secret)
+                // A ping check's pings per round; one, the default, is left out.
+                if (r.pingCount != 1) put("pingCount", r.pingCount)
             })
         }
         val historyArr = org.json.JSONArray()
@@ -17824,6 +17834,8 @@ class AppViewModel @JvmOverloads constructor(
                                     target = target,
                                     runbookScriptId = restoredScriptId(o.optJSONObject("runbookScript")),
                                     runbookNotify = RunNotify.of(o.optString("runbookNotify")),
+                                    // A count a check cannot use (0, more than ten) comes back as one ping.
+                                    pingCount = o.optInt("pingCount", 1).takeIf { EndpointChecks.pingCountProblem(it) == null } ?: 1,
                                 )
                             )
                             repository.getAllRules().find { sameRule(it, mappedServerId, metric, threshold, window, target) }?.let { restoredRule ->
@@ -18381,26 +18393,6 @@ internal fun extractReferralServer(response: String): String? {
     return null
 }
 
-/** One parsed hop of the TTL-stepped ping traceroute (see AppViewModel.pingSteppedTraceroute). */
-internal data class TracerouteHop(val line: String, val reachedDestination: Boolean)
-
-// IP captures must end on an alphanumeric so IPv6's own colons stay in the capture while the
-// delimiter (":" after an IPv4, or the space in "From 10.0.0.1 icmp_seq=…") stays out.
-private val TRACE_HOP_IP = Regex("""[Ff]rom ([0-9a-fA-F.:]*[0-9a-fA-F])[:\s]""")
-private val TRACE_ECHO_REPLY = Regex("""bytes from ([0-9a-fA-F.:]*[0-9a-fA-F])[:\s].*time=([\d.]+)""")
-
-internal fun parseTracerouteHop(ttl: Int, pingOutput: String, elapsedMs: Double): TracerouteHop {
-    val reply = TRACE_ECHO_REPLY.find(pingOutput)
-    if (reply != null) {
-        return TracerouteHop("%2d  %s  %s ms".format(ttl, reply.groupValues[1], reply.groupValues[2]), true)
-    }
-    val hop = TRACE_HOP_IP.find(pingOutput)?.groupValues?.get(1)
-    return if (hop != null) {
-        TracerouteHop("%2d  %s  ~%.0f ms".format(ttl, hop, elapsedMs), false)
-    } else {
-        TracerouteHop("%2d  *".format(ttl), false)
-    }
-}
 
 internal fun readName(data: ByteArray, startOffset: Int, packetLength: Int = data.size): Pair<String, Int> {
     val labels = mutableListOf<String>()

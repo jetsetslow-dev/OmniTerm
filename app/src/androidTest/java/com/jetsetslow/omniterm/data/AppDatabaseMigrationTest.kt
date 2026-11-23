@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 class AppDatabaseMigrationTest {
     private companion object {
         /** Keep in step with AppDatabase's @Database(version = …). */
-        const val CURRENT_VERSION = 31
+        const val CURRENT_VERSION = 32
     }
 
     @get:Rule
@@ -680,6 +680,41 @@ class AppDatabaseMigrationTest {
             db.query("SELECT tmuxControlMode FROM servers WHERE name = 'nas'").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals(1, cursor.getInt(0))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /** A ping check from before sends one ping, as it did; a rule then keeps the count it is given. */
+    @Test
+    fun migrationToThirtyTwoGivesPingChecksOnePing() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-31-ping-count"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 31).use { db ->
+            db.execSQL(
+                "INSERT INTO alert_rules (id, serverId, metricName, mountPoint, thresholdValue, severity, triggerWindow, enabled, notes, target, " +
+                    "runbookAuto, runbookNotify, secret) VALUES (9, 0, 'Ping', '/', 200.0, 'WARNING', '5m', 1, 'router', '192.0.2.1', 0, 'failures', '')"
+            )
+        }
+
+        helper.runMigrationsAndValidate(
+            databaseName,
+            CURRENT_VERSION,
+            true,
+            *AppDatabase.ALL_MIGRATIONS,
+        ).use { db ->
+            db.query("SELECT metricName, target, thresholdValue, pingCount FROM alert_rules WHERE id = 9").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("Ping", cursor.getString(0))
+                assertEquals("192.0.2.1", cursor.getString(1))
+                assertEquals(200f, cursor.getFloat(2))
+                assertEquals("an upgraded ping check sends one ping", 1, cursor.getInt(3))
+            }
+            db.execSQL("UPDATE alert_rules SET pingCount = 5 WHERE id = 9")
+            db.query("SELECT pingCount FROM alert_rules WHERE id = 9").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(5, cursor.getInt(0))
             }
         }
         context.deleteDatabase(databaseName)

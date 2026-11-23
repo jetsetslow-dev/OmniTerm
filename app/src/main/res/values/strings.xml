@@ -1065,6 +1065,25 @@
     <string name="offline_tunnel_down">"Offline (tunnel down)"</string>
     <string name="tunnel_down_title">"Offline: its VPN tunnel is down"</string>
     <string name="open_vpn_tunnels">"Open VPN tunnels"</string>
+    <string name="ping_through_tunnel_unavailable">"Ping through %1$s isn't available yet. This host is reached only through that VPN tunnel here, and a ping from the phone would go to it directly."</string>
+    <string name="traceroute_through_tunnel_unavailable">"Traceroute through %1$s isn't available yet. This host is reached only through that VPN tunnel here, and a trace from the phone would go to it directly."</string>
+    <string name="ping_progress">"%1$d of %2$d sent · %3$d%% lost"</string>
+    <string name="ping_progress_until_stopped">"%1$d sent · %2$d%% lost · until you stop it"</string>
+    <string name="ping_done">"Done: %1$d sent, %2$d received, %3$d%% lost"</string>
+    <string name="ping_stopped">"Stopped: %1$s. %2$d sent, %3$d received, %4$d%% lost"</string>
+    <string name="ping_average">"average %1$s ms"</string>
+    <string name="ping_stop_user">"you tapped Stop"</string>
+    <string name="ping_stop_left">"you left the screen"</string>
+    <string name="ping_stop_background">"OmniTerm went to the background"</string>
+    <string name="ping_stop_network">"the phone's network changed"</string>
+    <string name="ping_scan_until_stopped">"Echo requests from this device until you stop them"</string>
+    <plurals name="ping_scan_requests">
+        <item quantity="one">"%1$d echo request from this device"</item>
+        <item quantity="other">"%1$d echo requests from this device"</item>
+    </plurals>
+    <string name="ping_count_check_label">"Pings per check (1-10)"</string>
+    <string name="ping_count_check_hint">"Sent one a second each time the check runs. With more than one, the check shows how many were lost; it alerts on their average time, or when none replied."</string>
+    <string name="ping_count_check_required">"Pick 1 to 10 pings."</string>
     <string name="tunnel_badge_description">"Connected through tunnel %1$s"</string>
     <string name="multi_select">"Multi-select"</string>
     <string name="add_server">"Add server"</string>

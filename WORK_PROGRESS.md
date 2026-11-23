@@ -79,6 +79,18 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
 - A host whose VPN tunnel cannot start shows "Offline (tunnel down)", not "Online", with the
   tunnel's own reason (not signed in, could not start, waiting for approval) and a button to open
   VPN tunnels.
+- Ping asks how many pings to send wherever you ping from: the Ping tab (it forgot the number
+  when you left it), a host's Ping pop-up (it always sent 4) and a ping alert check (it always
+  sent 1). 0 keeps pinging until you tap Stop, on the Ping tab and the pop-up; a check runs by
+  itself, so it takes 1 to 10 and says why 0 is refused. The Ping tab and the pop-up each remember
+  the last count. While a ping runs it shows how many were sent and lost, and at the end how it
+  went or why it stopped: you tapped Stop, left the screen, sent OmniTerm to the background, or the
+  phone's network changed. Each of those stops it; a ping until stopped used to keep running after
+  you left the tab. A check of more than one ping shows its loss, such as "12 ms average, 33% lost
+  (2 of 3 replied)".
+- A host reached only through its VPN tunnel is not pinged or traced from the phone, which would go
+  to it directly: Ping and Traceroute say "Ping through home-wg isn't available yet", and a ping
+  check names the tunnel. On a Wi-Fi the tunnel is not needed on, the host is direct and is pinged.
 
 ## Fixes
 
@@ -411,6 +423,44 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   their badge; with a terminal not recording its route, its badge never showed. The first badge
   (tinted) failed the contrast check on Light's surfaceVariant (4.24), surfaceContainerHigh (4.24)
   and surfaceContainerHighest (4.03).
+
+### Ping counts, and pings that stop (item 2)
+
+- **Cause.** Each ping ran Android's `ping` its own way: the Ping tab with a count kept only while
+  the tab was open, a host's Ping with a fixed 4, the ping check with a fixed 1, and traceroute,
+  Wake-on-LAN and Host Scan with their own calls. A ping until stopped (0) ran on after its screen
+  went, and in the background. Nothing checked whether the address was a host reached only
+  through its tunnel, so the Ping tab and a host's Ping went to it directly.
+- **Fix.** Every ping goes through one engine-neutral `PingEngine` (echo requests as a stream of
+  replies and losses, and a quick reachability probe). Today's engine, `SystemPingEngine`, is the
+  only file that runs `ping` or reads its output; the Go core's engine will replace that file alone
+  (`phonePingEngine()` there is what everything else asks for). `PingRun` runs one screen's ping:
+  its count (0 until stopped), its tally and how it ended; the Ping tab and the host pop-up have one
+  each. `StopPingWhenLeft` stops it when its screen goes or the app goes to the background
+  (rotation is neither), and a network change stops it too. The shared `PingCountField` and
+  `PingProgressLine` are the count and the status on both. A ping check takes `pingCount` (1 to 10,
+  default 1, database version 32, kept in backups); 0 or more than 10 is refused with the reason.
+  A saved host whose tunnel is in use now is refused by Ping, the host pop-up and Traceroute, with
+  the tunnel's name, and on the home Wi-Fi it is pinged.
+- **Loss threshold.** Not added: an alert rule has one threshold, and for a ping check it is the
+  reply time. A check alerts on the average of the replies, or when none replied, and its line
+  shows the loss.
+- **Evidence.** `PingEngineTest` (5: every request ends as a reply or a loss, a ping until stopped
+  ends its process when stopped, a check sends its count and shows the loss, a check refuses 0 and
+  11, a hung check ends near its limit), `PingRunRobolectricTest` (6: a count ends, 0 runs until
+  Stop, a network change stops it, a refusal pings nothing, an option is never pinged, leaving the
+  screen or the app stops it), `PingSurfacesRobolectricTest` (2: a tunnel host is not pinged or
+  traced except on the home Wi-Fi; each surface remembers its count across a restart),
+  `EngineAdaptersStayThinTest.pingStaysInItsAdapter`, `TunnelRoutingTest` (the check names the
+  tunnel and pings nothing), `PhoneChecksTest` and `NetworkToolsTest` moved onto the engine, and
+  `AppDatabaseMigrationTest.migrationToThirtyTwoGivesPingChecksOnePing` (device).
+- **Negative control.** The new tests need the new engine, so each behaviour was undone in place
+  and its test failed for that reason: without the closing count's losses the last request was
+  missing; without `-O` the arguments lacked it; without stopping the process the stop waited for
+  it; a check given its count of 3 sent 1; a check of 0 pinged (0.5 ms reading); without the network
+  watch, the refusal, the leave and background stops, or saving the count, those tests failed or
+  timed out; with the old tunnel reason the check did not name the tunnel; a refusal that always
+  allowed pinged the tunnel host; a second place making `SystemPingEngine` failed the guard.
 
 ## Device checks
 

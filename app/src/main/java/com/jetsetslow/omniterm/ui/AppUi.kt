@@ -971,6 +971,8 @@ fun HostCheckDialog(viewModel: AppViewModel) {
             line
         }
     }
+    // Its ping or trace runs while the pop-up is open, and stops when the pop-up or the app goes.
+    StopPingWhenLeft { why -> viewModel.stopHostCheck(why) }
     AlertDialog(
         onDismissRequest = { viewModel.closeHostCheck() },
         title = {
@@ -991,6 +993,11 @@ fun HostCheckDialog(viewModel: AppViewModel) {
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (request.kind == HostCheck.Ping) {
+                    // The pop-up's own count, remembered; Run again uses what is typed.
+                    PingCountField(viewModel.hostPingCount, { viewModel.hostPingCount = it })
+                    PingProgressLine(viewModel.hostPing)
+                }
                 StreamOutputBox(
                     failureHighlighted(
                         lines,
@@ -1005,7 +1012,12 @@ fun HostCheckDialog(viewModel: AppViewModel) {
             if (running) {
                 TextButton(onClick = { viewModel.stopHostCheck() }) { Text(stringResource(R.string.stop)) }
             } else {
-                TextButton(onClick = { viewModel.runHostCheck(srv, request.kind) }) { Text(stringResource(R.string.run_again)) }
+                val count = viewModel.hostPingCount.trim().toIntOrNull()
+                TextButton(
+                    onClick = { viewModel.runHostCheck(srv, request.kind, count.takeIf { request.kind == HostCheck.Ping }) },
+                    enabled = request.kind != HostCheck.Ping || pingCountError(viewModel.hostPingCount) == null,
+                    modifier = Modifier.testTag("hostCheck.again"),
+                ) { Text(stringResource(R.string.run_again)) }
             }
         },
         dismissButton = {
