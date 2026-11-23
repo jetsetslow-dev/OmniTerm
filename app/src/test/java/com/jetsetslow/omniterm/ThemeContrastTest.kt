@@ -86,9 +86,14 @@ class ThemeContrastTest {
     fun tracksAndGridlinesAreVisibleWithoutLookingFilled() {
         val bad = failures { kind ->
             val status = omniStatusColors(kind)
-            val card = omniColorScheme(kind).surfaceContainer
-            listOfNotNull(
-                ratio(status.grid, card).takeIf { it < 1.5f }?.let { "$kind gridlines on a card: %.2f".format(it) },
+            val scheme = omniColorScheme(kind)
+            val card = scheme.surfaceContainer
+            // Gridlines are thin lines, 3:1 on anything a chart sits on. A track is a band: 3:1 on a
+            // light card is the dark band that made empty bars look full, so it stays light and the
+            // bar's fill is 3:1 on it instead.
+            scheme.surfaces().mapNotNull { (surface, bg) ->
+                ratio(status.grid, bg).takeIf { it < 3f }?.let { "$kind gridlines on $surface: %.2f".format(it) }
+            } + listOfNotNull(
                 ratio(status.track, card).takeIf { it < 1.05f || it > 2.5f }?.let { "$kind track on a card: %.2f".format(it) },
             ) + listOf(status.ok, status.warn, status.error, status.info, status.accent).mapNotNull { fill ->
                 ratio(fill, status.track).takeIf { it < 3f }?.let { "$kind bar $fill on its track: %.2f".format(it) }

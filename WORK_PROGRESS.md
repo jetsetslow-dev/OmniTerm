@@ -30,8 +30,9 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
 - Every theme has its own status colours, tuned to its surfaces: green, amber, red and cyan text
   is readable on white in Light and High Contrast Light (it was neon, 1.5:1 on white), and High
   Contrast Dark uses brighter ones. Buttons filled with a status colour, such as Term's NEW
-  SESSION, pick black or white text to match. Gauge tracks, chart gridlines and greyed-out text are
-  visible in every theme; the empty part of a gauge is no longer a navy band on white.
+  SESSION, pick black or white text to match. Chart gridlines and greyed-out text stand out from
+  the background in every theme, and the empty part of a gauge is a light band, no longer a navy
+  band on white.
 - The phone's status and navigation bar icons follow OmniTerm's theme, not the phone's: a dark
   OmniTerm on a light phone no longer hides the clock and battery, nor a light one on a dark phone.
 - Dark is a very dark grey, with cards a step lighter; AMOLED stays pure black. High Contrast cards
@@ -186,8 +187,8 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   A second, greyer slate (the report's suggestion) sat on High Contrast's grey for "unknown", so the
   eighth colour is Lilac.
 - **Evidence.** `ThemeContrastTest` (every theme, token and surface role: text 4.5:1, muted 3:1,
-  text on a filled status colour and on `primary` 4.5:1, gridlines and tracks visible, High
-  Contrast cards neutral, Dark grey with steps, AMOLED black). `StatusColorGuardTest` (no direct
+  text on a filled status colour and on `primary` 4.5:1, gridlines 3:1 on every surface, tracks
+  light with every bar fill 3:1 on its track, High Contrast cards neutral, Dark grey with steps, AMOLED black). `StatusColorGuardTest` (no direct
   status colour outside the theme, no status dot given a colour, no status-filled button with
   default text). `SystemBarsFollowAppThemeRobolectricTest` (dark app on a light phone, light app on
   a dark phone, and following the phone). `HostColorsTest` (hue gap, perceptual distance from
@@ -202,6 +203,14 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   degrees from cyan) and the mapping. With the palettes moved but unchanged, `TerminalPaletteTest`
   failed (no Solarized table; High Contrast Dark ANSI 1 at 3.60:1, 5 at 4.48:1, 8 at 2.48:1). The
   button guard found the 6 status-filled buttons before they moved.
+- **Follow-up: gridlines at 3:1.** The first pass only made gridlines visible (1.5:1 on a card):
+  Light's were 1.48:1 to 1.89:1 across its surfaces, Dark's 1.70:1 to 2.31:1. They are now a
+  low-chroma grey, `#637187` for Dark and AMOLED and `#78808C` for Light, 3.12:1 or more on every
+  surface (High Contrast's already were). A track stays light on purpose: on Light's cards any
+  band at 3:1 is the dark band that made empty bars look full (3.6), so a track is 1.2:1 to 1.7:1
+  on a card and every bar fill is 3:1 or more on its track. `ThemeContrastTest` now checks
+  gridlines on every surface; on the old values it failed for Light, Dark and AMOLED (lowest
+  1.48:1). The seeded chart redrawn in Dark and Light still matches the stored rows.
 
 ### The tmux choice on every host, remembered per host (item 1)
 

@@ -49,7 +49,7 @@ data class OmniStatusColors(
     val muted: Color,
     /** The empty part of a gauge or ring. */
     val track: Color,
-    /** Chart gridlines. */
+    /** Chart gridlines: 3:1 on every surface, a low-chroma grey so no host's line is taken for one. */
     val grid: Color,
 )
 
@@ -64,7 +64,7 @@ internal val DarkStatusColors = OmniStatusColors(
     caution = OmniColors.orange,
     muted = Color(0xFF5F7B9E),
     track = OmniColors.border,
-    grid = Color(0xFF34496B),
+    grid = Color(0xFF637187),
 )
 
 // The same hues, deep enough for white and pale grey surfaces.
@@ -77,7 +77,7 @@ internal val LightStatusColors = OmniStatusColors(
     caution = Color(0xFFA74700),
     muted = Color(0xFF6B778A),
     track = Color(0xFFD5DCE6),
-    grid = Color(0xFFB4BDCB),
+    grid = Color(0xFF78808C),
 )
 
 // Darker again: 7:1 or more on every High Contrast Light surface.
