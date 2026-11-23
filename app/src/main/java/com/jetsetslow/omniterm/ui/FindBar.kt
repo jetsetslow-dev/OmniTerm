@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -84,14 +82,13 @@ internal fun FindBarInput(
         if (value.isEmpty()) {
             Text(hint, fontSize = 12.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        BasicTextField(
+        ValueBasicTextField(
             value = value,
             onValueChange = onChange,
-            singleLine = true,
             textStyle = TextStyle(fontFamily = OmniFonts.mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = SolidColor(OmniTheme.status.warn),
             keyboardOptions = if (onSearch != null) KeyboardOptions(imeAction = ImeAction.Search) else KeyboardOptions.Default,
-            keyboardActions = KeyboardActions(onSearch = { onSearch?.invoke() }),
+            onImeAction = onSearch,
             modifier = Modifier.fillMaxWidth().then(fieldModifier),
         )
     }

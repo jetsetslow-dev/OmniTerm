@@ -182,6 +182,19 @@ fun GaugeBar(value: Float, modifier: Modifier = Modifier, color: Color = OmniThe
     }
 }
 
+/**
+ * A slider over whole numbers in [range] with [steps] stops between its ends (Settings' sizes and
+ * limits). Material's SliderState follows [value] on every recomposition, as its value-based
+ * Slider (deprecated in Material 3 1.5) did.
+ */
+@Composable
+fun IntSlider(value: Int, onValueChange: (Int) -> Unit, range: IntRange, steps: Int, modifier: Modifier = Modifier) {
+    val trackRange = range.first.toFloat()..range.last.toFloat()
+    val state = remember(steps, trackRange) { androidx.compose.material3.SliderState(value.toFloat(), steps, trackRange) }
+    state.value = value.toFloat()
+    androidx.compose.material3.Slider(state = state, onValueChange = { onValueChange(it.toInt()) }, modifier = modifier)
+}
+
 /** A filled button in a status colour [fill], its text black or white, whichever reads on [fill]. */
 @Composable
 fun statusButtonColors(fill: Color): ButtonColors =
@@ -1047,20 +1060,12 @@ fun OmniPasswordField(
     modifier: Modifier = Modifier,
 ) {
     var visible by remember { mutableStateOf(false) }
-    androidx.compose.material3.OutlinedTextField(
+    OmniSecretField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(label) },
         modifier = modifier,
-        singleLine = true,
-        visualTransformation = if (visible) {
-            androidx.compose.ui.text.input.VisualTransformation.None
-        } else {
-            androidx.compose.ui.text.input.PasswordVisualTransformation()
-        },
-        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password
-        ),
+        visible = visible,
         trailingIcon = {
             IconButton(onClick = { visible = !visible }) {
                 Icon(

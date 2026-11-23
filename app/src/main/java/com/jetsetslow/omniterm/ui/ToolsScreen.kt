@@ -2868,18 +2868,15 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
             title = { Text(stringResource(R.string.add_authentication_source)) },
             text = {
                 Column {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.profile_user_pass)) },
-                        modifier = Modifier.clickable { showAuthOption = false; showCreateProfile = true }
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.generate_ssh_key)) },
-                        modifier = Modifier.clickable { showAuthOption = false; showCreateKey = true }
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.import_ssh_key)) },
-                        modifier = Modifier.clickable { showAuthOption = false; showImportKeyDialog = true }
-                    )
+                    ListItem(modifier = Modifier.clickable { showAuthOption = false; showCreateProfile = true }) {
+                        Text(stringResource(R.string.profile_user_pass))
+                    }
+                    ListItem(modifier = Modifier.clickable { showAuthOption = false; showCreateKey = true }) {
+                        Text(stringResource(R.string.generate_ssh_key))
+                    }
+                    ListItem(modifier = Modifier.clickable { showAuthOption = false; showImportKeyDialog = true }) {
+                        Text(stringResource(R.string.import_ssh_key))
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { showAuthOption = false }) { Text(stringResource(R.string.cancel)) } }
@@ -4554,12 +4551,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         SettingsCardHeader("Metrics Data Pruning", "Pruning metric history logs prevents database overflow.", OmniTheme.status.warn)
                         Text(stringResource(R.string.retention_window_days, draftRetention))
-                        Slider(
-                            value = draftRetention.toFloat(),
-                            onValueChange = { draftRetention = it.toInt() },
-                            valueRange = 1f..30f,
-                            steps = 28,
-                        )
+                        IntSlider(draftRetention, { draftRetention = it }, 1..30, steps = 28)
                     }
                 }
 
@@ -4567,12 +4559,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SettingsCardHeader("Terminal", "Persistent terminal display preferences.", OmniTheme.status.accent)
                         Text(stringResource(R.string.font_size_sp, draftTerminalFontSize), fontSize = 12.sp)
-                        Slider(
-                            value = draftTerminalFontSize.toFloat(),
-                            onValueChange = { draftTerminalFontSize = it.toInt() },
-                            valueRange = 8f..28f,
-                            steps = 19,
-                        )
+                        IntSlider(draftTerminalFontSize, { draftTerminalFontSize = it }, 8..28, steps = 19)
                         Text(stringResource(R.string.theme), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         @OptIn(ExperimentalLayoutApi::class)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -4591,12 +4578,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             }
                         }
                         Text(stringResource(R.string.scrollback_k_lines, draftTerminalScrollbackLimit / 1000), fontSize = 12.sp)
-                        Slider(
-                            value = draftTerminalScrollbackLimit.toFloat(),
-                            onValueChange = { draftTerminalScrollbackLimit = it.toInt() },
-                            valueRange = 1_000f..50_000f,
-                            steps = 48,
-                        )
+                        IntSlider(draftTerminalScrollbackLimit, { draftTerminalScrollbackLimit = it }, 1_000..50_000, steps = 48)
                         Text(stringResource(R.string.applies_to_new_terminal_sessions_existing),
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4673,12 +4655,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         SettingsCardHeader("Alert History", "Keep the newest acknowledged, muted, and resolved incidents per host.", OmniTheme.status.error)
                         Text(stringResource(R.string.history_entries_per_host, draftAlertHistoryLimit))
-                        Slider(
-                            value = draftAlertHistoryLimit.toFloat(),
-                            onValueChange = { draftAlertHistoryLimit = it.toInt() },
-                            valueRange = 10f..100f,
-                            steps = 8,
-                        )
+                        IntSlider(draftAlertHistoryLimit, { draftAlertHistoryLimit = it }, 10..100, steps = 8)
                     }
                 }
 

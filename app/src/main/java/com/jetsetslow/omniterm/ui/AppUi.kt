@@ -53,7 +53,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -584,13 +583,11 @@ internal fun BiometricPromptOnShow(
 /** The app PIN field of a confirmation dialog, with why the last PIN was refused beneath it. */
 @Composable
 internal fun AppPinField(pin: String, onPinChange: (String) -> Unit, error: String?) {
-    OutlinedTextField(
+    OmniSecretField(
         value = pin,
         onValueChange = onPinChange,
         label = { Text(stringResource(R.string.pin)) },
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+        keyboardType = KeyboardType.NumberPassword,
         modifier = Modifier.fillMaxWidth(),
     )
     error?.let { Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
@@ -1119,22 +1116,17 @@ fun PinLockGateway(viewModel: AppViewModel) {
             )
 
             // System keyboard PIN entry (no custom keypad).
-            OutlinedTextField(
+            OmniSecretField(
                 value = viewModel.currentPinInput,
                 onValueChange = { input ->
                     viewModel.lockScreenError = null
-                    viewModel.currentPinInput = input.filter { it.isDigit() }.take(8)
+                    viewModel.currentPinInput = input
                 },
+                filter = { input -> input.filter { it.isDigit() }.take(8) },
                 label = { Text(stringResource(R.string.pin)) },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.NumberPassword,
-                    imeAction = androidx.compose.ui.text.input.ImeAction.Done,
-                ),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-                    onDone = { viewModel.submitPinCode() }
-                ),
+                keyboardType = KeyboardType.NumberPassword,
+                imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                onImeAction = { viewModel.submitPinCode() },
                 colors = omniTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(0.75f),
             )

@@ -100,8 +100,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -293,7 +291,7 @@ private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel,
             Text(stringResource(R.string.attach_in_control_mode), fontSize = 11.sp, color = chrome.text)
         }
         TooltipBox(
-            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
             tooltip = { PlainTooltip { Text(stringResource(R.string.control_mode_explanation)) } },
             state = rememberTooltipState(),
         ) {
@@ -820,22 +818,34 @@ fun InteractiveAuthDialog(viewModel: AppViewModel) {
                 }
                 prompts.forEachIndexed { i, prompt ->
                     val last = i == prompts.lastIndex
-                    OutlinedTextField(
-                        value = answers[i].value,
-                        onValueChange = { answers[i].value = it },
-                        label = { Text(prompt.text.trim().removeSuffix(":")) },
-                        singleLine = true,
-                        visualTransformation = if (prompt.echo) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = if (prompt.echo) KeyboardType.Text else KeyboardType.Password,
+                    val answerModifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("interactiveAuth.answer.$i")
+                        .let { if (i == 0) it.focusRequester(firstField) else it }
+                    if (prompt.echo) {
+                        OutlinedTextField(
+                            value = answers[i].value,
+                            onValueChange = { answers[i].value = it },
+                            label = { Text(prompt.text.trim().removeSuffix(":")) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Text,
+                                imeAction = if (last) ImeAction.Done else ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submit() }),
+                            modifier = answerModifier,
+                        )
+                    } else {
+                        // Done submits; Next moves on, as the keyboard does by itself.
+                        OmniSecretField(
+                            value = answers[i].value,
+                            onValueChange = { answers[i].value = it },
+                            label = { Text(prompt.text.trim().removeSuffix(":")) },
                             imeAction = if (last) ImeAction.Done else ImeAction.Next,
-                        ),
-                        keyboardActions = KeyboardActions(onDone = { submit() }),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("interactiveAuth.answer.$i")
-                            .let { if (i == 0) it.focusRequester(firstField) else it },
-                    )
+                            onImeAction = if (last) submit else null,
+                            modifier = answerModifier,
+                        )
+                    }
                 }
             }
         },
@@ -1342,14 +1352,11 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                 }
 
                 when (authType) {
-                    "password" -> OutlinedTextField(
+                    "password" -> OmniSecretField(
                         value = password,
                         onValueChange = { password = it },
                         label = { Text(stringResource(R.string.password)) },
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     )
                     "key" -> if (savedKeys.isEmpty()) {
                         Text(stringResource(R.string.no_saved_ssh_keys_add_one), fontSize = 11.sp, color = OmniTheme.status.error)
@@ -1443,14 +1450,11 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                     )
-                    OutlinedTextField(
+                    OmniSecretField(
                         value = proxyPassword,
                         onValueChange = { proxyPassword = it },
                         label = { Text(if (proxyType == "ssh") stringResource(R.string.jump_password_optional) else stringResource(R.string.proxy_password_optional)) },
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     )
                     if (proxyType == "ssh" && savedKeys.isNotEmpty()) {
                         Text(stringResource(R.string.jump_host_key_optional_2), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

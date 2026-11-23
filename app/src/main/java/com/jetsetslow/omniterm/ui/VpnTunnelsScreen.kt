@@ -515,11 +515,9 @@ private fun AccessEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, o
             modifier = Modifier.fillMaxWidth().testTag("vpn.access.hostname"),
         )
         listOf(true, false).forEach { idField ->
-            OutlinedTextField(
+            OmniSecretField(
                 value = if (idField) clientId else secret,
-                onValueChange = { if (idField) clientId = it else secret = it }, singleLine = true,
-                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
+                onValueChange = { if (idField) clientId = it else secret = it },
                 label = { Text(stringResource(if (idField) R.string.vpn_access_client_id else R.string.vpn_access_secret)) },
                 modifier = Modifier.fillMaxWidth().testTag(if (idField) "vpn.access.id" else "vpn.access.secret"),
             )

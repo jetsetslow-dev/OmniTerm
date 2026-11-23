@@ -601,6 +601,48 @@ in the phone's settings, as in other Android apps (Compose 1.13).
 - **`benchmark/build/`** is ignored like `app/build/`: `git check-ignore` named no rule for it
   before, and names `/benchmark/build/` now.
 
+### Compose 1.13's deprecations (Unit D's leftover)
+
+- **Cause.** Compose 1.13 and Material 3 1.5 deprecate the value-based text fields' masking
+  (`PasswordVisualTransformation`, `VisualTransformation`), foundation's value-based
+  `BasicTextField`, the stateless `Slider`, `ListItem`'s old form and
+  `rememberPlainTooltipPositionProvider`: 32 warnings in 10 UI files.
+- **Fix, 22 of 32.** Every password, PIN, token and secret field (`OmniPasswordField`, App Lock's
+  PIN on the lock screen and in Settings, the security key's PIN, the SSH keyboard-interactive
+  answers, the proxy and jump passwords, the Cloudflare Access ID and secret) is one
+  `OmniSecretField`: Material's `OutlinedSecureTextField`, hidden at once as before (not the
+  system's "show the last letter"), shown with Show password. The find bars and the editor's line
+  number are one `ValueBasicTextField`. Both keep their callers' plain String through one
+  `rememberValueFieldState`: typing reaches the caller, a value the caller sets replaces the text,
+  one it keeps differently (trimmed, refused) is what shows, and a filter (the lock screen's 8
+  digits, the line number's 7) is an input filter. The keyboard's Done or Search hands the caller
+  the text first. Settings' four sliders are one `IntSlider` over `SliderState`, kept in step
+  with its value as the old `Slider` was. The script picker's and Add authentication's rows use
+  `ListItem`'s current form, and the control-mode tooltip `rememberTooltipPositionProvider(Above)`,
+  which places it as the plain one did.
+- **Not changed, 10.** The code editor's text field and its highlighter (9: the editor is built on
+  `TextFieldValue`, keeping its selection through outside changes, hiding and restoring its
+  focus, and moving the selection for find, replace and go-to-line; the state-based field needs
+  the editor rebuilt around `TextFieldState` and the highlighter as an `OutputTransformation`), and
+  the terminal's keyboard field (1: it diffs each keyboard edit to send swipe typing, autocorrect
+  and pastes to the shell, and the state-based field talks to the keyboard differently). Each
+  needs its own change with device checks on a real keyboard; their warnings stay.
+- **Evidence.** A full recompile: 10 Compose deprecation warnings left, all in `CodeEditor.kt`,
+  `CodeHighlighter.kt` and `ShellScreen.kt`'s terminal field; no new warning.
+  `ValueTextFieldsRobolectricTest` (3: a password is hidden until shown and follows its caller
+  when typed, set, trimmed and refused; a find field follows its caller and Search sees what was
+  typed; a filtered PIN keeps 4 digits of "12a345", stays hidden, and Done sees it). The
+  password and find cases also pass on the old value-based fields, so the move kept their
+  behaviour. `AppLockWindowRobolectricTest`, `TwoStepSignInReconnectRobolectricTest`,
+  `ProxmoxServersRobolectricTest`, `TerminalSearchTest`, `FileEditorStartModeRobolectricTest`,
+  `MarkdownPreviewRobolectricTest` and `ComposeIndentationRegressionTest` pass on the new fields.
+- **Negative control.** Without the outside-value step, "a value the caller sets replaces the
+  text expected:<[]> but was:<[hunter2]>" and the find field kept "error" after the caller set
+  "warn"; without showing what the caller kept, "a refused edit does not stay on screen
+  expected:<abc> but was:<abcx>". Without the hand-over before Done or Search the tests still
+  passed (Robolectric delivers the text first anyway); it stays, as a keyboard can send Done
+  straight after the last letter.
+
 ## Device checks
 
 API 35 emulator (clean install of this branch's debug build), repo SSH fixtures only. App Lock set

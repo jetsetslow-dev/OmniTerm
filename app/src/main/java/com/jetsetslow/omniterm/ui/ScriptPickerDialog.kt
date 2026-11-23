@@ -69,9 +69,8 @@ fun ScriptPickerDialog(
                 )
                 if (noneLabel != null && query.isBlank()) {
                     ListItem(
-                        headlineContent = { Text(noneLabel, fontWeight = FontWeight.Bold) },
                         modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onPick(null) }.testTag("scriptPicker.none"),
-                    )
+                    ) { Text(noneLabel, fontWeight = FontWeight.Bold) }
                 }
                 if (shown.isEmpty()) {
                     Text(
@@ -86,7 +85,7 @@ fun ScriptPickerDialog(
                     ) {
                         items(shown, key = { it.id }) { script ->
                             ListItem(
-                                headlineContent = { Text("${script.emoji} ${script.name}", fontWeight = FontWeight.Bold) },
+                                content = { Text("${script.emoji} ${script.name}", fontWeight = FontWeight.Bold) },
                                 trailingContent = if (scriptTargetsAnyHost(script)) null else {
                                     { OmniTag(scriptTargetLabel(script), color = OmniTheme.status.warn) }
                                 },

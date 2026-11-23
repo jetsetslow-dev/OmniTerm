@@ -581,11 +581,11 @@ private fun EditorToolbar(
         Spacer(Modifier.width(4.dp))
         Text(stringResource(R.string.line), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(4.dp))
-        BasicTextField(
+        ValueBasicTextField(
             value = gotoText,
-            onValueChange = { s -> gotoText = s.filter { it.isDigit() }.take(7) },
+            onValueChange = { gotoText = it },
+            filter = { s -> s.filter { it.isDigit() }.take(7) },
             enabled = enabled,
-            singleLine = true,
             textStyle = TextStyle(fontFamily = OmniFonts.mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = SolidColor(OmniTheme.status.warn),
             keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
