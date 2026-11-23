@@ -703,6 +703,15 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   A first version of the test passed on the old code because the check made as the app starts
   was still waiting for the Wi-Fi's name and ran after the change; it now waits for that check
   and turns the schedule to 5 minutes.
+- **On the device (two fixes to the suite, none to the app).** The suite's "stranded" host sat at
+  127.0.0.1 behind a tunnel whose AllowedIPs are 10.77.0.0/24, so its dial was refused at once as
+  outside them and never waited on the peer: it now has the tunnel address 10.77.0.1 (the host's
+  own address stays 127.0.0.1 for the Wi-Fi it goes direct on). And a made-up Wi-Fi name
+  (`CurrentWifi.set`) did not last on a phone: Android's next report of the real network put the
+  real name back within seconds, so the host was checked over the tunnel and straight back. The
+  suite now leaves the Wi-Fi for real (`WifiOff`, Wi-Fi off so the phone goes on over mobile
+  data, sharing `PhoneOffline`'s code) and rejoins it: the host is checked through the tunnel
+  ("is not answering") and then directly, with no refresh asked for.
 
 ### The tunnel badge on Files' bookmarks (Unit C1's leftover)
 
@@ -891,6 +900,33 @@ again. Monitor's live memory gauge and chart are drawn in the warning
 colour at any level (amber at 30%); history no longer is. A black background (`ESC[40m`) is stored
 as the same value the terminal uses for "no background", so it draws as the theme's background:
 Solarized shows base03 instead of base02, and a light terminal would show white.
+
+### Unit C2 device checks
+
+API 35 emulator (`omniterm-api35`, emulator 37.2.12), a clean install of this branch's debug build
+(both packages uninstalled first), repo fixtures only: the SSH fleet (`up`), the SNMP device
+(`snmp`, rebuilt with "public") and the Proxmox VE fake (`proxmox`). Each suite ran through
+`./scripts/test-hosts.sh suite` with the arguments shown. Screenshots: `unitC2-2026-11-23/discovery`,
+`vpn` and `colours` in the internal validation folder.
+
+| Check | Result |
+| --- | --- |
+| `E2eHostScanDiscoveryTest` (`omniterm_e2e_discovery=yes`) | 1 of 1 passed. Its first run failed for the app: with the advanced options open, Scan sat below the screen with nothing to scroll (fixed above) |
+| Host Scan on the emulator's Wi-Fi (10.0.2.16/24) | scanned 10.0.2.0/24, 254 addresses; found 4 devices |
+| 10.0.2.2 (the fixtures' machine), ports SNMP 1161, SSH 2201, Proxmox VE 8006 | SNMP v2c (name "omniterm-snmp-fixture", the fixture's description), SNMP v3 with engine ID 80001f8880… "Net-SNMP (enterprise 8072)", SSH :2201, Proxmox VE :8006 |
+| 0 pings per address | refused with "A scan has to finish…", Scan disabled |
+| Cancel during a scan | stopped at once: "Cancelled after 1 of 254 addresses on 10.0.2.0/24: 1 device found." |
+| Add as SNMP device | the Add dialog filled in (name, 10.0.2.2, 1161, v2c, the community hidden); nothing saved until Save; saved, it was polled with "public" and read the fixture's name; removed again |
+| Add as Proxmox VE server | its Add dialog filled in (10.0.2.2, 8006); Cancel saved nothing |
+| SNMP devices › Find devices | opened Network › Host Scan |
+| `E2eLabHostProvisioner#provisionLabHost` (`omniterm_e2e_provision_host=yes`, `host`, `port`, `user`, `pass`) and `#trustLabHostKey` (`omniterm_e2e_trust_host=yes`) | 1 of 1 each |
+| `E2eSnmpDevicesTest` (`omniterm_e2e_snmp=yes`, `snmp_community`, `snmp_pass`) | 1 of 1 passed, with "public" added to the fixture |
+| `E2eVpnTunnelTest` (`omniterm_e2e_vpn=yes`, `wg_client_key`, `wg_server_pub`, `user`, `pass`) | 1 of 1 passed on its third run (the two suite fixes above): bookmark badge, silent peer ("is not answering… has not replied since the tunnel started"), the Wi-Fi list saved, the Wi-Fi left and rejoined, each checked again without a refresh |
+| `E2eProxmoxTest` (`omniterm_e2e_proxmox=yes`, `pve_token`, `pve_audit_token`, `pve_fingerprint`) | 3 run and passed; 1 skipped by its own opt-in (`omniterm_e2e_proxmox_tailnet`) |
+| `E2eAppSurfaceStressTest` (`omniterm_e2e_surfaces=yes`, `omniterm_e2e_sftp_home`) | 1 of 1 passed |
+| `E2eLevelColoursTest` (`omniterm_e2e_colours=yes`), new: Light theme, the lab host | 1 of 1 passed: memory at 20 to 23 % drawn green (the gauge pixel matches its own reading's level), SNMP's selected "v2c" chip Light's light cyan; Settings' sliders shown |
+| Its negative controls (the app built with the old colours) | memory always amber: "memory at 20 %: gauge (0.53, 0.36, 0.0), its level's colour (0.0, 0.45, 0.23)"; Light without its own secondary container: "selected chip (0.91, 0.87, 0.97)", the lavender |
+| Not shown on a device | a network wider than /24 and the VPN and mobile-data exclusions (the emulator's Wi-Fi is a /24; `LanNetworkTest` covers them); an SNMP v3-only device (the fixture answers both) |
 
 ### Dependency update checks (the automated PRs)
 

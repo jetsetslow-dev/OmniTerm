@@ -149,7 +149,9 @@ class E2eVpnTunnelTest {
             assertEquals(null, brokenSaved)
             composeRule.waitUntil(15_000) { vm.tunnels.value.any { it.name == "E2E broken $stamp" } }
             val broken = vm.tunnels.value.single { it.name == "E2E broken $stamp" }
-            val stranded = addHost("E2E VPN stranded $stamp", "127.0.0.1", 2201, broken.id)
+            // Its address through the tunnel is inside the tunnel's AllowedIPs, so a dial waits on
+            // the peer: 127.0.0.1 through it would be refused at once as outside them.
+            val stranded = addHost("E2E VPN stranded $stamp", "127.0.0.1", 2201, broken.id, tunnelHost = "10.77.0.1")
             val (strandedStatus, strandedOut) = broadcast(stranded, "echo vpn-$stamp-stranded")
             assertFalse("never reached directly: $strandedOut", strandedOut.contains("vpn-$stamp-stranded"))
             assertTrue(strandedOut, strandedStatus != BroadcastStatus.Success)
@@ -183,12 +185,16 @@ class E2eVpnTunnelTest {
             composeRule.onNodeWithTag("vpn.direct.${broken.id}").assert(hasText("On “$wifi” now: its hosts connect directly."))
             // Saving the list checked the host again, directly: no longer down because of its tunnel.
             composeRule.waitUntil(60_000) { downReason() == null }
-            // Leaving that Wi-Fi (as Android reports a new network) puts it behind the tunnel and
-            // checks it again there; coming back checks it directly again. No refresh asked for.
-            CurrentWifi.set(CurrentWifi.State(onWifi = true, name = "E2E elsewhere $stamp"))
-            composeRule.waitUntil(90_000) { downReason()?.contains("is not answering") == true }
-            composeRule.assertTunnelDown(vm, stranded, shot = "vpn-recheck-elsewhere")
-            CurrentWifi.set(CurrentWifi.State(onWifi = true, name = wifi))
+            // Leaving that Wi-Fi (Wi-Fi off: the phone goes on over mobile data, which no list
+            // names) puts it behind the tunnel and checks it again there; rejoining checks it
+            // directly again. No refresh asked for. A made-up Wi-Fi name does not last on a phone:
+            // Android's next report of the real network puts the real name back within seconds.
+            WifiOff().use {
+                composeRule.waitUntil(60_000) { CurrentWifi.state.value.name == null }
+                composeRule.waitUntil(90_000) { downReason()?.contains("is not answering") == true }
+                composeRule.assertTunnelDown(vm, stranded, shot = "vpn-recheck-elsewhere")
+            }
+            composeRule.waitUntil(90_000) { CurrentWifi.state.value.name == wifi }
             composeRule.waitUntil(60_000) { downReason() == null }
             val (homeStatus, homeOut) = broadcast(stranded, "echo vpn-$stamp-home")
             assertEquals(homeOut, BroadcastStatus.Success, homeStatus)
@@ -217,7 +223,7 @@ class E2eVpnTunnelTest {
             assertTrue(refusal!!, refusal!!.contains("E2E VPN inside $stamp"))
             assertTrue(vm.tunnels.value.any { it.id == tunnel.id })
         } finally {
-            // Back to what Android reports, after the Wi-Fi this suite made up.
+            // What Android reports, after the location permission this suite gave.
             CurrentWifi.refresh()
             runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
             composeRule.runOnUiThread {

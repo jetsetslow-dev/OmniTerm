@@ -489,9 +489,10 @@ case "${1:-}" in
     ;;
 
   snmp)
-    # The SNMP device for E2eSnmpDevicesTest (see docker-compose.yml): net-snmp, read-only, with
-    # the v2c community and a v3 user from .env. The emulator reaches it at 10.0.2.2:1161 (UDP,
-    # which adb reverse cannot carry).
+    # The SNMP device for E2eSnmpDevicesTest and E2eHostScanDiscoveryTest (see docker-compose.yml):
+    # net-snmp, read-only, with the v2c community and a v3 user from .env, and "public" for the
+    # system group only. The emulator reaches it at 10.0.2.2:1161 (UDP, which adb reverse cannot
+    # carry).
     require_docker
     compose --profile snmp up -d --build --no-deps snmp-device || exit 1
     echo "snmp device ready: udp 127.0.0.1:1161 (v2c community and v3 user 'omniterm' from .env; \"public\" reads the system group only)"
