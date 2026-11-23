@@ -640,3 +640,12 @@ updates above, repo fixtures only, the lab host seeded by `E2eLabHostProvisioner
 | Swiping back from Containers' first tab | Files' last tab, Transfers |
 | Swiping on Term | stays on Term |
 | Camera or QR scan screen | none exists: no screen or module uses CameraX |
+
+### Newer emulator (the owner's ask)
+
+The newest stable emulator, 37.3.10 (2026-11-19), was installed beside the gate's SDK and booted
+API 35, 36.1 and 37.0 for five minutes each. API 35 is clean: system_server never restarted and the
+app installed and opened. API 36.1 and 37.0 still crash-loop as on 37.1.11: surfaceflinger aborts on
+`hasReadColorBufferDma`, system_server restarts every 15 to 20 seconds, 19 to 24 crashes per boot,
+in all six boots. The gate's 37.2.12 does the same on both. So API 36/37 suites stay deferred and
+`AGENTS.md` now says to retest when 37.4.x reaches stable. CI stays on API 29.
