@@ -435,6 +435,14 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   their badge; with a terminal not recording its route, its badge never showed. The first badge
   (tinted) failed the contrast check on Light's surfaceVariant (4.24), surfaceContainerHigh (4.24)
   and surfaceContainerHighest (4.03).
+- **Found by the quick gate: the Proxmox guard lost sight of a read.** To record the way a Proxmox
+  server's overview went, the badge change kept the client in a variable, so
+  `ProxmoxActionsStayOnScreenTest`, which lists what the model does with the client, no longer saw
+  the overview read; a guest action could have gone the same way unseen. **Fix:** the model uses
+  each client where it makes it, given the route already decided, and the guard now also fails
+  when a client is made and kept. **Negative control:** a kept client for the overview failed the
+  guard ("missing: overview"); a kept client next to the existing reads failed the new check
+  ("expected 4 but was 5").
 
 ### Ping counts, and pings that stop (item 2)
 

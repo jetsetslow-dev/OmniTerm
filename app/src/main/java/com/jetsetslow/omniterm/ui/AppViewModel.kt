@@ -6843,12 +6843,16 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** The client for [server] now: through its tunnel when one applies, never directly instead. */
-    internal suspend fun proxmoxApi(server: ProxmoxServerEntity): ProxmoxApi = proxmoxRoute(server).second
+    internal suspend fun proxmoxApi(server: ProxmoxServerEntity): ProxmoxApi =
+        proxmoxApi(server, HostRoute.tunnelNow(repository, server.tunnelId))
 
-    private suspend fun proxmoxRoute(server: ProxmoxServerEntity): Pair<Int?, ProxmoxApi> {
-        val tunnelNow = HostRoute.tunnelNow(repository, server.tunnelId)
+    /**
+     * The client for [server] along [tunnelNow], the route already decided for it (null: direct).
+     * Each one is used where it is made, so `ProxmoxActionsStayOnScreenTest` sees what it does.
+     */
+    private suspend fun proxmoxApi(server: ProxmoxServerEntity, tunnelNow: Int?): ProxmoxApi {
         if (tunnelNow != null) TunnelManager.attach(repository)
-        return tunnelNow to ProxmoxApi(OkHttpProxmoxTransport(server, tunnelNow))
+        return ProxmoxApi(OkHttpProxmoxTransport(server, tunnelNow))
     }
 
     /**
@@ -6856,10 +6860,10 @@ class AppViewModel @JvmOverloads constructor(
      * or direct on a home Wi-Fi), and a failure that nothing answered drops it, for the tunnel badge.
      */
     private suspend fun readProxmoxOverview(server: ProxmoxServerEntity): Proxmox.Overview {
-        val (tunnelNow, api) = proxmoxRoute(server)
+        val tunnelNow = HostRoute.tunnelNow(repository, server.tunnelId)
         val subject = LiveRoutes.proxmox(server.id)
         return try {
-            api.overview().also { LiveRoutes.record(subject, LiveRoutes.COMMANDS, tunnelNow) }
+            proxmoxApi(server, tunnelNow).overview().also { LiveRoutes.record(subject, LiveRoutes.COMMANDS, tunnelNow) }
         } catch (e: Exception) {
             if (e !is kotlinx.coroutines.CancellationException) LiveRoutes.drop(subject, LiveRoutes.COMMANDS)
             throw e
