@@ -359,3 +359,37 @@ shown and none was skipped.
 | Keep-alive question in Settings: Grant Permissions asks Android, the answer becomes "grant", the service notification posts; the row says "on" once both are granted; switching keep-alive off stops the service | passed |
 | Leave a kept tmux session on a GPRS-delay, GSM-speed link: LEAVE, and leaving Term | 0.57 s and 0.39 s |
 | `E2eTerminalStressTest` (`omniterm_e2e_terminal=yes`, 3 s leave bound; its "E2E Split Persistent" host added by hand, as no fixture step creates it) | 1 of 1 passed |
+
+### Theme, swipe, history and editor checks (items 3, 5, 7 and 8)
+
+Same emulator, a clean install of this branch's debug build, repo fixtures only (host names ending
+in `.invalid` for editor drafts). The theme shots are 16 screens in each of the five themes, with
+the phone in light mode and again in dark mode, before and after these changes.
+
+| Check | Result |
+| --- | --- |
+| System bars, five themes × phone light and dark (status icons and gesture pill against the app's bar) | before: 5 of 10 wrong (dark icons on a dark bar, or light on light); after: 0 of 10 |
+| Terminal, the 16 ANSI colours printed by the lab host, Solarized Dark | all 16 text colours; 14 exact, 0 and 8 (the background's own colours) lifted by the legibility guard; 15 of 16 background blocks exact |
+| Terminal, High Contrast Dark ("App theme") | every text colour from its own table; blocks keep xterm's |
+| Terminal, Dark ("App theme") | xterm's colours, unchanged |
+| History of an offline fixture host, 627 seeded rows, phone in India time, opened from its Servers card (⋮ → History) | 7 days (the default), 1 day and 30 days: every stretch and every gap drawn where the stored rows put it, within the line's width; cut in UTC, the 1-day chart's first stretch would sit 12 px off |
+| The same chart after the gridline change, Dark and Light | still matches |
+| Swiping: Fleet Dashboard, left three times, right once | Broadcast, Schedules, Monitor Overview, back to Fleet Schedules |
+| Swiping back from Containers' first tab | Files' last tab, Transfers |
+| Swiping on Term | stays on Term (app swipes are off on the terminal) |
+| `E2eAppSurfaceStressTest` (`omniterm_e2e_surfaces=yes`, `omniterm_e2e_sftp_home`) | 1 of 1 passed |
+| `E2eFleetTagsTest` (`omniterm_e2e_fleet_tags=yes`, `host`) | 1 of 1 passed |
+| New host: port 70000, straight to Advanced, Save | refused; Connection opened with "SSH port: Must be 1-65535", tabs marked, no save-without-testing question |
+| New host: Test from Connection, Credentials and Advanced | each tested the host and port as typed |
+| New host: Cancel; Back or a tap outside | Cancel closes at once; Back or a tap outside closes an untouched editor, and asks for a changed one (Cancel keeps it, Discard closes it, nothing saved) |
+| New host filled Advanced, then Credentials, then Connection, and saved | saved with every tab's values |
+| Editing a host, every tab | Cancel, Test and Update Server; no Next |
+| Tunnel editors | WireGuard and Tailscale: Cancel, Save. Nebula: Test off with no config. Cloudflare Access: Test's result above the buttons; Back asks |
+| Marked tab names | one line, the marker after the name (before the follow-up: "Connectio" over "n") |
+| Frames drawn in 5 s with the editor still, two tabs marked | 28 (20 with none marked: the cursor) |
+| Not run | `E2eNebulaTunnelTest` and `E2eCloudflareAccessTunnelTest`: their fixtures are stopped, and Access needs a fixture library build; their Test buttons keep the tags they use |
+
+Found on the way, not changed here: Monitor's live memory gauge and chart are drawn in the warning
+colour at any level (amber at 30%); history no longer is. A black background (`ESC[40m`) is stored
+as the same value the terminal uses for "no background", so it draws as the theme's background:
+Solarized shows base03 instead of base02, and a light terminal would show white.
