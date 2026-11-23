@@ -2656,6 +2656,9 @@ class AppViewModel @JvmOverloads constructor(
         if (message == null) connectErrors.remove(key) else connectErrors[key] = message
     }
 
+    /** Whether host [serverId] has its own failed connect kept. */
+    fun hasOwnConnectError(serverId: Int): Boolean = serverId in connectErrors
+
     /** Which kept error [terminalConnectError] shows now. */
     private fun shownConnectErrorKey(): Int =
         selectedServerId?.takeIf { it in connectErrors } ?: APP_WIDE_ERROR

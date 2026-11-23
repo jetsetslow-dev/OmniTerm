@@ -9,6 +9,7 @@ import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.net.ConnectException
 import java.util.Collections
 
 /**
@@ -21,12 +22,17 @@ import java.util.Collections
  * fails. A test then sees the same prompts and failures a phone would; changing [hostKey] is the
  * host getting a new key.
  */
-internal class TmuxFixtureHost(@Volatile var hostKey: ByteArray? = null) : SshTransport {
+internal class TmuxFixtureHost(
+    @Volatile var hostKey: ByteArray? = null,
+    /** Hosts nothing answers on, as a machine that is down: their checks fail, so they show offline. */
+    private val unreachable: Set<String> = emptySet(),
+) : SshTransport {
     /** Each sign-in's host, in order. */
     val signIns: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
     override suspend fun signIn(creds: SshCredentials, interactiveAuth: InteractiveAuth): String? {
         signIns += creds.host
+        if (creds.host in unreachable) return UNREACHABLE
         val key = hostKey ?: return null
         return when (withContext(Dispatchers.IO) { SshHostKeyTrust.repository().check(creds.host, key) }) {
             HostKeyRepository.OK -> null
@@ -36,6 +42,7 @@ internal class TmuxFixtureHost(@Volatile var hostKey: ByteArray? = null) : SshTr
     }
 
     override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = when {
+        creds.host in unreachable -> throw ConnectException(UNREACHABLE)
         command == RemoteCommands.TMUX_CHECK -> "yes"
         command.endsWith("&& echo yes || echo no") && "tmux list-sessions" in command -> "yes"
         else -> ""
@@ -48,14 +55,14 @@ internal class TmuxFixtureHost(@Volatile var hostKey: ByteArray? = null) : SshTr
         onChunk: suspend (String) -> Unit,
     ): String = ""
 
-    override suspend fun testConnection(creds: SshCredentials): String? = null
+    override suspend fun testConnection(creds: SshCredentials): String? = UNREACHABLE.takeIf { creds.host in unreachable }
 
     override suspend fun openShell(
         creds: SshCredentials,
         cols: Int,
         rows: Int,
         onPhaseChange: ((String) -> Unit)?,
-    ): TerminalSession = IdleShell()
+    ): TerminalSession = if (creds.host in unreachable) throw ConnectException(UNREACHABLE) else IdleShell()
 }
 
 /** SSH host keys for tests of the trust prompts. */
@@ -67,3 +74,5 @@ internal object HostKeyFixture {
         return length(type.size) + type + length(32) + ByteArray(32) { (it + seed).toByte() }
     }
 }
+
+private const val UNREACHABLE = "Connection refused"

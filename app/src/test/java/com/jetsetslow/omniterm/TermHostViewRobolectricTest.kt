@@ -127,6 +127,29 @@ class TermHostViewRobolectricTest {
         assertEquals("B's own Retry, once", 1, nodes("Retry").size)
     }
 
+    /**
+     * Found on the emulator (2026-11-23): a host whose connect fails is often offline, and Term then
+     * showed the first online host in its place, so B's failure sat on A's view, under A's name.
+     */
+    @Test
+    fun anOfflineHostsFailedConnectShowsOnItsOwnCard() = withTerm(savedOnB = false, offlineB = true) { model, main, a, b ->
+        failOn(model, main, b)
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { ShellScreen(model) }
+            }
+        }
+        // Either host's view: B's card, or A's sessions in its place.
+        composeTestRule.waitUntil(10_000) { nodes(HOST_B).isNotEmpty() || nodes(A_SESSION).isNotEmpty() }
+        assertTrue("B's own card, not A's view in its place", nodes(A_SESSION).isEmpty() && nodes(HOST_B).isNotEmpty())
+        assertTrue("B's failure on it", nodes(FAILURE).isNotEmpty())
+        select(model, main, a)
+        composeTestRule.waitUntil(10_000) { nodes(A_SESSION).isNotEmpty() }
+        assertTrue("B's failed connect is not A's", nodes(FAILURE).isEmpty())
+        select(model, main, b)
+        composeTestRule.waitUntil(10_000) { nodes(FAILURE).isNotEmpty() && nodes(HOST_B).isNotEmpty() }
+    }
+
     /** "Attach in control mode" is one checkbox: a tap on its words ticks it, as a tap on its box does. */
     @Test
     fun theControlModeLabelTogglesItsCheckbox() = withTerm(savedOnB = false) { model, main, _, b ->
@@ -178,6 +201,7 @@ class TermHostViewRobolectricTest {
 
     private fun withTerm(
         savedOnB: Boolean,
+        offlineB: Boolean = false,
         body: suspend (AppViewModel, CoroutineDispatcher, Int, Int) -> Unit,
     ) = runBlocking {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
@@ -195,7 +219,8 @@ class TermHostViewRobolectricTest {
             if (savedOnB) {
                 repo.upsertPersistentSession(PersistentSessionEntity(tmuxName = tmuxName(B_SESSION), serverId = b, serverName = HOST_B))
             }
-            val model = withContext(main) { AppViewModel(application, TmuxFixtureHost()) }
+            val down = if (offlineB) setOf(tmuxHost(HOST_B).host) else emptySet()
+            val model = withContext(main) { AppViewModel(application, TmuxFixtureHost(unreachable = down)) }
             store.put("term", model)
             waitWhileOnMain(main, 10_000) {
                 model.servers.value.size < 2 || model.resumableSavedSessions.size < if (savedOnB) 2 else 1
@@ -205,7 +230,8 @@ class TermHostViewRobolectricTest {
             // is not, so a screen drawn in between showed the other host. Start once both are back.
             waitWhileOnMain(main, 10_000) {
                 listOf(a, b).any { id ->
-                    model.probedServerIds[id] != true || model.servers.value.none { it.id == id && it.status == "online" }
+                    val online = model.servers.value.any { it.id == id && it.status == "online" }
+                    model.probedServerIds[id] != true || online == (offlineB && id == b)
                 }
             }
             body(model, main, a, b)

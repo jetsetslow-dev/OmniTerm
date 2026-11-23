@@ -67,7 +67,8 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   before it throws away unsaved changes; Cancel still closes at once. Next still walks a new host
   through the tabs.
 - A failed connection's message stays with its host: picking another host on Term no longer shows
-  it there, and coming back shows it again until you dismiss or retry it. A split pane's PICK menu
+  it there, and coming back shows it again until you dismiss or retry it. An offline host's failed
+  connect shows on its own card, not on the first online host's. A split pane's PICK menu
   offers "Attach in control mode" for each tmux host under New session, as the connect card does,
   and a tap on the words "Attach in control mode" ticks the box too.
 - A host connected through a VPN tunnel shows a small badge with the tunnel's name wherever it is
@@ -397,6 +398,16 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   the split pane offers the choice per tmux host; the 4 earlier tests keep passing).
 - **Negative control.** On the code before the fix: A's session list showed B's failure; no
   toggleable node carried the label; the pane menu had 0 choices (2 expected).
+- **Found on the emulator: an offline host's error on another host's view.** Term picks the host
+  to show from the online hosts, so a connect to an offline host (past "connect anyway") failed
+  with its message on the first online host's session list, and that host's name. **Fix:** the
+  selected host is shown when it has its own failed connect, offline or not
+  (`AppViewModel.hasOwnConnectError`). **Evidence:**
+  `TermHostViewRobolectricTest.anOfflineHostsFailedConnectShowsOnItsOwnCard` (the fixture host can
+  now be unreachable), and `E2eTermHostErrorsTest` on the device. **Negative control:** without the
+  fix the unit test showed A's session instead of B's card, and the device suite failed at "C's own
+  card" with C's "Connection refused" under A's name
+  (`term-negative-control-unfixed.png`).
 
 ### Which way a connection went, and a tunnel that is down (item 4)
 

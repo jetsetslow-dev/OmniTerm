@@ -398,6 +398,9 @@ fun ShellScreen(viewModel: AppViewModel) {
     // the session picker reachable when no saved host is online (or none exists).
     val srv = headerSession?.let { s -> servers.find { it.id == s.serverId } ?: s.unsavedHost }
         ?: onlineServers.find { it.id == viewModel.selectedServerId }
+        // A failed connect shows on its own host's card, offline as such a host often is, not on
+        // the first online host's view in its place.
+        ?: viewModel.selectedServer?.takeIf { viewModel.hasOwnConnectError(it.id) }
         ?: onlineServers.firstOrNull()
         ?: viewModel.selectedServer.takeIf {
             viewModel.activeSessions.isNotEmpty() ||
