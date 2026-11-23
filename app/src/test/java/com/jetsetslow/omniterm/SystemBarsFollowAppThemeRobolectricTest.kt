@@ -1,10 +1,12 @@
 package com.jetsetslow.omniterm
 
+import android.content.Context
 import android.os.Looper
 import androidx.core.view.WindowCompat
 import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Test
@@ -65,20 +67,48 @@ class SystemBarsFollowAppThemeRobolectricTest {
         assertIconsAreDark(false, appDark = null, "following a dark phone")
     }
 
+    /**
+     * A theme chosen while the app is open, or a saved one read after the first frame (a slow
+     * start), moves the bars too: they are not set once from whatever the first frame knew.
+     */
+    @Test
+    fun switchingToLightWhileOpenGivesDarkIcons() {
+        RuntimeEnvironment.setQualifiers("night")
+        app.setting("dark_mode", "")
+        val screen = app.openScreen()
+        app.idleUntil("the theme setting was read") { screen.model.isDarkModeEnabled == null }
+        val window = screen.activity.window
+        val bars = WindowCompat.getInsetsController(window, window.decorView)
+        assertEquals("light icons on a dark phone before the switch", false, bars.isAppearanceLightStatusBars)
+
+        screen.model.saveDarkModeToggle(false) // Settings → App theme → Light
+        app.idleUntil("the switch was read") { screen.model.isDarkModeEnabled == false }
+        runFramesUntil { bars.isAppearanceLightStatusBars && bars.isAppearanceLightNavigationBars }
+        assertEquals("status bar icons dark after switching to Light", true, bars.isAppearanceLightStatusBars)
+        assertEquals("navigation bar icons dark after switching to Light", true, bars.isAppearanceLightNavigationBars)
+    }
+
+    /** Runs frames until [done] (or 20 s pass), rather than reading the bars at an arbitrary moment. */
+    private fun runFramesUntil(done: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 20_000
+        while (!done() && System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+        }
+    }
+
     /** Dark icons ("light appearance") belong on a light bar. */
     private fun assertIconsAreDark(expected: Boolean, appDark: Boolean?, case: String) {
         val screen = app.openScreen()
+        // On the crash-report screen nothing sets the bars, so say that rather than "wrong icons".
+        val crash = screen.activity.getSharedPreferences(MainActivity.crashPrefsName, Context.MODE_PRIVATE)
+            .getString(MainActivity.crashKey, null)
+        assertNull("the screen showed a crash report instead of the app:\n$crash", crash)
         app.idleUntil("the theme setting was read") { screen.model.isDarkModeEnabled == appDark }
         val window = screen.activity.window
         val bars = WindowCompat.getInsetsController(window, window.decorView)
-        // The setting can arrive after the first frame; the bars follow at the next one. Run frames
-        // until they match (or 5 s pass), rather than reading them at an arbitrary moment.
-        val deadline = System.currentTimeMillis() + 5_000
-        while (System.currentTimeMillis() < deadline &&
-            (bars.isAppearanceLightStatusBars != expected || bars.isAppearanceLightNavigationBars != expected)
-        ) {
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-        }
+        // The setting can arrive after the first frame; the bars follow at the next one. Under the
+        // gate's load a cold first screen took longer than the 5 s this used to allow.
+        runFramesUntil { bars.isAppearanceLightStatusBars == expected && bars.isAppearanceLightNavigationBars == expected }
         val state = "app dark setting ${screen.model.isDarkModeEnabled}, phone night ${RuntimeEnvironment.getQualifiers().contains("night") && !RuntimeEnvironment.getQualifiers().contains("notnight")}"
         assertEquals("status bar icons dark for $case ($state)", expected, bars.isAppearanceLightStatusBars)
         assertEquals("navigation bar icons dark for $case ($state)", expected, bars.isAppearanceLightNavigationBars)

@@ -211,6 +211,16 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   on a card and every bar fill is 3:1 or more on its track. `ThemeContrastTest` now checks
   gridlines on every surface; on the old values it failed for Light, Dark and AMOLED (lowest
   1.48:1). The seeded chart redrawn in Dark and Light still matches the stored rows.
+- **Follow-up: the bar test under the gate's load.** The quick gate failed
+  `SystemBarsFollowAppThemeRobolectricTest` twice: each case ran frames for the 5 s it allowed
+  without the bars matching. Alone, the class's first screen takes about 5 s to open, and the
+  bars match on its first frame; under the gate (both flavours and lint, four workers) the saved
+  theme can arrive after that frame, and the frames that follow take longer than the 5 s left.
+  Every case now waits up to 20 s and stops as soon as the bars match, and a test that would have
+  shown the crash-report screen says so. A new test switches to Light while the app is open (the
+  path a late-arriving theme takes): with the bars set once from the first frame it failed
+  ("status bar icons dark after switching to Light expected:<true> but was:<false>"). On the
+  phone, switching theme in Settings moved the bars every time (see the device checks).
 
 ### The tmux choice on every host, remembered per host (item 1)
 
@@ -369,6 +379,7 @@ the phone in light mode and again in dark mode, before and after these changes.
 | Check | Result |
 | --- | --- |
 | System bars, five themes × phone light and dark (status icons and gesture pill against the app's bar) | before: 5 of 10 wrong (dark icons on a dark bar, or light on light); after: 0 of 10 |
+| Theme switched in Settings with the app open: Light to Dark and back, phone light and phone night | the bars followed all 6 switches; turning the phone to night left a Light app's icons dark |
 | Terminal, the 16 ANSI colours printed by the lab host, Solarized Dark | all 16 text colours; 14 exact, 0 and 8 (the background's own colours) lifted by the legibility guard; 15 of 16 background blocks exact |
 | Terminal, High Contrast Dark ("App theme") | every text colour from its own table; blocks keep xterm's |
 | Terminal, Dark ("App theme") | xterm's colours, unchanged |
