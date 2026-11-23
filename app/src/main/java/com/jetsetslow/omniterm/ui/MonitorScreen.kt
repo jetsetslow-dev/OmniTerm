@@ -781,26 +781,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
             }
         }
 
-        item {
-            OmniCard(modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.memory_occupancy), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    if (metricsAvailable) stringResource(R.string.of_occupied, RemoteParsers.humanBytes(m.memUsedBytes), RemoteParsers.humanBytes(m.memTotalBytes), m.memPercent.roundToInt()) else stringResource(R.string.current_memory_unavailable),
-                    fontSize = 14.sp
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                GaugeBar(value = m.memPercent, color = OmniTheme.status.warn, height = 7.dp)
-                Spacer(modifier = Modifier.height(12.dp))
-                MetricLineChart(
-                    points = ramSpark,
-                    timestamps = sparkTimes,
-                    color = OmniTheme.status.warn,
-                    label = stringResource(R.string.ram_utilisation),
-                    unit = "%",
-                )
-            }
-        }
+        item { MemoryOccupancyCard(if (metricsAvailable) m else null, ramSpark, sparkTimes) }
 
         if (metricsAvailable) {
         item {
@@ -1362,3 +1343,32 @@ fun LogsTab(viewModel: AppViewModel) {
         }
     }
 }
+
+/** Monitor's live memory: how much is in use of [metrics] (null while none has arrived), its gauge and its chart. */
+@Composable
+internal fun MemoryOccupancyCard(metrics: HostMetrics?, points: List<Float>, timestamps: List<Long>) {
+    OmniCard(modifier = Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.memory_occupancy), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            if (metrics != null) stringResource(R.string.of_occupied, RemoteParsers.humanBytes(metrics.memUsedBytes), RemoteParsers.humanBytes(metrics.memTotalBytes), metrics.memPercent.roundToInt()) else stringResource(R.string.current_memory_unavailable),
+            fontSize = 14.sp
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        // Normal, warning or critical by how full memory is now, the gauge and the chart alike.
+        val level = usageLevelColor(metrics?.memPercent ?: 0f, OmniTheme.status)
+        GaugeBar(value = metrics?.memPercent ?: 0f, color = level, height = 7.dp, modifier = Modifier.testTag(MEMORY_GAUGE_TAG))
+        Spacer(modifier = Modifier.height(12.dp))
+        MetricLineChart(
+            points = points,
+            timestamps = timestamps,
+            color = level,
+            label = stringResource(R.string.ram_utilisation),
+            unit = "%",
+            modifier = Modifier.testTag(MEMORY_CHART_TAG),
+        )
+    }
+}
+
+internal const val MEMORY_GAUGE_TAG = "monitor.memory.gauge"
+internal const val MEMORY_CHART_TAG = "monitor.memory.chart"

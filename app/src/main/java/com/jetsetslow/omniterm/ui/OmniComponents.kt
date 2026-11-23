@@ -71,6 +71,7 @@ import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.ui.theme.OmniColors
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
+import com.jetsetslow.omniterm.ui.theme.OmniStatusColors
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
@@ -149,14 +150,20 @@ object OmniTextSize {
     val Tag = 10.sp
 }
 
-/** Thin metric bar; turns amber >70% and red >85%, like the prototype. */
+/**
+ * The colour of a usage level in percent: the theme's critical colour above 85, its warning colour
+ * above 70, and [normal] up to 70. Gauges, the host card's figures and Monitor's memory chart.
+ */
+fun usageLevelColor(percent: Float, status: OmniStatusColors, normal: Color = status.ok): Color = when {
+    percent > 85f -> status.error
+    percent > 70f -> status.warn
+    else -> normal
+}
+
+/** Thin metric bar in [color], or the warning or critical colour once [value] is that high ([usageLevelColor]). */
 @Composable
 fun GaugeBar(value: Float, modifier: Modifier = Modifier, color: Color = OmniTheme.status.info, height: Dp = 4.dp, contentDescription: String? = null) {
-    val barColor = when {
-        value > 85 -> OmniTheme.status.error
-        value > 70 -> OmniTheme.status.warn
-        else -> color
-    }
+    val barColor = usageLevelColor(value, OmniTheme.status, normal = color)
     val cdMod = if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier
     Box(
         modifier.then(cdMod)
@@ -417,11 +424,7 @@ fun MiniMetric(
     displayValue: Float = value,
     unit: String = "%",
 ) {
-    val metricColor = when {
-        value > 85f -> OmniTheme.status.error
-        value > 70f -> OmniTheme.status.warn
-        else -> color
-    }
+    val metricColor = usageLevelColor(value, OmniTheme.status, normal = color)
     Column(modifier) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono, fontSize = 10.sp)

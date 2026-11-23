@@ -49,7 +49,6 @@ class E2ePlayStoreScreenshotFixture {
         val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
         val outDir = File(context.getExternalFilesDir(null), "play-screenshots").apply { mkdirs() }
 
-        val originalFlagSecure = repository.getSetting("flag_secure")
         val originalDark = repository.getSetting("dark_mode")
         val originalKeepAlive = repository.getSetting("background_keep_alive")
         val demoNames = listOf("atlas-prod", "web-frontend", "db-primary", "staging-01", "backup-nas")
@@ -58,8 +57,8 @@ class E2ePlayStoreScreenshotFixture {
         val labHost = e2eOriginals.firstOrNull { it.name == "E2E Foreground Demo" }
         var demoShellId: Int? = null
 
+        val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
         try {
-            repository.insertSetting("flag_secure", "false")
             repository.insertSetting("dark_mode", "true")
             // No keep-alive service during captures: its permission disclosure dialog and the
             // session notifications would otherwise sit in every terminal shot.
@@ -303,9 +302,8 @@ class E2ePlayStoreScreenshotFixture {
                     .forEach { repository.deleteServerAndDependents(it.id) }
             }
             runCatching { e2eOriginals.forEach { repository.updateServer(it) } }
+            runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
             runCatching {
-                if (originalFlagSecure == null) repository.deleteSetting("flag_secure")
-                else repository.insertSetting("flag_secure", originalFlagSecure)
                 if (originalDark == null) repository.deleteSetting("dark_mode")
                 else repository.insertSetting("dark_mode", originalDark)
                 if (originalKeepAlive == null) repository.deleteSetting("background_keep_alive")

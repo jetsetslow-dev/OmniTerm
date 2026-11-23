@@ -55,12 +55,12 @@ class E2eDocsScreenshotsTest {
 
         await("lab host row") { vm.servers.value.any { it.name == LAB_HOST } }
         val original = vm.servers.value.single { it.name == LAB_HOST }
-        val settings = listOf("flag_secure", "dark_mode", "background_keep_alive")
+        val settings = listOf("dark_mode", "background_keep_alive")
             .associateWith { repository.getSetting(it) }
         val extraNames = listOf("lab-podman", "lab-direct")
+        val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
         try {
             composeRule.runOnUiThread { vm.isAppLocked = false }
-            repository.insertSetting("flag_secure", "false")
             repository.insertSetting("dark_mode", "true")
             repository.insertSetting("background_keep_alive", "false")
             repository.updateServer(original.copy(name = "lab-docker", groupName = "Lab"))
@@ -158,6 +158,7 @@ class E2eDocsScreenshotsTest {
             awaitFrame()
             capture(instrumentation, outDir, "containers")
         } finally {
+            runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
             runCatching { vm.activeSessions.toList().forEach { vm.disconnectSession(it.id) } }
             runCatching {
                 vm.servers.value.filter { it.name in extraNames }.forEach { repository.deleteServerAndDependents(it.id) }

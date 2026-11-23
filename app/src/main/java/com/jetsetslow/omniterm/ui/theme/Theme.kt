@@ -56,6 +56,10 @@ private val LightColorScheme =
     onPrimaryContainer = Color(0xFF00363F),
     secondary = Color(0xFF8E24AA),
     onSecondary = Color.White,
+    // A selected filter chip, the Term header's actions and the incoming-share card: the light
+    // cyan of primaryContainer, not Material's default lavender.
+    secondaryContainer = Color(0xFFB3EBF2),
+    onSecondaryContainer = Color(0xFF00363F),
     tertiary = Color(0xFFB26A00),
     onTertiary = Color.White,
     background = Color(0xFFF6F8FB),

@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import android.os.Looper
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import kotlinx.coroutines.CoroutineDispatcher
 import org.junit.runner.Description
 import org.junit.runners.model.Statement
@@ -10,6 +11,7 @@ import org.robolectric.Shadows.shadowOf
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.EmptyCoroutineContext
 import androidx.compose.ui.test.junit4.v2.createComposeRule as composeUiCreateComposeRule
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule as composeUiCreateEmptyComposeRule
 
 /*
  * Compose does its main-thread work (snapshot notices, a window's recomposer, a text field's
@@ -28,17 +30,28 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule as composeUiCreateCo
  */
 fun createComposeRule(): ComposeContentTestRule = DrainingComposeRule(composeUiCreateComposeRule())
 
+/**
+ * The project's rule for a test that starts its own activity (MainActivityHarness launches
+ * MainActivity, rotates it and closes it): [androidx.compose.ui.test.junit4.v2.createEmptyComposeRule]
+ * with the same drain as [createComposeRule].
+ */
+fun createEmptyComposeRule(): ComposeTestRule = DrainingEmptyComposeRule(composeUiCreateEmptyComposeRule())
+
 private class DrainingComposeRule(private val rule: ComposeContentTestRule) : ComposeContentTestRule by rule {
-    override fun apply(base: Statement, description: Description): Statement {
-        val inner = rule.apply(base, description)
-        return object : Statement() {
-            override fun evaluate() {
-                try {
-                    inner.evaluate()
-                } finally {
-                    shadowOf(Looper.getMainLooper()).idle()
-                }
-            }
+    override fun apply(base: Statement, description: Description): Statement = drained(rule.apply(base, description))
+}
+
+private class DrainingEmptyComposeRule(private val rule: ComposeTestRule) : ComposeTestRule by rule {
+    override fun apply(base: Statement, description: Description): Statement = drained(rule.apply(base, description))
+}
+
+/** Runs [inner], then what it queued on the main looper, before Robolectric clears the looper. */
+private fun drained(inner: Statement) = object : Statement() {
+    override fun evaluate() {
+        try {
+            inner.evaluate()
+        } finally {
+            shadowOf(Looper.getMainLooper()).idle()
         }
     }
 }

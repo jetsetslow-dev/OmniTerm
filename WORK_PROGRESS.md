@@ -71,6 +71,11 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   connect shows on its own card, not on the first online host's. A split pane's PICK menu
   offers "Attach in control mode" for each tmux host under New session, as the connect card does,
   and a tap on the words "Attach in control mode" ticks the box too.
+- Monitor's live memory gauge and chart show how full memory is: green up to 70%, amber above
+  it, red above 85%, as the host cards' figures do. Both were amber at every level, so 30% looked
+  like a warning. The history chart keeps the host's colour.
+- In the Light theme a selected filter chip, Term's SINGLE and VIEW buttons and the incoming-share
+  card are the theme's light cyan, no longer Material's default lavender.
 - A host connected through a VPN tunnel shows a small badge with the tunnel's name wherever it is
   connected: the host list, the host bar on Monitor, Files, Containers and Term, Term's session
   list and split panes, Fleet's cards, port forwards and Proxmox servers. It shows only while the
@@ -555,6 +560,46 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   bring. The BOM's POM and the Material 3 and UI AARs match Google Maven's files. Advisories: none
   (210 Maven, 78 Go, 13 Actions); updates: none left. The app, its instrumentation APK and the
   benchmark build against 37.1. The full unit tests run in the quick gate.
+
+### Memory colours, Light's chips and the test rules (Unit B and D's leftovers)
+
+- **Memory colours. Cause.** Monitor's memory card gave its gauge and chart the warning colour, and
+  `GaugeBar` keeps the colour it is given up to 70%, so memory was amber at every level. The
+  thresholds (70 and 85) were also written twice, in `GaugeBar` and `MiniMetric`. **Fix.** One
+  `usageLevelColor(percent, status, normal)` (critical above 85, warning above 70, else normal)
+  decides for `GaugeBar`, `MiniMetric` and the memory card, which is now `MemoryOccupancyCard`; its
+  gauge and its chart take the level of the latest reading, normal being the theme's `ok`. The
+  history chart is unchanged. **Evidence.** `MemoryLevelColoursRobolectricTest` (pixels of the
+  gauge and chart at 30, 78 and 92%: ok, warn and error, and none of the other two in the chart).
+  **Negative control.** The card extracted with its old colours: "gauge at 30 % expected ok
+  (0.0, 0.45, 0.23) but was (0.53, 0.36, 0.0)", Light's warning amber.
+- **Light's chips. Cause.** Light set no `secondaryContainer` or `onSecondaryContainer`, the roles
+  of a selected `FilterChip`, Term's SINGLE and VIEW header buttons, the incoming-share card and
+  the scroll hints, so all of them were Material's default lavender. **Fix.** Light's
+  `secondaryContainer` is its primary container's light cyan (`#B3EBF2`) with `#00363F` on it.
+  **Evidence.** `ThemeContrastTest.selectedChipsUseTheThemesOwnColoursAndAreReadable` (no theme
+  keeps Material's default for either role; the text is 4.5:1 or more on it). **Negative
+  control.** Before the fix: "Light secondaryContainer is Material's default" and the same for
+  `onSecondaryContainer`. **Found, not changed:** Light, Dark and AMOLED leave `tertiaryContainer`
+  at Material's default too; Term's SINGLE (while on) and VIEW (read-only) and a reconnecting
+  session's row use it.
+- **One Compose rule.** `KeepAlivePromptRobolectricTest` needs a rule without content, because
+  `MainActivityHarness` starts, rotates and closes `MainActivity` itself, and it used Compose's
+  `createEmptyComposeRule()` directly, so it lacked the shared rule's teardown drain.
+  `ComposeMainThread.kt` now has `createEmptyComposeRule()`, Compose's v2 empty rule with the same
+  drain, and the test uses it. `ComposeRuleTeardownRobolectricTest.everyTestUsesTheProjectsComposeRule`
+  now refuses a direct import of any of Compose's rules, v2 or not, with content or empty.
+  **Negative control.** The guard, before the move: it named `KeepAlivePromptRobolectricTest.kt`.
+- **One screenshot switch for device suites.** `E2eForegroundServiceProofTest`,
+  `E2ePlayStoreScreenshotFixture` and `E2eDocsScreenshotsTest` turned the screenshot block off and
+  on their own way; the last two wrote the setting to the database and never waited for the window
+  to lose FLAG_SECURE. All three use `allowE2eScreenshots` and `blockE2eScreenshots`, which wait
+  for the window. `E2eScreenshotBlockStaysSharedTest` allows only the helper and
+  `E2eLabSeedTest` (which seeds a lab phone with the block off for good) to toggle it.
+  **Negative control.** With the three suites as they were: "unexpected (3):
+  E2ePlayStoreScreenshotFixture.kt, E2eForegroundServiceProofTest.kt, E2eDocsScreenshotsTest.kt".
+- **`benchmark/build/`** is ignored like `app/build/`: `git check-ignore` named no rule for it
+  before, and names `/benchmark/build/` now.
 
 ## Device checks
 

@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm
 
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import com.jetsetslow.omniterm.ui.tunnelBadgeColor
 import com.jetsetslow.omniterm.ui.theme.OmniColors
@@ -115,6 +117,26 @@ class ThemeContrastTest {
             ) + listOf(status.ok, status.warn, status.error, status.info, status.accent).mapNotNull { fill ->
                 ratio(fill, status.track).takeIf { it < 3f }?.let { "$kind bar $fill on its track: %.2f".format(it) }
             }
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /**
+     * A selected filter chip (and the Term header's actions, the incoming-share card) is
+     * `secondaryContainer` with `onSecondaryContainer`. Light set neither, so its selected chips
+     * were Material's default lavender, from no OmniTerm palette.
+     */
+    @Test
+    fun selectedChipsUseTheThemesOwnColoursAndAreReadable() {
+        val bad = failures { kind ->
+            val scheme = omniColorScheme(kind)
+            val material = if (kind.isDark) darkColorScheme() else lightColorScheme()
+            listOfNotNull(
+                "$kind secondaryContainer is Material's default".takeIf { scheme.secondaryContainer == material.secondaryContainer },
+                "$kind onSecondaryContainer is Material's default".takeIf { scheme.onSecondaryContainer == material.onSecondaryContainer },
+                ratio(scheme.onSecondaryContainer, scheme.secondaryContainer).takeIf { it < 4.5f }
+                    ?.let { "$kind chip text on its selected chip: %.2f".format(it) },
+            )
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }

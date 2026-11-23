@@ -71,11 +71,12 @@ class ComposeRuleTeardownRobolectricTest {
         val root = generateSequence(File("").absoluteFile) { it.parentFile }
             .map { File(it, "app/src/test/java") }
             .first { it.isDirectory }
-        val direct = Regex("""import androidx\.compose\.ui\.test\.junit4\.v2\.createComposeRule\s*$""", RegexOption.MULTILINE)
+        // Compose's own rules, v2 or not, with content or empty: each is used through the project's.
+        val direct = Regex("""import androidx\.compose\.ui\.test\.junit4\.(v2\.)?create(Empty)?ComposeRule\s*$""", RegexOption.MULTILINE)
         val found = root.walkTopDown()
             .filter { it.isFile && it.extension == "kt" && direct.containsMatchIn(it.readText()) }
             .map { it.relativeTo(root).path }
             .toList()
-        assertTrue("tests using Compose's rule directly instead of createComposeRule() in ComposeMainThread.kt:\n" + found.joinToString("\n"), found.isEmpty())
+        assertTrue("tests using Compose's rule directly instead of createComposeRule() or createEmptyComposeRule() in ComposeMainThread.kt:\n" + found.joinToString("\n"), found.isEmpty())
     }
 }
