@@ -40,6 +40,9 @@ import org.junit.Test
  *   a pooled session from before, and not when its tunnel cannot connect;
  * - on a Wi-Fi a tunnel is listed as not needed on, its host is reached directly, and off that
  *   list it is behind the tunnel again;
+ * - a tunnel whose peer never answers is named as the reason its host is offline ("is not
+ *   answering"), and a host whose route changes (its tunnel's Wi-Fi list saved, the phone leaving
+ *   or rejoining that Wi-Fi) is checked again over its new route without a refresh;
  * - a tunnel a host still uses cannot be deleted;
  * - the host list's badge names the tunnel only while a host's connection goes through it, and a
  *   host's own Ping is refused while the host is reached only through its tunnel, but runs on the
@@ -148,6 +151,14 @@ class E2eVpnTunnelTest {
             val (strandedStatus, strandedOut) = broadcast(stranded, "echo vpn-$stamp-stranded")
             assertFalse("never reached directly: $strandedOut", strandedOut.contains("vpn-$stamp-stranded"))
             assertTrue(strandedOut, strandedStatus != BroadcastStatus.Success)
+            // Nothing answers at its peer's Endpoint: the host is offline because of its tunnel, in
+            // the tunnel's name, rather than timing out like a host that is down.
+            fun downReason(): String? { var reason: String? = null; composeRule.runOnUiThread { reason = vm.tunnelDownReasons[stranded] }; return reason }
+            composeRule.runOnUiThread { vm.refreshServer(stranded) }
+            composeRule.waitUntil(90_000) { downReason()?.contains("is not answering") == true }
+            val silent = downReason().orEmpty()
+            assertTrue(silent, silent.contains("Tunnel \"${broken.name}\" is not answering: its WireGuard peer has not replied since the tunnel started."))
+            composeRule.assertTunnelDown(vm, stranded, shot = "vpn-silent-peer")
 
             // On a Wi-Fi its tunnel is not needed on, the stranded host is reached directly: the
             // tunnel cannot connect, so an answer can only have come the direct way. Android gives
@@ -168,6 +179,15 @@ class E2eVpnTunnelTest {
             composeRule.waitUntil(15_000) { vm.tunnels.value.single { it.id == broken.id }.directWifi == wifi }
             composeRule.waitUntil(10_000) { has("vpn.direct.${broken.id}") }
             composeRule.onNodeWithTag("vpn.direct.${broken.id}").assert(hasText("On “$wifi” now: its hosts connect directly."))
+            // Saving the list checked the host again, directly: no longer down because of its tunnel.
+            composeRule.waitUntil(60_000) { downReason() == null }
+            // Leaving that Wi-Fi (as Android reports a new network) puts it behind the tunnel and
+            // checks it again there; coming back checks it directly again. No refresh asked for.
+            CurrentWifi.set(CurrentWifi.State(onWifi = true, name = "E2E elsewhere $stamp"))
+            composeRule.waitUntil(90_000) { downReason()?.contains("is not answering") == true }
+            composeRule.assertTunnelDown(vm, stranded, shot = "vpn-recheck-elsewhere")
+            CurrentWifi.set(CurrentWifi.State(onWifi = true, name = wifi))
+            composeRule.waitUntil(60_000) { downReason() == null }
             val (homeStatus, homeOut) = broadcast(stranded, "echo vpn-$stamp-home")
             assertEquals(homeOut, BroadcastStatus.Success, homeStatus)
             assertTrue(homeOut, homeOut.contains("vpn-$stamp-home"))
@@ -195,6 +215,8 @@ class E2eVpnTunnelTest {
             assertTrue(refusal!!, refusal!!.contains("E2E VPN inside $stamp"))
             assertTrue(vm.tunnels.value.any { it.id == tunnel.id })
         } finally {
+            // Back to what Android reports, after the Wi-Fi this suite made up.
+            CurrentWifi.refresh()
             runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
             composeRule.runOnUiThread {
                 added.forEach { id -> vm.servers.value.find { it.id == id }?.let { vm.deleteServer(it) } }

@@ -76,6 +76,13 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   like a warning. The history chart keeps the host's colour.
 - In the Light theme a selected filter chip, Term's SINGLE and VIEW buttons and the incoming-share
   card are the theme's light cyan, no longer Material's default lavender.
+- A host is checked again as soon as its way of connecting changes: when the phone joins or
+  leaves a Wi-Fi its tunnel is not needed on, or moves between Wi-Fi and mobile data, and when you
+  save a tunnel's Wi-Fi list. It no longer shows what the old route said, such as "Offline (tunnel
+  down)" on the home Wi-Fi, until its next check.
+- A WireGuard tunnel whose other end never answers is named as the reason: its hosts read
+  "Offline (tunnel down)" with "Tunnel "home-wg" is not answering: its WireGuard peer has not
+  replied since the tunnel started", instead of each host timing out as if it were down.
 - A host connected through a VPN tunnel shows a small badge with the tunnel's name wherever it is
   connected: the host list, the host bar on Monitor, Files, Containers and Term, Term's session
   list and split panes, Fleet's cards, port forwards and Proxmox servers. It shows only while the
@@ -642,6 +649,45 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   expected:<abc> but was:<abcx>". Without the hand-over before Done or Search the tests still
   passed (Robolectric delivers the text first anyway); it stays, as a keyboard can send Done
   straight after the last letter.
+
+### Checking hosts again when their route changes, and a WireGuard peer that does not answer (Unit C1's leftovers)
+
+- **Re-check. Cause.** Joining or leaving a Wi-Fi a tunnel is not needed on, and saving that
+  tunnel's Wi-Fi list, moved its hosts' connections to the new route, but their status stayed what
+  the last check over the old route said until the next scheduled check (15 s to 5 min): C1's
+  device check saw "Offline" and "outside this tunnel's AllowedIPs" on the Wi-Fi where the host was
+  now reached directly. **Fix.** One `RouteChanges` (in `data/tunnel`) decides which tunnels' hosts
+  moved, for both triggers (`onNetwork`, `onListSaved`), and announces each change on
+  `RouteChanges.moves` for anything else that follows a host's route (the shares, next). The view
+  model's `routesMoved` moves the hosts off their old route as before and checks each again at
+  once, shown as being checked until it answers. Moving between Wi-Fi and mobile data is a change
+  of Wi-Fi (to none), so it is covered.
+- **Live sessions over the old route.** Already handled as `stop-stale-sessions` asks, and kept:
+  `leaveRouteOf` drops the pooled SSH and SFTP connections made over the old route, stops the
+  host's SSH port forwards, closes and reconnects its terminals over the new route, and takes down
+  a tunnel its hosts no longer go through. Nothing else was found open over a route.
+- **Silent WireGuard peer. Cause.** WireGuard has no connection to fail: a tunnel whose peer never
+  answers starts, and every dial through it timed out, so its hosts read as down hosts ("timed
+  out"), not as a tunnel that is down. **Fix.** `TunnelManager.dial` names it: a WireGuard dial
+  that timed out while the peer has sent no handshake for 180 s (WireGuard's own session limit),
+  or none since the tunnel started, fails with `Tunnel "<name>" is not answering: its WireGuard
+  peer has not replied since the tunnel started` (or `last replied N min ago`), and "is not
+  answering" is one of C1's tunnel-down reasons, so the host reads "Offline (tunnel down)" with
+  it. With a handshake in the last 180 s the timeout is the host's, as before; other kinds are
+  unchanged.
+- **Evidence.** `RouteChangeRecheckRobolectricTest` (with no scheduled check due: joining the
+  Wi-Fi checks the host directly within 6 s and clears its tunnel-down reason; saving the list
+  without that Wi-Fi checks it through the tunnel; each is announced; moving between two networks
+  the tunnel is needed on checks nothing). `TunnelRoutingTest.aWireGuardPeerThatDoesNotAnswerIsTheTunnelDownNotTheHost`
+  (no handshake, and one 5 minutes old: the tunnel is down, in its name; one a minute old: the
+  host's timeout; Nebula: unchanged). `TunnelRoutingTest`, `TunnelDownClassificationTest`,
+  `TunnelNetworkRouteRobolectricTest`, `PingSurfacesRobolectricTest` and `PingRunRobolectricTest`
+  pass. On the device, `E2eVpnTunnelTest` now checks both (below).
+- **Negative control.** Before the fix: "checked again directly: []" (no check within 6 s of
+  joining the Wi-Fi), and the silent peer's dial failed with "timeout: socket is not established".
+  A first version of the test passed on the old code because the check made as the app starts
+  was still waiting for the Wi-Fi's name and ran after the change; it now waits for that check
+  and turns the schedule to 5 minutes.
 
 ## Device checks
 

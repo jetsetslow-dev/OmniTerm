@@ -159,7 +159,11 @@ object TunnelManager {
         try {
             // A tunnel that is up but not signed in fails closed here, whatever its kind.
             notRunning(run)?.let { throw IOException(it) }
-            return run.tunnel.dial(host, port, timeoutMs)
+            return try {
+                run.tunnel.dial(host, port, timeoutMs)
+            } catch (e: IOException) {
+                throw silentPeer(run, e) ?: e
+            }
         } finally {
             run.lastUsed = clock()
             refresh()
@@ -208,6 +212,24 @@ object TunnelManager {
     /** Gives [node] back, if tunnel [id] holds it. */
     private fun release(node: String, id: Int) {
         if (node.isNotEmpty()) holders.computeIfPresent(node) { _, current -> current.takeIf { it.id != id } }
+    }
+
+    /**
+     * A WireGuard tunnel starts without its peer (WireGuard has no connection to fail), so a peer
+     * that does not answer showed as each host behind it timing out. A dial that timed out while
+     * the peer has sent no handshake for [PEER_SILENT_AFTER_S] is the tunnel down, in its name;
+     * with a recent handshake it is the host that did not answer. Null when it is not that.
+     */
+    private fun silentPeer(run: Running, failure: IOException): IOException? {
+        if (run.kind != TunnelKinds.WIREGUARD || failure.message?.contains("timeout", ignoreCase = true) != true) return null
+        val last = run.tunnel.lastHandshake
+        val silentFor = clock() / 1000 - last
+        if (last > 0 && silentFor <= PEER_SILENT_AFTER_S) return null
+        val since = if (last <= 0) "has not replied since the tunnel started" else "last replied ${silentFor / 60} min ago"
+        return IOException(
+            "Tunnel \"${run.name}\" is not answering: its WireGuard peer $since. Check the peer's Endpoint and that WireGuard runs there.",
+            failure,
+        )
     }
 
     /** Why [run] carries no connection now, or null when it does. */
@@ -305,13 +327,17 @@ object TunnelManager {
 
     /**
      * Whether [message] is this manager saying a host's tunnel carries nothing now: it could not
-     * start, is not signed in or approved, is not connected yet, or no longer exists. A host behind
+     * start, is not signed in or approved, is not connected yet, its WireGuard peer is not
+     * answering ([silentPeer]), or it no longer exists. A host behind
      * such a tunnel is offline because of the tunnel, whatever the host itself is doing.
      */
     fun isTunnelDown(message: String): Boolean = TUNNEL_DOWN.containsMatchIn(message) || GONE in message
 
     private const val GONE = "This host's tunnel no longer exists."
-    private val TUNNEL_DOWN = Regex("""Tunnel "[^"]*" (could not start|is not signed in|is waiting for|is not connected yet)""")
+    private val TUNNEL_DOWN = Regex("""Tunnel "[^"]*" (could not start|is not signed in|is waiting for|is not connected yet|is not answering)""")
+
+    /** WireGuard's REJECT_AFTER_TIME: a peer silent this long has no session left. */
+    const val PEER_SILENT_AFTER_S = 180L
 
     /** Kinds that carry only a host's SSH session ([TunnelUse.SSH]). */
     private val SSH_ONLY = setOf(TunnelKinds.CLOUDFLARE_ACCESS)

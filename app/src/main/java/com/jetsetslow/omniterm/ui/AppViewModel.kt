@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.toList
 import com.jetsetslow.omniterm.data.tunnel.LiveRoute
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.data.tunnel.TailscaleNetwork
+import com.jetsetslow.omniterm.data.tunnel.RouteChanges
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
 import com.jetsetslow.omniterm.data.tunnel.TailscaleSettings
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
@@ -16119,7 +16120,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (!config.isNullOrBlank()) withContext(Dispatchers.IO) { TunnelManager.stop(id) }
                 if (newNode) TailscaleNetwork.forget(id)
                 // Naming, or no longer naming, the Wi-Fi the phone is on moves its hosts now.
-                if (TunnelNetworks.goesDirect(before, wifi) != TunnelNetworks.goesDirect(direct, wifi)) leaveRouteOf(setOf(id), nowDirect = TunnelNetworks.goesDirect(direct, wifi))
+                routesMoved(RouteChanges.onListSaved(id, before, direct, wifi))
             }
         }
         return result.exceptionOrNull()?.let { it.message ?: "The tunnel could not be saved." }
@@ -16141,14 +16142,40 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * The phone joined or left a Wi-Fi ([was], [now]; null is none, or not known): the hosts of
-     * each tunnel that is not needed on one of the two leave the route they were on.
+     * each tunnel that is not needed on one of the two change route.
      */
     private suspend fun followNetwork(was: String?, now: String?) {
-        val moved = repository.tunnelsFlow.first()
-            .filter { TunnelNetworks.goesDirect(it.directWifi, was) != TunnelNetworks.goesDirect(it.directWifi, now) }
-        val (direct, tunnelled) = moved.partition { TunnelNetworks.goesDirect(it.directWifi, now) }
-        if (direct.isNotEmpty()) leaveRouteOf(direct.mapTo(HashSet()) { it.id }, nowDirect = true)
-        if (tunnelled.isNotEmpty()) leaveRouteOf(tunnelled.mapTo(HashSet()) { it.id }, nowDirect = false)
+        routesMoved(RouteChanges.onNetwork(repository.tunnelsFlow.first(), was, now))
+    }
+
+    /**
+     * The hosts of the tunnels in [moved] changed route: what they kept open over the old one goes
+     * ([leaveRouteOf]), the change is announced ([RouteChanges.moves]), and each is checked again
+     * over its new route at once, so none keeps showing what its old route said ("Offline (tunnel
+     * down)" on the Wi-Fi it now goes direct on, or "Online" from a direct check once it is behind
+     * a tunnel that is down).
+     */
+    private suspend fun routesMoved(moved: RouteChanges.Moved) {
+        if (moved.isEmpty()) return
+        if (moved.direct.isNotEmpty()) leaveRouteOf(moved.direct, nowDirect = true)
+        if (moved.tunnelled.isNotEmpty()) leaveRouteOf(moved.tunnelled, nowDirect = false)
+        RouteChanges.announce(moved)
+        viewModelScope.launch(Dispatchers.IO) { recheckHostsOf(moved.tunnels) }
+    }
+
+    /** Checks the hosts of [tunnelIds] again now, shown as being checked until each answers. */
+    private suspend fun recheckHostsOf(tunnelIds: Set<Int>) {
+        val hosts = repository.getAllServers().filter { it.tunnelId in tunnelIds }
+        if (hosts.isEmpty()) return
+        markChecking(hosts)
+        coroutineScope {
+            for (host in hosts) {
+                launch {
+                    repository.getServerById(host.id)?.let { probeServer(it) }
+                    doneRechecking(listOf(host.id))
+                }
+            }
+        }
     }
 
     /**

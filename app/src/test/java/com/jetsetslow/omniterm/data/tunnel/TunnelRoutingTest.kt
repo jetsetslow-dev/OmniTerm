@@ -79,6 +79,8 @@ class TunnelRoutingTest {
         var closed = 0
         /** The state a started tunnel reports, as a Tailscale one signing in would. */
         @Volatile var state = TunnelStates.RUNNING
+        /** When the peer last answered, in Unix seconds; 0 before it ever has. */
+        @Volatile var handshake = 1L
         var node: TunnelNode? = null
         override fun check(kind: String, config: String): String? = if (config == "bad") "Line 1: nope." else null
         /** Every Nebula configuration here is one node, as one Nebula address under other settings. */
@@ -94,10 +96,12 @@ class TunnelRoutingTest {
                 override fun dial(host: String, port: Int, timeoutMs: Int): TunnelLink {
                     dials += "$host:$port/$timeoutMs"
                     if (host == "refused.inside") throw IOException("Connection refused through the tunnel")
+                    // What the Go library says when nothing answered within the timeout.
+                    if (host == "silent.inside") throw IOException("timeout: socket is not established")
                     return SocketLink(Socket("127.0.0.1", inside.port)).also { synchronized(open) { open += it } }
                 }
                 override val connections: Int get() = synchronized(open) { open.count { !it.socket.isClosed } }
-                override val lastHandshake = 1L
+                override val lastHandshake: Long get() = handshake
                 override val bytesIn = 2L
                 override val bytesOut = 3L
                 override fun close() { closed++ }
@@ -168,6 +172,44 @@ class TunnelRoutingTest {
             assertThat(gone.message).contains("no longer exists")
             assertWithMessage("a selected tunnel never goes direct").that(direct.acceptedSoFar()).isEqualTo(0)
         }
+    }
+
+    /**
+     * A WireGuard tunnel whose peer never answers starts without complaint (WireGuard has no
+     * connection to fail), so each dial through it timed out like a host that is down. With no
+     * handshake from the peer for longer than WireGuard keeps a session (180 s), it is the tunnel
+     * that is down, in its name; the host is "Offline (tunnel down)" with that reason.
+     */
+    @Test
+    fun aWireGuardPeerThatDoesNotAnswerIsTheTunnelDownNotTheHost() {
+        val silent = SshCredentials("silent.inside", 22, "u", tunnelId = 1)
+        fun dialFailure(): String = assertThrows(JSchException::class.java) {
+            socketFactoryFor(silent).createSocket(silent.host, silent.port)
+        }.message.orEmpty()
+
+        engine.handshake = 0
+        val never = dialFailure()
+        assertThat(never).isEqualTo(
+            "Tunnel \"Home\" is not answering: its WireGuard peer has not replied since the tunnel started. " +
+                "Check the peer's Endpoint and that WireGuard runs there.",
+        )
+        assertThat(TunnelManager.isTunnelDown(never)).isTrue()
+
+        engine.handshake = now / 1000 - 300
+        val stale = dialFailure()
+        assertThat(stale).startsWith("Tunnel \"Home\" is not answering: its WireGuard peer last replied 5 min ago.")
+        assertThat(TunnelManager.isTunnelDown(stale)).isTrue()
+
+        // The peer answered a minute ago: the tunnel is up, the host behind it is not answering.
+        engine.handshake = now / 1000 - 60
+        val host = dialFailure()
+        assertThat(host).contains("timeout")
+        assertThat(TunnelManager.isTunnelDown(host)).isFalse()
+
+        // Other kinds have no handshake to go by.
+        tunnels[1] = tunnels.getValue(1).copy(kind = TunnelKinds.NEBULA)
+        engine.handshake = 0
+        assertThat(TunnelManager.isTunnelDown(dialFailure())).isFalse()
     }
 
     @Test
