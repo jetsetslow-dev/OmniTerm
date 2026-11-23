@@ -186,6 +186,7 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                                 StatusDot(online = s.status == "online", size = 8.dp)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(s.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, fontFamily = OmniFonts.mono)
+                                TunnelRouteBadge(s.id, modifier = Modifier.padding(start = 6.dp))
                             }
                             Text(text = "${HostDisplay.userAtHost(s)}:${s.port}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -1504,7 +1505,11 @@ private fun BroadcastResultCard(
                     fontSize = 14.sp,
                     fontFamily = OmniFonts.mono,
                     color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                if (!shared) TunnelRouteBadge(item.serverId, modifier = Modifier.padding(start = 6.dp), compact = true)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (item.status == BroadcastStatus.Running || item.status == BroadcastStatus.Reconnecting) {

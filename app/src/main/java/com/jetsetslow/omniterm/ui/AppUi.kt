@@ -146,6 +146,8 @@ fun ServerSelectorBar(
     secondRowContent: (@Composable RowScope.() -> Unit)? = null,
     // Replaces the "user@host · latency" line, for a terminal session that is no saved host.
     subtitle: String? = null,
+    // The connection whose tunnel the badge names (a terminal's own, on Term); null: any of the host's.
+    routeUse: String? = null,
     modifier: Modifier = Modifier
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
@@ -171,7 +173,7 @@ fun ServerSelectorBar(
     val latency = when {
         srv.status == "online" -> "${srv.lastLatency}ms"
         viewModel.isPickableHost(srv) -> "…"
-        else -> "offline"
+        else -> viewModel.offlineLabel(srv.id).lowercase()
     }
     // Anchor width, so the dropdown spans the full bar instead of wrapping its widest row.
     val density = LocalDensity.current
@@ -216,6 +218,8 @@ fun ServerSelectorBar(
                 }
                 HostStatusMark(identity = accent, state = if (viewModel.isPickableHost(srv)) DotState.Online else DotState.Offline)
                 Text(srv.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
+                TunnelRouteBadge(srv.id, use = routeUse)
                 Text(
                     subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
                     fontSize = 12.sp,
@@ -2433,7 +2437,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 text = when {
                                                     server.status == "online" -> "${server.lastLatency}ms"
                                                     server.status == "connecting" || !probed -> "…"
-                                                    else -> "Offline"
+                                                    else -> viewModel.offlineLabel(server.id)
                                                 },
                                                 fontSize = 12.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2463,6 +2467,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
+                                        TunnelRouteBadge(server.id, modifier = Modifier.padding(start = 8.dp))
                                         server.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
                                             Spacer(modifier = Modifier.width(8.dp))
                                             OmniTag(groupName, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2616,6 +2621,16 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
+                                                val tunnelDown = viewModel.tunnelDownReasons[server.id]
+                                                if (tunnelDown != null) {
+                                                    // The host was not tried: its tunnel carries nothing. Say why, and where to fix it.
+                                                    Text(stringResource(R.string.tunnel_down_title), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
+                                                    Text(tunnelDown, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("server.tunnelDown.${server.id}"))
+                                                    TextButton(
+                                                        onClick = { viewModel.navigateTo(Screen.VpnTunnels) },
+                                                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                                                    ) { Text(stringResource(R.string.open_vpn_tunnels), fontSize = 11.sp) }
+                                                } else {
                                                 Text(stringResource(R.string.automatic_ssh_check_failed), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
                                                 Text(
                                                     stringResource(
@@ -2626,6 +2641,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                     fontSize = 10.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
+                                                }
                                                 viewModel.lastSeenAt[server.id]?.let { seenAt ->
                                                     Text(
                                                         ageText(R.string.last_seen_ago, R.string.last_seen_just_now, seenAt),

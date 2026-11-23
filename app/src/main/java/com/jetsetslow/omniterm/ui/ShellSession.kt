@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.data.term.TerminalSnapshot
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.TerminalSession as SshSession
+import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -233,7 +234,33 @@ class ShellSession(
     val resizeChannel = Channel<Pair<Int, Int>>(Channel.CONFLATED)
     /** Single consumer of [resizeChannel]; lazily started, cancelled with the session. */
     var resizeJob: Job? = null
-    var isConnected by mutableStateOf(true)
+    private val connectedState = mutableStateOf(true)
+    var isConnected: Boolean
+        get() = connectedState.value
+        set(value) {
+            connectedState.value = value
+            publishRoute()
+        }
+
+    private val routeState = mutableStateOf<Int?>(null)
+
+    /**
+     * The VPN tunnel this session's connection went through when it was made, or null: directly.
+     * Set once a connection is up (a reconnect sets it again, as its route may differ on another
+     * network); [LiveRoutes] holds it while the session is connected, for the tunnel badge.
+     */
+    var routeTunnelId: Int?
+        get() = routeState.value
+        set(value) {
+            routeState.value = value
+            publishRoute()
+        }
+
+    private fun publishRoute() {
+        val use = LiveRoutes.terminal(id)
+        val host = LiveRoutes.host(serverId)
+        if (connectedState.value) LiveRoutes.record(host, use, routeState.value) else LiveRoutes.drop(host, use)
+    }
     var disconnectError by mutableStateOf<String?>(null)
     /**
      * The status the remote shell exited with, once it has. The session then stays listed with its

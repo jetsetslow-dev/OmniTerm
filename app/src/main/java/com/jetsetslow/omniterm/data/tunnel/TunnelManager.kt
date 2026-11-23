@@ -34,6 +34,8 @@ data class TunnelStatus(
     val addresses: String = "",
     /** What the user should know about the tunnel now, or "". */
     val problem: String = "",
+    /** The name the user gave the tunnel. */
+    val name: String = "",
 )
 
 /** What a connection through a tunnel carries. Every caller of [TunnelManager.dial] says which. */
@@ -218,7 +220,7 @@ object TunnelManager {
 
     private fun runningFor(id: Int): Running = synchronized(locks.getOrPut(id) { Any() }) {
         val entity = runBlocking(Dispatchers.IO) { source(id) }
-            ?: throw IOException("This host's tunnel no longer exists. Pick another in the host's settings.")
+            ?: throw IOException("$GONE Pick another in the host's settings.")
         val fingerprint = fingerprint(entity.kind, entity.config)
         running[id]?.let { current ->
             if (current.fingerprint == fingerprint) return current
@@ -294,12 +296,22 @@ object TunnelManager {
 
     private fun status(run: Running): TunnelStatus {
         val t = run.tunnel
-        return TunnelStatus(t.connections, t.lastHandshake, t.bytesIn, t.bytesOut, t.state, t.authUrl, t.addresses, t.problem)
+        return TunnelStatus(t.connections, t.lastHandshake, t.bytesIn, t.bytesOut, t.state, t.authUrl, t.addresses, t.problem, run.name)
     }
 
     private fun fingerprint(kind: String, config: String): String =
         MessageDigest.getInstance("SHA-256").digest("$kind\n$config".toByteArray())
             .joinToString("") { "%02x".format(it) }
+
+    /**
+     * Whether [message] is this manager saying a host's tunnel carries nothing now: it could not
+     * start, is not signed in or approved, is not connected yet, or no longer exists. A host behind
+     * such a tunnel is offline because of the tunnel, whatever the host itself is doing.
+     */
+    fun isTunnelDown(message: String): Boolean = TUNNEL_DOWN.containsMatchIn(message) || GONE in message
+
+    private const val GONE = "This host's tunnel no longer exists."
+    private val TUNNEL_DOWN = Regex("""Tunnel "[^"]*" (could not start|is not signed in|is waiting for|is not connected yet)""")
 
     /** Kinds that carry only a host's SSH session ([TunnelUse.SSH]). */
     private val SSH_ONLY = setOf(TunnelKinds.CLOUDFLARE_ACCESS)

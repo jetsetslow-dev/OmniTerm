@@ -30,6 +30,8 @@ import com.jetsetslow.omniterm.data.*
 import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
+import com.jetsetslow.omniterm.data.tunnel.LiveRoute
+import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.data.tunnel.TailscaleNetwork
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
 import com.jetsetslow.omniterm.data.tunnel.TailscaleSettings
@@ -683,6 +685,12 @@ sealed interface SshConnectionFailure {
     data object HostKeyVerification : SshConnectionFailure {
         override val userMessage = "Host key verification failed."
     }
+    /**
+     * The host's tunnel carries nothing now (it could not start, is not signed in, or is gone), so
+     * the host was not tried at all: it is offline because of the tunnel. [userMessage] is the
+     * tunnel's own reason, which names it and says what to fix.
+     */
+    data class TunnelDown(override val userMessage: String) : SshConnectionFailure
     data class Unknown(override val userMessage: String) : SshConnectionFailure
 }
 
@@ -697,6 +705,8 @@ internal fun classifySshConnectionFailure(raw: String): SshConnectionFailure {
     val msg = raw.removePrefix("SSH Error:").trim()
     fun has(vararg needles: String) = needles.any { msg.contains(it, ignoreCase = true) }
     return when {
+        // First: a tunnel's reason can itself say "timed out" or "refused", about the tunnel.
+        TunnelManager.isTunnelDown(msg) -> SshConnectionFailure.TunnelDown(msg)
         has("Auth fail", "auth cancel", "USERAUTH fail") -> SshConnectionFailure.Authentication
         has("Connection refused") -> SshConnectionFailure.Refused
         has("timed out", "timeout", "socket is not established", "connection timed") -> SshConnectionFailure.Timeout
@@ -720,7 +730,8 @@ internal fun sshFailureProvesEndpointUnreachable(failure: SshConnectionFailure):
     SshConnectionFailure.Refused,
     SshConnectionFailure.Timeout,
     SshConnectionFailure.HostNotFound,
-    SshConnectionFailure.NetworkUnreachable -> true
+    SshConnectionFailure.NetworkUnreachable,
+    is SshConnectionFailure.TunnelDown -> true
     SshConnectionFailure.Authentication,
     SshConnectionFailure.Dropped,
     SshConnectionFailure.HostKeyVerification,
@@ -2764,6 +2775,8 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             invalidateCurrentHealth(srv.id, "The host could not be reached. Retry when it is available.")
             repository.updateReachability(srv.id, "offline", 0)
+            // Its shared session proves nothing now: no badge says it goes through a tunnel.
+            LiveRoutes.drop(LiveRoutes.host(srv.id), LiveRoutes.COMMANDS)
         }
     }
 
@@ -3574,6 +3587,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 telemetryProbeLimiter.withPermit {
                     if (directRtt >= 0) {
+                        noteTunnelDown(srv.id, null)
                         probeServerInner(srv, directRtt)
                     } else {
                         // A direct probe can be invalid (proxy/jump host) or simply produce a false
@@ -3586,6 +3600,8 @@ class AppViewModel @JvmOverloads constructor(
                         val sshRtt = (System.currentTimeMillis() - startedAt).toInt().coerceAtLeast(0)
                         if (!ranOnHost(osProbe)) {
                             val failure = classifySshConnectionFailure(osProbe)
+                            // Offline because of its tunnel, said so, with the tunnel's reason.
+                            noteTunnelDown(srv.id, (failure as? SshConnectionFailure.TunnelDown)?.userMessage)
                             val hasLiveSession = sshRevision(srv.id) != revisionAtStart
                             if (hasLiveSession) {
                                 // Do not replace a live terminal's successful authentication with
@@ -3599,6 +3615,7 @@ class AppViewModel @JvmOverloads constructor(
                                 repository.updateReachability(srv.id, "online", sshRtt)
                             }
                         } else {
+                            noteTunnelDown(srv.id, null)
                             probeServerInner(srv, sshRtt, osProbe)
                         }
                     }
@@ -3634,6 +3651,21 @@ class AppViewModel @JvmOverloads constructor(
             if (completed) evaluateHostOffline(srv)
         }
     }
+
+    /**
+     * Why each host whose tunnel carries nothing is offline, in the tunnel's words ("Tunnel "Lab"
+     * could not start: …"), until a probe reaches it or fails for another reason. Such a host shows
+     * "Offline (tunnel down)", never "Online": it was not tried at all.
+     */
+    val tunnelDownReasons = mutableStateMapOf<Int, String>()
+
+    private suspend fun noteTunnelDown(serverId: Int, reason: String?) = withContext(Dispatchers.Main) {
+        if (reason == null) tunnelDownReasons.remove(serverId) else tunnelDownReasons[serverId] = reason
+    }
+
+    /** The word for [serverId] while it is offline: "Offline", or "Offline (tunnel down)" while [tunnelDownReasons] has it. */
+    fun offlineLabel(serverId: Int): String =
+        if (serverId in tunnelDownReasons) getApplication<Application>().getString(R.string.offline_tunnel_down) else "Offline"
 
     private suspend fun probeServerInner(srv: ServerEntity, rtt: Int, preloadedOsProbe: String? = null) {
         // Capture the selected host once: the live `selectedServerId` can change on the main thread
@@ -5759,6 +5791,8 @@ class AppViewModel @JvmOverloads constructor(
             }
             val rerouted = previous != null && (previous.tunnelId != server.tunnelId || previous.tunnelHost != server.tunnelHost)
             if (rerouted) {
+                // Its shared session was dropped above; the next one says which way it went.
+                LiveRoutes.drop(LiveRoutes.host(server.id), LiveRoutes.COMMANDS)
                 // Nothing may keep using the previous route: a host whose tunnel was just selected
                 // must never stay connected directly, and one whose tunnel was taken away must not
                 // keep using it. Its forwards stop; its terminals reconnect over the new route.
@@ -5889,6 +5923,7 @@ class AppViewModel @JvmOverloads constructor(
             JschSftp.forgetCredentials(it)
         }
         repository.deleteServerAndDependents(server.id)
+        LiveRoutes.forget(LiveRoutes.host(server.id))
         // Dead launcher entries must not survive the host they point at.
         runCatching { ShortcutHelper.removeShortcutsForServer(getApplication(), server.id) }
         refreshHomeWidgets()
@@ -6730,7 +6765,7 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun proxmoxOverview(server: ProxmoxServerEntity, maxAgeMs: Long): Proxmox.Overview {
         val kept = withContext(Dispatchers.Main) { proxmoxViews[server.id]?.takeIf { it.error == null && it.untrusted == null }?.overview }
         if (kept != null && System.currentTimeMillis() - (proxmoxReadAt[server.id] ?: 0L) < maxAgeMs) return kept
-        val overview = proxmoxApi(server).overview()
+        val overview = readProxmoxOverview(server)
         proxmoxReadAt[server.id] = System.currentTimeMillis()
         withContext(Dispatchers.Main) {
             if (proxmoxViews[server.id]?.loading != true) proxmoxViews[server.id] = ProxmoxView(overview = overview)
@@ -6748,10 +6783,27 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** The client for [server] now: through its tunnel when one applies, never directly instead. */
-    internal suspend fun proxmoxApi(server: ProxmoxServerEntity): ProxmoxApi {
+    internal suspend fun proxmoxApi(server: ProxmoxServerEntity): ProxmoxApi = proxmoxRoute(server).second
+
+    private suspend fun proxmoxRoute(server: ProxmoxServerEntity): Pair<Int?, ProxmoxApi> {
         val tunnelNow = HostRoute.tunnelNow(repository, server.tunnelId)
         if (tunnelNow != null) TunnelManager.attach(repository)
-        return ProxmoxApi(OkHttpProxmoxTransport(server, tunnelNow))
+        return tunnelNow to ProxmoxApi(OkHttpProxmoxTransport(server, tunnelNow))
+    }
+
+    /**
+     * [server]'s overview, read now. Its answer proves the way the client went (through its tunnel,
+     * or direct on a home Wi-Fi), and a failure that nothing answered drops it, for the tunnel badge.
+     */
+    private suspend fun readProxmoxOverview(server: ProxmoxServerEntity): Proxmox.Overview {
+        val (tunnelNow, api) = proxmoxRoute(server)
+        val subject = LiveRoutes.proxmox(server.id)
+        return try {
+            api.overview().also { LiveRoutes.record(subject, LiveRoutes.COMMANDS, tunnelNow) }
+        } catch (e: Exception) {
+            if (e !is kotlinx.coroutines.CancellationException) LiveRoutes.drop(subject, LiveRoutes.COMMANDS)
+            throw e
+        }
     }
 
     /** Reads [server]'s nodes, guests and backup tasks again. */
@@ -6760,7 +6812,7 @@ class AppViewModel @JvmOverloads constructor(
         proxmoxViews[server.id] = (proxmoxViews[server.id] ?: ProxmoxView()).copy(loading = true)
         viewModelScope.launch {
             proxmoxViews[server.id] = try {
-                ProxmoxView(overview = proxmoxApi(server).overview()).also { proxmoxReadAt[server.id] = System.currentTimeMillis() }
+                ProxmoxView(overview = readProxmoxOverview(server)).also { proxmoxReadAt[server.id] = System.currentTimeMillis() }
             } catch (e: ProxmoxUntrusted) {
                 ProxmoxView(untrusted = e)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -7193,6 +7245,7 @@ class AppViewModel @JvmOverloads constructor(
                     delay(2_000)
                     if (!com.jetsetslow.omniterm.data.ssh.SshTunnelManager.isActive(id)) {
                         activeTunnelIds.remove(id)
+                        LiveRoutes.end(LiveRoutes.forward(id))
                         tunnelErrors.putIfAbsent(id, "Tunnel disconnected; check the network and start it again.")
                         break
                     }
@@ -7249,6 +7302,9 @@ class AppViewModel @JvmOverloads constructor(
                 if (com.jetsetslow.omniterm.data.ssh.SshTunnelManager.isActive(pf.id) && pf.id !in activeTunnelIds) {
                     activeTunnelIds.add(pf.id)
                 }
+                if (com.jetsetslow.omniterm.data.ssh.SshTunnelManager.isActive(pf.id)) {
+                    LiveRoutes.record(LiveRoutes.host(srv.id), LiveRoutes.forward(pf.id), creds.tunnelId)
+                }
                 if (com.jetsetslow.omniterm.data.ssh.SshTunnelManager.isActive(pf.id)) watchTunnel(pf.id)
             } catch (e: CancellationException) {
                 throw e
@@ -7263,6 +7319,7 @@ class AppViewModel @JvmOverloads constructor(
     fun stopTunnel(id: Int) {
         tunnelWatchJobs.remove(id)?.cancel()
         com.jetsetslow.omniterm.data.ssh.SshTunnelManager.stop(id)
+        LiveRoutes.end(LiveRoutes.forward(id))
         activeTunnelIds.remove(id)
         tunnelBusyIds.remove(id)
     }
@@ -7844,6 +7901,8 @@ class AppViewModel @JvmOverloads constructor(
                 if (shellSession.controlMode) initControlModeSession(shellSession, creds)
                 if (usePersistence) rememberRestorablePersistentSession(shellSession)
                 setupComplete = true
+                // The way this connection went, for the tunnel badge while it stays connected.
+                shellSession.routeTunnelId = creds.tunnelId
                 markServerReachableAfterSsh(srv)
                 noteSuccessfulSshSession()
                 TerminalSessionManager.updateKeepaliveCount()
@@ -8453,6 +8512,8 @@ class AppViewModel @JvmOverloads constructor(
                     hydrateTmuxHistory(shellSession, allowAlternateScreen = true)
                 }
                 setupComplete = true
+                // The way this connection went, for the tunnel badge while it stays connected.
+                shellSession.routeTunnelId = creds.tunnelId
                 markServerReachableAfterSsh(srv)
                 noteSuccessfulSshSession()
                 TerminalSessionManager.updateKeepaliveCount()
@@ -9058,6 +9119,8 @@ class AppViewModel @JvmOverloads constructor(
                         check(!shellSession.userClosed) { "Session closed while reconnecting" }
                         shellSession.session = newSession
                         shellSession.creds = creds
+                        // A reconnect may go another way than the first connection (another network).
+                        shellSession.routeTunnelId = creds.tunnelId
                         adopted = true
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -10001,8 +10064,18 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** One-shot remote command (used by Fleet broadcast). [stdin] feeds e.g. `sudo -S`. */
-    suspend fun executeSshCommand(srv: ServerEntity, command: String, stdin: String? = null): String =
-        sshTransport.exec(buildCredentials(srv), command, stdin)
+    suspend fun executeSshCommand(srv: ServerEntity, command: String, stdin: String? = null): String {
+        val creds = buildCredentials(srv)
+        return sshTransport.exec(creds, command, stdin).also { noteCommandsRoute(srv, creds, it) }
+    }
+
+    /**
+     * A command's [output] that came from [srv] proves the way its shared session went: through the
+     * tunnel in [creds], or direct (a home Wi-Fi). The badge on every host screen reads it.
+     */
+    private fun noteCommandsRoute(srv: ServerEntity, creds: SshCredentials, output: String) {
+        if (ranOnHost(output)) LiveRoutes.record(LiveRoutes.host(srv.id), LiveRoutes.COMMANDS, creds.tunnelId)
+    }
 
     // ── CONTAINERS (Docker or Podman over SSH) ──
     fun loadDocker() {
@@ -15009,8 +15082,10 @@ class AppViewModel @JvmOverloads constructor(
      * in `sh`, with the host's saved sudo password on the command's input, never in the command.
      */
     private suspend fun broadcastHostPlain(srv: ServerEntity, template: String, sudo: Boolean = false) {
+        var used: SshCredentials? = null
         val result = try {
             val (creds, command) = savedScriptRun(srv, broadcastCommandFor(srv, template))
+            used = creds
             when {
                 !sudo -> sshTransport.execStream(creds, command) { chunk -> appendBroadcastChunk(srv.id, chunk) }
                 !RemoteCommands.hasSudo(hostOs(srv)) -> "SSH Error: " + getApplication<Application>().getString(R.string.broadcast_sudo_windows)
@@ -15022,6 +15097,7 @@ class AppViewModel @JvmOverloads constructor(
             if (e is CancellationException) throw e
             "SSH Error: ${e.message ?: "unknown error"}"
         }
+        used?.let { noteCommandsRoute(srv, it, result) }
         finishBroadcastResult(srv.id, result, sudo)
     }
 

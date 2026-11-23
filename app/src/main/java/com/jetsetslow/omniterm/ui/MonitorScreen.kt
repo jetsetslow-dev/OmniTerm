@@ -903,7 +903,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                 StatRow("Uptime", formatUptime(m.uptimeSeconds))
                 StatRow("Processes", if (m.procCount > 0) m.procCount.toString() else "—")
                 StatRow("Latency", if (srv.status == "online") "${srv.lastLatency} ms" else "—")
-                StatRow("Status", if (srv.status == "online") "Online" else "Offline")
+                StatRow("Status", if (srv.status == "online") "Online" else viewModel.offlineLabel(srv.id))
             }
         }
 

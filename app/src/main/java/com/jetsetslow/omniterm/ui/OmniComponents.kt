@@ -17,12 +17,14 @@ import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VpnLock
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -44,6 +46,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +65,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import com.jetsetslow.omniterm.data.HostTags
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.tunnel.LiveRoute
+import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
+import com.jetsetslow.omniterm.data.tunnel.TunnelManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.ui.theme.OmniColors
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
@@ -318,6 +326,63 @@ fun OmniTag(label: String, modifier: Modifier = Modifier, color: Color = OmniThe
         Text(label, color = color, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 0.8.sp)
     }
 }
+
+/**
+ * "Through <tunnel>" while [route] is a live connection's VPN tunnel; nothing for a direct
+ * connection, or for none. [compact] shows the icon alone, where a row has no room for the name;
+ * either way it reads "Connected through tunnel <name>" to a screen reader. It is the theme's
+ * neutral accent ([tunnelBadgeColor]), never a status or host colour: it says how, not how well.
+ */
+@Composable
+fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: Boolean = false) {
+    route ?: return
+    val color = tunnelBadgeColor(MaterialTheme.colorScheme)
+    val description = stringResource(R.string.tunnel_badge_description, route.tunnelName)
+    Row(
+        modifier
+            .testTag(TUNNEL_BADGE_TAG)
+            .clearAndSetSemantics { contentDescription = description }
+            .clip(RoundedCornerShape(4.dp))
+            // Outlined, not tinted: a tint behind the name took Light's darkest cards below 4.5:1.
+            .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+            .padding(horizontal = if (compact) 3.dp else 5.dp, vertical = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.VpnLock, contentDescription = null, tint = color, modifier = Modifier.size(12.dp))
+        if (!compact) {
+            Spacer(Modifier.width(3.dp))
+            Text(
+                route.tunnelName,
+                color = color,
+                fontFamily = OmniFonts.mono,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 110.dp),
+            )
+        }
+    }
+}
+
+/** The badge for host [serverId]: the tunnel any of its live connections goes through, or [use]'s alone. */
+@Composable
+fun TunnelRouteBadge(serverId: Int, modifier: Modifier = Modifier, compact: Boolean = false, use: String? = null) =
+    TunnelRouteBadge(rememberLiveRoute(LiveRoutes.host(serverId), use), modifier, compact)
+
+/** [LiveRoutes.route] for [subject], following both the connections and the tunnels as they change. */
+@Composable
+fun rememberLiveRoute(subject: String, use: String? = null): LiveRoute? {
+    val through by LiveRoutes.through.collectAsStateWithLifecycle()
+    val tunnels by TunnelManager.statuses.collectAsStateWithLifecycle()
+    return LiveRoutes.route(through, tunnels, subject, use)
+}
+
+/** The tunnel badge's colour: the theme's neutral accent, readable as text on every surface. */
+fun tunnelBadgeColor(scheme: ColorScheme): Color = scheme.primary
+
+/** Every tunnel badge's test tag. */
+const val TUNNEL_BADGE_TAG = "route.badge"
 
 /**
  * Translucent accent button. Pass [enabled] = false while the action cannot run (no command, no

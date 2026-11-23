@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.compose.foundation.background
@@ -5591,7 +5592,11 @@ private fun TunnelsTab(viewModel: AppViewModel) {
                                         fontFamily = OmniFonts.mono,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Text(stringResource(R.string.via, srvName), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(stringResource(R.string.via, srvName), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        // This forward's own connection: through the host's VPN tunnel, or not.
+                                        TunnelRouteBadge(pf.serverId, modifier = Modifier.padding(start = 6.dp), use = LiveRoutes.forward(pf.id))
+                                    }
                                 }
                                 if (busy) {
                                     CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)

@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
+import com.jetsetslow.omniterm.ui.tunnelBadgeColor
 import com.jetsetslow.omniterm.ui.theme.OmniColors
 import com.jetsetslow.omniterm.ui.theme.OmniThemeKind
 import com.jetsetslow.omniterm.ui.theme.contrastRatio
@@ -78,6 +79,22 @@ class ThemeContrastTest {
             listOf("surface" to scheme.surface, "background" to scheme.background).mapNotNull { (name, bg) ->
                 ratio(scheme.primary, bg).takeIf { it < 4.5f }?.let { "$kind primary on $name: %.2f".format(it) }
             } + listOf(status.ok, status.warn, status.error).mapNotNull { if (it == scheme.primary) "$kind primary is a status colour" else null }
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /** The tunnel badge's name reads on every surface it sits on, and says nothing about health. */
+    @Test
+    fun theTunnelBadgeIsReadableOnEverySurfaceAndIsNotAStatusColour() {
+        val bad = failures { kind ->
+            val scheme = omniColorScheme(kind)
+            val status = omniStatusColors(kind)
+            val badge = tunnelBadgeColor(scheme)
+            scheme.surfaces().mapNotNull { (surface, bg) ->
+                ratio(badge, bg).takeIf { it < 4.5f }?.let { "$kind tunnel badge on $surface: %.2f".format(it) }
+            } + listOf(status.ok, status.warn, status.error, status.caution).mapNotNull {
+                if (it == badge) "$kind tunnel badge is a status colour" else null
+            }
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }

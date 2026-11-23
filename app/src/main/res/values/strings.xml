@@ -1062,6 +1062,10 @@
     <string name="total_2">"Total"</string>
     <string name="online_3">"Online"</string>
     <string name="offline">"Offline"</string>
+    <string name="offline_tunnel_down">"Offline (tunnel down)"</string>
+    <string name="tunnel_down_title">"Offline: its VPN tunnel is down"</string>
+    <string name="open_vpn_tunnels">"Open VPN tunnels"</string>
+    <string name="tunnel_badge_description">"Connected through tunnel %1$s"</string>
     <string name="multi_select">"Multi-select"</string>
     <string name="add_server">"Add server"</string>
     <string name="actions">"Actions"</string>

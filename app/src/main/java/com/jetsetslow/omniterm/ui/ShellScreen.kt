@@ -90,6 +90,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -166,7 +167,11 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                     ) {
                         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(s.serverName, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(s.serverName, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
+                                    // This terminal's own way: it keeps the route it was opened with.
+                                    TunnelRouteBadge(s.serverId, modifier = Modifier.padding(start = 6.dp), compact = true, use = LiveRoutes.terminal(s.id))
+                                }
                                 if (s.persistent) {
                                     Text(
                                         displayTmuxSessionName(s.tmuxName),
@@ -497,6 +502,8 @@ fun ShellScreen(viewModel: AppViewModel) {
                     onlineOnly = true,
                     overrideServer = headerSession?.let { s -> servers.find { it.id == s.serverId } ?: s.unsavedHost } ?: srv,
                     subtitle = headerSession?.let { unsavedSessionSubtitle(it) },
+                    // The shown terminal's own way, not the host's other connections'.
+                    routeUse = headerSession?.let { LiveRoutes.terminal(it.id) },
                     onServerChange = {
                         val newServerId = viewModel.selectedServerId
                         if (headerSession != null && headerSession.serverId != newServerId) {
@@ -1716,8 +1723,12 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, paneIndex: Int, session:
             fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f, fill = false),
         )
+        if (session != null) {
+            TunnelRouteBadge(session.serverId, modifier = Modifier.padding(start = 4.dp), compact = true, use = LiveRoutes.terminal(session.id))
+        }
+        Spacer(Modifier.weight(1f))
         MultiSshPanePicker(viewModel, paneIndex, session, compact = true)
         if (session != null) {
             Spacer(Modifier.width(2.dp))

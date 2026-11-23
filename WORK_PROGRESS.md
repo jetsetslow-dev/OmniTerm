@@ -66,6 +66,15 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   after its name. Test tries the host as typed so far, from any tab. A tap outside or Back asks
   before it throws away unsaved changes; Cancel still closes at once. Next still walks a new host
   through the tabs.
+- A host connected through a VPN tunnel shows a small badge with the tunnel's name wherever it is
+  connected: the host list, the host bar on Monitor, Files, Containers and Term, Term's session
+  list and split panes, Fleet's cards, port forwards and Proxmox servers. It shows only while the
+  connection really goes through the tunnel: on a Wi-Fi the tunnel is not needed on there is none,
+  and it goes when the tunnel stops. Where there is little room it is the icon alone; a screen
+  reader says "Connected through tunnel" and the name.
+- A host whose VPN tunnel cannot start shows "Offline (tunnel down)", not "Online", with the
+  tunnel's own reason (not signed in, could not start, waiting for approval) and a button to open
+  VPN tunnels.
 
 ## Fixes
 
@@ -356,6 +365,33 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   the Fleet test saves `broadcast_in_tmux=false` before its model reads settings.
 - **Evidence.** The Term test passed 10 of 10 runs on one processor. With tmux on, the Fleet test
   fails exactly as in the gate (no "complete" within 10 s).
+
+### Which way a connection went, and a tunnel that is down (item 4)
+
+- **Cause.** Nothing recorded the way a connection went: a host's route was decided inside each
+  connection (`HostRoute` at connect time) and thrown away, so no screen could say a host was
+  reached through its tunnel. A tunnel that could not start (not signed in, not connected yet,
+  waiting for approval, a bad key) failed the background check with a message the failure
+  classifier did not know, read as "the host answered", so the host stayed "Online".
+- **Fix.** One record of live routes (`LiveRoutes`), written where each connection is made: the
+  app's shared commands session (checks, Monitor, Files, Containers, Fleet), each terminal, each
+  port forward and each Proxmox server. Only connections through a tunnel are kept, and one counts
+  only while its tunnel is running, so the home Wi-Fi rule (direct) and a stopped tunnel both clear
+  it. One shared `TunnelRouteBadge` reads it on every screen that shows a connected host; a
+  terminal's badge follows its own connection. The badge uses the theme's accent as an outline,
+  not a status colour; a tint behind its name fell below 4.5:1 on Light's darkest cards. The
+  classifier knows the tunnel's reasons (`TunnelDown`), which mark the host offline; the host list,
+  the host bar and Monitor say "Offline (tunnel down)", and the host's card shows the reason. A WireGuard peer
+  that never answers still reads as a plain timeout: WireGuard cannot tell it from a host that is
+  off.
+- **Evidence.** `TunnelDownClassificationTest` (2), `TunnelRouteTest` (5: running, direct, stopped
+  or signing in, a terminal's own route ending with it, a deleted host), `TunnelRouteBadgeRobolectricTest`
+  (2), `ThemeContrastTest` (badge 4.5:1 on every surface of all five themes, not a status colour).
+- **Negative control.** On the code before the fix all five tunnel reasons classified as a host
+  that answered. With the running-tunnel filter removed, the stopped and signing-in cases kept
+  their badge; with a terminal not recording its route, its badge never showed. The first badge
+  (tinted) failed the contrast check on Light's surfaceVariant (4.24), surfaceContainerHigh (4.24)
+  and surfaceContainerHighest (4.03).
 
 ## Device checks
 
