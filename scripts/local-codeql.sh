@@ -10,9 +10,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-CODEQL_VERSION=2.27.4
-CODEQL_JAVA_BUNDLE_SHA256=dbeb8e2f4454bf4aad35fe16d8770dcc4a4ce0c3585d8952d57e41905396aff8
-CODEQL_GO_BUNDLE_SHA256=d79b33f86ec8b20af73d3456041349a2780c1081ee8c0eca624b9a25c5cb2e15
+CODEQL_VERSION=2.27.5
+CODEQL_JAVA_BUNDLE_SHA256=74fa88434b6c252fc98333e3c4d087f8882c5e34a1b3f1af2021a75b2b303fa1
+CODEQL_GO_BUNDLE_SHA256=276178db52d177f0a992523bbbd884cde542617f0cca31578be9f66be4e18f28
 CODEQL="${OMNITERM_CODEQL:-$HOME/sdks/codeql-$CODEQL_VERSION/codeql/codeql}"
 # The Go bundle is fetched here on first use, beside the repository's Go toolchain (gitignored, and
 # outside what the Java extractor indexes).

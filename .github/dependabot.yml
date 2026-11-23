@@ -33,11 +33,11 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: com.github.mwiede:jsch
         update-types: ["version-update:semver-major"]
-      # CodeQL's Kotlin extractor rejects 2.4.10 ("kotlin-version-too-new"), which fails the
-      # Analyze Java/Kotlin job that gates auto-prereleases. Unignore once the CodeQL bundle
-      # supports the newer Kotlin patch line.
-      - dependency-name: org.jetbrains.kotlin.plugin.compose
-        versions: [">= 2.4.10, < 2.5.0"]
+      # Compose 1.13 (BOM 2026.11.01) requires compileSdk 37.1 or later (checkAarMetadata fails
+      # against android-37.0; PR #155's metadata regeneration failed the same way). Lift this once
+      # compileSdk moves to 37.1+, with that platform installed by setup-android-gradle and locally.
+      - dependency-name: androidx.compose:compose-bom
+        versions: [">= 2026.11.01"]
   - package-ecosystem: github-actions
     # The composite setup action pins Actions too, and a bare "/" covers only the workflows.
     directories: ["/", "/.github/actions/*"]
@@ -51,14 +51,6 @@ updates:
       github-actions:
         patterns: ["*"]
         update-types: ["major", "minor", "patch"]
-    # v2.4.4 makes the Scorecard workflow fail to START on pull_request runs
-    # (startup_failure), so the required "Supply-chain security analysis" check is never
-    # reported and no PR carrying the bump can merge. Bisected with throwaway PRs: this bump
-    # alone reproduces it. Without this hold Dependabot re-proposes it every week and every
-    # such PR is unmergeable. Drop the hold once v2.4.5 ships and starts cleanly.
-    ignore:
-      - dependency-name: ossf/scorecard-action
-        versions: ["2.4.4"]
   - package-ecosystem: gomod
     # The VPN tunnel library (wireguard-go, gVisor, gomobile); the Go toolchain itself is pinned in
     # scripts/go-toolchain.sh with its checksums.

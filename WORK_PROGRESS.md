@@ -494,6 +494,53 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   allowed pinged the tunnel host; skipping a direct twin instead of allowing it refused the Ping
   tab (and every host without a tunnel); deciding a host's Ping by address let it ping; a second place making `SystemPingEngine` failed the guard.
 
+### Dependency updates (the automated PRs #155 to #159)
+
+The open automated PRs are taken here, regenerated with the repository's own tools, except the
+Compose BOM (held, below), plus what `scripts/check-dependency-updates.py` found beyond them.
+Nothing changes on screen.
+
+| From | Change | Taken |
+| --- | --- | --- |
+| #155 | Gradle wrapper 9.9.1 to 9.9.2, by the wrapper task with Gradle's published SHA-256 (`971fcd71...`, the same on gradle.org's checksum page and `services.gradle.org`); the wrapper jar and scripts did not change | yes |
+| #155 | AGP 9.5.1 to 9.5.2, Robolectric 4.18 to 4.18.1, CameraX 1.6.2 to 1.7.0 (catalog entries only: no module uses CameraX, so nothing resolves or ships) | yes |
+| #155 | Compose BOM 2026.09.00 to 2026.11.01 | held, see below |
+| #156, #157 | androidx.biometric 1.4.0-beta01 to 1.4.0-rc01; #157's checksums were regenerated here, not copied, and came out identical | yes |
+| #158 | actions/dependency-review-action v5.0.1 (`bbc44d14`), ossf/scorecard-action v2.6.0 (`23f22cd4`, in the Actions allowlist since Nov 23) | yes |
+| #159 | golang.org/x/net 0.62.0 to 0.63.0 in `tunnel/` | yes |
+| update check | androidx.lifecycle 2.11.0 to 2.11.1 (3 entries) | yes |
+| update check | github/codeql-action v4.39.3 to v4.39.4 (`1bd86f2f`, 5 pins), which runs CodeQL 2.27.5; `scripts/local-codeql.sh` moves to 2.27.5 with both bundle digests from the release | yes |
+| update check | github.com/DefinedNet/dnsconfig to `v0.0.0-20261119194303-d9705e440e9c` in `tunnel/` (MIT; upstream changed its CI, tests and x/net only) | yes |
+| hold lifted | Kotlin (and the Compose compiler plugin) 2.4.0 to 2.4.21 | yes |
+
+- **Compose BOM held.** BOM 2026.11.01 brings Compose 1.13.0 and Material 3 1.5.0, which require
+  compileSdk 37.1: `checkAarMetadata` fails six Compose artifacts against `android-37.0`, here and
+  in #155's own metadata regeneration on GitHub. `.github/dependabot.yml` now holds BOMs from
+  2026.11.01 until compileSdk moves to 37.1 or later, with that platform installed by
+  `setup-android-gradle` and on the gate machine. That move is a decision of its own: CI and the
+  local SDK install only `platforms;android-37.0` today.
+- **Two holds lifted.** The Compose-plugin hold kept Kotlin below 2.4.10 because CodeQL 2.26.1's
+  extractor rejected it. CodeQL 2.27.5, which codeql-action v4.39.4 runs, supports Kotlin 1.8.0 to
+  2.4.2x, and its extractor traced the app's Kotlin compile under 2.4.21 with no error (113,888
+  lines extracted). The Scorecard 2.4.4 hold waited for a release that starts cleanly: v2.5.0 has
+  run green on main since October, and v2.6.0's commit runs green in ossf/scorecard's own workflow;
+  the stale "held at v2.4.3" note in `scorecard.yml` now says why a new pin needs the allowlist.
+- **Release notes read.** biometric 1.4.0-rc01 fixes R8 removing `FingerprintManager` callbacks on
+  Android 8.1 and older when an app compiles against SDK 37 (ours does) and a stale result
+  launcher; App Lock uses `BiometricPrompt` directly, so only the first applies. Robolectric 4.18.1
+  fixes looper time queries and thread races. CameraX 1.7.0 changes nothing here (unused). Compose
+  1.13 and Material 3 1.5 (text field and slider deprecations, click sounds, bottom sheet anchors)
+  wait with the held BOM.
+- **Evidence.** `refresh-verification-metadata.sh --write`, then `--verify` with forced fresh
+  resolution (metadata unchanged by it): 109 components and 242 artifacts added, each with SHA-256
+  and SHA-512, none removed, trust rules unchanged; AGP 9.5.2 and its tools, Kotlin 2.4.21,
+  lifecycle 2.11.1, biometric rc01 and Robolectric 4.18.1 only. `check-dependency-updates.py`:
+  none left. `check-dependency-advisories.py`: none (206 Maven, 78 Go, 13 Actions).
+  `check-actions-allowlist.py` (with the owner's token): every pin allowed. Go: `build-tunnel.sh`,
+  `test-tunnel.sh` and `check-licenses.py` pass (78 modules; x/net BSD-3-Clause and dnsconfig MIT,
+  as GitHub reads them). 109 unit tests over App Lock, the lifecycle-driven screens, Term, editors,
+  swiping and the Compose rule passed. On the API 35 emulator see the table below.
+
 ## Device checks
 
 API 35 emulator (clean install of this branch's debug build), repo SSH fixtures only. App Lock set
@@ -579,3 +626,17 @@ again. Monitor's live memory gauge and chart are drawn in the warning
 colour at any level (amber at 30%); history no longer is. A black background (`ESC[40m`) is stored
 as the same value the terminal uses for "no background", so it draws as the theme's background:
 Solarized shows base03 instead of base02, and a light terminal would show white.
+
+### Dependency update checks (the automated PRs)
+
+The API 35 emulator (emulator 37.2.12), a clean install of this branch's debug build with the
+updates above, repo fixtures only, the lab host seeded by `E2eLabHostProvisioner`.
+
+| Check | Result |
+| --- | --- |
+| `E2eAppLockWindowTest` (`omniterm_e2e_applock_window=yes`), for biometric and lifecycle | 1 of 1 passed |
+| `E2eAppSurfaceStressTest` (`omniterm_e2e_surfaces=yes`, `omniterm_e2e_sftp_home`), for Kotlin 2.4.21's Compose compiler | 1 of 1 passed |
+| Swiping: Fleet Dashboard, left three times, right once | Broadcast, Schedules, Monitor Overview, back to Fleet Schedules |
+| Swiping back from Containers' first tab | Files' last tab, Transfers |
+| Swiping on Term | stays on Term |
+| Camera or QR scan screen | none exists: no screen or module uses CameraX |
