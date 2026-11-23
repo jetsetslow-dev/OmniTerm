@@ -79,4 +79,26 @@ class ComposeRuleTeardownRobolectricTest {
             .toList()
         assertTrue("tests using Compose's rule directly instead of createComposeRule() or createEmptyComposeRule() in ComposeMainThread.kt:\n" + found.joinToString("\n"), found.isEmpty())
     }
+
+    /**
+     * A Compose test runs in Robolectric's native graphics, as 30 of 34 did. One in the legacy
+     * graphics sandbox shares it with `AppLockUserExitRobolectricTest`, which must stay there (it
+     * runs down to API 24, below what native graphics supports), and one that ran before it there
+     * left Compose's main dispatcher stuck for it: its four tests failed with "Compose's main
+     * dispatcher is stuck" (2026-11-23, after HostScanLayoutRobolectricTest or
+     * BookmarkTunnelBadgeRobolectricTest; passing with either in native graphics).
+     */
+    @Test
+    fun everyComposeTestRunsInNativeGraphics() {
+        val root = generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "app/src/test/java") }
+            .first { it.isDirectory }
+        val usesRule = Regex("""=\s*create(Empty)?ComposeRule\(\)""")
+        val legacy = root.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" && it.name != "ComposeMainThread.kt" }
+            .filter { usesRule.containsMatchIn(it.readText()) && !it.readText().contains("GraphicsMode.Mode.NATIVE") }
+            .map { it.relativeTo(root).path }
+            .toList()
+        assertTrue("Compose tests in the legacy graphics sandbox (add @GraphicsMode(GraphicsMode.Mode.NATIVE)):\n" + legacy.joinToString("\n"), legacy.isEmpty())
+    }
 }

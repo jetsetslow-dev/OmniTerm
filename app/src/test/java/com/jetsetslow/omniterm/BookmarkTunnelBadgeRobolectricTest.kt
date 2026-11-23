@@ -18,12 +18,14 @@ import com.jetsetslow.omniterm.ui.TUNNEL_BADGE_TAG
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.IOException
 
 /**
@@ -32,12 +34,18 @@ import java.io.IOException
  * share show none.
  */
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35])
 class BookmarkTunnelBadgeRobolectricTest {
     @get:Rule val compose = createComposeRule()
 
     @Before
     fun runOneTunnel() {
+        assumeFalse(
+            "Robolectric native runtime is not available on Linux aarch64 hosts.",
+            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
+                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
+        )
         TunnelManager.stopAll()
         LiveRoutes.clear()
         TunnelManager.engine = object : TunnelEngine {

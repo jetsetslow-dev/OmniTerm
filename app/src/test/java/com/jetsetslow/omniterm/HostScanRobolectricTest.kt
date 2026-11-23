@@ -31,7 +31,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -91,10 +90,7 @@ class HostScanRobolectricTest {
     }
 
     private suspend fun waitUntil(main: CoroutineDispatcher, timeoutMs: Long = 20_000, check: AppViewModel.() -> Boolean, model: AppViewModel): Boolean =
-        withTimeoutOrNull(timeoutMs) {
-            while (!withContext(main) { model.check() }) delay(20)
-            true
-        } ?: false
+        clearsOnMainWithin(main, timeoutMs) { !model.check() }
 
     @Test
     fun theScanSweepsThePhonesOwnSubnetWithItsPingsPerAddress() = scanTest { model, main ->

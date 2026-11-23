@@ -814,6 +814,20 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   shown and tapped, and the result line and the device found are scrolled to and shown).
   Negative control: with the old column, "Semantic Node has no parent layout with a Scroll
   SemanticsAction" for Scan.
+- **Compose tests in the legacy graphics sandbox (found by the quick gate).** With
+  `HostScanLayoutRobolectricTest` running first, `AppLockUserExitRobolectricTest`'s four tests
+  failed with "Compose's main dispatcher is stuck". That test runs down to API 24 in Robolectric's
+  legacy graphics, and a Compose test in the same sandbox ahead of it leaves Compose's main
+  dispatcher stuck for it. Bisected with a fixed test order: just drawing Network tools there was
+  enough; `BookmarkTunnelBadgeRobolectricTest` (C2's) did the same; a scan-only test, the
+  qualifiers and an existing native-graphics Compose test did not. 30 of the 34 Compose tests
+  already ran in native graphics; the other three (the two above and `PingRunRobolectricTest`)
+  now do too, and `ComposeRuleTeardownRobolectricTest.everyComposeTestRunsInNativeGraphics` keeps
+  it so. Negative control: on the three as they were, it names all three. The same order now
+  passes, and `AppLockUserExitRobolectricTest` passes 15 of 15. `HostScanRobolectricTest`'s wait
+  reads the view model on main through `clearsOnMainWithin`, as `RealMainPollingPolicyTest` asks.
+  The layout test's negative control fails the same way in native graphics. **Found, not
+  changed:** the aarch64 skip for native graphics is written out in 36 test files.
 
 ## Device checks
 
