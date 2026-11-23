@@ -55,6 +55,10 @@ fun ProxmoxToolView(viewModel: AppViewModel) {
     var guest by remember { mutableStateOf<Pair<ProxmoxServerEntity, Proxmox.Guest>?>(null) }
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
+    // A server Host Scan found: its Add dialog, filled in.
+    LaunchedEffect(viewModel.pendingProxmoxPrefill) {
+        viewModel.pendingProxmoxPrefill?.let { editing = it; viewModel.pendingProxmoxPrefill = null }
+    }
 
     ToolScaffold(viewModel, stringResource(R.string.proxmox_title)) {
         ToolCardColumn {

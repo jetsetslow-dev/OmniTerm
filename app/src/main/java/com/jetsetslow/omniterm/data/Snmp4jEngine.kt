@@ -40,11 +40,12 @@ import java.io.IOException
 import java.net.InetAddress
 
 /**
- * [SnmpEngine] on SNMP4J, the only file that uses it. Each session has its own dispatcher, USM
- * and UDP socket. v3 security is SNMP4J's, on the JDK's own digests and ciphers. Every request
- * goes through [Session.send], which allows only GET and GETBULK.
+ * [SnmpEngine] and [SnmpDiscoveryEngine] on SNMP4J, the only file that uses it. Each session has
+ * its own dispatcher, USM and UDP socket. v3 security is SNMP4J's, on the JDK's own digests and
+ * ciphers. Every request goes through [Session.send] or [Discovery.publicSystem], which allow only
+ * GET and GETBULK; a scan's v3 discovery is SNMP4J's own engine-ID request, which carries no user.
  */
-object Snmp4jEngine : SnmpEngine {
+object Snmp4jEngine : SnmpEngine, SnmpDiscoveryEngine {
     /** The only request types this engine sends. There is no SET anywhere. */
     val READ_ONLY_PDU_TYPES = setOf(PDU.GET, PDU.GETBULK)
 
@@ -79,6 +80,56 @@ object Snmp4jEngine : SnmpEngine {
             throw unsent(e)
         }
         return Session(snmp, usm, access, target(access, UdpAddress(address, access.port)))
+    }
+
+    override fun openDiscovery(timeoutMs: Long): SnmpDiscoverySession {
+        val dispatcher = MessageDispatcherImpl()
+        dispatcher.addMessageProcessingModel(MPv2c())
+        // No user: a discovery request is sent unauthenticated, and the agent's REPORT names its engine.
+        val usm = USM(SecurityProtocols(SecurityProtocols.SecurityProtocolSet.none), OctetString(MPv3.createLocalEngineID()), 0)
+        dispatcher.addMessageProcessingModel(MPv3(usm))
+        val snmp = try {
+            Snmp(dispatcher, DefaultUdpTransportMapping()).also { it.listen() }
+        } catch (e: IOException) {
+            throw unsent(e)
+        }
+        return Discovery(snmp, timeoutMs)
+    }
+
+    /** One sweep's probes over one socket. SNMP4J's synchronous requests are safe from many threads. */
+    private class Discovery(private val snmp: Snmp, private val timeoutMs: Long) : SnmpDiscoverySession {
+        override fun publicSystem(host: String, port: Int): SnmpSystem? {
+            val target = CommunityTarget<UdpAddress>().apply {
+                address = udp(host, port) ?: return null
+                community = OctetString(SnmpDiscovery.COMMUNITY)
+                version = SnmpConstants.version2c
+                timeout = timeoutMs
+                retries = 0
+            }
+            val pdu = PDU().apply {
+                type = PDU.GET
+                add(VariableBinding(OID(SnmpDevices.SYS_DESCR)))
+                add(VariableBinding(OID(SnmpDevices.SYS_NAME)))
+            }
+            require(pdu.type in READ_ONLY_PDU_TYPES) { "SNMP is read-only in OmniTerm" }
+            val response = runCatching { snmp.send(pdu, target)?.response }.getOrNull() ?: return null
+            if (response.type != PDU.RESPONSE || response.errorStatus != PDU.noError) return null
+            fun text(oid: String) = response.variableBindings.firstOrNull { it.oid.toDottedString() == oid }
+                ?.variable?.takeUnless { it.isException }?.let { (it as? OctetString)?.toString() ?: it.toString() }.orEmpty()
+            return SnmpSystem(name = text(SnmpDevices.SYS_NAME), description = text(SnmpDevices.SYS_DESCR))
+        }
+
+        override fun engineId(host: String, port: Int): ByteArray? {
+            val address = udp(host, port) ?: return null
+            return runCatching { snmp.discoverAuthoritativeEngineID(address, timeoutMs) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }
+
+        override fun close() {
+            runCatching { snmp.close() }
+        }
+
+        private fun udp(host: String, port: Int): UdpAddress? =
+            runCatching { UdpAddress(InetAddress.getByName(host.trim()), port) }.getOrNull()
     }
 
     private fun unsent(e: IOException) = SnmpFailure("the request could not be sent (${e.message ?: e.javaClass.simpleName})")

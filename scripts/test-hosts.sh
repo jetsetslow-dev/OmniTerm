@@ -494,7 +494,7 @@ case "${1:-}" in
     # which adb reverse cannot carry).
     require_docker
     compose --profile snmp up -d --build --no-deps snmp-device || exit 1
-    echo "snmp device ready: udp 127.0.0.1:1161 (v2c community and v3 user 'omniterm' from .env)"
+    echo "snmp device ready: udp 127.0.0.1:1161 (v2c community and v3 user 'omniterm' from .env; \"public\" reads the system group only)"
     ;;
 
   proxmox)

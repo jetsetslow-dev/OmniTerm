@@ -61,6 +61,10 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
     val devices by viewModel.snmpDevices.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
     var deleting by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
+    // A device Host Scan found: its Add dialog, filled in.
+    LaunchedEffect(viewModel.pendingSnmpPrefill) {
+        viewModel.pendingSnmpPrefill?.let { editing = it; viewModel.pendingSnmpPrefill = null }
+    }
     LaunchedEffect(devices.map { it.id to it.hashCode() }) {
         while (true) {
             devices.forEach(viewModel::pollSnmpDevice)
@@ -70,12 +74,21 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.snmp_intro), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            OmniButton(
-                label = stringResource(R.string.snmp_add),
-                onClick = { editing = SnmpDeviceEntity(name = "", host = "") },
-                small = true,
-                modifier = Modifier.testTag("snmp.add"),
-            )
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OmniButton(
+                    label = stringResource(R.string.snmp_add),
+                    onClick = { editing = SnmpDeviceEntity(name = "", host = "") },
+                    small = true,
+                    modifier = Modifier.testTag("snmp.add"),
+                )
+                // Host Scan, where a scan the user starts finds the devices on this network.
+                OmniButton(
+                    label = stringResource(R.string.snmp_find),
+                    onClick = { viewModel.openHostScan() },
+                    small = true,
+                    modifier = Modifier.testTag("snmp.find"),
+                )
+            }
         }
         Spacer(Modifier.size(8.dp))
         if (devices.isEmpty()) {

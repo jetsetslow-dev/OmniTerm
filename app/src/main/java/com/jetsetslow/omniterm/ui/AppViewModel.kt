@@ -33,7 +33,12 @@ import com.jetsetslow.omniterm.data.tunnel.HostRoute
 import com.jetsetslow.omniterm.data.AndroidLanLinks
 import com.jetsetslow.omniterm.data.LanNetwork
 import com.jetsetslow.omniterm.data.LanScan
+import com.jetsetslow.omniterm.data.EndpointPortProbe
 import com.jetsetslow.omniterm.data.PingEngine
+import com.jetsetslow.omniterm.data.PortProbe
+import com.jetsetslow.omniterm.data.SnmpDiscovery
+import com.jetsetslow.omniterm.data.SnmpDiscoveryEngine
+import com.jetsetslow.omniterm.data.SnmpFinding
 import com.jetsetslow.omniterm.data.PingEvent
 import com.jetsetslow.omniterm.data.phonePingEngine
 import com.jetsetslow.omniterm.data.tracerouteHop
@@ -399,6 +404,8 @@ internal const val MAX_INTERACTIVE_PING_COUNT = 9_999
 private const val TOOL_PING_COUNT_KEY = "ping_count_tools"
 private const val HOST_PING_COUNT_KEY = "ping_count_host"
 private const val HOST_SCAN_PINGS_KEY = "host_scan_pings"
+private const val HOST_SCAN_SNMP_KEY = "host_scan_snmp"
+private const val HOST_SCAN_PORTS_KEY = "host_scan_ports"
 
 /** Orders for Monitor → Processes. Disk and GPU apply only when the host reports them. */
 enum class ProcessSort { Cpu, Mem, Disk, Gpu }
@@ -2413,6 +2420,29 @@ class AppViewModel @JvmOverloads constructor(
     /** Pings per address, as typed: [LanScan.MIN_PINGS] to [LanScan.MAX_PINGS], kept from the last scan. */
     var hostScanPings by mutableStateOf(LanScan.DEFAULT_PINGS.toString())
 
+    /** Whether a scan looks for SNMP devices ([SnmpDiscovery]); kept from the last scan. */
+    var hostScanSnmp by mutableStateOf(true)
+
+    /** The ports a scan's SNMP, SSH and Proxmox VE checks use, as typed (Host Scan's advanced options). */
+    var hostScanSnmpPort by mutableStateOf(SnmpDevices.DEFAULT_PORT.toString())
+    var hostScanSshPort by mutableStateOf(LanScan.SSH_PORT.toString())
+    var hostScanProxmoxPort by mutableStateOf(LanScan.PROXMOX_PORT.toString())
+
+    /** Why the scan's options as typed cannot be used, or null: the first problem, in the fields' order. */
+    fun hostScanProblem(): String? =
+        LanScan.pingsProblem(hostScanPings.trim().toIntOrNull())
+            ?: (if (hostScanSnmp) LanScan.portProblem("SNMP", hostScanSnmpPort) else null)
+            ?: LanScan.portProblem("SSH", hostScanSshPort)
+            ?: LanScan.portProblem("Proxmox VE", hostScanProxmoxPort)
+
+    /** The TCP checks of the sweeps, and SNMP discovery ([Snmp4jEngine]); replaced by tests. */
+    internal var portProbe: PortProbe = EndpointPortProbe
+    internal var snmpDiscovery: SnmpDiscoveryEngine = Snmp4jEngine
+
+    // Each address's probes block while they wait (SNMP, TCP), several at once per address, so the
+    // sweep has threads of its own rather than queueing behind the shared IO pool's 64.
+    private val lanScanDispatcher = Dispatchers.IO.limitedParallelism(LanScan.CONCURRENCY * 4)
+
     private var lanScanJob: Job? = null
 
     /** The phone's networks, read as a scan starts ([AndroidLanLinks]); replaced by tests. */
@@ -2440,15 +2470,22 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun startLanScan(): Job? {
         lanScanJob?.takeIf { it.isActive }?.let { return it }
-        val pings = hostScanPings.trim().toIntOrNull()
-        LanScan.pingsProblem(pings)?.let {
+        hostScanProblem()?.let {
             lanScanOutcome = LanScanOutcome.Refused(it)
             return null
         }
-        rememberPingCount(HOST_SCAN_PINGS_KEY, pings!!)
+        val options = LanScan.Options(
+            pings = hostScanPings.trim().toInt(),
+            // SNMP4J needs Android 8.0, as the SNMP screen does.
+            snmp = hostScanSnmp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
+            snmpPort = hostScanSnmpPort.trim().toInt(),
+            sshPort = hostScanSshPort.trim().toInt(),
+            proxmoxPort = hostScanProxmoxPort.trim().toInt(),
+        )
+        rememberHostScanOptions(options)
         isLanScanInProgress = true
         lanScanOutcome = null
-        val job = viewModelScope.launch(start = CoroutineStart.LAZY) { runLanScan(pings) }
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) { runLanScan(options) }
         lanScanJob = job
         job.start()
         return job
@@ -2477,7 +2514,13 @@ class AppViewModel @JvmOverloads constructor(
         host.ip.split('.').fold(0L) { acc, part -> acc * 256 + (part.toLongOrNull() ?: 0L) }
     }
 
-    private suspend fun runLanScan(pings: Int) {
+    private fun rememberHostScanOptions(options: LanScan.Options) = viewModelScope.launch {
+        repository.insertSetting(HOST_SCAN_PINGS_KEY, options.pings.toString())
+        repository.insertSetting(HOST_SCAN_SNMP_KEY, hostScanSnmp.toString())
+        repository.insertSetting(HOST_SCAN_PORTS_KEY, listOf(options.snmpPort, options.sshPort, options.proxmoxPort).joinToString(","))
+    }
+
+    private suspend fun runLanScan(options: LanScan.Options) {
         val me = currentCoroutineContext()[Job]
         fun current() = lanScanJob === me
         val operationId = "lan-scan-${UUID.randomUUID()}"
@@ -2504,7 +2547,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
             }
             val found = try {
-                scanHosts(scope, pings) { finished, _ -> done.set(finished) }
+                scanHosts(scope, options) { finished, _ -> done.set(finished) }
             } finally {
                 ticker.cancel()
             }
@@ -7035,6 +7078,11 @@ class AppViewModel @JvmOverloads constructor(
         val mac: String = "",
         val vendor: String = "",
         val openPorts: List<Int> = emptyList(),
+        /** What its SNMP agent answered to the scan's discovery, or null. */
+        val snmp: SnmpFinding? = null,
+        /** The SSH and Proxmox VE ports the scan found open, or null. */
+        val sshPort: Int? = null,
+        val proxmoxPort: Int? = null,
     ) {
         /** Prefers the reverse-DNS name for anything that resolves names; falls back to the IP. */
         val displayName: String get() = hostname.ifBlank { ip }
@@ -7138,13 +7186,48 @@ class AppViewModel @JvmOverloads constructor(
     var pendingNewServerPrefill by mutableStateOf<NewServerPrefill?>(null)
         private set
 
-    /** Open the Add-server sheet for a discovered host, addressed by IP on the standard SSH port. */
+    /** Open the Add-server sheet for a discovered host, addressed by IP on the SSH port the scan found open (22 otherwise). */
     fun addServerFromScan(host: ScannedHost) {
         pendingNewServerPrefill = NewServerPrefill(
             host = host.ip,
             suggestedName = host.displayName,
+            port = host.sshPort ?: LanScan.SSH_PORT,
         )
         requestAddServerFromShortcut()
+    }
+
+    /**
+     * One-shot prefills for the SNMP and Proxmox VE screens' Add dialogs, from a scan result: the
+     * dialog opens filled in, and nothing is saved until the user saves it there.
+     */
+    var pendingSnmpPrefill by mutableStateOf<SnmpDeviceEntity?>(null)
+    var pendingProxmoxPrefill by mutableStateOf<ProxmoxServerEntity?>(null)
+
+    /** Opens Tools › SNMP devices with a device found by the scan in its Add dialog: "public" over v2c when that answered, else v3 for its user. */
+    fun addSnmpDeviceFromScan(host: ScannedHost) {
+        val snmp = host.snmp ?: return
+        val port = hostScanSnmpPort.trim().toIntOrNull() ?: SnmpDevices.DEFAULT_PORT
+        pendingSnmpPrefill = SnmpDeviceEntity(
+            name = snmp.system?.name?.takeIf { it.isNotBlank() } ?: host.displayName,
+            host = host.ip,
+            port = port,
+            version = if (snmp.v2c) 2 else 3,
+            community = if (snmp.v2c) SnmpDiscovery.COMMUNITY else "",
+        )
+        navigateTo(Screen.Snmp)
+    }
+
+    /** Opens Tools › Proxmox VE with a server found by the scan in its Add dialog, for its API token. */
+    fun addProxmoxFromScan(host: ScannedHost) {
+        val port = host.proxmoxPort ?: return
+        pendingProxmoxPrefill = ProxmoxServerEntity(name = host.displayName, host = host.ip, port = port)
+        navigateTo(Screen.Proxmox)
+    }
+
+    /** Tools › SNMP devices' "Find devices": Host Scan, where a scan the user starts looks for them. */
+    fun openHostScan() {
+        hostScanSnmp = true
+        openNetworkTab(NetworkTab.HOST_SCAN)
     }
 
     fun consumeNewServerPrefill() {
@@ -7229,15 +7312,21 @@ class AppViewModel @JvmOverloads constructor(
     // could kick off a duplicate sweep.
     private suspend fun scanHosts(
         scope: LanNetwork.Scope.Subnet,
-        pings: Int,
+        options: LanScan.Options,
         onProgress: (Int, Int) -> Unit,
-    ): List<ScannedHost> = withContext(Dispatchers.IO) {
-        LanScan.sweep(scope.hosts, onProgress = onProgress) { ip ->
-            if (!LanScan.answers(pingEngine, ip, pings)) return@sweep null
-            val host = enrichScanned(ip)
-            // Cancelled while its blocking port checks ran: a scan started since must not see it.
-            currentCoroutineContext().ensureActive()
-            host.also { lanScanFound[ip] = it }
+    ): List<ScannedHost> = withContext(lanScanDispatcher) {
+        val snmp = if (options.snmp) runCatching { snmpDiscovery.openDiscovery(SnmpDiscovery.TIMEOUT_MS) }.getOrNull() else null
+        try {
+            LanScan.sweep(scope.hosts, onProgress = onProgress) { ip ->
+                val answer = LanScan.probe(ip, options, pingEngine, portProbe, snmp)
+                if (!answer.answered) return@sweep null
+                val host = enrichScanned(ip).copy(snmp = answer.snmp, sshPort = answer.sshPort, proxmoxPort = answer.proxmoxPort)
+                // Cancelled while its blocking port checks ran: a scan started since must not see it.
+                currentCoroutineContext().ensureActive()
+                host.also { lanScanFound[ip] = it }
+            }
+        } finally {
+            snmp?.close()
         }
         // Best-effort MAC enrichment from the ARP table (silently empty if unreadable). A host in the
         // ARP cache answered something even when it filtered the ping.
@@ -11402,6 +11491,12 @@ class AppViewModel @JvmOverloads constructor(
         repository.getSetting(TOOL_PING_COUNT_KEY)?.let { toolPingCount = it }
         repository.getSetting(HOST_PING_COUNT_KEY)?.let { hostPingCount = it }
         repository.getSetting(HOST_SCAN_PINGS_KEY)?.let { hostScanPings = it }
+        repository.getSetting(HOST_SCAN_SNMP_KEY)?.let { hostScanSnmp = it != "false" }
+        repository.getSetting(HOST_SCAN_PORTS_KEY)?.split(',')?.takeIf { it.size == 3 }?.let { (snmp, ssh, proxmox) ->
+            hostScanSnmpPort = snmp
+            hostScanSshPort = ssh
+            hostScanProxmoxPort = proxmox
+        }
     }
 
     /**
@@ -12007,8 +12102,7 @@ class AppViewModel @JvmOverloads constructor(
         shares
     }
 
-    private fun canConnect(host: String, port: Int, timeoutMs: Int): Boolean =
-        EndpointChecks.connect(host, port, timeoutMs).first >= 0f
+    private fun canConnect(host: String, port: Int, timeoutMs: Int): Boolean = portProbe.open(host, port, timeoutMs)
 
     // ── Network share browser (real SMB/FTP/SFTP/WebDAV file operations) ──
 

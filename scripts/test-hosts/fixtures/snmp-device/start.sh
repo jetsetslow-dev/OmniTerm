@@ -14,6 +14,10 @@ fi
 cat >/etc/snmp/snmpd.conf <<CONF
 agentAddress udp:1161
 rocommunity $SNMP_COMMUNITY default
+# "public", read-only and limited to the system group: what Host Scan's discovery sends
+# (E2eHostScanDiscoveryTest). The other readings stay behind the community from .env.
+view systemonly included .1.3.6.1.2.1.1
+rocommunity public default -V systemonly
 rouser omniterm priv
 sysName omniterm-snmp-fixture
 sysLocation OmniTerm test rack

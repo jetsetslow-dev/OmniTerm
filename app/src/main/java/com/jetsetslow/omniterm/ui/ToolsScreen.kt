@@ -1983,6 +1983,7 @@ private fun HostScanTab(viewModel: AppViewModel) {
     val progress = viewModel.lanScanProgress
     val pingsError = LanScan.pingsProblem(viewModel.hostScanPings.trim().toIntOrNull())
     var actionsFor by remember { mutableStateOf<AppViewModel.ScannedHost?>(null) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
 
     actionsFor?.let { host ->
         ScannedHostActionsSheet(
@@ -2005,6 +2006,12 @@ private fun HostScanTab(viewModel: AppViewModel) {
             maxDigits = 1,
             enabled = !scanning,
         )
+        TextButton(onClick = { advanced = !advanced }, modifier = Modifier.testTag("hostScan.advanced")) {
+            Icon(if (advanced) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(stringResource(R.string.host_scan_advanced))
+        }
+        if (advanced) HostScanAdvancedOptions(viewModel, enabled = !scanning)
         if (scanning) {
             OutlinedButton(
                 onClick = { viewModel.cancelLanScan() },
@@ -2031,7 +2038,7 @@ private fun HostScanTab(viewModel: AppViewModel) {
             Button(
                 onClick = { viewModel.startLanScan() },
                 modifier = Modifier.fillMaxWidth().testTag("hostScan.scan"),
-                enabled = pingsError == null,
+                enabled = viewModel.hostScanProblem() == null,
             ) {
                 Icon(Icons.Filled.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
@@ -2060,6 +2067,44 @@ private fun HostScanTab(viewModel: AppViewModel) {
                 )
             }
         }
+    }
+}
+
+/**
+ * Host Scan's advanced options: whether it looks for SNMP devices (and what that sends), and the
+ * ports its SNMP, SSH and Proxmox VE checks use, for devices that answer on other ones.
+ */
+@Composable
+private fun HostScanAdvancedOptions(viewModel: AppViewModel, enabled: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.host_scan_snmp), fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Switch(
+                checked = viewModel.hostScanSnmp,
+                onCheckedChange = { viewModel.hostScanSnmp = it },
+                enabled = enabled,
+                modifier = Modifier.testTag("hostScan.snmp"),
+            )
+        }
+        Text(stringResource(R.string.host_scan_snmp_privacy), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        @Composable
+        fun port(label: Int, value: String, onChange: (String) -> Unit, what: String, tag: String, on: Boolean = true) {
+            val error = if (on) LanScan.portProblem(what, value) else null
+            OutlinedTextField(
+                value = value,
+                onValueChange = { onChange(it.filter(Char::isDigit).take(5)) },
+                label = { Text(stringResource(label)) },
+                modifier = Modifier.fillMaxWidth().testTag(tag),
+                enabled = enabled && on,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                isError = error != null,
+                supportingText = error?.let { { Text(it) } },
+            )
+        }
+        port(R.string.host_scan_snmp_port, viewModel.hostScanSnmpPort, { viewModel.hostScanSnmpPort = it }, "SNMP", "hostScan.port.snmp", viewModel.hostScanSnmp)
+        port(R.string.host_scan_ssh_port, viewModel.hostScanSshPort, { viewModel.hostScanSshPort = it }, "SSH", "hostScan.port.ssh")
+        port(R.string.host_scan_proxmox_port, viewModel.hostScanProxmoxPort, { viewModel.hostScanProxmoxPort = it }, "Proxmox VE", "hostScan.port.proxmox")
     }
 }
 
@@ -2120,8 +2165,53 @@ private fun ScannedHostCard(
                         fontSize = 11.sp, fontFamily = OmniFonts.mono, color = OmniTheme.status.ok,
                     )
                 }
+                ScannedHostBadges(host)
             }
         }
+    }
+}
+
+/**
+ * What the scan's discovery found on [host]: an SNMP agent (v2c answering "public", and its v3
+ * engine), SSH and Proxmox VE, as badges, with the SNMP agent's name and engine below.
+ */
+@Composable
+private fun ScannedHostBadges(host: AppViewModel.ScannedHost) {
+    val snmp = host.snmp
+    val badges = buildList {
+        if (snmp?.v2c == true) add("snmp.v2c" to stringResource(R.string.host_scan_badge_snmp_v2c))
+        if (snmp?.v3 == true) add("snmp.v3" to stringResource(R.string.host_scan_badge_snmp_v3))
+        host.sshPort?.let { add("ssh" to stringResource(R.string.host_scan_badge_ssh, it)) }
+        host.proxmoxPort?.let { add("proxmox" to stringResource(R.string.host_scan_badge_proxmox, it)) }
+    }
+    if (badges.isEmpty()) return
+    // The tunnel badge's neutral accent: these say what a device runs, not how well.
+    val color = tunnelBadgeColor(MaterialTheme.colorScheme)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        badges.forEach { (kind, label) ->
+            Text(
+                label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = color,
+                modifier = Modifier.testTag("hostScan.badge.${host.ip}.$kind").outlinedBadge(color),
+            )
+        }
+    }
+    snmp?.system?.let { system ->
+        Text(
+            listOf(system.name, system.description).filter { it.isNotBlank() }.joinToString(" · "),
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("hostScan.snmp.${host.ip}"),
+        )
+    }
+    snmp?.engineId?.let { engine ->
+        Text(
+            stringResource(R.string.host_scan_engine_id, engine.hex, engine.madeBy),
+            fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("hostScan.engine.${host.ip}"),
+        )
     }
 }
 
@@ -2172,9 +2262,32 @@ private fun ScannedHostActionsSheet(
                     HostActionRow(
                         icon = Icons.Filled.AddCircle,
                         label = stringResource(R.string.add_as_omniterm_host),
-                        detail = if (22 in host.openPorts) "SSH is open on port 22" else "Opens the add-host form for ${host.ip}",
+                        detail = when {
+                            host.sshPort != null -> stringResource(R.string.host_scan_ssh_open, host.sshPort)
+                            22 in host.openPorts -> stringResource(R.string.host_scan_ssh_open, 22)
+                            else -> "Opens the add-host form for ${host.ip}"
+                        },
                         tint = OmniTheme.status.info,
+                        tag = "hostScan.add.ssh",
                     ) { act { viewModel.addServerFromScan(host) } }
+                }
+                if (host.snmp != null) {
+                    HostActionRow(
+                        icon = Icons.Filled.Router,
+                        label = stringResource(R.string.host_scan_add_snmp),
+                        detail = stringResource(if (host.snmp.v2c) R.string.host_scan_add_snmp_v2c else R.string.host_scan_add_snmp_v3),
+                        tint = OmniTheme.status.info,
+                        tag = "hostScan.add.snmp",
+                    ) { act { viewModel.addSnmpDeviceFromScan(host) } }
+                }
+                if (host.proxmoxPort != null) {
+                    HostActionRow(
+                        icon = Icons.Filled.Dns,
+                        label = stringResource(R.string.host_scan_add_proxmox),
+                        detail = stringResource(R.string.host_scan_add_proxmox_detail, host.proxmoxPort),
+                        tint = OmniTheme.status.info,
+                        tag = "hostScan.add.proxmox",
+                    ) { act { viewModel.addProxmoxFromScan(host) } }
                 }
 
                 val pingDetail = when (val count = viewModel.toolPingCountOrNull() ?: DEFAULT_PING_COUNT) {
@@ -2226,11 +2339,13 @@ private fun HostActionRow(
     label: String,
     detail: String,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    tag: String? = null,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -28,12 +28,32 @@ class EngineAdaptersStayThinTest {
     @Test
     fun theFeaturesOwnFilesUseNoNetworkLibrary() {
         val libraries = listOf("org.snmp4j", "okhttp3", "okio", "com.squareup.moshi", "javax.net", "java.net", "java.security", "javax.crypto")
-        for (file in listOf("SnmpDevices.kt", "SnmpScreen.kt", "ProxmoxApi.kt", "ProxmoxScreen.kt", "DeviceFormFields.kt", "JsonTree.kt")) {
+        val features = listOf(
+            "SnmpDevices.kt", "SnmpScreen.kt", "ProxmoxApi.kt", "ProxmoxScreen.kt", "DeviceFormFields.kt", "JsonTree.kt",
+            // Host Scan's discovery: the subnet, the sweep and its SNMP and TCP probes.
+            "LanNetwork.kt", "LanScan.kt", "SnmpDiscovery.kt", "PortProbe.kt",
+        )
+        for (file in features) {
             val used = libraries.filter { file in naming(it) }
             assertWithMessage("$file uses a network library").that(used).isEmpty()
         }
         assertWithMessage("Proxmox files that use OkHttp").that(naming("okhttp3").filter { "Proxmox" in it })
             .containsExactly("ProxmoxOkHttp.kt")
+    }
+
+    /**
+     * Host Scan's SNMP discovery is SNMP4J's only through [com.jetsetslow.omniterm.data.SnmpDiscoveryEngine]
+     * (in `Snmp4jEngine.kt`), and the one community it sends is "public": nothing else names SNMP4J,
+     * and no community is passed in from elsewhere.
+     */
+    @Test
+    fun hostScansDiscoveryStaysBehindItsSeams() {
+        assertWithMessage("files that implement the discovery engine").that(
+            texts.filterValues { Regex("""object\s+\w+\s*:[^{]*\bSnmpDiscoveryEngine\b""").containsMatchIn(it) }.keys,
+        ).containsExactly("Snmp4jEngine.kt")
+        val adapter = texts.getValue("Snmp4jEngine.kt")
+        assertWithMessage("the scan's community").that(Regex("""community = OctetString\(SnmpDiscovery\.COMMUNITY\)""").containsMatchIn(adapter)).isTrue()
+        assertWithMessage("SNMP4J's discovery").that(adapter).contains("discoverAuthoritativeEngineID")
     }
 
     /**

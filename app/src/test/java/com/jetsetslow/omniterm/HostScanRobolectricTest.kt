@@ -8,6 +8,14 @@ import com.jetsetslow.omniterm.data.LanNetwork
 import com.jetsetslow.omniterm.data.LanScan
 import com.jetsetslow.omniterm.data.PingEngine
 import com.jetsetslow.omniterm.data.PingEvent
+import com.jetsetslow.omniterm.data.PortProbe
+import com.jetsetslow.omniterm.data.ProxmoxServerEntity
+import com.jetsetslow.omniterm.data.SnmpDeviceEntity
+import com.jetsetslow.omniterm.data.SnmpDiscoveryEngine
+import com.jetsetslow.omniterm.data.SnmpDiscoverySession
+import com.jetsetslow.omniterm.data.SnmpSystem
+import com.jetsetslow.omniterm.ui.Screen
+import java.util.concurrent.atomic.AtomicInteger
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.AppViewModel.LanScanOutcome
 import kotlinx.coroutines.CompletableDeferred
@@ -140,6 +148,85 @@ class HostScanRobolectricTest {
         assertTrue(waitUntil(main, check = { !isLanScanInProgress && lanScanOutcome != null }, model = model))
         withContext(main) { assertEquals(LanScanOutcome.Refused(LanNetwork.NO_LAN), model.lanScanOutcome) }
         assertTrue("nothing was pinged: ${pings.asked}", pings.asked.isEmpty())
+    }
+
+    /** Answers v2c with "public" and v3 discovery at [agent]; counts the sessions opened. */
+    private class Discovery(val agent: String) : SnmpDiscoveryEngine {
+        val opened = AtomicInteger()
+        val asked = CopyOnWriteArrayList<String>()
+        override fun openDiscovery(timeoutMs: Long): SnmpDiscoverySession {
+            opened.incrementAndGet()
+            return object : SnmpDiscoverySession {
+                override fun publicSystem(host: String, port: Int): SnmpSystem? {
+                    asked += "$host:$port"
+                    return if (host == agent) SnmpSystem("omniterm-snmp-fixture", "Linux omniterm") else null
+                }
+                override fun engineId(host: String, port: Int): ByteArray? =
+                    if (host == agent) byteArrayOf(0x80.toByte(), 0x00, 0x1f, 0x88.toByte(), 0x80.toByte(), 1, 2, 3, 4, 5, 6, 7, 8) else null
+                override fun close() = Unit
+            }
+        }
+    }
+
+    /**
+     * Discovery finds an SNMP agent that drops pings, SSH and Proxmox VE on the ports set under
+     * advanced options; adding one opens its editor filled in and saves nothing; with SNMP off no
+     * SNMP request goes out.
+     */
+    @Test
+    fun discoveryFindsSnmpSshAndProxmoxAndAddingOneOnlyFillsItsEditor() = scanTest { model, main ->
+        val discovery = Discovery(agent = "192.0.2.10")
+        val open = setOf("192.0.2.11:2201", "192.0.2.12:8006")
+        withContext(main) {
+            model.pingEngine = Pings(answering = emptySet())
+            model.snmpDiscovery = discovery
+            model.portProbe = PortProbe { host, port, _ -> "$host:$port" in open }
+            model.lanLinks = { listOf(LanNetwork.Link(LanNetwork.Kind.WIFI, "192.0.2.9", 29, active = true)) }
+            model.hostScanSnmpPort = "0"
+            assertNull(model.startLanScan())
+            assertEquals(LanScanOutcome.Refused("The SNMP port must be 1 to 65535."), model.lanScanOutcome)
+            model.hostScanSnmpPort = "1161"
+            model.hostScanSshPort = "2201"
+            model.startLanScan()
+        }
+        assertTrue(waitUntil(main, check = { !isLanScanInProgress && lanScanOutcome != null }, model = model))
+        withContext(main) {
+            assertEquals(LanScanOutcome.Found(3, "192.0.2.8/29"), model.lanScanOutcome)
+            val found = model.hostScanResults.associateBy { it.ip }
+            assertEquals(listOf("192.0.2.10", "192.0.2.11", "192.0.2.12"), model.hostScanResults.map { it.ip })
+            val agent = found.getValue("192.0.2.10").snmp!!
+            assertEquals(SnmpSystem("omniterm-snmp-fixture", "Linux omniterm"), agent.system)
+            assertEquals("Net-SNMP (enterprise 8072)", agent.engineId?.madeBy)
+            assertEquals(2201, found.getValue("192.0.2.11").sshPort)
+            assertEquals(8006, found.getValue("192.0.2.12").proxmoxPort)
+            assertTrue("each address on the SNMP port set: ${discovery.asked}", discovery.asked.all { it.endsWith(":1161") } && discovery.asked.size == 6)
+
+            model.addSnmpDeviceFromScan(found.getValue("192.0.2.10"))
+            assertEquals(
+                SnmpDeviceEntity(name = "omniterm-snmp-fixture", host = "192.0.2.10", port = 1161, version = 2, community = "public"),
+                model.pendingSnmpPrefill,
+            )
+            assertEquals(Screen.Snmp, model.currentScreen)
+            model.addProxmoxFromScan(found.getValue("192.0.2.12"))
+            assertEquals(ProxmoxServerEntity(name = "192.0.2.12", host = "192.0.2.12", port = 8006), model.pendingProxmoxPrefill)
+            assertEquals(Screen.Proxmox, model.currentScreen)
+            model.addServerFromScan(found.getValue("192.0.2.11"))
+            assertEquals(2201, model.pendingNewServerPrefill?.port)
+        }
+        delay(300)
+        assertTrue("nothing saved without the user", model.snmpDevices.value.isEmpty() && model.proxmoxServers.value.isEmpty())
+
+        // SNMP switched off: no session, no request, and the agent is not found by it.
+        val sessions = discovery.opened.get()
+        val requests = discovery.asked.size
+        withContext(main) {
+            model.hostScanSnmp = false
+            model.startLanScan()
+        }
+        assertTrue(waitUntil(main, check = { !isLanScanInProgress && lanScanOutcome != null }, model = model))
+        assertEquals(sessions, discovery.opened.get())
+        assertEquals(requests, discovery.asked.size)
+        withContext(main) { assertEquals(listOf("192.0.2.11", "192.0.2.12"), model.hostScanResults.map { it.ip }) }
     }
 
     @Test

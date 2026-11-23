@@ -147,10 +147,10 @@ object SnmpDevices {
     }
 
     // The standard objects read (RFC 3418 system, RFC 2863 IF-MIB, RFC 2790 HOST-RESOURCES-MIB).
-    private const val SYS_DESCR = "1.3.6.1.2.1.1.1.0"
+    internal const val SYS_DESCR = "1.3.6.1.2.1.1.1.0"
     private const val SYS_UPTIME = "1.3.6.1.2.1.1.3.0"
     private const val SYS_CONTACT = "1.3.6.1.2.1.1.4.0"
-    private const val SYS_NAME = "1.3.6.1.2.1.1.5.0"
+    internal const val SYS_NAME = "1.3.6.1.2.1.1.5.0"
     private const val SYS_LOCATION = "1.3.6.1.2.1.1.6.0"
     private const val IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
     private const val IF_SPEED = "1.3.6.1.2.1.2.2.1.5"

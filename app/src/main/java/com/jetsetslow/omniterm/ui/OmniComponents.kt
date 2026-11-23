@@ -362,10 +362,7 @@ fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: 
         modifier
             .testTag(TUNNEL_BADGE_TAG)
             .clearAndSetSemantics { contentDescription = description }
-            .clip(RoundedCornerShape(4.dp))
-            // Outlined, not tinted: a tint behind the name took Light's darkest cards below 4.5:1.
-            .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
-            .padding(horizontal = if (compact) 3.dp else 5.dp, vertical = 1.dp),
+            .outlinedBadge(color, compact),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Filled.VpnLock, contentDescription = null, tint = color, modifier = Modifier.size(12.dp))
@@ -384,6 +381,16 @@ fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: 
         }
     }
 }
+
+/**
+ * The app's small outlined badge (the tunnel badge, Host Scan's SNMP, SSH and Proxmox VE badges):
+ * a thin border in [color] around a short label. Outlined, not tinted: a tint behind the name took
+ * Light's darkest cards below 4.5:1.
+ */
+fun Modifier.outlinedBadge(color: Color, compact: Boolean = false): Modifier =
+    clip(RoundedCornerShape(4.dp))
+        .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+        .padding(horizontal = if (compact) 3.dp else 5.dp, vertical = 1.dp)
 
 /** The badge for host [serverId]: the tunnel any of its live connections goes through, or [use]'s alone. */
 @Composable

@@ -76,6 +76,15 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   like a warning. The history chart keeps the host's colour.
 - In the Light theme a selected filter chip, Term's SINGLE and VIEW buttons and the incoming-share
   card are the theme's light cyan, no longer Material's default lavender.
+- Host Scan finds SNMP devices, SSH and Proxmox VE while it scans: a device shows "SNMP v2c" (it
+  answers "public", with its name and description), "SNMP v3" (its engine ID and maker), "SSH" or
+  "Proxmox VE", and a switch that ignores pings is found when it answers SNMP. Tapping one offers
+  "Add as SNMP device", "Add as Proxmox VE server" and "Add as OmniTerm host", which open their
+  Add dialogs filled in; nothing is saved until you save. Tools › SNMP devices has "Find devices",
+  which opens Host Scan. Advanced options set the SNMP, SSH and Proxmox VE ports, and can turn
+  SNMP off. Privacy: discovery runs only when you start a scan, stays on your local network, and
+  sends no community other than "public" (one v2c request with "public" and one v3 discovery
+  request, which carries no user or password, per address).
 - Host Scan scans the Wi-Fi or Ethernet network the phone is on at its real size (a /24 to a /22),
   never mobile data or a VPN, and says why when it cannot. It has a "Pings per address" field (1
   to 5), shows its progress, lists devices as it finds them, and "Cancel scan" stops it at once.
@@ -743,6 +752,51 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   model test with one ping per address whatever was set: "3 tries for one that never answers
   expected 3 but was 1"; with Cancel leaving the state to the scan's own end: the cancel test
   fails.
+
+### SNMP auto-discovery in Host Scan (Unit C2)
+
+- **What.** No new screen: Host Scan's sweep probes each address with its pings, SNMP v2c with
+  the community "public" (a GET of sysDescr and sysName), SNMP v3's unauthenticated engine-ID
+  discovery (RFC 3414 §4; the agent's REPORT names its engine, which `EngineIds` reads as RFC 3411
+  lays it out, naming a few makers by their enterprise number), and a TCP check of the SSH (22)
+  and Proxmox VE (8006) ports, all at once. Any answer makes it a device, so a switch that drops
+  pings is found. Each result shows its badges ("SNMP v2c", "SNMP v3", "SSH :22", "Proxmox VE
+  :8006", in the tunnel badge's outlined style, now one shared `outlinedBadge`), the agent's name
+  and description, and its engine ID. Its actions add it as an SNMP device (v2c with "public" when
+  that answered, else v3 for the user to finish), a Proxmox VE server or an OmniTerm host on the
+  SSH port found: each opens its own Add dialog filled in, through a one-shot prefill on the view
+  model, and nothing is saved until the user saves. "Find devices" on Tools › SNMP devices opens
+  Host Scan. Advanced options: SNMP on or off, and the SNMP, SSH and Proxmox VE ports (the
+  visible "Port" fields the fixture's 1161 needs; no test-only path), each 1 to 65535. Kept from
+  the last scan. Runs only when the user starts it; no custom communities, no mDNS.
+- **Seams.** SNMP goes through `SnmpDiscoveryEngine` / `SnmpDiscoverySession` (plain, in
+  `SnmpDiscovery.kt`), implemented in `Snmp4jEngine.kt` with one socket for the whole sweep and
+  GET only; the community is fixed to `SnmpDiscovery.COMMUNITY` in the adapter, and no caller can
+  pass another. TCP checks go through `PortProbe` (`EndpointPortProbe` dials with
+  `EndpointChecks`); the share scan's and the common ports' checks moved onto it too.
+  `LanScan.probe` holds the per-address rule. `EngineAdaptersStayThinTest` now lists
+  `LanNetwork.kt`, `LanScan.kt`, `SnmpDiscovery.kt` and `PortProbe.kt` as using no network
+  library, and checks that only `Snmp4jEngine.kt` implements the discovery engine and that its
+  community is "public". The sweep's blocking probes run on their own `limitedParallelism`
+  view of the IO pool, so 64 addresses at once do not queue behind its 64 threads.
+- **Fixture.** `scripts/test-hosts/fixtures/snmp-device/start.sh` adds `rocommunity public
+  default -V systemonly` with `view systemonly included .1.3.6.1.2.1.1`: "public" reads the
+  system group only; the other readings stay behind the community from `.env`.
+- **Evidence.** `EngineIdsTest` (3: net-snmp's own format, MAC, IPv4 and text formats, RFC 1910's
+  layout, what is too short or long). `LanScanTest` (+3: an SNMP agent that drops pings and an
+  SSH-only box are found with what they answered, on the ports set; with SNMP off no SNMP request
+  is sent; ports 1 to 65535). `SnmpDevicesTest.hostScansDiscoveryReadsPublicOverV2cAndTheV3EngineId`
+  (the adapter against SNMP4J's own agent on 127.0.0.1: "public" reads sw1 with one GET; an agent
+  with another community does not answer it and sees no request; v3 discovery reads both agents'
+  engine IDs). `HostScanRobolectricTest.discoveryFindsSnmpSshAndProxmoxAndAddingOneOnlyFillsItsEditor`
+  (the view model: an SNMP-only agent, SSH on 2201 and Proxmox VE found on a /29, every SNMP probe
+  on the port set, each "Add as" fills its editor and opens its screen, nothing saved, a port of 0
+  refused, SNMP off sends nothing). `EngineAdaptersStayThinTest` (4).
+- **Negative controls.** With a device counted only when it answers a ping (the old rule):
+  "expected Found(count=3) but was Found(count=0)" and the probe test fails. With the SNMP switch
+  ignored: "expected to be empty but was [v2c 192.0.2.2:161, v3 192.0.2.2:161]". With another
+  community in the adapter: the adapter test gets null for sw1 and the guard test fails. Without
+  the enterprise number's first bit cleared: "expected 8072" and "expected Cisco (enterprise 9)".
 
 ## Device checks
 
