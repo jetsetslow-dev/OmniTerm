@@ -797,6 +797,14 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   ignored: "expected to be empty but was [v2c 192.0.2.2:161, v3 192.0.2.2:161]". With another
   community in the adapter: the adapter test gets null for sw1 and the guard test fails. Without
   the enterprise number's first bit cleared: "expected 8072" and "expected Cisco (enterprise 9)".
+- **Host Scan's layout (found on device).** The tab was a fixed column whose results list took
+  the room left over. With the advanced options open (and the keyboard up after typing a port)
+  Scan sat below the screen and the results had no room, with nothing to scroll. The controls are
+  now the first item of the results list, so the whole tab scrolls. Evidence:
+  `HostScanLayoutRobolectricTest` (a 360×640 dp phone, advanced options open: Scan is scrolled to,
+  shown and tapped, and the result line and the device found are scrolled to and shown).
+  Negative control: with the old column, "Semantic Node has no parent layout with a Scroll
+  SemanticsAction" for Scan.
 
 ## Device checks
 

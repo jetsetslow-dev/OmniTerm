@@ -1993,79 +1993,84 @@ private fun HostScanTab(viewModel: AppViewModel) {
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(R.string.sweep_your_local_network_and_gather),
-            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        CountField(
-            value = viewModel.hostScanPings,
-            onValueChange = { viewModel.hostScanPings = it },
-            label = stringResource(R.string.host_scan_pings),
-            error = pingsError,
-            tag = "hostScan.pings",
-            maxDigits = 1,
-            enabled = !scanning,
-        )
-        TextButton(onClick = { advanced = !advanced }, modifier = Modifier.testTag("hostScan.advanced")) {
-            Icon(if (advanced) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(stringResource(R.string.host_scan_advanced))
-        }
-        if (advanced) HostScanAdvancedOptions(viewModel, enabled = !scanning)
-        if (scanning) {
-            OutlinedButton(
-                onClick = { viewModel.cancelLanScan() },
-                modifier = Modifier.fillMaxWidth().testTag("hostScan.cancel"),
-            ) {
-                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.host_scan_cancel))
-            }
-            if (progress != null) {
-                LinearProgressIndicator(
-                    progress = { if (progress.total == 0) 0f else progress.done / progress.total.toFloat() },
-                    modifier = Modifier.fillMaxWidth(),
+    // One list for the controls and the results, so Scan, the progress and every device stay
+    // reachable by scrolling with the advanced options open and the keyboard up.
+    OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize().padding(12.dp).testTag("hostScan.list")) {
+        item(key = "controls") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+                Text(stringResource(R.string.sweep_your_local_network_and_gather),
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    stringResource(R.string.host_scan_progress, progress.cidr, progress.done, progress.total),
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("hostScan.progress"),
+                CountField(
+                    value = viewModel.hostScanPings,
+                    onValueChange = { viewModel.hostScanPings = it },
+                    label = stringResource(R.string.host_scan_pings),
+                    error = pingsError,
+                    tag = "hostScan.pings",
+                    maxDigits = 1,
+                    enabled = !scanning,
                 )
-            } else {
-                Text(stringResource(R.string.scanning_network), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else {
-            Button(
-                onClick = { viewModel.startLanScan() },
-                modifier = Modifier.fillMaxWidth().testTag("hostScan.scan"),
-                enabled = viewModel.hostScanProblem() == null,
-            ) {
-                Icon(Icons.Filled.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(if (hosts.isEmpty()) stringResource(R.string.scan_network) else stringResource(R.string.rescan_network))
-            }
-            when (val outcome = viewModel.lanScanOutcome) {
-                null -> if (hosts.isEmpty()) {
-                    Text(stringResource(R.string.no_hosts_yet_run_a_scan), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { advanced = !advanced }, modifier = Modifier.testTag("hostScan.advanced")) {
+                    Icon(if (advanced) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.host_scan_advanced))
                 }
-                else -> Text(
-                    hostScanOutcomeText(outcome),
-                    fontSize = 12.sp,
-                    color = if (outcome is AppViewModel.LanScanOutcome.Refused) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("hostScan.result"),
-                )
+                if (advanced) HostScanAdvancedOptions(viewModel, enabled = !scanning)
+                if (scanning) {
+                    OutlinedButton(
+                        onClick = { viewModel.cancelLanScan() },
+                        modifier = Modifier.fillMaxWidth().testTag("hostScan.cancel"),
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.host_scan_cancel))
+                    }
+                    if (progress != null) {
+                        LinearProgressIndicator(
+                            progress = { if (progress.total == 0) 0f else progress.done / progress.total.toFloat() },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            stringResource(R.string.host_scan_progress, progress.cidr, progress.done, progress.total),
+                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("hostScan.progress"),
+                        )
+                    } else {
+                        Text(stringResource(R.string.scanning_network), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    Button(
+                        onClick = { viewModel.startLanScan() },
+                        modifier = Modifier.fillMaxWidth().testTag("hostScan.scan"),
+                        enabled = viewModel.hostScanProblem() == null,
+                    ) {
+                        Icon(Icons.Filled.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (hosts.isEmpty()) stringResource(R.string.scan_network) else stringResource(R.string.rescan_network))
+                    }
+                    when (val outcome = viewModel.lanScanOutcome) {
+                        null -> if (hosts.isEmpty()) {
+                            Text(stringResource(R.string.no_hosts_yet_run_a_scan), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        else -> Text(
+                            hostScanOutcomeText(outcome),
+                            fontSize = 12.sp,
+                            color = if (outcome is AppViewModel.LanScanOutcome.Refused) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("hostScan.result"),
+                        )
+                    }
+                }
             }
         }
-        OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-            items(hosts) { host ->
-                ScannedHostCard(
-                    host = host,
-                    accent = if (host.isOnline) OmniTheme.status.ok else MaterialTheme.colorScheme.onSurfaceVariant,
-                    trailingIcon = Icons.Filled.MoreVert,
-                    trailingDesc = "Actions for this host",
-                    onClick = { actionsFor = host },
-                )
-            }
+        items(hosts) { host ->
+            ScannedHostCard(
+                host = host,
+                accent = if (host.isOnline) OmniTheme.status.ok else MaterialTheme.colorScheme.onSurfaceVariant,
+                trailingIcon = Icons.Filled.MoreVert,
+                trailingDesc = "Actions for this host",
+                onClick = { actionsFor = host },
+                modifier = Modifier.testTag("hostScan.host.${host.ip}"),
+            )
         }
     }
 }

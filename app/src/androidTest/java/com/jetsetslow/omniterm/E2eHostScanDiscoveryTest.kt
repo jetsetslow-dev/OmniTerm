@@ -9,8 +9,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelProvider
+import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.SnmpDevices
 import com.jetsetslow.omniterm.ui.AppViewModel
@@ -39,6 +41,11 @@ import org.junit.Test
 class E2eHostScanDiscoveryTest {
     @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
 
+    /** Scrolls Host Scan's list to [tag] and taps it. */
+    private fun tap(tag: String) {
+        composeRule.onNodeWithTag(tag, useUnmergedTree = true).performScrollTo().performClick()
+    }
+
     private fun has(tag: String) = composeRule.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
     private fun <T> onUi(read: AppViewModel.() -> T, vm: AppViewModel): T {
@@ -65,33 +72,37 @@ class E2eHostScanDiscoveryTest {
             // A scan has to finish: 0 pings is refused.
             composeRule.onNodeWithTag("hostScan.pings").performTextReplacement("0")
             composeRule.waitUntil(5_000) { composeRule.onAllNodes(hasText("A scan has to finish", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-            composeRule.onNodeWithTag("hostScan.scan").assertIsNotEnabled()
+            composeRule.onNodeWithTag("hostScan.scan").performScrollTo().assertIsNotEnabled()
+            Espresso.closeSoftKeyboard()
             composeRule.saveScreen("hostscan-pings-refused")
             composeRule.onNodeWithTag("hostScan.pings").performTextReplacement("1")
 
             // The fixtures' ports.
-            composeRule.onNodeWithTag("hostScan.advanced").performClick()
+            tap("hostScan.advanced")
             composeRule.waitUntil(5_000) { has("hostScan.port.snmp") }
-            composeRule.onNodeWithTag("hostScan.port.snmp").performTextReplacement("1161")
-            composeRule.onNodeWithTag("hostScan.port.ssh").performTextReplacement("2201")
-            composeRule.onNodeWithTag("hostScan.port.proxmox").performTextReplacement("8006")
+            composeRule.onNodeWithTag("hostScan.port.snmp").performScrollTo().performTextReplacement("1161")
+            composeRule.onNodeWithTag("hostScan.port.ssh").performScrollTo().performTextReplacement("2201")
+            composeRule.onNodeWithTag("hostScan.port.proxmox").performScrollTo().performTextReplacement("8006")
+            Espresso.closeSoftKeyboard()
+            composeRule.onNodeWithTag("hostScan.port.snmp").performScrollTo()
             composeRule.saveScreen("hostscan-advanced")
 
             // Progress, and Cancel at once.
-            composeRule.onNodeWithTag("hostScan.scan").performClick()
+            tap("hostScan.scan")
             composeRule.waitUntil(30_000) { (onUi({ lanScanProgress }, vm)?.done ?: 0) > 0 && has("hostScan.progress") }
+            composeRule.onNodeWithTag("hostScan.progress").performScrollTo()
             composeRule.saveScreen("hostscan-progress")
-            composeRule.onNodeWithTag("hostScan.cancel").performClick()
+            tap("hostScan.cancel")
             composeRule.waitUntil(1_000) { !onUi({ isLanScanInProgress }, vm) }
             val cancelled = onUi({ lanScanOutcome }, vm) as LanScanOutcome.Cancelled
             assertEquals("the emulator's Wi-Fi, at its own prefix", "10.0.2.0/24", cancelled.cidr)
             assertEquals(254, cancelled.total)
             composeRule.waitUntil(5_000) { has("hostScan.result") }
-            composeRule.onNodeWithTag("hostScan.result").assert(hasText("Cancelled after", substring = true))
+            composeRule.onNodeWithTag("hostScan.result").performScrollTo().assert(hasText("Cancelled after", substring = true))
             composeRule.saveScreen("hostscan-cancelled")
 
             // The whole network.
-            composeRule.onNodeWithTag("hostScan.scan").performClick()
+            tap("hostScan.scan")
             composeRule.waitUntil(240_000) { onUi({ !isLanScanInProgress && lanScanOutcome != null }, vm) }
             val outcome = onUi({ lanScanOutcome }, vm)
             assertTrue(outcome.toString(), outcome is LanScanOutcome.Found && outcome.cidr == "10.0.2.0/24")
@@ -103,7 +114,7 @@ class E2eHostScanDiscoveryTest {
             assertEquals(2201, host.sshPort)
             assertEquals(8006, host.proxmoxPort)
             composeRule.onNodeWithTag("hostScan.result").assert(hasText("on 10.0.2.0/24", substring = true))
-            composeRule.onNodeWithTag("hostScan.badge.$HOST.snmp.v2c", useUnmergedTree = true).performScrollTo()
+            composeRule.onNodeWithTag("hostScan.list").performScrollToNode(hasTestTag("hostScan.host.$HOST"))
             for (badge in listOf("snmp.v2c", "snmp.v3", "ssh", "proxmox")) {
                 assertTrue(badge, has("hostScan.badge.$HOST.$badge"))
             }
@@ -111,10 +122,10 @@ class E2eHostScanDiscoveryTest {
             composeRule.saveScreen("hostscan-found")
 
             // Proxmox VE: its dialog, filled in; left without saving.
-            composeRule.onNodeWithTag("hostScan.badge.$HOST.ssh", useUnmergedTree = true).performClick()
+            tap("hostScan.host.$HOST")
             composeRule.waitUntil(10_000) { has("hostScan.add.proxmox") }
             composeRule.saveScreen("hostscan-actions")
-            composeRule.onNodeWithTag("hostScan.add.proxmox").performClick()
+            tap("hostScan.add.proxmox")
             composeRule.waitUntil(15_000) { has("proxmox.field.host") }
             composeRule.onNodeWithTag("proxmox.field.host").assert(hasText(HOST))
             composeRule.onNodeWithTag("proxmox.field.port").assert(hasText("8006"))
@@ -124,15 +135,17 @@ class E2eHostScanDiscoveryTest {
 
             // SNMP: its dialog, filled in, saved by the user, and polled with "public".
             composeRule.runOnUiThread { vm.openHostScan() }
-            composeRule.waitUntil(15_000) { has("hostScan.badge.$HOST.ssh") }
-            composeRule.onNodeWithTag("hostScan.badge.$HOST.ssh", useUnmergedTree = true).performScrollTo().performClick()
+            composeRule.waitUntil(15_000) { has("hostScan.list") }
+            composeRule.onNodeWithTag("hostScan.list").performScrollToNode(hasTestTag("hostScan.host.$HOST"))
+            tap("hostScan.host.$HOST")
             composeRule.waitUntil(10_000) { has("hostScan.add.snmp") }
-            composeRule.onNodeWithTag("hostScan.add.snmp").performClick()
+            tap("hostScan.add.snmp")
             composeRule.waitUntil(15_000) { has("snmp.field.host") }
             composeRule.onNodeWithTag("snmp.field.name").assert(hasText(NAME))
             composeRule.onNodeWithTag("snmp.field.host").assert(hasText(HOST))
             composeRule.onNodeWithTag("snmp.field.port").assert(hasText("1161"))
             assertTrue("nothing saved before Save", onUi({ snmpDevices.value.none { it.name == NAME } }, vm))
+            Espresso.closeSoftKeyboard()
             composeRule.saveScreen("hostscan-snmp-prefilled")
             composeRule.onNodeWithTag("snmp.save").performClick()
             composeRule.waitUntil(15_000) { onUi({ snmpDevices.value.any { it.name == NAME } }, vm) }
