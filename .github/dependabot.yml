@@ -33,11 +33,6 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: com.github.mwiede:jsch
         update-types: ["version-update:semver-major"]
-      # Compose 1.13 (BOM 2026.11.01) requires compileSdk 37.1 or later (checkAarMetadata fails
-      # against android-37.0; PR #155's metadata regeneration failed the same way). Lift this once
-      # compileSdk moves to 37.1+, with that platform installed by setup-android-gradle and locally.
-      - dependency-name: androidx.compose:compose-bom
-        versions: [">= 2026.11.01"]
   - package-ecosystem: github-actions
     # The composite setup action pins Actions too, and a bare "/" covers only the workflows.
     directories: ["/", "/.github/actions/*"]

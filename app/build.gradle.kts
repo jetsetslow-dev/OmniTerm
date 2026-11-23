@@ -26,7 +26,10 @@ val versionCodeValue = System.getenv("VERSION_CODE")?.toIntOrNull()
 
 android {
   namespace = "com.jetsetslow.omniterm"
-  compileSdk = 37
+  // Android 17's first minor release (API 37.1); Compose 1.13 requires it. targetSdk stays 37.
+  compileSdk {
+    version = release(37) { minorApiLevel = 1 }
+  }
 
   defaultConfig {
     applicationId = "com.jetsetslow.omniterm.app"

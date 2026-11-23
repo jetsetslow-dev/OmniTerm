@@ -496,15 +496,17 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
 
 ### Dependency updates (the automated PRs #155 to #159)
 
-The open automated PRs are taken here, regenerated with the repository's own tools, except the
-Compose BOM (held, below), plus what `scripts/check-dependency-updates.py` found beyond them.
-Nothing changes on screen.
+The open automated PRs are taken here, regenerated with the repository's own tools, plus what
+`scripts/check-dependency-updates.py` found beyond them. The Compose BOM needed the app to compile
+against Android 17's first minor release (API 37.1), so that moved too; the app still targets 37.
+Nothing changes on screen, except that taps now make the phone's touch sound when that sound is on
+in the phone's settings, as in other Android apps (Compose 1.13).
 
 | From | Change | Taken |
 | --- | --- | --- |
 | #155 | Gradle wrapper 9.9.1 to 9.9.2, by the wrapper task with Gradle's published SHA-256 (`971fcd71...`, the same on gradle.org's checksum page and `services.gradle.org`); the wrapper jar and scripts did not change | yes |
 | #155 | AGP 9.5.1 to 9.5.2, Robolectric 4.18 to 4.18.1, CameraX 1.6.2 to 1.7.0 (catalog entries only: no module uses CameraX, so nothing resolves or ships) | yes |
-| #155 | Compose BOM 2026.09.00 to 2026.11.01 | held, see below |
+| #155 | Compose BOM 2026.09.00 to 2026.11.01 (Compose 1.13.0, Material 3 1.5.0), with compileSdk 37.1 | yes, in a second commit |
 | #156, #157 | androidx.biometric 1.4.0-beta01 to 1.4.0-rc01; #157's checksums were regenerated here, not copied, and came out identical | yes |
 | #158 | actions/dependency-review-action v5.0.1 (`bbc44d14`), ossf/scorecard-action v2.6.0 (`23f22cd4`, in the Actions allowlist since Nov 23) | yes |
 | #159 | golang.org/x/net 0.62.0 to 0.63.0 in `tunnel/` | yes |
@@ -513,12 +515,18 @@ Nothing changes on screen.
 | update check | github.com/DefinedNet/dnsconfig to `v0.0.0-20261119194303-d9705e440e9c` in `tunnel/` (MIT; upstream changed its CI, tests and x/net only) | yes |
 | hold lifted | Kotlin (and the Compose compiler plugin) 2.4.0 to 2.4.21 | yes |
 
-- **Compose BOM held.** BOM 2026.11.01 brings Compose 1.13.0 and Material 3 1.5.0, which require
-  compileSdk 37.1: `checkAarMetadata` fails six Compose artifacts against `android-37.0`, here and
-  in #155's own metadata regeneration on GitHub. `.github/dependabot.yml` now holds BOMs from
-  2026.11.01 until compileSdk moves to 37.1 or later, with that platform installed by
-  `setup-android-gradle` and on the gate machine. That move is a decision of its own: CI and the
-  local SDK install only `platforms;android-37.0` today.
+- **Compose BOM and compileSdk 37.1.** BOM 2026.11.01 brings Compose 1.13.0 and Material 3 1.5.0,
+  which require compileSdk 37.1: `checkAarMetadata` failed six Compose artifacts against
+  `android-37.0`, here and in #155's own metadata regeneration on GitHub. The first commit held the
+  BOM; the second takes it. `platforms;android-37.1` is a final SDK release (the stable channel, no
+  codename, extension level 23), and AGP 9.5 supports up to API level 37 with a minor-level setting,
+  so `app` and `benchmark` compile against it with `compileSdk { version = release(37) {
+  minorApiLevel = 1 } }`. `targetSdk` stays 37 and `minSdk` 24. `setup-android-gradle` installs
+  `platforms;android-37.1` instead of 37.0, and the gate machine's SDK has it. The hold in
+  `.github/dependabot.yml` is gone. Compose 1.13 deprecates the value-based text fields with
+  `VisualTransformation`, the stateless `Slider`, `ListItem`'s old form and
+  `rememberPlainTooltipPositionProvider`: 32 warnings in 10 UI files, none an error, to migrate in a
+  change of their own.
 - **Two holds lifted.** The Compose-plugin hold kept Kotlin below 2.4.10 because CodeQL 2.26.1's
   extractor rejected it. CodeQL 2.27.5, which codeql-action v4.39.4 runs, supports Kotlin 1.8.0 to
   2.4.2x, and its extractor traced the app's Kotlin compile under 2.4.21 with no error (113,888
@@ -529,8 +537,8 @@ Nothing changes on screen.
   Android 8.1 and older when an app compiles against SDK 37 (ours does) and a stale result
   launcher; App Lock uses `BiometricPrompt` directly, so only the first applies. Robolectric 4.18.1
   fixes looper time queries and thread races. CameraX 1.7.0 changes nothing here (unused). Compose
-  1.13 and Material 3 1.5 (text field and slider deprecations, click sounds, bottom sheet anchors)
-  wait with the held BOM.
+  1.13 and Material 3 1.5: the deprecations above, the click sound, text fields that wait for window
+  focus before showing the keyboard, and bottom sheet anchors (the app has no `ModalBottomSheet`).
 - **Evidence.** `refresh-verification-metadata.sh --write`, then `--verify` with forced fresh
   resolution (metadata unchanged by it): 109 components and 242 artifacts added, each with SHA-256
   and SHA-512, none removed, trust rules unchanged; AGP 9.5.2 and its tools, Kotlin 2.4.21,
@@ -540,6 +548,13 @@ Nothing changes on screen.
   `test-tunnel.sh` and `check-licenses.py` pass (78 modules; x/net BSD-3-Clause and dnsconfig MIT,
   as GitHub reads them). 109 unit tests over App Lock, the lifecycle-driven screens, Term, editors,
   swiping and the Compose rule passed. On the API 35 emulator see the table below.
+- **Evidence for the BOM commit.** `--write` then `--verify` again (metadata unchanged by it): 93
+  components and 236 artifacts added, each with SHA-256 and SHA-512, none removed, trust rules
+  unchanged; all AndroidX: Compose 1.13.0, Material 3 1.5.0, the BOM, and the newer collection
+  1.6.0, emoji2 1.7.0, graphics 1.0.1/1.1.0, navigationevent 1.1.0/1.1.1 and savedstate 1.5.0 they
+  bring. The BOM's POM and the Material 3 and UI AARs match Google Maven's files. Advisories: none
+  (210 Maven, 78 Go, 13 Actions); updates: none left. The app, its instrumentation APK and the
+  benchmark build against 37.1. The full unit tests run in the quick gate.
 
 ## Device checks
 
@@ -640,6 +655,14 @@ updates above, repo fixtures only, the lab host seeded by `E2eLabHostProvisioner
 | Swiping back from Containers' first tab | Files' last tab, Transfers |
 | Swiping on Term | stays on Term |
 | Camera or QR scan screen | none exists: no screen or module uses CameraX |
+
+The same checks after the BOM commit (Compose 1.13.0, compileSdk 37.1), clean install again:
+
+| Check | Result |
+| --- | --- |
+| `E2eAppSurfaceStressTest` (`omniterm_e2e_surfaces=yes`, `omniterm_e2e_sftp_home`) | 1 of 1 passed |
+| `E2eAppLockWindowTest` (`omniterm_e2e_applock_window=yes`) | 1 of 1 passed |
+| The three swipe checks above | the same results |
 
 ### Newer emulator (the owner's ask)
 
