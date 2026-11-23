@@ -58,6 +58,26 @@ internal fun AppRule.assertTunnelBadge(vm: AppViewModel, serverId: Int, tunnelId
 }
 
 /**
+ * Host [serverId] was just reached through tunnel [tunnelName]: a bookmark on it in Files'
+ * Bookmarks shows the same badge. The bookmark is removed again. Saves the screen as [shot].
+ */
+internal fun AppRule.assertBookmarkBadge(vm: AppViewModel, serverId: Int, tunnelName: String, shot: String? = null) {
+    val path = "/tmp"
+    val back = runOnIdle { vm.currentScreen }
+    runOnUiThread { vm.saveEndpointBookmark(serverId, null, path); vm.activeSftpTab = 0; vm.navigateTo(Screen.SFTP) }
+    try {
+        waitUntil(15_000) { var listed = false; runOnUiThread { listed = vm.allBookmarks.any { it.serverId == serverId } }; listed }
+        waitUntil(15_000) { showsNode(badgeOf(tunnelName)) }
+        shot?.let { saveScreen(it) }
+    } finally {
+        runOnUiThread {
+            vm.allBookmarks.filter { it.serverId == serverId }.forEach(vm::removeEndpointBookmark)
+            vm.navigateTo(back)
+        }
+    }
+}
+
+/**
  * Runs [block] on the host list searched down to host [serverId]'s card, then clears the search
  * and goes back to the screen the suite was on.
  */

@@ -40,6 +40,7 @@ import org.junit.Test
  *   a pooled session from before, and not when its tunnel cannot connect;
  * - on a Wi-Fi a tunnel is listed as not needed on, its host is reached directly, and off that
  *   list it is behind the tunnel again;
+ * - a bookmark on a host reached through the tunnel shows its badge in Files' Bookmarks;
  * - a tunnel whose peer never answers is named as the reason its host is offline ("is not
  *   answering"), and a host whose route changes (its tunnel's Wi-Fi list saved, the phone leaving
  *   or rejoining that Wi-Fi) is checked again over its new route without a refresh;
@@ -120,6 +121,7 @@ class E2eVpnTunnelTest {
             // Its badge names the tunnel while its connection goes through it, and its own Ping,
             // which would go directly, is refused.
             composeRule.assertTunnelBadge(vm, inside, tunnel.id, tunnelName, shot = "vpn-badge-through-tunnel")
+            composeRule.assertBookmarkBadge(vm, inside, tunnelName, shot = "vpn-bookmark-badge")
             composeRule.assertHostPing(vm, vm.servers.value.single { it.id == inside }, tunnelName, refused = true, shot = "vpn-ping-refused")
 
             // A host that answers directly...

@@ -76,6 +76,8 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   like a warning. The history chart keeps the host's colour.
 - In the Light theme a selected filter chip, Term's SINGLE and VIEW buttons and the incoming-share
   card are the theme's light cyan, no longer Material's default lavender.
+- Files › Bookmarks shows the tunnel badge on a bookmark whose host is connected through a VPN
+  tunnel, as the host list does.
 - A host is checked again as soon as its way of connecting changes: when the phone joins or
   leaves a Wi-Fi its tunnel is not needed on, or moves between Wi-Fi and mobile data, and when you
   save a tunnel's Wi-Fi list. It no longer shows what the old route said, such as "Offline (tunnel
@@ -688,6 +690,20 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   A first version of the test passed on the old code because the check made as the app starts
   was still waiting for the Wi-Fi's name and ran after the change; it now waits for that check
   and turns the schedule to 5 minutes.
+
+### The tunnel badge on Files' bookmarks (Unit C1's leftover)
+
+- **Cause.** C1 put the shared `TunnelRouteBadge` on every host row but Files › Bookmarks, whose
+  rows name a host too. **Fix.** The row is now its own `BookmarkRow` (the same layout, moved out
+  of `SftpBookmarksTab`), and a bookmark on a host shows the compact badge after the host's name,
+  from the same live route the host list reads. A share's bookmark has none.
+- **Evidence.** `BookmarkTunnelBadgeRobolectricTest`: with a tunnel running and one host's
+  connection through it, only that host's bookmark shows "Connected through tunnel office-wg"
+  (a host reached directly and a share show none), and the badge goes when the tunnel stops.
+  `TunnelRouteBadgeRobolectricTest` passes. On the device, `E2eVpnTunnelTest` adds a bookmark on
+  the host it reached through the tunnel and checks the badge in Files › Bookmarks.
+- **Negative control.** On the extracted row before the badge: "could not find any node that
+  satisfies: (ContentDescription = 'Connected through tunnel office-wg')".
 
 ## Device checks
 

@@ -3185,6 +3185,73 @@ internal const val EDITOR_PREVIEW_TOGGLE_TAG = "editor-preview-toggle"
  * Add/edit/clone dialog state. [prefill] seeds the endpoint and path fields; [replacing] is
  * non-null only for edits, where saving removes the original bookmark.
  */
+/**
+ * One saved folder in Files' Bookmarks: its path, its host or share (with the tunnel badge while
+ * that host's connection goes through one), and edit, clone and remove.
+ */
+@Composable
+internal fun BookmarkRow(
+    bookmark: AppViewModel.EndpointBookmark,
+    available: Boolean,
+    endpointColor: Color,
+    onOpen: () -> Unit,
+    onEdit: () -> Unit,
+    onClone: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    OmniCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (available) 1f else 0.38f)
+            .clickable(enabled = available, onClick = onOpen)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                if (bookmark.shareId != null) Icons.Filled.Lan else Icons.Filled.Bookmark,
+                contentDescription = null,
+                tint = if (available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = bookmark.path,
+                    fontFamily = OmniFonts.mono,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = bookmark.endpointName + if (available) "" else " · offline",
+                        fontSize = 11.sp,
+                        color = endpointColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    // Its host's connection goes through a tunnel now: the host list's badge.
+                    bookmark.serverId?.let { TunnelRouteBadge(it, modifier = Modifier.padding(start = 6.dp), compact = true) }
+                }
+            }
+            IconButton(onClick = onEdit) {
+                Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_bookmark), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onClone) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.clone_bookmark), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onRemove) {
+                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_bookmark), tint = OmniTheme.status.error)
+            }
+        }
+    }
+}
+
 private data class BookmarkEditorState(
     val prefill: AppViewModel.EndpointBookmark?,
     val replacing: AppViewModel.EndpointBookmark?,
@@ -3254,56 +3321,19 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
                     bmk.serverId != null -> hostAccent(servers, bmk.serverId)
                     else -> OmniTheme.status.info
                 }
-                OmniCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .alpha(if (available) 1f else 0.38f)
-                        .clickable(enabled = available) { viewModel.openEndpointBookmark(bmk) }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            if (bmk.shareId != null) Icons.Filled.Lan else Icons.Filled.Bookmark,
-                            contentDescription = null,
-                            tint = if (available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = bmk.path,
-                                fontFamily = OmniFonts.mono,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = bmk.endpointName + if (available) "" else " · offline",
-                                fontSize = 11.sp,
-                                color = endpointColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                BookmarkRow(
+                    bookmark = bmk,
+                    available = available,
+                    endpointColor = endpointColor,
+                    onOpen = { viewModel.openEndpointBookmark(bmk) },
+                    onEdit = { editor = BookmarkEditorState(prefill = bmk, replacing = bmk) },
+                    onClone = { editor = BookmarkEditorState(prefill = bmk, replacing = null) },
+                    onRemove = {
+                        confirm.ask(confirm.str(R.string.remove_bookmark), confirm.str(R.string.remove_on, bmk.path, bmk.endpointName), confirmLabel = confirm.str(R.string.remove)) {
+                            viewModel.removeEndpointBookmark(bmk)
                         }
-                        IconButton(onClick = { editor = BookmarkEditorState(prefill = bmk, replacing = bmk) }) {
-                            Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_bookmark), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        IconButton(onClick = { editor = BookmarkEditorState(prefill = bmk, replacing = null) }) {
-                            Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.clone_bookmark), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        IconButton(onClick = {
-                            confirm.ask(confirm.str(R.string.remove_bookmark), confirm.str(R.string.remove_on, bmk.path, bmk.endpointName), confirmLabel = confirm.str(R.string.remove)) {
-                                viewModel.removeEndpointBookmark(bmk)
-                            }
-                        }) {
-                            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_bookmark), tint = OmniTheme.status.error)
-                        }
-                    }
-                }
+                    },
+                )
             }
         }
     }
