@@ -3365,30 +3365,15 @@ fun AddServerSheet(
                         Text(stringResource(R.string.import_from_ssh_config_file))
                     }
                 }
-                PrimaryTabRow(selectedTabIndex = activeTab) {
-                    HostEditorTab.entries.forEach { tab ->
-                        // A tab the user left with a problem on it is marked.
-                        val flagged = tab.ordinal in checkedTabs && problems.any { it.tab == tab }
-                        Tab(
-                            selected = activeTab == tab.ordinal,
-                            onClick = { goToTab(tab.ordinal) },
-                            modifier = Modifier.testTag("serverForm.tab.${tab.name.lowercase()}"),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(8.dp)) {
-                                if (flagged) {
-                                    Icon(
-                                        Icons.Filled.Error,
-                                        contentDescription = stringResource(R.string.editor_tab_problem),
-                                        tint = OmniTheme.status.error,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                Text(stringResource(tab.label), fontSize = 12.sp, color = if (flagged) OmniTheme.status.error else Color.Unspecified)
-                            }
-                        }
-                    }
-                }
+                EditorTabRow(
+                    labels = HostEditorTab.entries.map { stringResource(it.label) },
+                    selected = activeTab,
+                    // A tab the user left with a problem on it is marked.
+                    flagged = HostEditorTab.entries.filter { tab -> tab.ordinal in checkedTabs && problems.any { it.tab == tab } }
+                        .map { it.ordinal }.toSet(),
+                    onSelect = { goToTab(it) },
+                    tags = HostEditorTab.entries.map { "serverForm.tab.${it.name.lowercase()}" },
+                )
 
                 Spacer(modifier = Modifier.height(16.dp))
 

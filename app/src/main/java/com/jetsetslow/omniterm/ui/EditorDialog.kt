@@ -6,12 +6,18 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -21,8 +27,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
@@ -160,4 +169,61 @@ fun rememberEditorChanges(ready: Boolean = true, fields: () -> List<Any?>): () -
     val baseline = remember(ready) { if (ready) fields() else null }
     val latest by rememberUpdatedState(fields)
     return { baseline != null && baseline != latest() }
+}
+
+/**
+ * An editor's tabs. A tab in [flagged] is one the user left with a problem on it, marked so the
+ * problem is found from any tab. [tags] name each tab for tests.
+ */
+@Composable
+fun EditorTabRow(
+    labels: List<String>,
+    selected: Int,
+    flagged: Set<Int>,
+    onSelect: (Int) -> Unit,
+    tags: List<String>,
+    modifier: Modifier = Modifier,
+) {
+    PrimaryTabRow(selectedTabIndex = selected, modifier = modifier) {
+        labels.forEachIndexed { index, label ->
+            val marked = index in flagged
+            Tab(selected = selected == index, onClick = { onSelect(index) }, modifier = Modifier.testTag(tags[index])) {
+                MarkedLabel(
+                    marker = if (marked) {
+                        {
+                            Icon(
+                                Icons.Filled.Error,
+                                contentDescription = stringResource(R.string.editor_tab_problem),
+                                tint = OmniTheme.status.error,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    } else null,
+                    modifier = Modifier.padding(8.dp),
+                ) {
+                    Text(label, fontSize = 12.sp, color = if (marked) OmniTheme.status.error else Color.Unspecified)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * [label] with [marker] raised just past its end, like a footnote sign. The label is measured with
+ * all the room there is: a marker beside it took the room "Connection" needs in a phone's tab, and
+ * the word broke in two; on the label's corner it covered the last letter. Label and marker are
+ * reported together; when that is wider than the room, the layout centres them over it, so the
+ * marker uses the padding around the label.
+ */
+@Composable
+private fun MarkedLabel(marker: (@Composable () -> Unit)?, modifier: Modifier = Modifier, label: @Composable () -> Unit) {
+    Layout(content = { label(); marker?.invoke() }, modifier = modifier) { measurables, constraints ->
+        val text = measurables[0].measure(constraints)
+        val mark = measurables.getOrNull(1)?.measure(Constraints())
+        val gap = 1.dp.roundToPx()
+        layout(text.width + (mark?.let { gap + it.width } ?: 0), text.height) {
+            text.place(0, 0)
+            mark?.place(text.width + gap, -mark.height / 3)
+        }
+    }
 }

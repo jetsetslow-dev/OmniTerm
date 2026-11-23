@@ -2,12 +2,17 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import android.app.Dialog
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -18,6 +23,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -26,6 +33,7 @@ import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AddServerSheet
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.EditorTabRow
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -123,6 +131,50 @@ class HostEditorActionsRobolectricTest {
         awaitText("Discard changes?")
         composeTestRule.onNodeWithTag("confirm.ok").performClick()
         composeTestRule.waitUntil(10_000) { !open }
+    }
+
+    /**
+     * A marked tab keeps its label on one line, at the width the tab row has in the editor on a
+     * 411 dp phone (272 dp). The marker sat beside the label and took the room "Connection" needs,
+     * so the word broke in two. The tab row is drawn alone: Robolectric never settled the whole
+     * editor's layout at a phone's size, where the phone itself draws it once.
+     */
+    @Test
+    fun aMarkedTabKeepsItsLabelOnOneLine() {
+        val labels = listOf("Connection", "Credentials", "Advanced")
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                EditorTabRow(
+                    labels = labels,
+                    selected = 0,
+                    flagged = labels.indices.toSet(),
+                    onSelect = {},
+                    tags = labels.map { "tab.$it" },
+                    modifier = Modifier.width(272.dp),
+                )
+            }
+        }
+        labels.forEach { label ->
+            val text = composeTestRule.onNode(hasText(label) and hasAnyAncestor(hasTestTag("tab.$label")), useUnmergedTree = true)
+                .fetchSemanticsNode()
+            val layouts = mutableListOf<TextLayoutResult>()
+            text.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+            val layout = layouts.single()
+            // One line, and its letters end inside the label.
+            check(layout.lineCount == 1 && layout.getLineRight(0) <= layout.size.width) {
+                "the $label tab's label takes ${layout.lineCount} lines, ending at ${layout.getLineRight(0)} of ${layout.size.width}px"
+            }
+            // The marker covers none of the letters and stays on its own tab.
+            val marker = composeTestRule.onNode(
+                hasContentDescription("Needs attention") and hasAnyAncestor(hasTestTag("tab.$label")),
+                useUnmergedTree = true,
+            ).fetchSemanticsNode().boundsInRoot
+            val letters = text.boundsInRoot.left + layout.getLineRight(0)
+            val tab = composeTestRule.onNode(hasTestTag("tab.$label")).fetchSemanticsNode().boundsInRoot
+            check(marker.left >= letters && marker.right <= tab.right) {
+                "the $label tab's marker spans ${marker.left}..${marker.right}: letters end at $letters, the tab at ${tab.right}"
+            }
+        }
     }
 
     private var open by mutableStateOf(true)

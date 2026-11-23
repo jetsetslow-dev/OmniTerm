@@ -61,9 +61,10 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   also opens from its Servers card (⋮ → History), offline or not.
 - The host editor and the tunnel editors have Cancel, Test and Save at the bottom of every tab and
   page. Save checks every tab, so jumping straight to Advanced and saving no longer keeps a port of
-  70000: it opens Connection and says what to fix, and a tab you left with a problem is marked.
-  Test tries the host as typed so far, from any tab. A tap outside or Back asks before it throws
-  away unsaved changes; Cancel still closes at once. Next still walks a new host through the tabs.
+  70000: it opens Connection and says what to fix, and a tab you left with a problem has a mark
+  after its name. Test tries the host as typed so far, from any tab. A tap outside or Back asks
+  before it throws away unsaved changes; Cancel still closes at once. Next still walks a new host
+  through the tabs.
 
 ## Fixes
 
@@ -91,6 +92,16 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
 - **Negative control.** On today's editor (with only the tunnel list collected outside the dialog,
   which the test needs), all three failed: Save went on to "Save without testing?" with port
   70000, the Connection tab had no Test, and Back closed a changed editor without asking.
+- **Follow-up: tab names.** On the phone, a marked tab showed "Connectio" over "n": the marker sat
+  beside the name and took the width the name needs in a third of the dialog. The tabs are now one
+  shared `EditorTabRow`, and the marker is raised just past the end of the name, taking none of its
+  width. `aMarkedTabKeepsItsLabelOnOneLine` draws the row at the width it has on a 411 dp phone with
+  every tab marked, and checks each name is one line and the marker covers none of its letters. It
+  failed on the old layout ("the Connection tab's label takes 2 lines") and on a corner badge tried
+  first ("the Connection tab's marker spans 67.0..79.0: letters end at 77.5"). Drawing the whole
+  editor at a phone's size in Robolectric never settled its layout (the test ran out of memory
+  after six minutes); the phone draws it once and stops, 28 frames in 5 seconds with two tabs
+  marked, the same as the cursor blinking alone.
 
 ### History chart (item 7)
 
