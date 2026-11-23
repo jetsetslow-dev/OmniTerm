@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.ui.MeasurementSystem
+import com.jetsetslow.omniterm.ui.alertPingCountError
 import com.jetsetslow.omniterm.ui.alertTargetError
 import com.jetsetslow.omniterm.ui.alertThresholdError
 import com.jetsetslow.omniterm.ui.countError
@@ -101,6 +103,18 @@ class InputValidationTest {
         assertNull(alertThresholdError("2000", "URL Check", MeasurementSystem.Metric))
         assertNotNull(alertThresholdError("0", "URL Check", MeasurementSystem.Metric))
         assertNotNull(alertThresholdError("15000", "URL Check", MeasurementSystem.Metric))
+    }
+
+    /** Found on the emulator (2026-11-23): after an empty count, a valid 3 still read "Pick 1 to 10". */
+    @Test
+    fun `a ping check takes 1 to 10 pings as typed, and says why not 0`() {
+        for (good in listOf("1", "3", " 3 ", "10")) assertNull(good, alertPingCountError(EndpointChecks.PING, good))
+        assertEquals(
+            "A check runs by itself, so it cannot ping until stopped: pick 1 to 10.",
+            alertPingCountError(EndpointChecks.PING, "0"),
+        )
+        for (bad in listOf("", " ", "11", "99")) assertEquals(bad, "Pick 1 to 10 pings.", alertPingCountError(EndpointChecks.PING, bad))
+        assertNull("other checks take no count", alertPingCountError(EndpointChecks.TCP_PORT, ""))
     }
 
     @Test

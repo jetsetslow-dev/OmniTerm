@@ -90,7 +90,8 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   (2 of 3 replied)".
 - A host reached only through its VPN tunnel is not pinged or traced from the phone, which would go
   to it directly: Ping and Traceroute say "Ping through home-wg isn't available yet", and a ping
-  check names the tunnel. On a Wi-Fi the tunnel is not needed on, the host is direct and is pinged.
+  check names the tunnel. On a Wi-Fi the tunnel is not needed on, the host is direct and is pinged,
+  and on the Ping tab an address also saved as a host without a tunnel is pinged.
 
 ## Fixes
 
@@ -440,8 +441,10 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   (rotation is neither), and a network change stops it too. The shared `PingCountField` and
   `PingProgressLine` are the count and the status on both. A ping check takes `pingCount` (1 to 10,
   default 1, database version 32, kept in backups); 0 or more than 10 is refused with the reason.
-  A saved host whose tunnel is in use now is refused by Ping, the host pop-up and Traceroute, with
-  the tunnel's name, and on the home Wi-Fi it is pinged.
+  A host's own Ping and Traceroute are refused while that host goes through its tunnel now, with
+  the tunnel's name; on the home Wi-Fi it is pinged. The Ping tab refuses an address when every
+  saved host at it goes through a tunnel now: one saved without a tunnel (a machine saved both
+  ways, as the README suggests) is reached directly by the user's own choice.
 - **Loss threshold.** Not added: an alert rule has one threshold, and for a ping check it is the
   reply time. A check alerts on the average of the replies, or when none replied, and its line
   shows the loss.
@@ -450,17 +453,27 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   11, a hung check ends near its limit), `PingRunRobolectricTest` (6: a count ends, 0 runs until
   Stop, a network change stops it, a refusal pings nothing, an option is never pinged, leaving the
   screen or the app stops it), `PingSurfacesRobolectricTest` (2: a tunnel host is not pinged or
-  traced except on the home Wi-Fi; each surface remembers its count across a restart),
+  traced except on the home Wi-Fi, and the Ping tab pings it when it is also saved direct while its
+  own Ping still refuses; each surface remembers its count across a restart),
   `EngineAdaptersStayThinTest.pingStaysInItsAdapter`, `TunnelRoutingTest` (the check names the
   tunnel and pings nothing), `PhoneChecksTest` and `NetworkToolsTest` moved onto the engine, and
   `AppDatabaseMigrationTest.migrationToThirtyTwoGivesPingChecksOnePing` (device).
+- **Found on the emulator: a ping check refused a valid count.** Typing 3 into the rule editor's
+  count read "Pick 1 to 10 pings": the editor turned "no problem" (null) into "required", so every
+  count typed was refused.
+  **Fix:** one `EndpointChecks.pingCountProblem(Int?)` decides, with nothing typed as no count, and
+  the rule editor's `alertPingCountError` asks it. **Evidence:**
+  `InputValidationTest` (1, 3, " 3 " and 10 accepted; 0 says why; empty, 11 and 99 refused; other
+  checks take no count). **Negative control:** on the code before the fix, the first valid count,
+  1, was refused with "Pick 1 to 10 pings.".
 - **Negative control.** The new tests need the new engine, so each behaviour was undone in place
   and its test failed for that reason: without the closing count's losses the last request was
   missing; without `-O` the arguments lacked it; without stopping the process the stop waited for
   it; a check given its count of 3 sent 1; a check of 0 pinged (0.5 ms reading); without the network
   watch, the refusal, the leave and background stops, or saving the count, those tests failed or
   timed out; with the old tunnel reason the check did not name the tunnel; a refusal that always
-  allowed pinged the tunnel host; a second place making `SystemPingEngine` failed the guard.
+  allowed pinged the tunnel host; skipping a direct twin instead of allowing it refused the Ping
+  tab (and every host without a tunnel); deciding a host's Ping by address let it ping; a second place making `SystemPingEngine` failed the guard.
 
 ## Device checks
 

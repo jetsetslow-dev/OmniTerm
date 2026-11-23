@@ -44,7 +44,7 @@ class PingSurfacesRobolectricTest {
     private val application: Application get() = ApplicationProvider.getApplicationContext()
 
     @Test
-    fun aTunnelHostIsNotPingedDirectlyExceptOnTheHomeWifi() = withModel { repository, model, engine, main, _ ->
+    fun aTunnelHostIsNotPingedDirectlyExceptOnTheHomeWifiOrWhenAlsoSavedDirect() = withModel { repository, model, engine, main, _ ->
         val home = repository.insertTunnel(TunnelEntity(name = "home-wg", config = CONF, directWifi = "Home"))
         repository.insertServer(ServerEntity(name = "nas", host = "nas.lan", port = 22, username = "admin", tunnelId = home, tunnelHost = "10.9.0.7"))
         val nas = repository.getAllServers().single()
@@ -67,11 +67,21 @@ class PingSurfacesRobolectricTest {
         )
         assertTrue("nothing was pinged: ${engine.asked}", engine.asked.isEmpty())
 
-        // At home the tunnel is not needed: the host is direct, and pinged.
-        HostRoute.wifiName = { "Home" }
+        // The same machine also saved without a tunnel is one the user reaches directly: the Ping
+        // tab pings the address, and nas's own Ping still refuses.
+        repository.insertServer(ServerEntity(name = "nas direct", host = "nas.lan", port = 22, username = "admin"))
         withContext(main) { model.startPing("nas.lan", 3) }
         waitWhileOnMain(main, 5_000) { model.toolPing.end != PingEnd.Done }
         assertEquals(listOf("nas.lan" to 3), engine.asked.toList())
+        withContext(main) { model.runHostCheck(nas, HostCheck.Ping, 2) }
+        waitWhileOnMain(main, 5_000) { model.hostPing.running || model.hostPing.end == null }
+        assertEquals(listOf(refused), model.hostCheckLines)
+
+        // At home the tunnel is not needed: nas is direct, and pinged.
+        HostRoute.wifiName = { "Home" }
+        withContext(main) { model.runHostCheck(nas, HostCheck.Ping, 2) }
+        waitWhileOnMain(main, 5_000) { model.hostPing.end != PingEnd.Done }
+        assertEquals(listOf("nas.lan" to 3, "nas.lan" to 2), engine.asked.toList())
     }
 
     /** Each surface remembers its own last count, and a new start of the app reads it back. */

@@ -51,10 +51,13 @@ object EndpointChecks {
      */
     const val MAX_PING_COUNT = 10
 
-    /** Why a ping check's count is not usable, or null: 1 to [MAX_PING_COUNT]; 0 is refused, with the reason. */
-    fun pingCountProblem(count: Int): String? = when {
+    /**
+     * Why a ping check's count is not usable, or null: 1 to [MAX_PING_COUNT]. 0 is refused with the
+     * reason, and so is no count at all (null: nothing typed).
+     */
+    fun pingCountProblem(count: Int?): String? = when {
         count == 0 -> "A check runs by itself, so it cannot ping until stopped: pick 1 to $MAX_PING_COUNT."
-        count !in 1..MAX_PING_COUNT -> "Pick 1 to $MAX_PING_COUNT pings."
+        count == null || count !in 1..MAX_PING_COUNT -> "Pick 1 to $MAX_PING_COUNT pings."
         else -> null
     }
 

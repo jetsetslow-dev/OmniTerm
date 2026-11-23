@@ -1083,7 +1083,6 @@
     </plurals>
     <string name="ping_count_check_label">"Pings per check (1-10)"</string>
     <string name="ping_count_check_hint">"Sent one a second each time the check runs. With more than one, the check shows how many were lost; it alerts on their average time, or when none replied."</string>
-    <string name="ping_count_check_required">"Pick 1 to 10 pings."</string>
     <string name="tunnel_badge_description">"Connected through tunnel %1$s"</string>
     <string name="multi_select">"Multi-select"</string>
     <string name="add_server">"Add server"</string>

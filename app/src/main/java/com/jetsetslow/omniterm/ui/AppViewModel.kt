@@ -11334,23 +11334,29 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Why [target] must not get [check] from the phone now: it is a saved host reached only through
-     * its VPN tunnel here, and pings and traces do not go through tunnels yet. On a Wi-Fi the tunnel
-     * is not needed on the host is direct, and null lets it run.
+     * Why [target] must not get [check] from the phone now: pings and traces do not go through
+     * tunnels yet, and one from the phone goes to the address directly. A host's own Ping asks
+     * about that [host]: refused while it is reached only through its tunnel here. An address
+     * typed on the Ping tab is refused when every saved host at it is: one saved without a tunnel
+     * (a machine saved both ways) is a host the user reaches directly. On a Wi-Fi the tunnel is
+     * not needed on, the host is direct, and null lets it run.
      */
-    private suspend fun pingRefusal(target: String, check: HostCheck): String? {
+    private suspend fun pingRefusal(target: String, check: HostCheck, host: ServerEntity? = null): String? {
         val address = target.trim().removeSurrounding("[", "]")
-        for (srv in repository.getAllServers()) {
-            if (srv.tunnelId == null || !srv.host.trim().removeSurrounding("[", "]").equals(address, ignoreCase = true)) continue
-            val tunnel = HostRoute.tunnelNow(repository, srv.tunnelId) ?: continue
-            val name = repository.getTunnel(tunnel)?.name ?: "its VPN tunnel"
-            val app = getApplication<Application>()
-            return when (check) {
-                HostCheck.Ping -> app.getString(R.string.ping_through_tunnel_unavailable, name)
-                HostCheck.Traceroute -> app.getString(R.string.traceroute_through_tunnel_unavailable, name)
-            }
+        val saved = host?.let(::listOf) ?: repository.getAllServers()
+            .filter { it.host.trim().removeSurrounding("[", "]").equals(address, ignoreCase = true) }
+        if (saved.isEmpty()) return null
+        var through: Int? = null
+        for (srv in saved) {
+            val tunnel = srv.tunnelId?.let { HostRoute.tunnelNow(repository, it) } ?: return null
+            if (through == null) through = tunnel
         }
-        return null
+        val name = through?.let { repository.getTunnel(it)?.name } ?: "its VPN tunnel"
+        val app = getApplication<Application>()
+        return when (check) {
+            HostCheck.Ping -> app.getString(R.string.ping_through_tunnel_unavailable, name)
+            HostCheck.Traceroute -> app.getString(R.string.traceroute_through_tunnel_unavailable, name)
+        }
     }
 
     private fun noteSeen(serverId: Int, at: Long) {
@@ -11408,7 +11414,7 @@ class AppViewModel @JvmOverloads constructor(
                     hostPing.join()
                     val tries = count ?: hostPingCount.trim().toIntOrNull()?.takeIf { it in 0..MAX_INTERACTIVE_PING_COUNT } ?: DEFAULT_PING_COUNT
                     if (hostCheck == request) {
-                        hostPing.start(server.host, tries) { pingRefusal(it, HostCheck.Ping) }
+                        hostPing.start(server.host, tries) { pingRefusal(it, HostCheck.Ping, server) }
                         if (hostPing.running) rememberPingCount(HOST_PING_COUNT_KEY, tries)
                     }
                 }
@@ -11417,7 +11423,7 @@ class AppViewModel @JvmOverloads constructor(
                         stopTraceroute()
                         tracerouteJob?.join()
                     }
-                    if (hostCheck == request) startTraceroute(server.host)
+                    if (hostCheck == request) startTraceroute(server.host, server)
                 }
             }
         }
@@ -11449,9 +11455,10 @@ class AppViewModel @JvmOverloads constructor(
      * Trace the route to [host] from the phone, streaming each hop. Runs the platform `traceroute`
      * binary if present; many Android builds ship it (toybox), but not all. If it can't be launched
      * we surface a clear message rather than failing silently. The process handle lets
-     * [stopTraceroute] interrupt a blocked readLine().
+     * [stopTraceroute] interrupt a blocked readLine(). [saved] is the host it was asked from, whose
+     * route alone decides whether it may run ([pingRefusal]).
      */
-    fun startTraceroute(host: String) {
+    fun startTraceroute(host: String, saved: ServerEntity? = null) {
         if (tracerouteRunning) return
         // The same rule as ping: one name or address, never an option.
         val target = EndpointChecks.pingHost(host)
@@ -11464,7 +11471,7 @@ class AppViewModel @JvmOverloads constructor(
         tracerouteJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 // A trace from the phone goes direct, so a host reached only through its tunnel gets none.
-                pingRefusal(target, HostCheck.Traceroute)?.let { refused ->
+                pingRefusal(target, HostCheck.Traceroute, saved)?.let { refused ->
                     withContext(Dispatchers.Main) { tracerouteLines = listOf(refused) }
                     return@launch
                 }

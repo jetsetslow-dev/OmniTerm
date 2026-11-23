@@ -130,6 +130,16 @@ internal fun alertThresholdError(
  * would be checked, and alert, once per host. A bare TCP port and a bare DNS name are checked on
  * each host's own address, so they suit any number of hosts.
  */
+/**
+ * What is wrong with a ping check's count as typed, or null: 1 to [EndpointChecks.MAX_PING_COUNT].
+ * Nothing typed is no count; other checks take none.
+ */
+internal fun alertPingCountError(metricName: String, input: String): String? {
+    if (metricName != EndpointChecks.PING) return null
+    // A count with no problem is null too, so `?.let(…) ?: "required"` refused a valid one.
+    return EndpointChecks.pingCountProblem(input.trim().toIntOrNull())
+}
+
 internal fun alertTargetError(metricName: String, target: String, hostIds: Collection<Int>): String? {
     if (!EndpointChecks.isEndpointMetric(metricName)) return null
     val trimmed = target.trim()
@@ -1058,11 +1068,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
         // user expects it to, so refuse to save instead of guessing.
         val thresholdError = alertThresholdError(threshInput, metricSelect, measurementSystem)
         val targetError = alertTargetError(metricSelect, targetInput, selectedSrvIds)
-        val pingCountError = if (metricSelect == EndpointChecks.PING) {
-            pingCountInput.trim().toIntOrNull()?.let(EndpointChecks::pingCountProblem) ?: stringResource(R.string.ping_count_check_required)
-        } else {
-            null
-        }
+        val pingCountError = alertPingCountError(metricSelect, pingCountInput)
         // A check runs unattended every minute, so only a script that reads can be one.
         val scriptError = if (metricSelect == HostChecks.SCRIPT_CHECK) {
             ScriptChecks.problem(checkScript, checkScript?.let { commandDangerHits(it.command) }.orEmpty())
