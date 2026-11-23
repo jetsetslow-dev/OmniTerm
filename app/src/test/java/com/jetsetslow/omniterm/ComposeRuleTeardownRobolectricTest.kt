@@ -1,0 +1,81 @@
+package com.jetsetslow.omniterm
+
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextInput
+import com.jetsetslow.omniterm.ui.PathTextField
+import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import java.io.File
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.Description
+import org.junit.runner.RunWith
+import org.junit.runners.model.Statement
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * A Compose rule leaves nothing on the main looper when it finishes. Closing a focused text field
+ * in the rule's teardown queued Compose's main-thread work after the test's last idle; Robolectric
+ * dropped it before the next test, and every later screen in the sandbox stopped updating (the
+ * status-bar test then saw the bars stay as the first frame drew them).
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35])
+class ComposeRuleTeardownRobolectricTest {
+
+    @Before
+    fun skipOnAarch64() {
+        assumeFalse(
+            "Robolectric native runtime is not available on Linux aarch64 hosts.",
+            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
+                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
+        )
+    }
+
+    @Test
+    fun aComposeRuleLeavesNothingQueuedForTheNextTest() {
+        assertTrue("Compose's main dispatcher runs work before the rule starts", composeMainDispatcherRuns())
+        val rule = createComposeRule()
+        val typing = object : Statement() {
+            override fun evaluate() {
+                rule.setContent {
+                    MyApplicationTheme {
+                        var path by remember { mutableStateOf("/srv") }
+                        PathTextField(value = path, onValueChange = { path = it }, autofocus = true)
+                    }
+                }
+                rule.onNode(hasSetTextAction()).performTextInput("/logs")
+                rule.onNode(hasSetTextAction()).assertTextEquals("/srv/logs")
+            }
+        }
+        rule.apply(typing, Description.createTestDescription(javaClass, "typing in a focused field")).evaluate()
+        assertTrue(
+            "work was due on the main looper after the rule's teardown; Robolectric drops it before the next test",
+            shadowOf(Looper.getMainLooper()).isIdle,
+        )
+    }
+
+    @Test
+    fun everyTestUsesTheProjectsComposeRule() {
+        val root = generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "app/src/test/java") }
+            .first { it.isDirectory }
+        val direct = Regex("""import androidx\.compose\.ui\.test\.junit4\.v2\.createComposeRule\s*$""", RegexOption.MULTILINE)
+        val found = root.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" && direct.containsMatchIn(it.readText()) }
+            .map { it.relativeTo(root).path }
+            .toList()
+        assertTrue("tests using Compose's rule directly instead of createComposeRule() in ComposeMainThread.kt:\n" + found.joinToString("\n"), found.isEmpty())
+    }
+}

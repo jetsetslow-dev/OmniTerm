@@ -211,16 +211,32 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   on a card and every bar fill is 3:1 or more on its track. `ThemeContrastTest` now checks
   gridlines on every surface; on the old values it failed for Light, Dark and AMOLED (lowest
   1.48:1). The seeded chart redrawn in Dark and Light still matches the stored rows.
-- **Follow-up: the bar test under the gate's load.** The quick gate failed
-  `SystemBarsFollowAppThemeRobolectricTest` twice: each case ran frames for the 5 s it allowed
-  without the bars matching. Alone, the class's first screen takes about 5 s to open, and the
-  bars match on its first frame; under the gate (both flavours and lint, four workers) the saved
-  theme can arrive after that frame, and the frames that follow take longer than the 5 s left.
-  Every case now waits up to 20 s and stops as soon as the bars match, and a test that would have
-  shown the crash-report screen says so. A new test switches to Light while the app is open (the
-  path a late-arriving theme takes): with the bars set once from the first frame it failed
-  ("status bar icons dark after switching to Light expected:<true> but was:<false>"). On the
-  phone, switching theme in Settings moved the bars every time (see the device checks).
+- **Follow-up: the bar test failed in the gate because of another test.** The quick gate failed
+  `SystemBarsFollowAppThemeRobolectricTest` three times, while the class passed every time on its
+  own. The first explanation (slow frames under load; the wait went from 5 s to 20 s) was wrong:
+  in the gate the bars never moved, and the cases failed after the full 20 s.
+  - **Cause.** Compose does its main-thread work on one dispatcher, shared by every test class in
+    a Robolectric sandbox. It hands that work to the main looper as one message, and posts no
+    other until that message has run. `PathTextFieldRobolectricTest`'s Compose rule queued the
+    message in its own teardown, closing a focused text field, after the test's last idle.
+    Robolectric empties the main looper between tests, so the dispatcher stayed stuck for the
+    rest of the sandbox. A screen opened later drew once and never updated, so the bars kept the
+    phone's theme from the first frame. It failed in every full run with the gate's settings (4
+    of 4) and in about half the runs of the two classes together.
+  - **Fix (tests only).** One project `createComposeRule()` runs what the rule's teardown queued,
+    and all 24 tests that used Compose's rule directly now use it. A new test checks that none goes
+    back to Compose's rule. The screen harness checks the dispatcher before it opens a screen, so
+    a stuck dispatcher is named at once instead of after a 20 s wait. Each bar case still waits
+    for the bars rather than reading them at one moment.
+  - **Negative control.** The new `ComposeRuleTeardownRobolectricTest`, run on Compose's own rule,
+    failed 4 of 4 ("work was due on the main looper after the rule's teardown"), and its guard
+    listed the 24 files. With the fix, the path-field class followed by the bar class passed 4 of
+    4 (it failed 1 of 2 before), and the full unit suite with the gate's settings passed: 1461
+    tests, 0 failed.
+  - **Still true.** A test that switches to Light while the app is open covers the path a late
+    setting takes; with the bars set once from the first frame it failed ("status bar icons dark
+    after switching to Light expected:<true> but was:<false>"). On the phone, switching theme in
+    Settings moved the bars every time (see the device checks).
 
 ### The tmux choice on every host, remembered per host (item 1)
 

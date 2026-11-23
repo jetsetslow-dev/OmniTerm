@@ -1,7 +1,6 @@
 package com.jetsetslow.omniterm
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import com.jetsetslow.omniterm.ui.StatusDot
 import org.junit.Assert.assertEquals

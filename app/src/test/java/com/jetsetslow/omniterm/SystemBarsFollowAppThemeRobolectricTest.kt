@@ -106,8 +106,7 @@ class SystemBarsFollowAppThemeRobolectricTest {
         app.idleUntil("the theme setting was read") { screen.model.isDarkModeEnabled == appDark }
         val window = screen.activity.window
         val bars = WindowCompat.getInsetsController(window, window.decorView)
-        // The setting can arrive after the first frame; the bars follow at the next one. Under the
-        // gate's load a cold first screen took longer than the 5 s this used to allow.
+        // The setting can arrive after the first frame; the bars follow at the next one.
         runFramesUntil { bars.isAppearanceLightStatusBars == expected && bars.isAppearanceLightNavigationBars == expected }
         val state = "app dark setting ${screen.model.isDarkModeEnabled}, phone night ${RuntimeEnvironment.getQualifiers().contains("night") && !RuntimeEnvironment.getQualifiers().contains("notnight")}"
         assertEquals("status bar icons dark for $case ($state)", expected, bars.isAppearanceLightStatusBars)
