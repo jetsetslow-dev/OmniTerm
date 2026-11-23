@@ -40,7 +40,10 @@ import org.junit.Test
  *   a pooled session from before, and not when its tunnel cannot connect;
  * - on a Wi-Fi a tunnel is listed as not needed on, its host is reached directly, and off that
  *   list it is behind the tunnel again;
- * - a tunnel a host still uses cannot be deleted.
+ * - a tunnel a host still uses cannot be deleted;
+ * - the host list's badge names the tunnel only while a host's connection goes through it, and a
+ *   host's own Ping is refused while the host is reached only through its tunnel, but runs on the
+ *   Wi-Fi the tunnel is not needed on (screenshots `vpn-*` in the app's files folder).
  * Run with `./scripts/test-hosts.sh suite E2eVpnTunnelTest omniterm_e2e_vpn=yes wg_client_key
  * wg_server_pub user pass`. Everything it adds is removed again.
  */
@@ -81,6 +84,7 @@ class E2eVpnTunnelTest {
             return vm.servers.value.single { it.name == name }.id.also { added += it }
         }
 
+        val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
         try {
             // Added on the screen: a broken configuration says why and cannot be saved.
             composeRule.runOnUiThread { vm.navigateTo(Screen.VpnTunnels) }
@@ -110,6 +114,10 @@ class E2eVpnTunnelTest {
             assertTrue("a handshake happened", TunnelManager.statuses.value.getValue(tunnel.id).lastHandshake > 0)
             composeRule.waitUntil(10_000) { has("vpn.status.${tunnel.id}") }
             composeRule.onNodeWithTag("vpn.status.${tunnel.id}").assert(hasText("Connected", substring = true))
+            // Its badge names the tunnel while its connection goes through it, and its own Ping,
+            // which would go directly, is refused.
+            composeRule.assertTunnelBadge(vm, inside, tunnel.id, tunnelName, shot = "vpn-badge-through-tunnel")
+            composeRule.assertHostPing(vm, vm.servers.value.single { it.id == inside }, tunnelName, refused = true, shot = "vpn-ping-refused")
 
             // A host that answers directly...
             val direct = addHost("E2E VPN direct $stamp", "127.0.0.1", 2201, null)
@@ -163,6 +171,9 @@ class E2eVpnTunnelTest {
             val (homeStatus, homeOut) = broadcast(stranded, "echo vpn-$stamp-home")
             assertEquals(homeOut, BroadcastStatus.Success, homeStatus)
             assertTrue(homeOut, homeOut.contains("vpn-$stamp-home"))
+            // Direct there: no badge, and its own Ping runs.
+            composeRule.assertNoTunnelBadge(vm, stranded, broken.name, shot = "vpn-home-wifi-no-badge")
+            composeRule.assertHostPing(vm, vm.servers.value.single { it.id == stranded }, broken.name, refused = false, shot = "vpn-home-wifi-ping")
 
             // Off the list again, it is back behind its tunnel: the direct session from a moment
             // ago is not reused, and it fails instead of going direct.
@@ -173,6 +184,8 @@ class E2eVpnTunnelTest {
             val (awayStatus, awayOut) = broadcast(stranded, "echo vpn-$stamp-away")
             assertFalse("never reached directly once the Wi-Fi is off the list: $awayOut", awayOut.contains("vpn-$stamp-away"))
             assertTrue(awayOut, awayStatus != BroadcastStatus.Success)
+            composeRule.assertNoTunnelBadge(vm, stranded, broken.name)
+            composeRule.assertHostPing(vm, vm.servers.value.single { it.id == stranded }, broken.name, refused = true, shot = "vpn-away-ping-refused")
 
             // A tunnel hosts still use cannot be deleted.
             var refusal: String? = "pending"
@@ -182,6 +195,7 @@ class E2eVpnTunnelTest {
             assertTrue(refusal!!, refusal!!.contains("E2E VPN inside $stamp"))
             assertTrue(vm.tunnels.value.any { it.id == tunnel.id })
         } finally {
+            runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
             composeRule.runOnUiThread {
                 added.forEach { id -> vm.servers.value.find { it.id == id }?.let { vm.deleteServer(it) } }
             }

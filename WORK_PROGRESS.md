@@ -545,7 +545,29 @@ the phone in light mode and again in dark mode, before and after these changes.
 | Frames drawn in 5 s with the editor still, two tabs marked | 28 (20 with none marked: the cursor) |
 | Not run | `E2eNebulaTunnelTest` and `E2eCloudflareAccessTunnelTest`: their fixtures are stopped, and Access needs a fixture library build; their Test buttons keep the tags they use |
 
-Found on the way, not changed here: Monitor's live memory gauge and chart are drawn in the warning
+### Tunnel, ping and Term checks (items 4 and 2, and Unit A's leftovers)
+
+Same emulator, a clean install of this branch's debug build with the Access fixture's tunnel
+library, repo fixtures only. Screens kept are named in brackets. The device suites save screens,
+so each turns OmniTerm's screenshot block off for its run and back on after; a picture is taken
+once the display shows the frame (before that, one host-list picture showed the screen just left).
+
+| Check | Result |
+| --- | --- |
+| `E2eVpnTunnelTest` (`omniterm_e2e_vpn=yes`, `wg_client_key`, `wg_server_pub`, `user`, `pass`) | 1 of 1 passed: badge through WireGuard, its Ping refused; on the Wi-Fi it is not needed on, no badge and Ping runs; off that list, refused again (`vpn-*`) |
+| `E2eTailscaleTunnelTest` (`omniterm_e2e_tailscale=yes`, `ts_key`, `ts_behind`, `user`, `pass`) | 1 of 1 passed: badge through Headscale; a host whose tunnel is not signed in reads "Offline (tunnel down)" with the reason, and its Ping is refused (`tailscale-*`) |
+| `E2eNebulaTunnelTest` (`omniterm_e2e_nebula=yes`, `nebula_config`, `user`, `pass`) | 1 of 1 passed: badge through Nebula; none on the Wi-Fi it is not needed on (`nebula-*`) |
+| `E2eCloudflareAccessTunnelTest` (`omniterm_e2e_access=yes`, `access_config`, `access_ca`, `user`, `pass`) | 1 of 1 passed: badge through Access; none on the Wi-Fi it is not needed on (`access-*`) |
+| `E2ePingCountsTest` (`omniterm_e2e_ping=yes`) | 1 of 1 passed: the Ping tab, a host's Ping and a ping check each with an invalid count, 3 and 0 (a check refuses 0 with the reason) (`ping-tab-*`, `host-ping-*`, `alert-ping-*`) |
+| A ping until stopped, then: the Ping tab left; the app in the background; the host pop-up closed; the app in the background | no `ping` process on the phone after 130, 41, 255 and 33 ms |
+| `E2eTermHostErrorsTest` (`omniterm_e2e_term_hosts=yes`, `user`, `pass`) | 1 of 1 passed: the words tick the control-mode box; B's failed connect stays with B; offline C's shows on C's card; the split pane's PICK offers the choice for each tmux host (`term-*`) |
+| `AppDatabaseMigrationTest` (no arguments) | 16 of 16 passed; without the 31 to 32 migration, the version 32 test failed ("A migration from 31 to 32 was required but not found") |
+| Not run | rotation during a ping |
+
+Found on the way, not changed here: on the Wi-Fi a tunnel is not needed on, a host the suite then
+reached directly still showed its last check's result through the tunnel ("Offline", or "outside
+this tunnel's AllowedIPs") until its next check: saving the Wi-Fi list does not check its hosts
+again. Monitor's live memory gauge and chart are drawn in the warning
 colour at any level (amber at 30%); history no longer is. A black background (`ESC[40m`) is stored
 as the same value the terminal uses for "no background", so it draws as the theme's background:
 Solarized shows base03 instead of base02, and a light terminal would show white.

@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -19,7 +18,6 @@ import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
-import java.io.File
 
 /**
  * Pictures of the editor on a device for a person to compare: a long shell script, YAML file,
@@ -66,7 +64,7 @@ class E2eCodeEditorGutterTest {
             }
         }
         composeRule.waitForIdle()
-        save(composeRule.onRoot().captureToImage().asAndroidBitmap(), "$name-top")
+        saveE2eScreenshot(composeRule.onRoot().captureToImage().asAndroidBitmap(), "$name-top")
         // Slow drags, so no fling carries the view to the end.
         repeat(2) {
             composeRule.onRoot().performTouchInput { swipeUp(startY = bottom - 40f, endY = top + 400f, durationMillis = 2_000) }
@@ -74,12 +72,7 @@ class E2eCodeEditorGutterTest {
         }
         composeRule.mainClock.advanceTimeBy(2_000)
         composeRule.waitForIdle()
-        save(composeRule.onRoot().captureToImage().asAndroidBitmap(), "$name-scrolled")
-    }
-
-    private fun save(bitmap: Bitmap, name: String) {
-        val dir = requireNotNull(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null))
-        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        saveE2eScreenshot(composeRule.onRoot().captureToImage().asAndroidBitmap(), "$name-scrolled")
     }
 
     private fun shellScript() = buildString {

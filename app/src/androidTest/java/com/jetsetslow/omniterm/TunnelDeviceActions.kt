@@ -1,12 +1,27 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.test.ext.junit.rules.ActivityScenarioRule
+import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.tunnel.LiveRoute
+import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
+import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BroadcastStatus
+import com.jetsetslow.omniterm.ui.HostCheck
+import com.jetsetslow.omniterm.ui.Screen
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+
+private typealias AppRule = AndroidComposeTestRule<ActivityScenarioRule<MainActivity>, MainActivity>
 
 /** Shared real SSH proof for each tunnel kind, including accepting only the disposable host key. */
-internal fun AndroidComposeTestRule<ActivityScenarioRule<MainActivity>, MainActivity>.tunnelBroadcast(
+internal fun AppRule.tunnelBroadcast(
     vm: AppViewModel,
     serverId: Int,
     command: String,
@@ -21,4 +36,87 @@ internal fun AndroidComposeTestRule<ActivityScenarioRule<MainActivity>, MainActi
         finished
     }
     return runOnIdle { vm.broadcastResults.single { it.serverId == serverId }.let { it.status to it.output } }
+}
+
+/** The tunnel host [serverId]'s connections go through now, the one its badge names; null for none. */
+internal fun liveTunnelOf(serverId: Int): LiveRoute? =
+    LiveRoutes.route(LiveRoutes.through.value, TunnelManager.statuses.value, LiveRoutes.host(serverId))
+
+private fun badgeOf(tunnelName: String) = hasContentDescription("Connected through tunnel $tunnelName")
+
+/**
+ * Host [serverId] was just reached through tunnel [tunnelName]: the host list shows its badge.
+ * Saves the screen as [shot] when given.
+ */
+internal fun AppRule.assertTunnelBadge(vm: AppViewModel, serverId: Int, tunnelId: Int, tunnelName: String, shot: String? = null) {
+    waitUntil(15_000) { liveTunnelOf(serverId) != null }
+    assertEquals(LiveRoute(tunnelId, tunnelName), liveTunnelOf(serverId))
+    onHostCard(vm, serverId) {
+        waitUntil(15_000) { showsNode(badgeOf(tunnelName)) }
+        shot?.let { saveScreen(it) }
+    }
+}
+
+/**
+ * Runs [block] on the host list searched down to host [serverId]'s card, then clears the search
+ * and goes back to the screen the suite was on.
+ */
+private fun AppRule.onHostCard(vm: AppViewModel, serverId: Int, block: () -> Unit) {
+    val name = vm.servers.value.single { it.id == serverId }.name
+    val back = runOnIdle { vm.currentScreen }
+    runOnUiThread { vm.serverSearchText = name; vm.navigateTo(Screen.Servers) }
+    try {
+        block()
+    } finally {
+        runOnUiThread { vm.serverSearchText = ""; vm.navigateTo(back) }
+    }
+}
+
+/**
+ * Host [serverId]'s tunnel cannot start: its card reads "Offline (tunnel down)" with the tunnel's
+ * reason, and offers VPN tunnels. Saves the screen as [shot].
+ */
+internal fun AppRule.assertTunnelDown(vm: AppViewModel, serverId: Int, shot: String? = null) {
+    waitUntil(60_000) { var down = false; runOnUiThread { down = serverId in vm.tunnelDownReasons }; down }
+    onHostCard(vm, serverId) {
+        waitUntil(15_000) { showsNode(hasTestTag("server.tunnelDown.$serverId")) }
+        waitUntil(15_000) { showsNode(hasText("Offline (tunnel down)", substring = true)) }
+        assertTrue(showsNode(hasText("Open VPN tunnels")))
+        shot?.let { saveScreen(it) }
+    }
+}
+
+/** Host [serverId] went direct, or nothing carries it: no route, and no badge naming [tunnelName]. */
+internal fun AppRule.assertNoTunnelBadge(vm: AppViewModel, serverId: Int, tunnelName: String, shot: String? = null) {
+    assertNull(liveTunnelOf(serverId))
+    onHostCard(vm, serverId) {
+        waitForIdle()
+        assertFalse("no badge for $tunnelName", onAllNodes(badgeOf(tunnelName), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        shot?.let { saveScreen(it) }
+    }
+}
+
+/**
+ * A host's own Ping, from its card's menu: refused while [host] is reached only through tunnel
+ * [tunnelName] here, or run (and answered) when [refused] is false. Saves the pop-up as [shot].
+ */
+internal fun AppRule.assertHostPing(vm: AppViewModel, host: ServerEntity, tunnelName: String, refused: Boolean, shot: String? = null) {
+    val back = runOnIdle { vm.currentScreen }
+    runOnUiThread { vm.serverSearchText = host.name; vm.navigateTo(Screen.Servers); vm.runHostCheck(host, HostCheck.Ping, 1) }
+    waitUntil(20_000) {
+        var done = false
+        runOnUiThread { done = vm.hostPing.end != null && !vm.hostPing.running && vm.hostCheckLines.isNotEmpty() }
+        done
+    }
+    val lines = runOnIdle { vm.hostCheckLines }
+    if (refused) {
+        assertEquals(
+            listOf("Ping through $tunnelName isn't available yet. This host is reached only through that VPN tunnel here, and a ping from the phone would go to it directly."),
+            lines,
+        )
+    } else {
+        assertFalse("pinged, not refused: $lines", lines.any { "isn't available yet" in it })
+    }
+    shot?.let { saveScreen(it) }
+    runOnUiThread { vm.closeHostCheck(); vm.serverSearchText = ""; vm.navigateTo(back) }
 }

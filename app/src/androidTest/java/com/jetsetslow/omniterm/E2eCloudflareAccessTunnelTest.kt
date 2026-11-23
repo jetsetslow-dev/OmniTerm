@@ -30,7 +30,8 @@ import org.junit.Test
  * `scripts/build-tunnel.sh --access-fixture`, then the app built with `-Pomniterm.tunnelAar` set to
  * that library. With `./scripts/test-hosts.sh cloudflare-access` up, run
  * `./scripts/test-hosts.sh suite E2eCloudflareAccessTunnelTest omniterm_e2e_access=yes access_config access_ca user pass`:
- * the service token and CA reach the app's private files on adb's standard input.
+ * the service token and CA reach the app's private files on adb's standard input. The host list's
+ * badge names the tunnel for a host reached through it, and none on the Wi-Fi it is not needed on.
  */
 class E2eCloudflareAccessTunnelTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
@@ -77,6 +78,7 @@ class E2eCloudflareAccessTunnelTest {
             rule.waitUntil(20_000) { shown("vpn.access.result") }
             rule.onNodeWithTag("vpn.access.result").assert(hasText(expected, substring = true))
         }
+        val screenshotsBlocked = rule.allowE2eScreenshots(vm)
         try {
             rule.runOnUiThread { vm.isAppLocked = false; vm.navigateTo(Screen.VpnTunnels) }
             rule.waitUntil(15_000) { shown("vpn.add.access") }
@@ -110,7 +112,9 @@ class E2eCloudflareAccessTunnelTest {
             rule.onNodeWithText(context.getString(R.string.cancel)).performClick()
             rule.runOnUiThread { vm.navigateTo(Screen.VpnTunnels) }
             rule.waitUntil(15_000) { shown("vpn.edit.${tunnel.id}") }
-            command(addHost(settings.hostname), true)
+            val reached = addHost(settings.hostname)
+            command(reached, true)
+            rule.assertTunnelBadge(vm, reached, tunnel.id, label, shot = "access-badge-through-tunnel")
             // Access reaches only the SSH service its hostname publishes: anything else, such as a
             // port check or a web client, is refused rather than sent into that SSH service.
             val other = runCatching { TunnelManager.dial(tunnel.id, settings.hostname, 443, 10_000, TunnelUse.OTHER) }
@@ -151,10 +155,13 @@ class E2eCloudflareAccessTunnelTest {
             rule.onNodeWithTag("vpn.save").performClick()
             rule.waitUntil(15_000) { vm.tunnels.value.single { it.id == tunnel.id }.directWifi == wifi }
             command(wrong, true)
+            // Direct on that Wi-Fi: no badge.
+            rule.assertNoTunnelBadge(vm, wrong, label, shot = "access-home-wifi-no-badge")
             action { callback -> vm.saveTunnel(tunnel.id, label, null, emptyList(), TunnelKinds.CLOUDFLARE_ACCESS, callback) }
             rule.waitUntil(15_000) { vm.tunnels.value.single { it.id == tunnel.id }.directWifi.isEmpty() }
             command(wrong, false)
         } finally {
+            runCatching { rule.blockE2eScreenshots(vm, screenshotsBlocked) }
             rule.runOnUiThread { hosts.forEach { id -> vm.servers.value.find { it.id == id }?.let { vm.deleteServer(it) } } }
             rule.waitUntil(15_000) { vm.servers.value.none { it.id in hosts } }
             tunnelId?.let { id -> action { vm.deleteTunnel(id, it) } }

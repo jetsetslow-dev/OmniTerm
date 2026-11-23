@@ -37,7 +37,8 @@ import org.junit.Test
  * node bridging to internal-a. Run with
  * `./scripts/test-hosts.sh suite E2eNebulaTunnelTest omniterm_e2e_nebula=yes nebula_config user pass`:
  * the phone's identity reaches the app's private files on adb's standard input. No certificate or
- * key is put in instrumentation arguments, source, logs or screenshots.
+ * key is put in instrumentation arguments, source, logs or screenshots. The host list's badge names
+ * the tunnel for a host reached through it, and none on the Wi-Fi the tunnel is not needed on.
  */
 class E2eNebulaTunnelTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
@@ -82,6 +83,7 @@ class E2eNebulaTunnelTest {
                 assertFalse("Host must never be reached by its direct address", output.contains(marker))
             }
         }
+        val screenshotsBlocked = rule.allowE2eScreenshots(vm)
         try {
             rule.runOnUiThread { vm.isAppLocked = false; vm.navigateTo(Screen.VpnTunnels) }
             rule.waitUntil(15_000) { visible("vpn.add.nebula") }
@@ -109,7 +111,9 @@ class E2eNebulaTunnelTest {
                 assertFalse("Encrypted at rest", AppDatabase.getDatabase(context).tunnelDao().get(tunnel.id)!!.config.contains("NEBULA"))
             }
             // Same direct address but overlay SSH port is 22. Only the fixture node can answer.
-            probe(host("inside", "10.88.0.3", 22), true)
+            val inside = host("inside", "10.88.0.3", 22)
+            probe(inside, true)
+            rule.assertTunnelBadge(vm, inside, tunnel.id, name, shot = "nebula-badge-through-tunnel")
             rule.waitUntil(10_000) { visible("vpn.kind.${tunnel.id}") }
             rule.onNodeWithTag("vpn.kind.${tunnel.id}").assert(hasText("Nebula"))
             rule.waitUntil(10_000) { (TunnelManager.statuses.value[tunnel.id]?.bytesIn ?: 0) > 0 }
@@ -152,6 +156,8 @@ class E2eNebulaTunnelTest {
             rule.onNodeWithTag("vpn.save").performClick()
             rule.waitUntil(15_000) { vm.tunnels.value.single { it.id == tunnel.id }.directWifi == wifi }
             probe(stranded, true)
+            // Direct on that Wi-Fi: no badge.
+            rule.assertNoTunnelBadge(vm, stranded, name, shot = "nebula-home-wifi-no-badge")
             // Removing the positive Wi-Fi exception closes pooled direct sessions.
             save { callback -> vm.saveTunnel(tunnel.id, name, null, emptyList(), TunnelKinds.NEBULA, callback) }
             rule.waitUntil(15_000) { vm.tunnels.value.single { it.id == tunnel.id }.directWifi.isEmpty() }
@@ -159,6 +165,7 @@ class E2eNebulaTunnelTest {
             // An address outside the certificate is refused at once, even though it answers direct.
             probe(host("outside", "127.0.0.1", 2201), false)
         } finally {
+            runCatching { rule.blockE2eScreenshots(vm, screenshotsBlocked) }
             rule.runOnUiThread { hosts.forEach { id -> vm.servers.value.find { it.id == id }?.let { vm.deleteServer(it) } } }
             rule.waitUntil(15_000) { vm.servers.value.none { it.id in hosts } }
             tunnelId?.let { id -> save { callback -> vm.deleteTunnel(id, callback) } }

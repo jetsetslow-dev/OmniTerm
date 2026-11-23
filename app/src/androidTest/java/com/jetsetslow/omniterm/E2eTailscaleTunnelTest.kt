@@ -39,7 +39,8 @@ import org.junit.Test
  *   the device's keys are kept encrypted for the tunnel alone;
  * - a host that answers directly, once the tunnel is picked, is never dialled directly;
  * - a tunnel without a key shows a Sign in button and carries nothing, and its host never goes
- *   direct.
+ *   direct: it reads "Offline (tunnel down)" with the reason, and its own Ping is refused;
+ * - the host reached through the tailnet has its badge (screenshots `tailscale-*`).
  * Run with `./scripts/test-hosts.sh suite E2eTailscaleTunnelTest omniterm_e2e_tailscale=yes ts_key
  * ts_behind user pass` (the key and address are written by `./scripts/test-hosts.sh up` or
  * `tailnet`). Everything it adds is removed again.
@@ -82,6 +83,7 @@ class E2eTailscaleTunnelTest {
             return vm.servers.value.single { it.name == name }.id.also { added += it }
         }
 
+        val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
         try {
             // Added on the screen.
             composeRule.runOnUiThread { vm.navigateTo(Screen.VpnTunnels) }
@@ -116,6 +118,7 @@ class E2eTailscaleTunnelTest {
             assertTrue(status.addresses, status.addresses.startsWith("100."))
             composeRule.waitUntil(10_000) { has("vpn.status.${tunnel.id}") }
             composeRule.onNodeWithTag("vpn.status.${tunnel.id}").assert(hasText("Connected as 100.", substring = true))
+            composeRule.assertTunnelBadge(vm, behind, tunnel.id, tunnelName, shot = "tailscale-badge-through-tunnel")
             // The device's keys: kept for the tunnel alone, and encrypted.
             val node = runBlocking { repository.tunnelNodeState(tunnel.id) }
             assertTrue("the node's keys are kept", node.contains("_machinekey"))
@@ -148,7 +151,11 @@ class E2eTailscaleTunnelTest {
             val (strandedStatus, strandedOut) = broadcast(stranded, "echo ts-$stamp-stranded")
             assertFalse("never reached directly: $strandedOut", strandedOut.contains("ts-$stamp-stranded"))
             assertTrue(strandedOut, strandedStatus != BroadcastStatus.Success && strandedOut.contains("is not signed in"))
+            composeRule.assertTunnelDown(vm, stranded, shot = "tailscale-offline-tunnel-down")
+            composeRule.assertNoTunnelBadge(vm, stranded, waiting.name)
+            composeRule.assertHostPing(vm, vm.servers.value.single { it.id == stranded }, waiting.name, refused = true, shot = "tailscale-tunnel-down-ping-refused")
         } finally {
+            runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
             composeRule.runOnUiThread {
                 added.forEach { id -> vm.servers.value.find { it.id == id }?.let { vm.deleteServer(it) } }
             }
