@@ -76,6 +76,10 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   like a warning. The history chart keeps the host's colour.
 - In the Light theme a selected filter chip, Term's SINGLE and VIEW buttons and the incoming-share
   card are the theme's light cyan, no longer Material's default lavender.
+- Host Scan scans the Wi-Fi or Ethernet network the phone is on at its real size (a /24 to a /22),
+  never mobile data or a VPN, and says why when it cannot. It has a "Pings per address" field (1
+  to 5), shows its progress, lists devices as it finds them, and "Cancel scan" stops it at once.
+  The network-share scan takes a typed /22 to /30 too.
 - Files › Bookmarks shows the tunnel badge on a bookmark whose host is connected through a VPN
   tunnel, as the host list does.
 - A host is checked again as soon as its way of connecting changes: when the phone joins or
@@ -704,6 +708,41 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   the host it reached through the tunnel and checks the badge in Files › Bookmarks.
 - **Negative control.** On the extracted row before the badge: "could not find any node that
   satisfies: (ContentDescription = 'Connected through tunnel office-wg')".
+
+### Host Scan: the real subnet, pings per address, progress and Cancel (Unit C1's leftover and C2's base)
+
+- **Cause.** Host Scan took the first IPv4 interface Java listed and swept its /24: with mobile
+  data or a VPN listed first it swept the carrier's or the VPN's network, and on a /23 or /22 LAN
+  it missed the rest. It pinged each address once, ran on the calling screen's scope (leaving the
+  tab stopped it, with nothing said), and showed only a spinner. The share scan accepted only a
+  typed /24 and guessed the phone's network the same way.
+- **Fix.** One plain `LanNetwork` (in `data`) picks the network: the active Wi-Fi or Ethernet
+  network, else the first one, never a VPN or mobile data; its real prefix, /24 to /22 (1,022
+  addresses), a wider one refused with its size and the reason; a /30 is the narrowest.
+  `AndroidLanLinks` reads the networks from Android (a network callback for Wi-Fi and Ethernet,
+  once per scan; no deprecated `allNetworks`). Host Scan and the share scan both use it, and the
+  old `expandScanTargets` and `localIpv4Prefixes` are gone. `LanScan` (plain) holds the sweep: at
+  most 64 addresses at once, its progress, and "pings per address" 1 to 5 (0 is refused: a scan
+  has to finish). The view model runs the scan as its own job, so moving between the network
+  tools keeps it; it shows the subnet and "N of M addresses", lists devices as they answer, and
+  "Cancel scan" stops it at once (the state changes on the tap; a probe already waiting is left
+  to time out unseen) and keeps what was found. The result line says what was found and where,
+  where it was cancelled, or why it did not run. The pings field is C1's count field, now one
+  shared `CountField` that the Tools ping, a host's Ping and the alert rule's ping count use too.
+  The count is kept from the last scan.
+- **Evidence.** `LanNetworkTest` (5: the active Wi-Fi's /23 with mobile data and a VPN listed
+  first, 510 addresses without network and broadcast; Ethernet's /22; the Wi-Fi behind another
+  app's VPN; mobile data or a VPN alone refused; a /16 refused with the reason; typed share-scan
+  targets). `LanScanTest` (2: the pings rule; at most the cap at once, every address counted).
+  `HostScanRobolectricTest` (3, on the view model: the sweep covers exactly the Wi-Fi's /29, 3
+  tries for an address that never answers and 2 for one that answers on its second; 0 and 6
+  pings, a /16 and mobile data refused with their reasons and nothing pinged; Cancel stops at
+  once, keeps the device found, starts no probe after, and is not taken for a fresh scan).
+- **Negative control.** `LanNetworkTest` against the old rule (the first interface, as a /24):
+  all 5 fail ("expected 192.168.4.0/23 but was 10.20.30.0/24", the carrier's network). The view
+  model test with one ping per address whatever was set: "3 tries for one that never answers
+  expected 3 but was 1"; with Cancel leaving the state to the scan's own end: the cancel test
+  fails.
 
 ## Device checks
 

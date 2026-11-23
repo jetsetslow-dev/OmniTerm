@@ -1212,15 +1212,14 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                 ?.let { { Text(it) } },
                         )
                         if (metricSelect == EndpointChecks.PING) {
-                            OutlinedTextField(
+                            CountField(
                                 value = pingCountInput,
-                                onValueChange = { pingCountInput = it.filter(Char::isDigit).take(2) },
-                                label = { Text(stringResource(R.string.ping_count_check_label)) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("alertRule.pingCount"),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                isError = pingCountError != null,
-                                supportingText = { Text(pingCountError ?: stringResource(R.string.ping_count_check_hint)) },
+                                onValueChange = { pingCountInput = it },
+                                label = stringResource(R.string.ping_count_check_label),
+                                error = pingCountError,
+                                tag = "alertRule.pingCount",
+                                hint = stringResource(R.string.ping_count_check_hint),
+                                maxDigits = 2,
                             )
                         }
                         Text(
@@ -1981,7 +1980,8 @@ private fun HostScanTab(viewModel: AppViewModel) {
     // force-refreshes it for everyone. Parent of the pickers — same underlying scanHosts() sweep.
     val hosts = viewModel.hostScanResults
     val scanning = viewModel.isLanScanInProgress
-    val scope = rememberCoroutineScope()
+    val progress = viewModel.lanScanProgress
+    val pingsError = LanScan.pingsProblem(viewModel.hostScanPings.trim().toIntOrNull())
     var actionsFor by remember { mutableStateOf<AppViewModel.ScannedHost?>(null) }
 
     actionsFor?.let { host ->
@@ -1996,23 +1996,58 @@ private fun HostScanTab(viewModel: AppViewModel) {
         Text(stringResource(R.string.sweep_your_local_network_and_gather),
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Button(
-            onClick = { scope.launch { viewModel.refreshLanScan(force = true) } },
-            modifier = Modifier.fillMaxWidth(),
+        CountField(
+            value = viewModel.hostScanPings,
+            onValueChange = { viewModel.hostScanPings = it },
+            label = stringResource(R.string.host_scan_pings),
+            error = pingsError,
+            tag = "hostScan.pings",
+            maxDigits = 1,
             enabled = !scanning,
-        ) {
-            if (scanning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+        )
+        if (scanning) {
+            OutlinedButton(
+                onClick = { viewModel.cancelLanScan() },
+                modifier = Modifier.fillMaxWidth().testTag("hostScan.cancel"),
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.scanning_network))
+                Text(stringResource(R.string.host_scan_cancel))
+            }
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { if (progress.total == 0) 0f else progress.done / progress.total.toFloat() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    stringResource(R.string.host_scan_progress, progress.cidr, progress.done, progress.total),
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("hostScan.progress"),
+                )
             } else {
+                Text(stringResource(R.string.scanning_network), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            Button(
+                onClick = { viewModel.startLanScan() },
+                modifier = Modifier.fillMaxWidth().testTag("hostScan.scan"),
+                enabled = pingsError == null,
+            ) {
                 Icon(Icons.Filled.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(if (hosts.isEmpty()) stringResource(R.string.scan_network) else stringResource(R.string.rescan_network))
             }
-        }
-        if (!scanning && hosts.isEmpty()) {
-            Text(stringResource(R.string.no_hosts_yet_run_a_scan), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            when (val outcome = viewModel.lanScanOutcome) {
+                null -> if (hosts.isEmpty()) {
+                    Text(stringResource(R.string.no_hosts_yet_run_a_scan), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                else -> Text(
+                    hostScanOutcomeText(outcome),
+                    fontSize = 12.sp,
+                    color = if (outcome is AppViewModel.LanScanOutcome.Refused) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("hostScan.result"),
+                )
+            }
         }
         OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
             items(hosts) { host ->
@@ -2026,6 +2061,15 @@ private fun HostScanTab(viewModel: AppViewModel) {
             }
         }
     }
+}
+
+/** Host Scan's result line: what the last scan found and where, where it was stopped, or why it did not run. */
+@Composable
+private fun hostScanOutcomeText(outcome: AppViewModel.LanScanOutcome): String = when (outcome) {
+    is AppViewModel.LanScanOutcome.Found -> pluralStringResource(R.plurals.host_scan_found, outcome.count, outcome.count, outcome.cidr)
+    is AppViewModel.LanScanOutcome.Cancelled ->
+        pluralStringResource(R.plurals.host_scan_cancelled, outcome.count, outcome.done, outcome.total, outcome.cidr, outcome.count)
+    is AppViewModel.LanScanOutcome.Refused -> outcome.reason
 }
 
 // Rich per-host card shared by the Host Scan tab and the LAN host-picker popup, so both surfaces

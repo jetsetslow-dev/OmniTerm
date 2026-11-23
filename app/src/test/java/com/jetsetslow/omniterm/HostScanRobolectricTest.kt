@@ -1,0 +1,176 @@
+package com.jetsetslow.omniterm
+
+import android.app.Application
+import androidx.lifecycle.ViewModelStore
+import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.LanNetwork
+import com.jetsetslow.omniterm.data.LanScan
+import com.jetsetslow.omniterm.data.PingEngine
+import com.jetsetslow.omniterm.data.PingEvent
+import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.AppViewModel.LanScanOutcome
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+
+/**
+ * Host Scan sweeps the network the phone is on ([LanNetwork]) with the pings per address the user
+ * set, says what it found and where, refuses what it cannot do with the reason, and stops at once
+ * when cancelled, keeping what it found.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@OptIn(ExperimentalCoroutinesApi::class)
+class HostScanRobolectricTest {
+    @get:Rule val keyStore = TestAndroidKeyStore()
+
+    private val application: Application get() = ApplicationProvider.getApplicationContext()
+
+    /** Answers [answering] at the [answerOn]th try; with [hold], every other address waits until cancelled. */
+    private class Pings(val answering: Set<String>, val answerOn: Int = 1, val hold: Boolean = false) : PingEngine {
+        val asked = CopyOnWriteArrayList<String>()
+        override fun echo(target: String, count: Int, timeoutMs: Int, ttl: Int?): Flow<PingEvent> = emptyFlow()
+        override suspend fun reachable(target: String, timeoutMs: Int): Boolean {
+            asked += target
+            if (target in answering) return asked.count { it == target } >= answerOn
+            if (hold) awaitCancellation()
+            return false
+        }
+    }
+
+    private fun scanTest(block: suspend (AppViewModel, CoroutineDispatcher) -> Unit) = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val db = AppDatabase.getDatabase(application)
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val model = withContext(main) { AppViewModel(application) }
+            store.put("scan", model)
+            block(model, main)
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    private suspend fun waitUntil(main: CoroutineDispatcher, timeoutMs: Long = 20_000, check: AppViewModel.() -> Boolean, model: AppViewModel): Boolean =
+        withTimeoutOrNull(timeoutMs) {
+            while (!withContext(main) { model.check() }) delay(20)
+            true
+        } ?: false
+
+    @Test
+    fun theScanSweepsThePhonesOwnSubnetWithItsPingsPerAddress() = scanTest { model, main ->
+        val pings = Pings(answering = setOf("192.0.2.10"), answerOn = 2)
+        withContext(main) {
+            model.pingEngine = pings
+            model.lanLinks = {
+                listOf(
+                    LanNetwork.Link(LanNetwork.Kind.CELLULAR, "198.51.100.7", 24),
+                    LanNetwork.Link(LanNetwork.Kind.WIFI, "192.0.2.9", 29, active = true),
+                )
+            }
+            model.hostScanPings = "3"
+            model.startLanScan()
+        }
+        assertTrue("finished", waitUntil(main, check = { !isLanScanInProgress && lanScanOutcome != null }, model = model))
+        val sweep = (9..14).map { "192.0.2.$it" }
+        assertEquals("the Wi-Fi's /29, never mobile data", sweep.toSet(), pings.asked.toSet())
+        assertEquals("3 tries for one that never answers", 3, pings.asked.count { it == "192.0.2.12" })
+        assertEquals("one that answers is not pinged again", 2, pings.asked.count { it == "192.0.2.10" })
+        withContext(main) {
+            assertEquals(LanScanOutcome.Found(1, "192.0.2.8/29"), model.lanScanOutcome)
+            assertEquals(listOf("192.0.2.10"), model.hostScanResults.map { it.ip })
+            assertTrue(model.isLanScanFresh())
+        }
+    }
+
+    @Test
+    fun whatAScanCannotDoIsRefusedWithTheReason() = scanTest { model, main ->
+        val pings = Pings(answering = emptySet())
+        withContext(main) {
+            model.pingEngine = pings
+            model.lanLinks = { listOf(LanNetwork.Link(LanNetwork.Kind.WIFI, "10.1.2.3", 24, active = true)) }
+            model.hostScanPings = "0"
+            assertNull("not started", model.startLanScan())
+            assertEquals(LanScanOutcome.Refused(LanScan.pingsProblem(0)!!), model.lanScanOutcome)
+            assertFalse(model.isLanScanInProgress)
+            model.hostScanPings = "6"
+            assertNull(model.startLanScan())
+            model.hostScanPings = "1"
+            model.lanLinks = { listOf(LanNetwork.Link(LanNetwork.Kind.WIFI, "10.1.2.3", 16, active = true)) }
+            model.startLanScan()
+        }
+        assertTrue(waitUntil(main, check = { !isLanScanInProgress && lanScanOutcome != null }, model = model))
+        withContext(main) {
+            val refused = model.lanScanOutcome as LanScanOutcome.Refused
+            assertTrue(refused.reason, refused.reason.startsWith("This network is a /16 (65,536 addresses)"))
+            model.lanLinks = { listOf(LanNetwork.Link(LanNetwork.Kind.CELLULAR, "10.1.2.3", 24, active = true)) }
+            model.startLanScan()
+        }
+        assertTrue(waitUntil(main, check = { !isLanScanInProgress && lanScanOutcome != null }, model = model))
+        withContext(main) { assertEquals(LanScanOutcome.Refused(LanNetwork.NO_LAN), model.lanScanOutcome) }
+        assertTrue("nothing was pinged: ${pings.asked}", pings.asked.isEmpty())
+    }
+
+    @Test
+    fun cancellingStopsTheScanAtOnceAndKeepsWhatItFound() = scanTest { model, main ->
+        val pings = Pings(answering = setOf("192.0.2.1"), hold = true)
+        withContext(main) {
+            model.pingEngine = pings
+            model.lanLinks = { listOf(LanNetwork.Link(LanNetwork.Kind.WIFI, "192.0.2.50", 24, active = true)) }
+            model.hostScanPings = "1"
+            model.startLanScan()
+        }
+        assertTrue("found the one that answers", waitUntil(main, check = { hostScanResults.any { it.ip == "192.0.2.1" } }, model = model))
+        val stopped = CompletableDeferred<LanScanOutcome?>()
+        withContext(main) {
+            model.cancelLanScan()
+            // At once: no waiting for the probes still out.
+            assertFalse(model.isLanScanInProgress)
+            assertNull(model.lanScanProgress)
+            stopped.complete(model.lanScanOutcome)
+        }
+        val cancelled = stopped.await() as LanScanOutcome.Cancelled
+        assertEquals("192.0.2.0/24", cancelled.cidr)
+        assertEquals(254, cancelled.total)
+        assertEquals(1, cancelled.count)
+        assertTrue(cancelled.toString(), cancelled.done < 254)
+        val asked = pings.asked.size
+        delay(500)
+        assertEquals("no probe starts after a cancel", asked, pings.asked.size)
+        withContext(main) {
+            assertEquals(listOf("192.0.2.1"), model.hostScanResults.map { it.ip })
+            assertFalse("a stopped scan is not a fresh one", model.isLanScanFresh())
+        }
+    }
+}

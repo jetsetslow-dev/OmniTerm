@@ -332,6 +332,17 @@
     <string name="sweep_your_local_network_and_gather">"Sweep your local network and gather as much detail as possible per host: hostname, MAC + vendor, and which common ports answer. Tap a host for actions — save it, ping, port scan, and more."</string>
     <string name="scanning_network">"Scanning network…"</string>
     <string name="no_hosts_yet_run_a_scan">"No hosts yet — run a scan."</string>
+    <string name="host_scan_pings">"Pings per address (1 to 5)"</string>
+    <string name="host_scan_cancel">"Cancel scan"</string>
+    <string name="host_scan_progress">"Scanning %1$s: %2$d of %3$d addresses"</string>
+    <plurals name="host_scan_found">
+        <item quantity="one">"Found %1$d device on %2$s."</item>
+        <item quantity="other">"Found %1$d devices on %2$s."</item>
+    </plurals>
+    <plurals name="host_scan_cancelled">
+        <item quantity="one">"Cancelled after %1$d of %2$d addresses on %3$s: %4$d device found."</item>
+        <item quantity="other">"Cancelled after %1$d of %2$d addresses on %3$s: %4$d devices found."</item>
+    </plurals>
     <string name="pick_lan_host">"Pick LAN host"</string>
     <string name="pick_a_lan_host">"Pick a LAN host"</string>
     <string name="hostname_or_ip_address">"Hostname or IP address"</string>

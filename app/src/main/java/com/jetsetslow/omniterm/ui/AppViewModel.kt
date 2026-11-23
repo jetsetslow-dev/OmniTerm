@@ -30,6 +30,9 @@ import com.jetsetslow.omniterm.data.*
 import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
+import com.jetsetslow.omniterm.data.AndroidLanLinks
+import com.jetsetslow.omniterm.data.LanNetwork
+import com.jetsetslow.omniterm.data.LanScan
 import com.jetsetslow.omniterm.data.PingEngine
 import com.jetsetslow.omniterm.data.PingEvent
 import com.jetsetslow.omniterm.data.phonePingEngine
@@ -90,7 +93,6 @@ import com.jetsetslow.omniterm.ui.theme.OmniColors
 import androidx.compose.runtime.mutableStateMapOf
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
-import java.net.NetworkInterface
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.trySendBlocking
@@ -396,6 +398,7 @@ internal const val MAX_INTERACTIVE_PING_COUNT = 9_999
 
 private const val TOOL_PING_COUNT_KEY = "ping_count_tools"
 private const val HOST_PING_COUNT_KEY = "ping_count_host"
+private const val HOST_SCAN_PINGS_KEY = "host_scan_pings"
 
 /** Orders for Monitor → Processes. Disk and GPU apply only when the host reports them. */
 enum class ProcessSort { Cpu, Mem, Disk, Gpu }
@@ -2377,8 +2380,9 @@ class AppViewModel @JvmOverloads constructor(
     // Single session-cached LAN sweep, shared by EVERYTHING that scans the local network: the Host
     // Scan tab and every host picker (Ping / Traceroute / Port Scan / Wake-on-LAN). All surfaces read
     // the rich ScannedHost directly. Whichever screen scans first fills the cache for all the others,
-    // so we never run the same /24 sweep twice. In-memory only (per app session); an explicit rescan
-    // or a stale cache refreshes it.
+    // so we never run the same sweep twice. In-memory only (per app session); an explicit rescan
+    // or a stale cache refreshes it. It covers the phone's own Wi-Fi or Ethernet network at its
+    // real prefix ([LanNetwork]), and runs only when someone starts it.
     var hostScanResults by mutableStateOf<List<ScannedHost>>(emptyList())
         private set
     var isLanScanInProgress by mutableStateOf(false)
@@ -2390,6 +2394,30 @@ class AppViewModel @JvmOverloads constructor(
         private set
     private val lanScanFreshnessMs = 5 * 60 * 1000L // 5 minutes
 
+    /** The running scan: its subnet and how many of its addresses are done. Null while none runs. */
+    data class LanScanProgress(val cidr: String, val done: Int, val total: Int)
+
+    var lanScanProgress by mutableStateOf<LanScanProgress?>(null)
+        private set
+
+    /** How the last scan ended, for its result line: what it found, where it stopped, or why it did not run. */
+    sealed interface LanScanOutcome {
+        data class Found(val count: Int, val cidr: String) : LanScanOutcome
+        data class Cancelled(val done: Int, val total: Int, val count: Int, val cidr: String) : LanScanOutcome
+        data class Refused(val reason: String) : LanScanOutcome
+    }
+
+    var lanScanOutcome by mutableStateOf<LanScanOutcome?>(null)
+        private set
+
+    /** Pings per address, as typed: [LanScan.MIN_PINGS] to [LanScan.MAX_PINGS], kept from the last scan. */
+    var hostScanPings by mutableStateOf(LanScan.DEFAULT_PINGS.toString())
+
+    private var lanScanJob: Job? = null
+
+    /** The phone's networks, read as a scan starts ([AndroidLanLinks]); replaced by tests. */
+    internal var lanLinks: suspend () -> List<LanNetwork.Link> = { AndroidLanLinks.read(getApplication()) }
+
     /** True when the shared LAN cache holds results recent enough to reuse without re-scanning. */
     fun isLanScanFresh(): Boolean =
         hostScanResults.isNotEmpty() && System.currentTimeMillis() - lastLanScanTime < lanScanFreshnessMs
@@ -2397,30 +2425,103 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * Run the shared LAN sweep and cache it for every screen, unless a usable cached sweep already
      * exists and [force] is false — in which case the cache is reused without re-scanning. Pass
-     * [force] = true when the user explicitly taps Scan/Rescan. A scan already in flight is a no-op,
+     * [force] = true when the user explicitly taps Scan/Rescan. A scan already in flight is joined,
      * so concurrent callers from different tabs coalesce onto the one sweep.
      */
     suspend fun refreshLanScan(force: Boolean = false) {
-        if (isLanScanInProgress) return
-        // Reuse the cache only when it's still fresh. A non-forced call with stale results falls
-        // through and re-sweeps, so pickers that reuse the cache never present an outdated network.
         if (!force && isLanScanFresh()) return
-        val operationId = "lan-scan-${UUID.randomUUID()}"
-        LongOperationNotifications.start(
-            getApplication(),
-            operationId,
-            "Scanning local network",
-            destination = "network",
-        )
+        startLanScan()?.join()
+    }
+
+    /**
+     * Starts the sweep, or returns the one running. Null, with the reason in [lanScanOutcome], when
+     * the pings per address cannot be used. It runs on the view model, so moving between the
+     * network tools does not stop it; [cancelLanScan] does.
+     */
+    fun startLanScan(): Job? {
+        lanScanJob?.takeIf { it.isActive }?.let { return it }
+        val pings = hostScanPings.trim().toIntOrNull()
+        LanScan.pingsProblem(pings)?.let {
+            lanScanOutcome = LanScanOutcome.Refused(it)
+            return null
+        }
+        rememberPingCount(HOST_SCAN_PINGS_KEY, pings!!)
         isLanScanInProgress = true
+        lanScanOutcome = null
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) { runLanScan(pings) }
+        lanScanJob = job
+        job.start()
+        return job
+    }
+
+    /**
+     * Stops the running sweep at once: the screen says where it stopped, and keeps what it had
+     * found. A probe already waiting for its answer is left to time out, unseen.
+     */
+    fun cancelLanScan() {
+        val job = lanScanJob?.takeIf { it.isActive } ?: return
+        lanScanJob = null
+        job.cancel()
+        val progress = lanScanProgress
+        val found = lanScanFound.values.sortedWith(scannedOrder)
+        hostScanResults = found
+        lastLanScanTime = 0L
+        lanScanOutcome = progress?.let { LanScanOutcome.Cancelled(it.done, it.total, found.size, it.cidr) }
+        lanScanProgress = null
+        isLanScanInProgress = false
+    }
+
+    // What the running sweep has found so far, by address, for its live list and a cancel.
+    private val lanScanFound = java.util.concurrent.ConcurrentHashMap<String, ScannedHost>()
+    private val scannedOrder = compareBy<ScannedHost> { host ->
+        host.ip.split('.').fold(0L) { acc, part -> acc * 256 + (part.toLongOrNull() ?: 0L) }
+    }
+
+    private suspend fun runLanScan(pings: Int) {
+        val me = currentCoroutineContext()[Job]
+        fun current() = lanScanJob === me
+        val operationId = "lan-scan-${UUID.randomUUID()}"
+        var notified = false
         var succeeded = false
         try {
-            hostScanResults = scanHosts()
+            val scope = LanNetwork.scope(lanLinks())
+            if (scope !is LanNetwork.Scope.Subnet) {
+                if (current()) lanScanOutcome = LanScanOutcome.Refused((scope as LanNetwork.Scope.Refused).reason)
+                return
+            }
+            LongOperationNotifications.start(getApplication(), operationId, "Scanning local network", destination = "network")
+            notified = true
+            lanScanFound.clear()
+            val done = java.util.concurrent.atomic.AtomicInteger()
+            lanScanProgress = LanScanProgress(scope.cidr, 0, scope.hosts.size)
+            // The live count and list, a few times a second, on the main thread.
+            val ticker = viewModelScope.launch {
+                while (isActive) {
+                    delay(200)
+                    if (!current()) break
+                    lanScanProgress = LanScanProgress(scope.cidr, done.get(), scope.hosts.size)
+                    hostScanResults = lanScanFound.values.sortedWith(scannedOrder)
+                }
+            }
+            val found = try {
+                scanHosts(scope, pings) { finished, _ -> done.set(finished) }
+            } finally {
+                ticker.cancel()
+            }
+            if (!current()) return
+            hostScanResults = found
             lastLanScanTime = System.currentTimeMillis()
+            lanScanOutcome = LanScanOutcome.Found(found.size, scope.cidr)
             succeeded = true
         } finally {
-            isLanScanInProgress = false
-            LongOperationNotifications.finish(getApplication(), operationId, succeeded)
+            withContext(NonCancellable) {
+                if (current()) {
+                    lanScanJob = null
+                    lanScanProgress = null
+                    isLanScanInProgress = false
+                }
+                if (notified) LongOperationNotifications.finish(getApplication(), operationId, succeeded)
+            }
         }
     }
 
@@ -7118,76 +7219,52 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Active subnet sweep returning richly-detailed [ScannedHost]s: ping every host on the local /24
-     * concurrently, then best-effort enrich each reachable IP with a reverse-DNS hostname, a MAC from
-     * the kernel ARP table (+ guessed vendor), and a quick probe of [hostScanPorts]. Modern Android
-     * blocks `ip neigh` / `/proc/net/arp` reads in many cases, so MAC may be blank; the active probe
-     * still surfaces live hosts regardless.
+     * Active subnet sweep returning richly-detailed [ScannedHost]s: ping every address of [scope]
+     * ([pings] tries each, [LanScan.CONCURRENCY] at a time), then best-effort enrich each reachable
+     * IP with a reverse-DNS hostname, a MAC from the kernel ARP table (+ guessed vendor), and a quick
+     * probe of [hostScanPorts]. Modern Android blocks `ip neigh` / `/proc/net/arp` reads in many
+     * cases, so MAC may be blank; the active probe still surfaces live hosts regardless.
      */
     // Private so all callers go through refreshLanScan()'s shared cache — there's no second path that
-    // could kick off a duplicate /24 sweep.
-    private suspend fun scanHosts(): List<ScannedHost> = withContext(Dispatchers.IO) {
-        val online = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-        val macs = java.util.concurrent.ConcurrentHashMap<String, String>()
-        try {
-            // Find this device's IPv4 + prefix to derive the /24 base (e.g. 192.168.11.x).
-            val local = java.net.NetworkInterface.getNetworkInterfaces().toList()
-                .filter { it.isUp && !it.isLoopback }
-                .flatMap { it.interfaceAddresses }
-                .firstOrNull { it.address is java.net.Inet4Address && !it.address.isLoopbackAddress }
-                ?: return@withContext emptyList()
-            val ip = local.address.hostAddress ?: return@withContext emptyList()
-            val base = ip.substringBeforeLast('.')
-
-            // Ping all 254 hosts with bounded concurrency (isReachable issues ICMP/echo where permitted).
-            val limiter = Semaphore(64)
-            (1..254).map { i ->
-                async {
-                    limiter.withPermit {
-                        val target = "$base.$i"
-                        if (pingEngine.reachable(target, 400)) online.add(target)
-                    }
-                }
-            }.awaitAll()
-
-            // Best-effort MAC enrichment from the ARP table (silently empty if unreadable).
-            try {
-                java.io.File("/proc/net/arp").takeIf { it.exists() }?.bufferedReader()?.useLines { lines ->
-                    lines.drop(1).forEach { line ->
-                        val parts = line.split("\\s+".toRegex())
-                        if (parts.size >= 4) {
-                            val pIp = parts[0]; val mac = parts[3]
-                            if (mac.length == 17 && mac != "00:00:00:00:00:00") {
-                                macs[pIp] = mac
-                                online.add(pIp) // in the ARP cache ⇒ reachable, even if ping was filtered
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-
-            // Enrich each live host with a hostname + open common ports (bounded concurrency).
-            online.map { host ->
-                async {
-                    limiter.withPermit {
-                        val hostname = resolveLanHostname(host)
-                        val open = hostScanPorts.filter { port -> canConnect(host, port, 250) }
-                        host to (hostname to open)
-                    }
-                }
-            }.awaitAll().associate { it }.let { enriched ->
-                return@withContext online.map { host ->
-                    val (hostname, open) = enriched[host] ?: ("" to emptyList())
-                    val mac = macs[host] ?: ""
-                    ScannedHost(
-                        ip = host, isOnline = true, hostname = hostname,
-                        mac = mac, vendor = vendorForMac(mac), openPorts = open,
-                    )
-                }.sortedBy { it.ip.substringAfterLast('.').toIntOrNull() ?: 0 }
-            }
-        } catch (_: Exception) {}
-        emptyList()
+    // could kick off a duplicate sweep.
+    private suspend fun scanHosts(
+        scope: LanNetwork.Scope.Subnet,
+        pings: Int,
+        onProgress: (Int, Int) -> Unit,
+    ): List<ScannedHost> = withContext(Dispatchers.IO) {
+        LanScan.sweep(scope.hosts, onProgress = onProgress) { ip ->
+            if (!LanScan.answers(pingEngine, ip, pings)) return@sweep null
+            val host = enrichScanned(ip)
+            // Cancelled while its blocking port checks ran: a scan started since must not see it.
+            currentCoroutineContext().ensureActive()
+            host.also { lanScanFound[ip] = it }
+        }
+        // Best-effort MAC enrichment from the ARP table (silently empty if unreadable). A host in the
+        // ARP cache answered something even when it filtered the ping.
+        val inScope = scope.hosts.toHashSet()
+        readArpTable().filterKeys { it in inScope }.forEach { (ip, mac) ->
+            val known = lanScanFound[ip]
+            lanScanFound[ip] = known?.copy(mac = mac, vendor = vendorForMac(mac)) ?: enrichScanned(ip, mac)
+        }
+        lanScanFound.values.sortedWith(scannedOrder)
     }
+
+    /** A host that answered: its name, MAC and vendor when known, and which common ports are open. */
+    private suspend fun enrichScanned(ip: String, mac: String = ""): ScannedHost {
+        val hostname = resolveLanHostname(ip)
+        val open = hostScanPorts.filter { port -> canConnect(ip, port, 250) }
+        return ScannedHost(ip = ip, isOnline = true, hostname = hostname, mac = mac, vendor = vendorForMac(mac), openPorts = open)
+    }
+
+    private fun readArpTable(): Map<String, String> = runCatching {
+        java.io.File("/proc/net/arp").takeIf { it.exists() }?.bufferedReader()?.useLines { lines ->
+            lines.drop(1).mapNotNull { line ->
+                val parts = line.split("\\s+".toRegex())
+                val mac = parts.getOrNull(3) ?: return@mapNotNull null
+                if (mac.length == 17 && mac != "00:00:00:00:00:00") parts[0] to mac else null
+            }.toMap()
+        }.orEmpty()
+    }.getOrDefault(emptyMap())
 
     // [onResult] is invoked on the main thread with whether the magic packet actually went out, so the
     // caller can show honest user feedback (a Toast) — never claim "sent" when validation or the socket
@@ -11324,6 +11401,7 @@ class AppViewModel @JvmOverloads constructor(
     private fun loadPingCounts() = viewModelScope.launch {
         repository.getSetting(TOOL_PING_COUNT_KEY)?.let { toolPingCount = it }
         repository.getSetting(HOST_PING_COUNT_KEY)?.let { hostPingCount = it }
+        repository.getSetting(HOST_SCAN_PINGS_KEY)?.let { hostScanPings = it }
     }
 
     /**
@@ -11812,14 +11890,15 @@ class AppViewModel @JvmOverloads constructor(
             val found = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
             try {
                 if (input.isBlank()) withContext(Dispatchers.Main) { refreshLanScan(force = false) }
+                val typed = LanNetwork.targets(input, if (input.isBlank()) lanLinks() else emptyList())
                 val targets = if (input.isBlank() && hostScanResults.isNotEmpty()) {
                     withContext(Dispatchers.Main) { hostScanResults.filter { it.isOnline }.map { it.ip } }
                 } else {
-                    expandScanTargets(input)
+                    (typed as? LanNetwork.Scope.Subnet)?.hosts.orEmpty()
                 }
                 if (targets.isEmpty()) {
                     withContext(Dispatchers.Main) {
-                        networkShareScanStatus = "Enter a /24 subnet like 192.168.1.0/24, or leave it blank on Wi-Fi/LAN."
+                        networkShareScanStatus = (typed as? LanNetwork.Scope.Refused)?.reason ?: "No host on this network answered."
                     }
                     return@launch
                 }
@@ -11930,35 +12009,6 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun canConnect(host: String, port: Int, timeoutMs: Int): Boolean =
         EndpointChecks.connect(host, port, timeoutMs).first >= 0f
-
-    private fun expandScanTargets(input: String): List<String> {
-        val trimmed = input.trim()
-        if (trimmed.isBlank()) return localIpv4Prefixes().firstOrNull()?.let { prefix ->
-            (1..254).map { "$prefix.$it" }
-        } ?: emptyList()
-        if (!trimmed.contains("/")) return listOf(trimmed)
-        val base = trimmed.substringBefore("/")
-        val cidr = trimmed.substringAfter("/").toIntOrNull() ?: return emptyList()
-        val octets = base.split(".").mapNotNull { it.toIntOrNull()?.takeIf { n -> n in 0..255 } }
-        if (octets.size != 4 || cidr != 24) return emptyList()
-        val prefix = octets.take(3).joinToString(".")
-        return (1..254).map { "$prefix.$it" }
-    }
-
-    private fun localIpv4Prefixes(): List<String> =
-        runCatching {
-            NetworkInterface.getNetworkInterfaces().toList()
-                .filter { it.isUp && !it.isLoopback }
-                .flatMap { it.inetAddresses.toList() }
-                .mapNotNull { addr ->
-                    val host = addr.hostAddress ?: return@mapNotNull null
-                    val parts = host.split(".")
-                    if (parts.size == 4 && parts.none { it.isBlank() } && !host.startsWith("127.")) {
-                        parts.take(3).joinToString(".")
-                    } else null
-                }
-                .distinct()
-        }.getOrDefault(emptyList())
 
     // ── Network share browser (real SMB/FTP/SFTP/WebDAV file operations) ──
 

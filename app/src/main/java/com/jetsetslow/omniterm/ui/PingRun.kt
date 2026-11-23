@@ -195,17 +195,36 @@ fun StopPingWhenLeft(onLeave: (PingStop) -> Unit) {
 
 /** A ping's count: digits only, 0 for until stopped. Its error, or null, is [pingCountError]'s. */
 @Composable
-fun PingCountField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) {
-    val error = pingCountError(value)
+fun PingCountField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier) =
+    CountField(value, onValueChange, stringResource(R.string.tries_0_keep_pinging_until_stopped), pingCountError(value), "ping.count", modifier)
+
+/**
+ * The app's field for a count of pings or tries: digits only, at most [maxDigits], with what is
+ * wrong with it ([error]) or else its [hint] below. A Tools ping, a host's Ping, a ping check and
+ * Host Scan's pings per address all use it.
+ */
+@Composable
+fun CountField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    error: String?,
+    tag: String,
+    modifier: Modifier = Modifier,
+    hint: String? = null,
+    maxDigits: Int = 4,
+    enabled: Boolean = true,
+) {
     OutlinedTextField(
         value = value,
-        onValueChange = { onValueChange(it.filter(Char::isDigit).take(4)) },
-        label = { Text(stringResource(R.string.tries_0_keep_pinging_until_stopped)) },
-        modifier = modifier.fillMaxWidth().testTag("ping.count"),
+        onValueChange = { onValueChange(it.filter(Char::isDigit).take(maxDigits)) },
+        label = { Text(label) },
+        modifier = modifier.fillMaxWidth().testTag(tag),
+        enabled = enabled,
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         isError = error != null,
-        supportingText = error?.let { { Text(it) } },
+        supportingText = (error ?: hint)?.let { { Text(it) } },
     )
 }
 
