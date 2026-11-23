@@ -66,6 +66,10 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   after its name. Test tries the host as typed so far, from any tab. A tap outside or Back asks
   before it throws away unsaved changes; Cancel still closes at once. Next still walks a new host
   through the tabs.
+- A failed connection's message stays with its host: picking another host on Term no longer shows
+  it there, and coming back shows it again until you dismiss or retry it. A split pane's PICK menu
+  offers "Attach in control mode" for each tmux host under New session, as the connect card does,
+  and a tap on the words "Attach in control mode" ticks the box too.
 - A host connected through a VPN tunnel shows a small badge with the tunnel's name wherever it is
   connected: the host list, the host bar on Monitor, Files, Containers and Term, Term's session
   list and split panes, Fleet's cards, port forwards and Proxmox servers. It shows only while the
@@ -365,6 +369,21 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   the Fleet test saves `broadcast_in_tmux=false` before its model reads settings.
 - **Evidence.** The Term test passed 10 of 10 runs on one processor. With tmux on, the Fleet test
   fails exactly as in the gate (no "complete" within 10 s).
+
+### Term: errors per host, the tmux choice in split panes, one control-mode control (from Unit A)
+
+- **Cause.** A failed connect was one message for the whole Term screen, so host B's connect card
+  showed host A's failure and its Retry. A split pane's New session called the same connect as the
+  connect card but never offered its control-mode choice. The choice's label was plain text beside
+  the checkbox: a tap on it did nothing, and a screen reader read two things.
+- **Fix.** Failed connects are kept per host; Term shows the selected host's own, or one that
+  belongs to no saved host (Quick connect, Telnet, serial, a deleted host). Retry and Dismiss act on
+  the one shown, and a host's error goes when the host is deleted. The pane picker shows the shared
+  choice under each tmux host. The choice is one toggleable row with the checkbox role.
+- **Evidence.** `TermHostViewRobolectricTest` (3 new: error stays with its host, the label toggles,
+  the split pane offers the choice per tmux host; the 4 earlier tests keep passing).
+- **Negative control.** On the code before the fix: A's session list showed B's failure; no
+  toggleable node carried the label; the pane menu had 0 choices (2 expected).
 
 ### Which way a connection went, and a tunnel that is down (item 4)
 

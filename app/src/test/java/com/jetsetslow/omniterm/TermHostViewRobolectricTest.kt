@@ -2,6 +2,8 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -85,7 +87,7 @@ class TermHostViewRobolectricTest {
      */
     @Test
     fun aFailedConnectShowsOneRetryAndCanBeDismissed() = withTerm(savedOnB = false) { model, main, _, b ->
-        withContext(main) { model.terminalConnectError = FAILURE }
+        failOn(model, main, b)
         show(model, main, b)
         composeTestRule.onNodeWithText(FAILURE).assertExists()
         assertEquals("one Retry", 1, nodes("Retry").size)
@@ -98,7 +100,7 @@ class TermHostViewRobolectricTest {
     /** Where no connect card shows, here a host's session list, the error row above stays. */
     @Test
     fun theErrorRowStaysWhereThereIsNoConnectCard() = withTerm(savedOnB = false) { model, main, a, _ ->
-        withContext(main) { model.terminalConnectError = FAILURE }
+        failOn(model, main, a)
         show(model, main, a)
         composeTestRule.waitUntil(10_000) { nodes(A_SESSION).isNotEmpty() }
         composeTestRule.onNodeWithText(FAILURE).assertExists()
@@ -106,7 +108,60 @@ class TermHostViewRobolectricTest {
         assertEquals(1, nodes("Dismiss").size)
     }
 
+    /**
+     * A failed connect belongs to its host (owner, 2026-11-23): another host does not show it, and
+     * its own shows it again on return. It was one message for the whole screen, so B's connect
+     * card said A's connect had failed.
+     */
+    @Test
+    fun aFailedConnectStaysWithItsHost() = withTerm(savedOnB = false) { model, main, a, b ->
+        failOn(model, main, b)
+        show(model, main, b)
+        composeTestRule.onNodeWithText(FAILURE).assertExists()
+        select(model, main, a)
+        composeTestRule.waitUntil(10_000) { nodes(A_SESSION).isNotEmpty() }
+        assertTrue("B's failed connect is not A's", nodes(FAILURE).isEmpty())
+        assertNull(withContext(main) { model.terminalConnectError })
+        select(model, main, b)
+        composeTestRule.waitUntil(10_000) { nodes(FAILURE).isNotEmpty() }
+        assertEquals("B's own Retry, once", 1, nodes("Retry").size)
+    }
+
+    /** "Attach in control mode" is one checkbox: a tap on its words ticks it, as a tap on its box does. */
+    @Test
+    fun theControlModeLabelTogglesItsCheckbox() = withTerm(savedOnB = false) { model, main, _, b ->
+        show(model, main, b)
+        val before = withContext(main) { model.tmuxControlModeFor(checkNotNull(model.selectedServer)) }
+        composeTestRule.onNode(hasText(CHOICE) and isToggleable()).assertExists()
+        composeTestRule.onNodeWithText(CHOICE).performClick()
+        composeTestRule.waitForIdle()
+        val after = withContext(main) { model.tmuxControlModeFor(checkNotNull(model.selectedServer)) }
+        assertEquals("tapping the words toggles the choice", !before, after)
+    }
+
+    /** A split pane's New session offers each tmux host's control-mode choice, as the connect card does. */
+    @Test
+    fun aSplitPaneOffersTheTmuxChoiceForANewSession() = withTerm(savedOnB = false) { model, main, _, b ->
+        withContext(main) { model.enterMultiSsh() }
+        show(model, main, b)
+        composeTestRule.onAllNodesWithText(PANE_PICKER)[0].performClick()
+        composeTestRule.waitUntil(10_000) { nodes(HOST_B).size > 1 }
+        assertEquals("one choice per tmux host", 2, nodes(CHOICE).size)
+    }
+
     private fun nodes(text: String) = composeTestRule.onAllNodesWithText(text).fetchSemanticsNodes()
+
+    /** Host [host]'s connect failed with [FAILURE]. */
+    private suspend fun failOn(model: AppViewModel, main: CoroutineDispatcher, host: Int) = withContext(main) {
+        model.selectedServerId = host
+        model.terminalConnectError = FAILURE
+    }
+
+    /** Picks [host] in the shown Term screen's host bar, as its menu does. */
+    private suspend fun select(model: AppViewModel, main: CoroutineDispatcher, host: Int) {
+        withContext(main) { model.selectedServerId = host }
+        composeTestRule.waitForIdle()
+    }
 
     /** Selects [host] and renders the Term screen until it names that host. */
     private suspend fun show(model: AppViewModel, main: CoroutineDispatcher, host: Int) {
@@ -177,6 +232,7 @@ class TermHostViewRobolectricTest {
         const val A_SESSION = "calm otter"
         const val B_SESSION = "brave heron"
         const val CHOICE = "Attach in control mode"
+        const val PANE_PICKER = "Choose session or host"
         const val FAILURE = "Authentication failed: the fixture refused the password."
     }
 }

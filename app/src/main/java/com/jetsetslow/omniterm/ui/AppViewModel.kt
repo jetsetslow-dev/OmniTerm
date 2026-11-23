@@ -155,6 +155,9 @@ private const val PANE_ALT_CACHE_MS = 2_500L
 /** Cap per host for Fleet Broadcast output; long-running commands keep the latest tail only. */
 internal const val BROADCAST_OUTPUT_MAX_CHARS = 120_000
 
+/** [AppViewModel.terminalConnectError]'s key for a failed connect that is no saved host's. */
+private const val APP_WIDE_ERROR = Int.MIN_VALUE
+
 /** Hosts a broadcast talks to at once, whatever the batch size. */
 private const val BROADCAST_PARALLEL = 6
 
@@ -1650,8 +1653,9 @@ class AppViewModel @JvmOverloads constructor(
                 removedSessions.forEach { cleanupSession(it) }
             }
             if (unconfirmedTmuxEnds > 0) {
-                terminalConnectError =
-                    "Hosts removed locally, but at least one remote tmux session could not be confirmed stopped."
+                setConnectError(null,
+                    "Hosts removed locally, but at least one remote tmux session could not be confirmed stopped.",
+                )
             }
             repository.keepOnlyServers(setOf(keep.id))
             restorablePersistentSessions = restorablePersistentSessions.filter { it.serverId == keep.id }
@@ -2619,9 +2623,30 @@ class AppViewModel @JvmOverloads constructor(
 
     val isTerminalConnected: Boolean get() = terminalNavigationSession != null
     var isTerminalConnecting by mutableStateOf(false)
-    // Error from an initial connect that never produced a session (bad creds, host down, …). Unlike
-    // [terminalDisconnectError] this isn't tied to a session, so it can surface on the connect prompt.
-    var terminalConnectError by mutableStateOf<String?>(null)
+    // Errors from connects that never produced a session (bad creds, host down, …), each kept for
+    // the host it was for. Unlike [terminalDisconnectError] they are not tied to a session, so they
+    // can surface on the connect prompt.
+    private val connectErrors = mutableStateMapOf<Int, String>()
+
+    /**
+     * The failed connect the Term screen shows: the selected host's own, else one that belongs to
+     * no saved host (Quick connect, Telnet, serial, a deleted host). Another host's never shows
+     * here (owner, 2026-11-23), and a host's own shows again on return until it is dismissed,
+     * retried or the host is deleted. Setting it sets the selected host's.
+     */
+    var terminalConnectError: String?
+        get() = connectErrors[selectedServerId ?: APP_WIDE_ERROR] ?: connectErrors[APP_WIDE_ERROR]
+        set(value) = setConnectError(selectedServerId, value)
+
+    /** Keeps [message] as host [serverId]'s failed connect; null clears it. A null or unsaved id is no saved host's. */
+    internal fun setConnectError(serverId: Int?, message: String?) {
+        val key = serverId?.takeIf { it > 0 } ?: APP_WIDE_ERROR
+        if (message == null) connectErrors.remove(key) else connectErrors[key] = message
+    }
+
+    /** Which kept error [terminalConnectError] shows now. */
+    private fun shownConnectErrorKey(): Int =
+        selectedServerId?.takeIf { it in connectErrors } ?: APP_WIDE_ERROR
     private var terminalTmuxRetry: HostTmuxSession? = null
     var terminalConnectionFailure by mutableStateOf<SshConnectionFailure?>(null)
         private set
@@ -5876,8 +5901,9 @@ class AppViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             val remaining = repository.getAllServers().filter { it.id != server.id }
             if (removeServer(server, endTmuxSessions, remaining)) {
-                terminalConnectError =
-                    "Host deleted locally, but at least one remote tmux session could not be confirmed stopped."
+                setConnectError(null,
+                    "Host deleted locally, but at least one remote tmux session could not be confirmed stopped.",
+                )
             }
         }
     }
@@ -5894,8 +5920,9 @@ class AppViewModel @JvmOverloads constructor(
                 if (removeServer(server, endTmuxSessions, remaining)) unconfirmed = true
             }
             if (unconfirmed) {
-                terminalConnectError =
-                    "Hosts deleted locally, but at least one remote tmux session could not be confirmed stopped."
+                setConnectError(null,
+                    "Hosts deleted locally, but at least one remote tmux session could not be confirmed stopped.",
+                )
             }
         }
     }
@@ -5924,6 +5951,8 @@ class AppViewModel @JvmOverloads constructor(
         }
         repository.deleteServerAndDependents(server.id)
         LiveRoutes.forget(LiveRoutes.host(server.id))
+        // Its failed connect goes with it: a host added later may be given the same id.
+        withContext(Dispatchers.Main) { setConnectError(server.id, null) }
         // Dead launcher entries must not survive the host they point at.
         runCatching { ShortcutHelper.removeShortcutsForServer(getApplication(), server.id) }
         refreshHomeWidgets()
@@ -7385,19 +7414,24 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun dismissTerminalConnectError() {
-        terminalConnectError = null
-        terminalTmuxRetry = null
-        terminalStreamRetry = null
+        val key = shownConnectErrorKey()
+        connectErrors.remove(key)
+        // Only the dismissed error's retry goes: another host's stays for its own Retry.
+        if (key == APP_WIDE_ERROR) terminalStreamRetry = null
+        if (terminalTmuxRetry?.serverId == key) terminalTmuxRetry = null
         terminalConnectionFailure = null
         _terminalConnectionState.value = TerminalConnectionState.Idle
     }
 
     fun retryTerminalConnectError() {
-        val streamRetry = terminalStreamRetry
-        val retry = terminalTmuxRetry
+        val key = shownConnectErrorKey()
+        // Retry repeats what failed for the error on screen: a Telnet or serial open for one that
+        // is no saved host's, else the selected host's tmux resume, else a new session to it.
+        val streamRetry = terminalStreamRetry?.takeIf { key == APP_WIDE_ERROR }
+        val retry = terminalTmuxRetry?.takeIf { key == APP_WIDE_ERROR || it.serverId == key }
         if (streamRetry != null) {
             terminalStreamRetry = null
-            terminalConnectError = null
+            setConnectError(null, null)
             streamRetry()
         } else if (retry != null) resumePersistentSession(retry.serverId, retry.tmuxName)
         else if (currentSessionId != null) attachSession(currentSessionId!!)
@@ -7723,7 +7757,7 @@ class AppViewModel @JvmOverloads constructor(
         if (activeSshTab == 1) exitMultiSsh()
         navigateTo(Screen.Shell)
         isTerminalConnecting = true
-        terminalConnectError = null
+        setConnectError(null, null)
         terminalConnectionFailure = null
         terminalConnectionPhase = "Connecting…"
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
@@ -7756,7 +7790,7 @@ class AppViewModel @JvmOverloads constructor(
                     val failure = SshConnectionFailure.Unknown("$failurePrefix: ${e.message ?: e.javaClass.simpleName}")
                     terminalStreamRetry = retry
                     terminalConnectionFailure = failure
-                    terminalConnectError = failure.userMessage
+                    setConnectError(null, failure.userMessage)
                     _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                 }
             } finally {
@@ -7821,7 +7855,7 @@ class AppViewModel @JvmOverloads constructor(
         // session into the wrong pane.
         val targetMultiSshPane = multiSshFocusedPane.takeIf { activeSshTab == 1 }
         isTerminalConnecting = true
-        terminalConnectError = null
+        setConnectError(srv.id, null)
         terminalConnectionFailure = null
         terminalConnectionPhase = "Connecting…"
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
@@ -7927,7 +7961,7 @@ class AppViewModel @JvmOverloads constructor(
                         msg.contains("HostKey has been changed", ignoreCase = true)) {
                         val failure = SshConnectionFailure.HostKeyVerification
                         terminalConnectionFailure = failure
-                        terminalConnectError = failure.userMessage
+                        setConnectError(srv.id, failure.userMessage)
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                         // Only a pinned key that no longer matches has changed; "reject HostKey" is
                         // a first key the user turned down, which "Remove & reconnect" would misname.
@@ -7935,7 +7969,7 @@ class AppViewModel @JvmOverloads constructor(
                     } else {
                         val failure = classifySshConnectionFailure(msg)
                         terminalConnectionFailure = failure
-                        terminalConnectError = failure.userMessage
+                        setConnectError(srv.id, failure.userMessage)
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                     }
                 }
@@ -8412,13 +8446,14 @@ class AppViewModel @JvmOverloads constructor(
         }
         val sessionEntity = restorablePersistentSessions.find { it.serverId == serverId && it.tmuxName == tmuxName }
         if (sessionEntity == null) {
-            terminalConnectError = "This tmux recovery entry is no longer available. Select another session or connect to the host."
+            setConnectError(serverId, "This tmux recovery entry is no longer available. Select another session or connect to the host.")
             return
         }
         val srv = servers.value.find { it.id == sessionEntity.serverId }
         if (srv == null) {
-            terminalConnectError =
-                "The saved host for this tmux session is unavailable. The recovery entry was kept."
+            setConnectError(null,
+                "The saved host for this tmux session is unavailable. The recovery entry was kept.",
+            )
             terminalConnectionFailure = SshConnectionFailure.HostNotFound
             _terminalConnectionState.value = TerminalConnectionState.Failed(SshConnectionFailure.HostNotFound)
             return
@@ -8430,7 +8465,7 @@ class AppViewModel @JvmOverloads constructor(
         allowHostKeyPromptAgain(srv)
         val targetMultiSshPane = multiSshFocusedPane.takeIf { activeSshTab == 1 }
         isTerminalConnecting = true
-        terminalConnectError = null
+        setConnectError(srv.id, null)
         terminalConnectionFailure = null
         terminalConnectionPhase = "Connecting…"
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
@@ -8454,9 +8489,10 @@ class AppViewModel @JvmOverloads constructor(
                         isTerminalConnecting = false
                         val failure = SshConnectionFailure.Dropped
                         terminalConnectionFailure = failure
-                        terminalConnectError =
+                        setConnectError(srv.id,
                             "Connected to ${srv.name}, but tmux confirmed that \"$tmuxName\" no longer exists. " +
-                                "Its recovery entry was removed; no empty replacement was created."
+                                "Its recovery entry was removed; no empty replacement was created.",
+                        )
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                         return@launch
                     }
@@ -8465,9 +8501,10 @@ class AppViewModel @JvmOverloads constructor(
                         isTerminalConnecting = false
                         val failure = SshConnectionFailure.NetworkUnreachable
                         terminalConnectionFailure = failure
-                        terminalConnectError =
+                        setConnectError(srv.id,
                             "The saved tmux session could not be verified because the server is unavailable. " +
-                                "Its recovery entry was kept; retry when the connection is available."
+                                "Its recovery entry was kept; retry when the connection is available.",
+                        )
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                         return@launch
                     }
@@ -8531,8 +8568,9 @@ class AppViewModel @JvmOverloads constructor(
                         msg.contains("HostKey has been changed", ignoreCase = true)) {
                         val failure = SshConnectionFailure.HostKeyVerification
                         terminalConnectionFailure = failure
-                        terminalConnectError =
-                            failure.userMessage + " The saved tmux recovery entry was kept."
+                        setConnectError(srv.id,
+                            failure.userMessage + " The saved tmux recovery entry was kept.",
+                        )
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                         // Only a pinned key that no longer matches has changed; "reject HostKey" is
                         // a first key the user turned down, which "Remove & reconnect" would misname.
@@ -8540,8 +8578,9 @@ class AppViewModel @JvmOverloads constructor(
                     } else {
                         val failure = classifySshConnectionFailure(msg)
                         terminalConnectionFailure = failure
-                        terminalConnectError =
-                            failure.userMessage + " The saved tmux recovery entry was kept."
+                        setConnectError(srv.id,
+                            failure.userMessage + " The saved tmux recovery entry was kept.",
+                        )
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                     }
                 }
@@ -9088,9 +9127,10 @@ class AppViewModel @JvmOverloads constructor(
                                         "Connected to the server, but tmux confirmed that this session no longer exists."
                                     forgetPersistentSession(shellSession.serverId, shellSession.tmuxName)
                                     cleanupSession(shellSession)
-                                    terminalConnectError =
+                                    setConnectError(shellSession.serverId,
                                         "Connected to the server, but tmux confirmed that this session no longer exists. " +
-                                            "Its recovery entry was removed; no empty replacement was created."
+                                            "Its recovery entry was removed; no empty replacement was created.",
+                                    )
                                 }
                                 return@launch
                             }
@@ -9853,13 +9893,13 @@ class AppViewModel @JvmOverloads constructor(
         terminalTmuxRetry = HostTmuxSession(session.serverId, session.tmuxName)
         val srv = servers.value.firstOrNull { it.id == session.serverId }
         if (srv == null) {
-            terminalConnectError = "The saved host is unavailable. The tmux recovery entry was kept."
+            setConnectError(null, "The saved host is unavailable. The tmux recovery entry was kept.")
             return
         }
         val revisionAtStart = sshRevision(srv.id)
         isTerminalConnecting = true
         terminalConnectionPhase = "Checking tmux session…"
-        terminalConnectError = null
+        setConnectError(srv.id, null)
         val generation = ++terminalConnectGeneration
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         terminalConnectJob = viewModelScope.launch {
@@ -9878,7 +9918,7 @@ class AppViewModel @JvmOverloads constructor(
                         session.disconnectError = "tmux confirmed that this session no longer exists. No replacement was created."
                         session.reconnectJob?.cancel()
                         session.session.close()
-                        terminalConnectError = session.disconnectError
+                        setConnectError(srv.id, session.disconnectError)
                     }
                     true -> {
                         session.tmuxSessionMissing = false
@@ -9896,9 +9936,10 @@ class AppViewModel @JvmOverloads constructor(
                 if (generation == terminalConnectGeneration) {
                     val failure = classifySshConnectionFailure(error.message.orEmpty())
                     terminalConnectionFailure = failure
-                    terminalConnectError = failure.userMessage + " The tmux recovery entry was kept; retry when the host is available."
+                    val message = failure.userMessage + " The tmux recovery entry was kept; retry when the host is available."
+                    setConnectError(srv.id, message)
                     _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
-                    invalidateCurrentHealth(srv.id, terminalConnectError!!)
+                    invalidateCurrentHealth(srv.id, message)
                     if (sshFailureProvesEndpointUnreachable(failure)) {
                         markServerOfflineAfterProbe(srv, revisionAtStart)
                         if (sshRevision(srv.id) == revisionAtStart) {
@@ -9966,8 +10007,9 @@ class AppViewModel @JvmOverloads constructor(
                 if (confirmedGone) {
                     forgetPersistentSession(s.serverId, s.tmuxName)
                 } else {
-                    terminalConnectError =
-                        "Disconnected locally, but the remote tmux session could not be confirmed stopped. It remains available for recovery."
+                    setConnectError(s.serverId,
+                        "Disconnected locally, but the remote tmux session could not be confirmed stopped. It remains available for recovery.",
+                    )
                 }
             }
         }

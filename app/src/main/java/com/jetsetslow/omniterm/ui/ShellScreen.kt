@@ -90,6 +90,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -276,13 +278,20 @@ private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel,
     // Only a persistent (tmux) session has a control mode to choose.
     if (!srv.persistentSession) return
     val chrome = shellChromePalette()
+    val checked = viewModel.tmuxControlModeFor(srv)
     Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
-        Checkbox(
-            checked = viewModel.tmuxControlModeFor(srv),
-            onCheckedChange = { viewModel.rememberTmuxControlMode(srv, it) },
-        )
-        Text(stringResource(R.string.attach_in_control_mode), fontSize = 11.sp, color = chrome.text)
-        Spacer(Modifier.width(4.dp))
+        // The box and its label are one control: a tap on either toggles it, and a screen reader
+        // reads one checkbox named by the label.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .testTag(CONTROL_MODE_ROW_TAG)
+                .toggleable(value = checked, role = Role.Checkbox, onValueChange = { viewModel.rememberTmuxControlMode(srv, it) })
+                .padding(end = 4.dp),
+        ) {
+            Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.padding(12.dp))
+            Text(stringResource(R.string.attach_in_control_mode), fontSize = 11.sp, color = chrome.text)
+        }
         TooltipBox(
             positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
             tooltip = { PlainTooltip { Text(stringResource(R.string.control_mode_explanation)) } },
@@ -297,6 +306,9 @@ private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel,
         }
     }
 }
+
+/** The tmux control-mode choice's row, box and label together. */
+internal const val CONTROL_MODE_ROW_TAG = "term.controlMode"
 
 private val TerminalTextStyle = TextStyle(
     fontFamily = OmniFonts.mono,
@@ -1895,6 +1907,8 @@ private fun MultiSshPanePicker(
                             expanded = false
                         },
                     )
+                    // The connect card's tmux choice for this host, remembered the same way.
+                    PersistentSessionOptions(server, viewModel, Modifier.padding(start = 8.dp))
                 }
             }
             if (selectableSessions.isEmpty() && resumableSessions.isEmpty() && onlineServers.isEmpty()) {
