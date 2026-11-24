@@ -27,6 +27,15 @@ object LiveRoutes {
     /** What a Proxmox VE server's connections are kept under: its ids are not hosts' ids. */
     fun proxmox(serverId: Int): String = "proxmox:$serverId"
 
+    /** What a saved network share's connections are kept under: its ids are not hosts' ids either. */
+    fun share(shareId: Int): String = "share:$shareId"
+
+    /** A share's last availability check (or Test), which reached it. */
+    const val CHECK = "check"
+
+    /** The open share's browsing connection in Files. */
+    const val BROWSER = "browser"
+
     /** The shared session for the app's own commands and files (Monitor, Containers, Files, checks, Fleet), or an API's client. */
     const val COMMANDS = "commands"
 
@@ -38,7 +47,7 @@ object LiveRoutes {
 
     private val _through = MutableStateFlow<Map<String, Map<String, Int>>>(emptyMap())
 
-    /** For each [host] or [proxmox] server, its live connections that went through a tunnel, and that tunnel's id. */
+    /** For each [host], [proxmox] server or [share], its live connections that went through a tunnel, and that tunnel's id. */
     val through: StateFlow<Map<String, Map<String, Int>>> = _through.asStateFlow()
 
     /** Connection [use] to [subject] is up, through tunnel [tunnelId], or directly when null. */

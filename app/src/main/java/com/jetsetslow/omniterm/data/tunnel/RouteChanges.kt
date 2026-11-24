@@ -9,8 +9,8 @@ import kotlinx.coroutines.flow.asSharedFlow
  * Which tunnels' hosts change route, and when: as the phone joins or leaves a Wi-Fi a tunnel is not
  * needed on (or moves between Wi-Fi and mobile data), and as a tunnel's list of such Wi-Fi is saved
  * while the phone is on one of them ([TunnelNetworks]). The view model moves those hosts off their
- * old route and checks them again; anything else that follows a host's route (a share reached
- * through its host's tunnel) collects [moves].
+ * old route and checks them again; anything else that follows a tunnel's route (a network share
+ * with that tunnel) collects [moves].
  */
 object RouteChanges {
     /** Tunnels whose hosts now go [direct]ly, and those whose hosts are back behind them ([tunnelled]). */

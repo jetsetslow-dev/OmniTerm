@@ -75,16 +75,18 @@ internal class TunnelSocketFactory(
 /**
  * An HTTP client's dialer through tunnel [tunnelId] (OkHttp's `socketFactory`), with [rename]
  * mapping the server's own name to its tunnel address. Use it with [TunnelDns], so the phone never
- * looks the name up itself.
+ * looks the name up itself. The share clients take it too (smbj, commons-net). A client that has
+ * the factory connect for it ([createSocket] with a host) waits up to [timeoutMs].
  */
 internal class TunnelHttpSocketFactory(
     private val tunnelId: Int,
     private val rename: (String) -> String = { it },
+    private val timeoutMs: Int = TunnelSocket.DEFAULT_TIMEOUT_MS,
 ) : javax.net.SocketFactory() {
     override fun createSocket(): Socket =
         TunnelSocket { host, port, timeout -> TunnelManager.dial(tunnelId, rename(host), port, timeout, TunnelUse.OTHER) }
     override fun createSocket(host: String, port: Int): Socket =
-        createSocket().apply { connect(InetSocketAddress.createUnresolved(host, port), TunnelSocket.DEFAULT_TIMEOUT_MS) }
+        createSocket().apply { connect(InetSocketAddress.createUnresolved(host, port), timeoutMs) }
     override fun createSocket(host: String, port: Int, localHost: java.net.InetAddress?, localPort: Int): Socket = createSocket(host, port)
     override fun createSocket(host: java.net.InetAddress, port: Int): Socket = createSocket(nameOf(host), port)
     override fun createSocket(address: java.net.InetAddress, port: Int, localAddress: java.net.InetAddress?, localPort: Int): Socket =
