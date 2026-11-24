@@ -828,6 +828,33 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   reads the view model on main through `clearsOnMainWithin`, as `RealMainPollingPolicyTest` asks.
   The layout test's negative control fails the same way in native graphics. **Found, not
   changed:** the aarch64 skip for native graphics is written out in 36 test files.
+- **A Fleet screen test that timed out twice and not since (found by the quick gate). Cause not
+  found.** `FleetOutputsCollapsedRobolectricTest` waited 10 s for "complete" and failed twice in
+  one evening: in the full open-source run (with `HostScanLayoutRobolectricTest` first, the order
+  Gradle picks after that test's negative control) and on the first one-processor repeat. It
+  usually shows "complete" 40 to 300 ms after the run starts. More than 30 runs since have not
+  failed:
+  - that exact order;
+  - the gate's own repeat, 5 runs on one processor, three times;
+  - the full test and lint step;
+  - the test six times on one processor with two busy loops on it;
+  - a probe after each of the 73 changed classes, three times. It looked for Compose's main
+    dispatcher left stuck and never found it.
+
+  **What changed:** every Compose test now checks at its start that Compose's main dispatcher
+  still runs. This happens in the project rule (`ComposeMainThread.kt`); before, only the App Lock
+  harness checked. A dispatcher that an earlier test left stuck now fails there, by name. The
+  Fleet test's wait also reports on a timeout whether the run itself ended, whether it ran in tmux,
+  and each card's status.
+
+  **Negative controls:**
+  - With the rule's drain removed, the tests after the path-field test fail at their start with
+    "Compose's main dispatcher is stuck".
+  - With tmux left on, the Fleet test fails with "the run: running: false, in tmux: true, cards:
+    [Failure]".
+
+  **Results:** both full unit suites pass (1520 tests each, 9 skipped), and the one-processor
+  repeat passes 5 of 5.
 
 ## Device checks
 

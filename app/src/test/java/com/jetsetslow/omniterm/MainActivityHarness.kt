@@ -40,10 +40,7 @@ internal class MainActivityHarness {
 
     /** A new screen, started and resumed, whose ViewModel has read its settings. */
     fun openScreen(): Screen {
-        check(composeMainDispatcherRuns()) {
-            "Compose's main dispatcher is stuck: an earlier test in this Robolectric sandbox ended with its work " +
-                "still queued, so this screen would draw once and never update (see ComposeMainThread.kt)"
-        }
+        checkComposeMainDispatcherRuns()
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         open += controller
         val model = ViewModelProvider(controller.get())[AppViewModel::class.java]

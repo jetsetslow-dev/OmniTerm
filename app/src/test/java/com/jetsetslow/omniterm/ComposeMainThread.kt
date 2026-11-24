@@ -45,15 +45,26 @@ private class DrainingEmptyComposeRule(private val rule: ComposeTestRule) : Comp
     override fun apply(base: Statement, description: Description): Statement = drained(rule.apply(base, description))
 }
 
-/** Runs [inner], then what it queued on the main looper, before Robolectric clears the looper. */
+/**
+ * Runs [inner], then what it queued on the main looper, before Robolectric clears the looper. A
+ * dispatcher an earlier test left stuck fails here, saying so, rather than as a screen that never
+ * updates and a wait that runs out.
+ */
 private fun drained(inner: Statement) = object : Statement() {
     override fun evaluate() {
+        checkComposeMainDispatcherRuns()
         try {
             inner.evaluate()
         } finally {
             shadowOf(Looper.getMainLooper()).idle()
         }
     }
+}
+
+/** Fails when Compose's main dispatcher no longer runs work it is given (call on the main thread). */
+internal fun checkComposeMainDispatcherRuns() = check(composeMainDispatcherRuns()) {
+    "Compose's main dispatcher is stuck: an earlier test in this Robolectric sandbox ended with its work " +
+        "still queued, so this screen would draw once and never update (see ComposeMainThread.kt)"
 }
 
 /** Whether Compose's main dispatcher still runs work it is given (call on the main thread). */
