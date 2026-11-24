@@ -17018,12 +17018,14 @@ class AppViewModel @JvmOverloads constructor(
                 put("tunnelId", p.tunnelId ?: 0); put("tunnelHost", p.tunnelHost); put("notes", p.notes)
             })
         }
-        // VPN tunnels travel with the hosts that go through them; their configurations hold private
-        // keys and auth keys, which is one more reason a backup with hosts is encrypted. A Tailscale
-        // tunnel's node state is not here (getAllTunnels never returns it): a restored one signs in
-        // again as a new device instead of cloning this phone's.
+        // VPN tunnels travel with the hosts that go through them, and with the network shares that do
+        // when the hosts stay behind; their configurations hold private keys and auth keys, which is
+        // one more reason a backup with hosts or shares is encrypted. A Tailscale tunnel's node state
+        // is not here (getAllTunnels never returns it): a restored one signs in again as a new device
+        // instead of cloning this phone's.
         val tunnelArr = org.json.JSONArray()
-        for (tunnel in if (closedSelection.servers) tunnels else emptyList()) {
+        val shareTunnelIds = if (closedSelection.networkShares) networkShares.mapNotNullTo(HashSet()) { it.tunnelId } else emptySet()
+        for (tunnel in tunnels.filter { closedSelection.servers || it.id in shareTunnelIds }) {
             tunnelArr.put(org.json.JSONObject().apply {
                 put("id", tunnel.id); put("name", tunnel.name); put("kind", tunnel.kind); put("config", tunnel.config)
                 // The Wi-Fi networks its hosts dial directly on, each name as it is spelled.
@@ -17050,6 +17052,9 @@ class AppViewModel @JvmOverloads constructor(
                 put("notes", share.notes)
                 put("lastChecked", share.lastChecked)
                 put("lastStatus", share.lastStatus)
+                // Its VPN tunnel (0: none) and its address through it, as a host's.
+                put("tunnelId", share.tunnelId ?: 0)
+                put("tunnelHost", share.tunnelHost)
             })
         }
         val activeAlertArr = org.json.JSONArray()
@@ -17813,12 +17818,18 @@ class AppViewModel @JvmOverloads constructor(
                             availableCredSlots--
                         }
 
-                        // VPN tunnels first, so restored hosts point at them. One already here with the
-                        // same name and configuration is reused; any other is added.
+                        // VPN tunnels first, so restored hosts and shares point at them. One already here
+                        // with the same name and configuration is reused; any other is added. Shares
+                        // restored without their hosts bring only the tunnels they go through.
                         val tunnelIdMap = mutableMapOf<Int, Int>()
-                        if (closedSelection.servers) {
+                        val backupShareArr = root.optJSONArray("networkShares") ?: org.json.JSONArray()
+                        val shareTunnelIds = if (closedSelection.networkShares) {
+                            (0 until backupShareArr.length()).mapNotNullTo(HashSet()) { backupShareArr.getJSONObject(it).optInt("tunnelId", 0).takeIf { id -> id != 0 } }
+                        } else emptySet()
+                        if (closedSelection.servers || shareTunnelIds.isNotEmpty()) {
                             val takenNames = localTunnelsAtStart.map { it.name.lowercase() }.toMutableSet()
                             for ((oldTunnelId, o) in backupTunnels) {
+                                if (!closedSelection.servers && oldTunnelId !in shareTunnelIds) continue
                                 val tunnelName = o.optString("name").trim()
                                 val tunnelConfig = o.optString("config")
                                 val kind = o.optString("kind", TunnelKinds.WIREGUARD)
@@ -18172,8 +18183,10 @@ class AppViewModel @JvmOverloads constructor(
                         // Network shares (dedup by endpoint + path; auth profile ids are re-pointed).
                         // shareIdMap tracks old id → restored/existing id so per-share settings
                         // (share_bookmarks_{id}) can follow their share, mirroring serverIdMap.
+                        // The route is part of the key, as a host's is: a share saved here directly is not
+                        // the backup's copy that goes through a tunnel, or the reverse.
                         val existingSharesByKey = repository.getAllNetworkShares()
-                            .associateBy { "${it.protocol.uppercase(Locale.ROOT)}|${it.address.lowercase(Locale.ROOT)}|${it.port}|${it.sharePath.trim('/')}" }
+                            .associateBy { "${it.protocol.uppercase(Locale.ROOT)}|${it.address.lowercase(Locale.ROOT)}|${it.port}|${it.sharePath.trim('/')}|${serverRoute(it.tunnelId, it.tunnelHost)}" }
                             .toMutableMap()
                         val existingShareKeys = existingSharesByKey.keys.toMutableSet()
                         val shareIdMap = mutableMapOf<Int, Int>()
@@ -18187,7 +18200,10 @@ class AppViewModel @JvmOverloads constructor(
                             val sharePath = o.optString("sharePath", "").trim('/')
                             if (address.isBlank()) continue
                             val oldShareId = o.optInt("id", 0)
-                            val key = "$protocol|${address.lowercase(Locale.ROOT)}|$port|$sharePath"
+                            val key = "$protocol|${address.lowercase(Locale.ROOT)}|$port|$sharePath|${backupRoute(o)}"
+                            // A tunnel the backup has but this phone could not restore stays named, so the
+                            // share fails closed ("no longer exists") instead of going direct.
+                            val shareTunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { tunnelIdMap[it] ?: MISSING_TUNNEL_ID }
                             if (key in existingShareKeys) {
                                 // Duplicate of a share we already have — its bookmarks re-point there.
                                 existingSharesByKey[key]?.let { if (oldShareId != 0) shareIdMap[oldShareId] = it.id }
@@ -18212,6 +18228,8 @@ class AppViewModel @JvmOverloads constructor(
                                     notes = o.optString("notes", ""),
                                     lastChecked = o.optLong("lastChecked", 0L),
                                     lastStatus = o.optString("lastStatus", "unknown"),
+                                    tunnelId = shareTunnelId,
+                                    tunnelHost = if (shareTunnelId != null) o.optString("tunnelHost", "").trim() else "",
                                 )
                             )
                             if (oldShareId != 0) shareIdMap[oldShareId] = newShareId.toInt()

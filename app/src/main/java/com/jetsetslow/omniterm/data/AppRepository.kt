@@ -185,7 +185,7 @@ class AppRepository(private val db: AppDatabase) {
         id, requireNotNull(SecretStore.encrypt(state)) { "The tunnel's state could not be encrypted on this phone." },
     )
     /**
-     * Deletes [id] unless a host still goes through it, and returns those hosts' names. A host whose
+     * Deletes [id] unless a host or share still goes through it, and returns their names. One whose
      * tunnel is selected never goes direct, so the user picks another tunnel or None for it first.
      */
     suspend fun deleteTunnel(id: Int): List<String> = db.withTransaction {

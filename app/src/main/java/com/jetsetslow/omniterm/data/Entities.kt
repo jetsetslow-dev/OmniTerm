@@ -442,7 +442,12 @@ data class NetworkShareEntity(
     val useHttps: Boolean = false,
     val notes: String = "",
     val lastChecked: Long = 0L,
-    val lastStatus: String = "unknown"
+    val lastStatus: String = "unknown",
+    // The tunnel (tunnels.id) the share is reached through, as a host's: through the tunnel only,
+    // never directly, except on a Wi-Fi the tunnel is not needed on; null connects directly.
+    val tunnelId: Int? = null,
+    // The share's address through the tunnel when it differs from [address]; blank means the same.
+    val tunnelHost: String = "",
 )
 
 @Entity(tableName = "app_settings")
