@@ -18,6 +18,9 @@ import org.apache.commons.net.ftp.FTPReply
  * the slow part) behind a [Mutex]; a dead connection is rebuilt once per call. Anonymous shares
  * log in as `anonymous`. Transfers always run in binary mode over passive data connections
  * (passive works through NAT/mobile networks where active FTP can't).
+ *
+ * [route] is the way to the share now ([ShareRoute.now]): through its tunnel, the control and data
+ * connections all go through it, and active mode is refused ([ShareTunnelSockets.connectFtp]).
  */
 class FtpFsClient(
     private val host: String,
@@ -25,6 +28,7 @@ class FtpFsClient(
     private val username: String,
     private val password: String,
     private val anonymous: Boolean,
+    private val route: ShareRoute = ShareRoute.DIRECT,
 ) : RemoteFsClient {
 
     private val lock = Mutex()
@@ -43,9 +47,9 @@ class FtpFsClient(
     private fun dial(): FTPClient {
         val client = FTPClient()
         client.controlEncoding = "UTF-8"
-        client.connectTimeout = 10_000
+        client.connectTimeout = route.connectTimeoutMs
         client.defaultTimeout = 15_000
-        client.connect(host, if (port > 0) port else 21)
+        ShareTunnelSockets.connectFtp(client, host, if (port > 0) port else 21, route)
         try {
             client.soTimeout = 30_000
             if (!FTPReply.isPositiveCompletion(client.replyCode)) {

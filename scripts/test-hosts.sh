@@ -32,7 +32,8 @@
 # after reversing the fixture ports to it. Each argument becomes one instrumentation argument: a
 # bare name is filled in from these fixtures (host, port, user, pass, network_host,
 # omniterm_e2e_sftp_home, backup_pass, snmp_community, snmp_pass, wg_client_key, wg_server_pub,
-# ts_key, ts_behind, pve_token, pve_audit_token, pve_fingerprint, pve_behind, second_port), name=value
+# ts_key, ts_behind, shares_behind, pve_token, pve_audit_token, pve_fingerprint, pve_behind,
+# second_port), name=value
 # is passed as written (an opt-in such as omniterm_e2e_proxmox=yes), and name=@VARIABLE takes the
 # value of that environment variable (or of .env). The whole `am instrument` line goes to the device
 # on adb's standard input, so no password, key or token is ever on a command line on this machine,
@@ -189,6 +190,8 @@ fixture_value() {
     # The Proxmox fake's certificate, as `openssl x509 -fingerprint -sha256` prints it.
     pve_fingerprint) openssl s_client -connect 127.0.0.1:8006 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 ;;
     pve_behind) docker inspect omniterm-test-proxmox-api --format '{{(index .NetworkSettings.Networks "omniterm-test-internal").IPAddress}}' 2>/dev/null ;;
+    # The shares fixture on the internal network, which only the tunnels reach (E2eShareTunnelTest).
+    shares_behind) docker inspect omniterm-test-shares --format '{{(index .NetworkSettings.Networks "omniterm-test-internal").IPAddress}}' 2>/dev/null ;;
     # A second SSH fixture with the lab user's login (direct), for a suite that needs two hosts.
     second_port) echo 2201 ;;
     *) return 1 ;;
@@ -439,7 +442,7 @@ case "${1:-}" in
       sleep 1
     done
     "$ready" || { echo "Nebula fixture did not start" >&2; exit 1; }
-    echo "Nebula ready: lighthouse UDP 127.0.0.1:4242, SSH node 10.88.0.3:22; phone config in scripts/test-hosts/.nebula/phone.json (private)"
+    echo "Nebula ready: lighthouse UDP 127.0.0.1:4242, SSH node 10.88.0.3:22 (and the shares fixture's ports there); phone config in scripts/test-hosts/.nebula/phone.json (private)"
     ;;
 
   tailnet-phone)

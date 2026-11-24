@@ -28,6 +28,9 @@ import org.xmlpull.v1.XmlPullParserFactory
  * for transfers, MKCOL/DELETE/MOVE for management. Auth is preemptive Basic (the common case for
  * NAS/webdav servers); anonymous shares send no Authorization header. Paths are absolute from the
  * server root — the share's configured path is just the starting directory.
+ *
+ * [route] is the way to the share now ([ShareRoute.now]): through its tunnel, every request goes
+ * through it and the phone looks no name up ([ShareTunnelSockets.http]).
  */
 class WebDavFsClient(
     host: String,
@@ -36,6 +39,7 @@ class WebDavFsClient(
     private val username: String,
     private val password: String,
     private val anonymous: Boolean,
+    route: ShareRoute = ShareRoute.DIRECT,
 ) : RemoteFsClient {
 
     // Plain HTTP is the user's explicit choice per share (the share form warns that the password
@@ -46,11 +50,14 @@ class WebDavFsClient(
         .port(if (port > 0) port else if (https) 443 else 80)
         .build()
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val http = ShareTunnelSockets.http(
+        OkHttpClient.Builder()
+            .connectTimeout(route.connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS),
+        host,
+        route,
+    ).build()
 
     private fun urlFor(path: String, trailingSlash: Boolean = false): HttpUrl {
         val builder = base.newBuilder()

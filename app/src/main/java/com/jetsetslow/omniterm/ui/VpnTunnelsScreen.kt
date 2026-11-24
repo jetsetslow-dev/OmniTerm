@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -70,6 +71,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     val statuses by viewModel.tunnelStatuses.collectAsStateWithLifecycle()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val shares by viewModel.networkShares.collectAsStateWithLifecycle()
     val problems by viewModel.tunnelProblems.collectAsStateWithLifecycle()
     val wifi by CurrentWifi.state.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<TunnelEntity?>(null) }
@@ -103,7 +105,8 @@ fun VpnTunnelsToolView(viewModel: AppViewModel) {
                 Text(stringResource(R.string.vpn_none_yet), fontSize = 13.sp, modifier = Modifier.padding(4.dp))
             }
             tunnels.forEach { tunnel ->
-                val users = servers.filter { it.tunnelId == tunnel.id }.map { it.name }
+                val users = servers.filter { it.tunnelId == tunnel.id }.map { it.name } +
+                    shares.filter { it.tunnelId == tunnel.id }.map { it.name }
                 TunnelCard(
                     tunnel = tunnel,
                     status = statuses[tunnel.id],
@@ -685,22 +688,48 @@ private fun TunnelDirectWifiEditor(names: List<String>, onChange: (List<String>)
     }
 }
 
+/** What [VpnTunnelPicker] says, in a host's words or a network share's. */
+internal data class TunnelPickerText(
+    @StringRes val noneSetUp: Int,
+    @StringRes val directHelp: Int,
+    @StringRes val neverDirect: Int,
+    @StringRes val directOnWifi: Int,
+    @StringRes val addressHelp: Int,
+    @StringRes val accessAddressHelp: Int,
+) {
+    companion object {
+        val HOST = TunnelPickerText(
+            R.string.vpn_host_none_set_up, R.string.vpn_host_direct_help, R.string.vpn_host_never_direct,
+            R.string.vpn_host_direct_on_wifi, R.string.vpn_host_address_help, R.string.vpn_access_host_help,
+        )
+        val SHARE = TunnelPickerText(
+            R.string.vpn_share_none_set_up, R.string.vpn_share_direct_help, R.string.vpn_share_never_direct,
+            R.string.vpn_share_direct_on_wifi, R.string.vpn_share_address_help, R.string.vpn_access_share_help,
+        )
+    }
+}
+
 /**
- * The host editor's VPN tunnel choice: none (connect directly) or one tunnel, which the host then
- * always goes through, and the host's address through it when that differs.
+ * The VPN tunnel choice in the host and network share editors: none (connect directly) or one
+ * tunnel, which every connection then goes through, and the address through it when that differs.
+ * [text] words it for a host or a share, [tagPrefix] names its test tags ("host.tunnel.none",
+ * "share.tunnel.none"), and [problem] is why the tunnel picked cannot carry this one, if it cannot.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun HostVpnTunnelPicker(
+internal fun VpnTunnelPicker(
     tunnels: List<TunnelEntity>,
     selected: Int?,
     onSelect: (Int?) -> Unit,
     tunnelHost: String,
     onTunnelHostChange: (String) -> Unit,
+    text: TunnelPickerText = TunnelPickerText.HOST,
+    tagPrefix: String = "host",
+    problem: String? = null,
 ) {
     Text(stringResource(R.string.vpn_host_header), fontWeight = FontWeight.Bold, fontSize = 14.sp)
     if (tunnels.isEmpty() && selected == null) {
-        Text(stringResource(R.string.vpn_host_none_set_up), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(stringResource(text.noneSetUp), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
     FlowRow(
@@ -712,14 +741,14 @@ internal fun HostVpnTunnelPicker(
             selected = selected == null,
             onClick = { onSelect(null) },
             label = { Text(stringResource(R.string.vpn_host_direct), fontSize = 11.sp) },
-            modifier = Modifier.testTag("host.tunnel.none"),
+            modifier = Modifier.testTag("$tagPrefix.tunnel.none"),
         )
         tunnels.forEach { tunnel ->
             FilterChip(
                 selected = selected == tunnel.id,
                 onClick = { onSelect(tunnel.id) },
                 label = { Text(tunnel.name, fontSize = 11.sp) },
-                modifier = Modifier.testTag("host.tunnel.${tunnel.id}"),
+                modifier = Modifier.testTag("$tagPrefix.tunnel.${tunnel.id}"),
             )
         }
     }
@@ -727,14 +756,17 @@ internal fun HostVpnTunnelPicker(
         if (tunnels.none { it.id == selected }) {
             Text(stringResource(R.string.vpn_host_tunnel_gone), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
         }
-        Text(stringResource(R.string.vpn_host_never_direct), fontSize = 11.sp, color = OmniTheme.status.warn)
+        if (problem != null) {
+            Text(problem, fontSize = 11.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("$tagPrefix.tunnel.problem"))
+        }
+        Text(stringResource(text.neverDirect), fontSize = 11.sp, color = OmniTheme.status.warn)
         val directOn = TunnelNetworks.names(tunnels.firstOrNull { it.id == selected }?.directWifi.orEmpty())
         if (directOn.isNotEmpty()) {
             Text(
-                stringResource(R.string.vpn_host_direct_on_wifi, directOn.joinToString(", ")),
+                stringResource(text.directOnWifi, directOn.joinToString(", ")),
                 fontSize = 11.sp,
                 color = OmniTheme.status.warn,
-                modifier = Modifier.testTag("host.tunnel.directWifi"),
+                modifier = Modifier.testTag("$tagPrefix.tunnel.directWifi"),
             )
         }
         OutlinedTextField(
@@ -742,14 +774,14 @@ internal fun HostVpnTunnelPicker(
             onValueChange = onTunnelHostChange,
             label = { Text(stringResource(R.string.vpn_host_address)) },
             supportingText = { Text(stringResource(
-                if (tunnels.firstOrNull { it.id == selected }?.kind == TunnelKinds.CLOUDFLARE_ACCESS) R.string.vpn_access_host_help else R.string.vpn_host_address_help,
+                if (tunnels.firstOrNull { it.id == selected }?.kind == TunnelKinds.CLOUDFLARE_ACCESS) text.accessAddressHelp else text.addressHelp,
             ), fontSize = 11.sp) },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("host.tunnelHost"),
+            modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.tunnelHost"),
         )
     } else {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.vpn_host_direct_help), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(text.directHelp), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

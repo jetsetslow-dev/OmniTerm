@@ -26,6 +26,11 @@
 #                                     or via the tailnet: headscale (:8085) and tailnet-router, a
 #                                     subnet router for the internal network (internal-a:2222)
 #
+#   shares (SMB :445, FTP :21 + passive 21100-21110, WebDAV :8082) is published on the host machine
+#   AND is on the internal network, so a share can also be reached only through a tunnel: through
+#   wireguard at 10.77.0.1 (shares.lab.vpn), through the tailnet at its internal address, and
+#   through nebula at 10.88.0.3 (E2eShareTunnelTest). Inside the lab its WebDAV port is 8080.
+#
 # HTTP/SOCKS5 proxies ride inside the session (JschSession.applyProxy); SSH jump uses a separate
 # jump session plus a local forward (buildJumpedJschSession). internal-a is the only way to prove a
 # proxy is actually carrying traffic, because it cannot be reached any other way.
@@ -120,6 +125,8 @@ services:
   # One seeded writable filesystem exposed through every share protocol the apps can browse. NFS is
   # deliberately absent: both apps explain that Android cannot mount it through the in-app browser.
   # A named volume preserves edits across `up` calls; `down` remains the explicit clean reset.
+  # On the internal network too, where the tunnel fixtures reach it (the shares-through-tunnels
+  # suite); the FTP passive address stays 127.0.0.1, which a client through a tunnel never dials.
   shares:
     build: ./fixtures/shares
     image: omniterm-test-shares:local
@@ -135,7 +142,7 @@ services:
       - "127.0.0.1:445:445"
       - "127.0.0.1:8082:8080"
       - "127.0.0.1:21100-21110:21100-21110"
-    networks: [edge]
+    networks: [edge, internal]
     restart: "no"
 
   # An engine whose storage and socket are both fixture-owned. The SSH gateway below sees only this
@@ -373,14 +380,19 @@ services:
     depends_on: [headscale, internal-a]
 
   # Only `test-hosts.sh nebula` starts this: a userspace lighthouse and SSH node leading to
-  # internal-a. Identities are generated on startup into the ignored private .nebula folder.
+  # internal-a, whose share ports also lead to the shares fixture (E2eShareTunnelTest). Identities
+  # are generated on startup into the ignored private .nebula folder.
   nebula:
     build: ./fixtures/nebula
     image: omniterm-test-nebula:local
     container_name: omniterm-test-nebula
     profiles: [nebula]
     user: "${OMNITERM_NEBULA_UID:-1000}:${OMNITERM_NEBULA_GID:-1000}"
-    command: ["-target", "internal-a:2222"]
+    command: [
+      "-target", "internal-a:2222",
+      "-forward", "21=shares:21", "-forward", "445=shares:445", "-forward", "8080=shares:8080",
+      "-forward", "21100-21110=shares"
+    ]
     volumes:
       - ./.nebula:/state:ro
     ports:
@@ -388,9 +400,10 @@ services:
     networks: [edge, internal]
     restart: "no"
 
-  # WireGuard peer for the VPN tunnel suite (E2eVpnTunnelTest): UDP 51820 on the host's loopback,
-  # which the emulator reaches as 10.0.2.2:51820 (adb reverse carries TCP only). Inside the tunnel it
-  # is 10.77.0.1 and the only route to internal-a; see fixtures/wireguard/entrypoint.sh.
+  # WireGuard peer for the VPN tunnel suites (E2eVpnTunnelTest, E2eShareTunnelTest): UDP 51820 on the
+  # host's loopback, which the emulator reaches as 10.0.2.2:51820 (adb reverse carries TCP only).
+  # Inside the tunnel it is 10.77.0.1, the only route to internal-a, and the shares fixture's ports
+  # there too; see fixtures/wireguard/entrypoint.sh.
   wireguard:
     build: ./fixtures/wireguard
     image: omniterm-test-wireguard:local
@@ -404,7 +417,7 @@ services:
     ports:
       - "127.0.0.1:51820:51820/udp"
     networks: [edge, internal]
-    depends_on: [internal-a]
+    depends_on: [internal-a, shares]
 
   # The sanitized endpoint the Play-review recording flows point at.
   #

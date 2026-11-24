@@ -16,8 +16,6 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -58,15 +56,6 @@ class TunnelRoutingTest {
         fun acceptedSoFar(): Int = acceptedOnce(1, waitMs = 300)
 
         override fun close() = server.close()
-    }
-
-    private class SocketLink(val socket: Socket) : TunnelLink {
-        override val input: InputStream get() = socket.getInputStream()
-        override val output: OutputStream get() = socket.getOutputStream()
-        override fun setReadTimeout(ms: Int) { socket.soTimeout = ms }
-        override fun shutdownInput() = socket.shutdownInput()
-        override fun shutdownOutput() = socket.shutdownOutput()
-        override fun close() = socket.close()
     }
 
     /** Dials everything at the echo, and records what it was asked for. */
@@ -350,6 +339,11 @@ class TunnelRoutingTest {
             "ui/AppViewModel.kt: javaSocket(id, com.jetsetslow.omniterm.data.tunnel.TunnelUse.OTHER) } },",
             // Proxmox VE's API.
             "data/ProxmoxOkHttp.kt: TunnelHttpSocketFactory(tunnelId, HostRoute.rename(server.host.trim(), server.tunnelHost)))",
+            // Network shares: smbj, commons-net (control and passive data) and OkHttp for WebDAV, as
+            // plain TCP, which Cloudflare Access refuses; and the share list's check, which says per
+            // protocol (an SFTP share's is SSH). SFTP itself is the SSH session's, below.
+            "data/shares/ShareTunnelSockets.kt: TunnelHttpSocketFactory(tunnelId, rename, route.connectTimeoutMs)",
+            "data/shares/ShareTunnelSockets.kt: javaSocket(tunnelId, use) }",
             // The SSH session, SFTP, jump hosts and proxies, through JSch.
             "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(it, rename(host, tunnelHost)) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(",

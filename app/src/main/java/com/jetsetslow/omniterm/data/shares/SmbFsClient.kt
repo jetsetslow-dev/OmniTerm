@@ -30,6 +30,9 @@ import kotlinx.coroutines.withContext
  * negotiate, session setup, tree connect are several round-trips), guarded by a [Mutex] because
  * one instance serves one browsing session or one transfer at a time. A dropped connection is
  * evicted and rebuilt once per call, mirroring JschSftp's pooled-channel retry.
+ *
+ * [route] is the way to the share now ([ShareRoute.now]): through its tunnel, every connection goes
+ * through it ([ShareTunnelSockets.smb]).
  */
 class SmbFsClient(
     private val host: String,
@@ -39,12 +42,16 @@ class SmbFsClient(
     private val username: String,
     private val password: String,
     private val anonymous: Boolean,
+    route: ShareRoute = ShareRoute.DIRECT,
 ) : RemoteFsClient {
 
-    private val config = SmbConfig.builder()
-        .withTimeout(15, TimeUnit.SECONDS)
-        .withSoTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val config = ShareTunnelSockets.smb(
+        SmbConfig.builder()
+            .withTimeout(15, TimeUnit.SECONDS)
+            .withSoTimeout(30, TimeUnit.SECONDS),
+        host,
+        route,
+    ).build()
 
     private val lock = Mutex()
     private var client: SMBClient? = null

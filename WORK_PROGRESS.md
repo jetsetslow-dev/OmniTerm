@@ -121,6 +121,28 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   check names the tunnel. On a Wi-Fi the tunnel is not needed on, the host is direct and is pinged,
   and on the Ping tab an address also saved as a host without a tunnel is pinged.
 
+## User-visible changes: shares through tunnels
+
+- A network share (SMB, FTP, SFTP or WebDAV) can use a VPN tunnel, as a host can. Edit the share
+  and pick the tunnel under "VPN tunnel", and, when the share has another address inside the
+  tunnel, that address. None connects directly, as before.
+- With a tunnel picked, the share is checked, tested and browsed only through it, never directly,
+  even while the tunnel is down. On a Wi-Fi the tunnel is not needed on, it connects directly at
+  its own address; on any other network, or one the phone cannot name, it goes through the tunnel.
+- The share list and the open share's header show the tunnel's badge while the share's connection
+  goes through it. A share whose tunnel cannot connect shows "Offline (tunnel down)" with the
+  tunnel's reason and a button to open VPN tunnels, as a host does.
+- When a share's route changes (you pick another tunnel or None, or the phone joins or leaves a
+  Wi-Fi the tunnel is not needed on), what it had open over the old route is closed and the share
+  is checked again at once over the new one. A transfer that was running says it stopped.
+- A Cloudflare Access tunnel carries SSH only: an SFTP share can use it, at the Access hostname,
+  and the editor says why an SMB, FTP or WebDAV share cannot.
+- FTP through a tunnel works in passive mode, which OmniTerm always uses; active mode would need
+  the server to connect back to the phone, and is refused with that reason.
+- A tunnel a share uses cannot be deleted; the message names the share. A backup of your shares
+  brings the tunnels they use, encrypted, and a share whose tunnel could not be restored stays
+  pointed at it (and fails, saying the tunnel no longer exists) instead of connecting directly.
+
 ## Fixes
 
 ### Editor buttons (item 8)
@@ -856,6 +878,80 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   **Results:** both full unit suites pass (1520 tests each, 9 skipped), and the one-processor
   repeat passes 5 of 5.
 
+### Shares through tunnels (C3)
+
+The owner asked "can shares also use tunnels", then to include them in this PR. Network shares
+follow exactly the hosts' rules and reuse their code. No outside project's code or idea.
+
+- **Cause.** Only hosts (and Proxmox VE servers) had a tunnel. A share behind a VPN could not be
+  reached at all, or was reached directly when the phone happened to be on its LAN.
+- **Data.** `network_shares` gains `tunnelId` (null: direct) and `tunnelHost` (the address
+  through the tunnel; empty: the share's own), Room 33 with `MIGRATION_32_33` (two `ALTER TABLE`s,
+  every share stays direct). `TunnelDao.hostsUsing` also names shares, so a tunnel a share uses
+  cannot be deleted. Backups carry both fields; a backup of shares without hosts brings only the
+  tunnels those shares use; a missing tunnel restores as `MISSING_TUNNEL_ID`, as a host's does; a
+  share's route is part of its restore key, as a host's is.
+- **Route.** `ShareRoute` (plain data) is the route now, from the hosts' `HostRoute.tunnelNow`: the
+  tunnel, or direct on a Wi-Fi the tunnel is not needed on; an unknown network uses the tunnel;
+  never a fallback. The share check, Test and the browser all take it. Through a tunnel the check
+  dials through it (15 s, as the tunnel may be starting) and never asks `portProbe`; its result is
+  the share's live route (`LiveRoutes.share(id)`, uses `check` and `browser`), which the badge reads.
+  A failure that `TunnelManager.isTunnelDown` recognises becomes the card's "tunnel down" reason
+  (`shareTunnelDownReasons`, as `tunnelDownReasons` for hosts).
+- **Adapters.** `ShareTunnelSockets` is the one file that hands the libraries the tunnel: smbj's
+  `withSocketFactory`, OkHttp's `socketFactory` and `TunnelDns` for WebDAV, commons-net's socket
+  factory for FTP (control and passive data both pinned to the share's address through the tunnel,
+  since a passive reply names the server's own view of its address; no lookup on the phone; remote
+  verification off; active mode refused by a server socket factory that throws with the reason).
+  SFTP's SSH session takes the route as a host's does (`SshCredentials.tunnelId`/`tunnelHost`).
+  Cloudflare Access carries SSH only: `TunnelManager.dial` refuses the rest, and the editor and the
+  view model refuse such a share up front with `ShareRoute.cannotCarry`'s reason.
+- **Moves.** A share whose route changes leaves the old one (`leaveShareRoute`: its live route is
+  forgotten, an SFTP share's pooled session is closed, its transfers stop, an open browser reopens
+  over the new route) and is checked again at once: on save when its tunnel, tunnel address,
+  address, port or protocol changed, and on every `RouteChanges.moves` (C2's) for its tunnel.
+- **UI.** The host editor's tunnel picker is now `VpnTunnelPicker`, worded per use
+  (`TunnelPickerText.HOST` / `SHARE`) with its tags prefixed (`host.tunnel.*` unchanged,
+  `share.tunnel.*`), and shows a problem line (`share.tunnel.problem`). The share card shows
+  `ShareTunnelRouteBadge` and the shared `TunnelDownNotice` (moved out of the host card); the open
+  share's header and Bookmarks rows show the badge too. VPN tunnels lists shares among a tunnel's
+  users.
+- **Limit (documented).** smbj builds an `InetSocketAddress` from the share's name before it asks
+  the socket factory, so a share saved by name makes the phone ask its resolver once (the answer is
+  unused; the connection still goes through the tunnel by name). FTP and WebDAV look nothing up.
+- **Fixtures.** The `shares` fixture joins the internal network; the WireGuard peer forwards SMB,
+  FTP (with its passive range) and WebDAV at 10.77.0.1 (`shares.lab.vpn`); the Nebula node gains
+  `-forward` flags for the same ports and accepts them in its firewall; `shares_behind` gives the
+  fixture's internal address for the tailnet. SFTP through a tunnel uses internal-a's SSH.
+- **Evidence to collect.** `ShareTunnelSocketsTest` (8: FTP's control and passive data through
+  the tunnel by name and at the tunnel address, the passive reply's own address never dialled;
+  active FTP refused before any data connection; SMB at the tunnel address only; WebDAV by name
+  with no lookup; a share without a tunnel never asks the tunnels; the check per protocol and
+  Access refusing SMB; `ShareRoute`'s rules). `ShareTunnelRouteRobolectricTest` (7, the view
+  model: checked only through the tunnel, the badge's route; direct on the tunnel's Wi-Fi; a tunnel
+  not signed in gives the card's reason, then clears; Access refused for SMB, FTP and WebDAV and
+  taken for SFTP; delete refused naming the share; taken off its tunnel and checked directly;
+  joining the tunnel's Wi-Fi checks it again directly). `ShareTunnelEditorRobolectricTest` (3: the
+  picker in a share's words, Access refused with Save disabled, the tunnel and address saved; an
+  SFTP share on Access; the card's badge and "Offline (tunnel down)"). `ShareTunnelBackupRobolectricTest`
+  (1). `AppDatabaseMigrationTest.migrationToThirtyThreeLeavesEveryShareDirect`.
+  `BookmarkTunnelBadgeRobolectricTest` (a share through the tunnel now has its badge).
+  `EngineAdaptersStayThinTest.sharesReachTheirTunnelThroughOneAdapter` and
+  `TunnelRoutingTest.everyDialThroughATunnelSaysWhatItCarries` (two new dials). On a device:
+  `E2eShareTunnelTest` (below).
+- **Negative controls.** The tests are in an earlier commit than the code; that commit does not
+  compile on its own (the API is new), so each control is the fix undone in place on the final
+  tree: FTP's data socket renamed to itself, "but was [files.invalid:21, 192.0.2.9:…]"; no
+  `NoActiveMode`, "expected IOException to be thrown, but nothing was thrown"; plain `SmbConfig`,
+  "List is empty" (nothing went through the tunnel); no `TunnelDns`, `UnknownHostException:
+  dav.invalid`; the old direct-only check, "expected: media: online through tunnel … but was:
+  media: online on nas.invalid:445."; no `RouteChanges.moves` collector, "checked again directly:
+  []"; no route check on save, the same; no `cannotCarry` in the view model, "Saved media."; no
+  share in `hostsUsing`, "but was: null"; the export's old servers-only tunnels, "expected:<[Home]>
+  but was:<[]>"; no migration, "A migration from 32 to 33 was required but not found."; no
+  `tunnelProblem` in the editor's checks, Save is enabled; no badge on the card, "expected:<1> but
+  was:<0>". The handover lists each with its file and line.
+
 ## Device checks
 
 API 35 emulator (clean install of this branch's debug build), repo SSH fixtures only. App Lock set
@@ -999,3 +1095,16 @@ app installed and opened. API 36.1 and 37.0 still crash-loop as on 37.1.11: surf
 `hasReadColorBufferDma`, system_server restarts every 15 to 20 seconds, 19 to 24 crashes per boot,
 in all six boots. The gate's 37.2.12 does the same on both. So API 36/37 suites stay deferred and
 `AGENTS.md` now says to retest when 37.4.x reaches stable. CI stays on API 29.
+
+### Shares through tunnels (C3) device checks
+
+Not run yet: drafted without a build while C2's tests ran. To run on the API 35 emulator after the
+fixtures are rebuilt (the handover's order), each through `./scripts/test-hosts.sh suite`.
+
+| Check | Result |
+| --- | --- |
+| `E2eShareTunnelTest#sharesBehindAWireGuardTunnelAreReachedOnlyThroughIt` (`omniterm_e2e_share_tunnels=yes`, `wg_client_key`, `wg_server_pub`, `user`, `pass`, `network_host`) | not run |
+| `E2eShareTunnelTest#sharesBehindATailnetAreReachedOnlyThroughIt` (`omniterm_e2e_share_tailscale=yes`, `ts_key`, `shares_behind`, `user`, `pass`) | not run |
+| `E2eShareTunnelTest#sharesBehindANebulaNodeAreReachedOnlyThroughIt` (`omniterm_e2e_share_nebula=yes`, `nebula_config`, `user`, `pass`) | not run |
+| `AppDatabaseMigrationTest`, 32 to 33 included | not run |
+| `E2eVpnTunnelTest`, `E2eNebulaTunnelTest`, `E2eCloudflareAccessTunnelTest` (their Wi-Fi set-up moved onto one helper) | not run |

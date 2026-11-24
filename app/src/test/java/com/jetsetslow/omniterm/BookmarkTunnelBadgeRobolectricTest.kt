@@ -3,7 +3,6 @@ package com.jetsetslow.omniterm
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onNodeWithContentDescription
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.tunnel.GoTunnelEngine
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
@@ -29,9 +28,9 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.IOException
 
 /**
- * Files' Bookmarks rows show the same tunnel badge as the host list: a bookmark on a host whose
- * connection goes through a tunnel names that tunnel, one on a host reached directly and one on a
- * share show none.
+ * Files' Bookmarks rows show the same tunnel badge as the host and share lists: a bookmark on a host
+ * or a share whose connection goes through a tunnel names that tunnel, one on a host or a share
+ * reached directly shows none.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -74,18 +73,26 @@ class BookmarkTunnelBadgeRobolectricTest {
     fun aBookmarkOnAHostConnectedThroughATunnelNamesTheTunnel() {
         LiveRoutes.record(LiveRoutes.host(THROUGH), LiveRoutes.COMMANDS, TUNNEL)
         LiveRoutes.record(LiveRoutes.host(DIRECT), LiveRoutes.COMMANDS, null)
+        LiveRoutes.record(LiveRoutes.share(SHARE_THROUGH), LiveRoutes.CHECK, TUNNEL)
         compose.setContent {
             MyApplicationTheme(darkTheme = false) {
                 androidx.compose.foundation.layout.Column {
                     row(AppViewModel.EndpointBookmark(THROUGH, null, "nas", "/srv/media"))
                     row(AppViewModel.EndpointBookmark(DIRECT, null, "pi", "/home/pi"))
                     row(AppViewModel.EndpointBookmark(null, 4, "backup share", "/photos"))
+                    // A share's ids are not hosts' ids: share 7 is not host 7.
+                    row(AppViewModel.EndpointBookmark(null, SHARE_THROUGH, "media share", "/films"))
+                    row(AppViewModel.EndpointBookmark(null, THROUGH, "other share", "/music"))
                 }
             }
         }
         compose.waitForIdle()
-        compose.onNodeWithContentDescription("Connected through tunnel office-wg").assertExists()
-        assertEquals("one badge: the host reached directly and the share show none", 1, compose.onAllNodesWithTag(TUNNEL_BADGE_TAG, useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(
+            "two badges: the host and the share through the tunnel; the host reached directly and the other shares show none",
+            2,
+            compose.onAllNodesWithContentDescription("Connected through tunnel office-wg", useUnmergedTree = true).fetchSemanticsNodes().size,
+        )
+        assertEquals(2, compose.onAllNodesWithTag(TUNNEL_BADGE_TAG, useUnmergedTree = true).fetchSemanticsNodes().size)
 
         // The tunnel stops: the connection through it has ended, and so has the badge.
         TunnelManager.stopAll()
@@ -101,5 +108,6 @@ class BookmarkTunnelBadgeRobolectricTest {
         const val TUNNEL = 3
         const val THROUGH = 7
         const val DIRECT = 8
+        const val SHARE_THROUGH = 5
     }
 }
