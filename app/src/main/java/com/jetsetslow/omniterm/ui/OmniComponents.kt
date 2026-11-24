@@ -28,6 +28,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.LaunchedEffect
@@ -396,6 +397,29 @@ fun Modifier.outlinedBadge(color: Color, compact: Boolean = false): Modifier =
 @Composable
 fun TunnelRouteBadge(serverId: Int, modifier: Modifier = Modifier, compact: Boolean = false, use: String? = null) =
     TunnelRouteBadge(rememberLiveRoute(LiveRoutes.host(serverId), use), modifier, compact)
+
+/**
+ * The badge for network share [shareId]: the tunnel its last check or its open Files browser went
+ * through ([LiveRoutes.CHECK], [LiveRoutes.BROWSER]), or [use]'s alone.
+ */
+@Composable
+fun ShareTunnelRouteBadge(shareId: Int, modifier: Modifier = Modifier, compact: Boolean = false, use: String? = null) =
+    TunnelRouteBadge(rememberLiveRoute(LiveRoutes.share(shareId), use), modifier, compact)
+
+/**
+ * What a host or share whose VPN tunnel carries nothing shows instead of its own failure: it was
+ * not tried, the tunnel's [reason] in its own words (tagged [reasonTag]), and a way to VPN tunnels,
+ * where it is fixed. Emits its rows into the caller's column.
+ */
+@Composable
+fun TunnelDownNotice(reason: String, reasonTag: String, onOpenTunnels: () -> Unit) {
+    Text(stringResource(R.string.tunnel_down_title), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
+    Text(reason, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag(reasonTag))
+    TextButton(
+        onClick = onOpenTunnels,
+        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+    ) { Text(stringResource(R.string.open_vpn_tunnels), fontSize = 11.sp) }
+}
 
 /** [LiveRoutes.route] for [subject], following both the connections and the tunnels as they change. */
 @Composable

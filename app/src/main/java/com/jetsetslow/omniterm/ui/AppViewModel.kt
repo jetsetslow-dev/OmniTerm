@@ -49,6 +49,7 @@ import com.jetsetslow.omniterm.data.tunnel.TailscaleNetwork
 import com.jetsetslow.omniterm.data.tunnel.RouteChanges
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
 import com.jetsetslow.omniterm.data.tunnel.TailscaleSettings
+import com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import com.jetsetslow.omniterm.mcp.McpApprovals
@@ -65,6 +66,8 @@ import com.jetsetslow.omniterm.data.telnet.TelnetSession
 import com.jetsetslow.omniterm.data.term.ByteStreamTerminalSession
 import com.jetsetslow.omniterm.data.shares.RemoteFsClient
 import com.jetsetslow.omniterm.data.shares.ShareClients
+import com.jetsetslow.omniterm.data.shares.ShareRoute
+import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
 import com.jetsetslow.omniterm.data.shares.removeStagedFile
 import com.jetsetslow.omniterm.data.ssh.INTERACTIVE_AUTH_CANCELLED
 import com.jetsetslow.omniterm.data.ssh.InteractiveAuth
@@ -1991,6 +1994,8 @@ class AppViewModel @JvmOverloads constructor(
     /** Connection for the active browsing session; owned here, closed on exit/switch/clear. */
     private var shareClient: RemoteFsClient? = null
     private var shareClientShareId: Int? = null
+    /** The route [shareClient] was opened over. */
+    private var shareClientRoute: ShareRoute = ShareRoute.DIRECT
     private val shareClientDialLock = Mutex()
     /** Invalidates a client that finishes dialing after its browser was closed or switched. */
     private var shareBrowserGeneration = 0L
@@ -3258,6 +3263,8 @@ class AppViewModel @JvmOverloads constructor(
                 if (was != now) followNetwork(was, now)
             }
         }
+        // The shares of a tunnel whose hosts just moved route move with them (RouteChanges).
+        viewModelScope.launch { RouteChanges.moves.collect { sharesMoved(it) } }
         // A new Activity/ViewModel must never revive an interactive broadcast from kept-alive shells.
         TerminalSessionManager.terminalTyping.stop()
         TerminalSessionManager.init(application)
@@ -3862,6 +3869,12 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun noteTunnelDown(serverId: Int, reason: String?) = withContext(Dispatchers.Main) {
         if (reason == null) tunnelDownReasons.remove(serverId) else tunnelDownReasons[serverId] = reason
     }
+
+    /**
+     * [tunnelDownReasons] for network shares, by share id: a share whose last check found its
+     * tunnel carrying nothing shows "Offline (tunnel down)" and the reason, as a host does.
+     */
+    val shareTunnelDownReasons = mutableStateMapOf<Int, String>()
 
     /** The word for [serverId] while it is offline: "Offline", or "Offline (tunnel down)" while [tunnelDownReasons] has it. */
     fun offlineLabel(serverId: Int): String =
@@ -11777,10 +11790,18 @@ class AppViewModel @JvmOverloads constructor(
             password = if (share.anonymous || share.authProfileId != null) "" else share.password,
             authProfileId = if (share.anonymous) null else share.authProfileId,
             notes = share.notes.trim(),
+            tunnelHost = if (share.tunnelId != null) share.tunnelHost.trim() else "",
         )
         if (normalized.address.isBlank()) {
             onInvalid("Address is required.")
             return null
+        }
+        normalized.tunnelId?.let { id ->
+            val tunnel = repository.getTunnel(id)
+            ShareRoute.cannotCarry(normalized.protocol, tunnel?.kind, tunnel?.name.orEmpty())?.let {
+                onInvalid(it)
+                return null
+            }
         }
         if (normalized.protocol != "CUSTOM" && normalized.port !in 1..65535) {
             onInvalid("Port must be between 1 and 65535.")
@@ -11818,8 +11839,18 @@ class AppViewModel @JvmOverloads constructor(
     fun saveNetworkShare(share: NetworkShareEntity) {
         viewModelScope.launch {
             try {
-                persistNetworkShare(share) { showNetworkShareMessage(it, isError = true) }
-                    ?.let { showNetworkShareMessage("Saved ${it.name}.") }
+                val previous = share.id.takeIf { it != 0 }?.let { id -> repository.getAllNetworkShares().firstOrNull { it.id == id } }
+                val saved = persistNetworkShare(share) { showNetworkShareMessage(it, isError = true) } ?: return@launch
+                showNetworkShareMessage("Saved ${saved.name}.")
+                if (previous != null && sharesRouteChanged(previous, saved)) {
+                    // Nothing may keep using the previous route: a share whose tunnel was just picked
+                    // must never stay connected directly, nor one whose tunnel was taken away keep it.
+                    val stopped = leaveShareRoute(previous, ShareRoute.now(repository, previous))
+                    if (stopped > 0) {
+                        showNetworkShareMessage("Saved ${saved.name}. Its route changed: $stopped transfer(s) stopped. Start them again to use the new route.")
+                    }
+                    viewModelScope.launch(Dispatchers.IO) { recheckShares(listOf(saved)) }
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 showNetworkShareMessage("Save failed: ${e.message ?: "unknown error"}", isError = true)
@@ -11840,6 +11871,8 @@ class AppViewModel @JvmOverloads constructor(
             repository.deleteSetting("share_bookmarks_${share.id}")
             allBookmarks.removeAll { it.shareId == share.id }
             if (browsingShare?.id == share.id) closeShareBrowser()
+            LiveRoutes.forget(LiveRoutes.share(share.id))
+            shareTunnelDownReasons.remove(share.id)
             showNetworkShareMessage("Deleted ${share.name}.")
         }
     }
@@ -11849,9 +11882,14 @@ class AppViewModel @JvmOverloads constructor(
             repository.getAllNetworkShares().firstOrNull { it.id == share.id }?.let {
                 repository.updateNetworkShare(it.copy(lastStatus = "checking"))
             }
-            val status = updateNetworkShareAvailability(share)
+            val check = updateNetworkShareAvailability(share)
             withContext(Dispatchers.Main) {
-                showNetworkShareMessage("${share.name}: $status on ${share.address}:${share.port}.")
+                showNetworkShareMessage(
+                    if (check.tunnelName == null) "${share.name}: ${check.status} on ${share.address}:${share.port}."
+                    else "${share.name}: ${check.status} through tunnel \"${check.tunnelName}\" on ${check.dialled}:${share.port}." +
+                        check.why?.let { " $it" }.orEmpty(),
+                    isError = check.why != null && check.tunnelName != null,
+                )
             }
         }
     }
@@ -11914,17 +11952,108 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    private suspend fun updateNetworkShareAvailability(share: NetworkShareEntity): String {
-        val ok = canConnect(share.address, share.port, timeoutMs = 1200)
+    /** What one availability check of a share found: [why] it failed, and the tunnel it went through, if any. */
+    private data class ShareCheck(val status: String, val why: String?, val tunnelName: String?, val dialled: String)
+
+    /**
+     * Checks [share] the way its connections go ([ShareRoute.now]): directly, or through its tunnel
+     * only, never directly, at its tunnel address. A tunnel that carries nothing is said to be down,
+     * as a host's is ([shareTunnelDownReasons]), and a check through a tunnel that reached the
+     * share is the share list's tunnel badge ([LiveRoutes.CHECK]).
+     */
+    private suspend fun updateNetworkShareAvailability(share: NetworkShareEntity): ShareCheck {
+        val route = ShareRoute.now(repository, share)
+        val tunnelId = route.tunnelId
+        val dialled = route.dialHost(share.address)
+        val why: String? = if (tunnelId == null) {
+            if (canConnect(share.address, share.port, timeoutMs = 1200)) null else "no answer"
+        } else {
+            try {
+                withContext(Dispatchers.IO) { ShareTunnelSockets.reach(tunnelId, share.protocol, dialled, share.port, ShareRoute.TUNNEL_CHECK_MS) }
+            } catch (e: TunnelCannotCarry) {
+                e.message ?: "This tunnel cannot carry this share."
+            }
+        }
         val now = System.currentTimeMillis()
-        val status = if (ok) "online" else "unreachable"
+        val status = if (why == null) "online" else "unreachable"
+        if (why == null) LiveRoutes.record(LiveRoutes.share(share.id), LiveRoutes.CHECK, tunnelId)
+        else LiveRoutes.drop(LiveRoutes.share(share.id), LiveRoutes.CHECK)
+        val down = why?.takeIf { tunnelId != null && TunnelManager.isTunnelDown(it) }
+        withContext(Dispatchers.Main) {
+            if (down == null) shareTunnelDownReasons.remove(share.id) else shareTunnelDownReasons[share.id] = down
+        }
         // Re-read before writing: the user may have edited (or deleted) this share while the probe
         // was in flight, and a blind copy(share) would resurrect stale row fields.
         val current = repository.getAllNetworkShares().firstOrNull { it.id == share.id }
         if (current != null) {
             repository.updateNetworkShare(current.copy(lastChecked = now, lastStatus = status))
         }
-        return status
+        val tunnelName = tunnelId?.let { repository.getTunnel(it)?.name ?: "#$it" }
+        return ShareCheck(status, why, tunnelName, dialled)
+    }
+
+    /** Checks [shares] again now, each shown as being checked until it answers. */
+    private suspend fun recheckShares(shares: List<NetworkShareEntity>) {
+        coroutineScope {
+            for (share in shares) {
+                launch {
+                    val current = repository.getAllNetworkShares().firstOrNull { it.id == share.id } ?: return@launch
+                    repository.updateNetworkShare(current.copy(lastStatus = "checking"))
+                    updateNetworkShareAvailability(current)
+                }
+            }
+        }
+    }
+
+    /** Whether [after] reaches the share another way than [before] did: its address, port, protocol or route. */
+    private fun sharesRouteChanged(before: NetworkShareEntity, after: NetworkShareEntity): Boolean =
+        before.tunnelId != after.tunnelId || before.tunnelHost != after.tunnelHost ||
+            before.address != after.address || before.port != after.port || before.protocol != after.protocol
+
+    /**
+     * The shares of the tunnels in [moved] changed route with their hosts ([routesMoved]): what
+     * they had open over the old route goes ([leaveShareRoute]) and each is checked again over the
+     * new one, so none keeps what its old route said.
+     */
+    private suspend fun sharesMoved(moved: RouteChanges.Moved) {
+        val shares = repository.getAllNetworkShares().filter { it.tunnelId in moved.tunnels }
+        if (shares.isEmpty()) return
+        for (share in shares) {
+            // Into the tunnel: it was direct. Out of it: it went through the tunnel.
+            val old = if (share.tunnelId in moved.tunnelled) ShareRoute.DIRECT else ShareRoute(share.tunnelId, share.tunnelHost)
+            leaveShareRoute(share, old)
+        }
+        viewModelScope.launch(Dispatchers.IO) { recheckShares(shares) }
+    }
+
+    /**
+     * Ends what [share] has open over [old], a route it no longer takes, as [leaveOldRoute] does for
+     * a host: the tunnel badge's record of it, its running transfers, an SFTP share's kept SSH
+     * session over that route, and the Files browser's connection, which reopens over the new
+     * route where it was. Returns how many transfers stopped.
+     */
+    private suspend fun leaveShareRoute(share: NetworkShareEntity, old: ShareRoute): Int {
+        LiveRoutes.forget(LiveRoutes.share(share.id))
+        if (share.protocol.uppercase(Locale.ROOT) == "SFTP") {
+            runCatching { shareSshCredentials(share) }.getOrNull()?.let { JschSftp.forgetCredentials(old.ssh(it)) }
+        }
+        return withContext(Dispatchers.Main) {
+            val running = sftpTransfers.filter { it.serverId == -share.id && it.status == SftpTransferStatus.InProgress }
+            running.forEach { cancelSftpTransfer(it.id) }
+            if (browsingShare?.id == share.id) {
+                val path = sharePath
+                val updated = repository.getAllNetworkShares().firstOrNull { it.id == share.id }
+                shareJob?.cancel()
+                closeShareBrowserClient()
+                if (updated == null) {
+                    closeShareBrowser()
+                } else {
+                    browsingShare = updated
+                    loadShareDir(path.ifBlank { null })
+                }
+            }
+            running.size
+        }
     }
 
     fun addNetworkShareFromScan(hit: NetworkShareScanHit) {
@@ -12117,19 +12246,33 @@ class AppViewModel @JvmOverloads constructor(
         return share.username to share.password
     }
 
-    /** Build a protocol client for [share]. SFTP shares honor key-based credential profiles. */
-    private suspend fun shareFsClient(share: NetworkShareEntity): RemoteFsClient {
-        if (share.protocol.uppercase(Locale.ROOT) == "SFTP" && !share.anonymous && share.authProfileId != null) {
+    /** An SFTP share's SSH login without its route: a key profile's key, else the user and password. */
+    private suspend fun shareSshCredentials(share: NetworkShareEntity): SshCredentials {
+        if (!share.anonymous && share.authProfileId != null) {
             val profile = repository.getAllProfiles().firstOrNull { it.id == share.authProfileId }
             if (profile != null && profile.authType == "key") {
                 val key = repository.getAllKeys().find { it.alias == profile.keyAlias }
                     ?: throw java.io.IOException("Key \"${profile.keyAlias}\" for profile \"${profile.profileName}\" no longer exists.")
-                return JschSftp(SshCredentials(share.address, share.port, profile.username, privateKeyPem = key.privateKey, certificate = key.certificate))
+                return SshCredentials(share.address, share.port, profile.username, privateKeyPem = key.privateKey, certificate = key.certificate)
             }
         }
         val (user, pass) = shareCredentials(share)
-        return ShareClients.forShare(share, user, pass)
+        return ShareClients.sftpCredentials(share, user, pass)
     }
+
+    /**
+     * Build a protocol client for [share], over the route it takes now ([ShareRoute.now]), and say
+     * which. SFTP shares honor key-based credential profiles.
+     */
+    private suspend fun routedShareClient(share: NetworkShareEntity): Pair<RemoteFsClient, ShareRoute> {
+        val route = ShareRoute.now(repository, share)
+        if (share.protocol.uppercase(Locale.ROOT) == "SFTP") return JschSftp(route.ssh(shareSshCredentials(share))) to route
+        val (user, pass) = shareCredentials(share)
+        return ShareClients.forShare(share, user, pass, route) to route
+    }
+
+    /** [routedShareClient]'s client alone, for a transfer's own connection. */
+    private suspend fun shareFsClient(share: NetworkShareEntity): RemoteFsClient = routedShareClient(share).first
 
     /**
      * The cached browsing connection, dialing it on first use. [shareClientDialLock] serializes
@@ -12153,13 +12296,14 @@ class AppViewModel @JvmOverloads constructor(
             // skip the close and leak the connection.
             withContext(NonCancellable + Dispatchers.IO) { runCatching { stale?.close() } }
 
-            val client = shareFsClient(share)
+            val (client, route) = routedShareClient(share)
             if (requestedGeneration != shareBrowserGeneration || browsingShare?.id != share.id) {
                 withContext(NonCancellable + Dispatchers.IO) { runCatching { client.close() } }
                 throw CancellationException("Share browser switched")
             }
             shareClient = client
             shareClientShareId = share.id
+            shareClientRoute = route
             client
         }
     }
@@ -12171,6 +12315,9 @@ class AppViewModel @JvmOverloads constructor(
         val client = shareClient
         shareClient = null
         shareClientShareId = null
+        shareClientRoute = ShareRoute.DIRECT
+        // Its connection has ended, so the Files header's tunnel badge goes with it.
+        LiveRoutes.end(LiveRoutes.BROWSER)
         if (client == null) return
         // Teardown can block on socket close, so it must leave the main thread — and it can't use
         // viewModelScope because that is already cancelled when onCleared calls this. Reuse the
@@ -12233,6 +12380,8 @@ class AppViewModel @JvmOverloads constructor(
                 val target = (path ?: sharePath.ifBlank { ShareClients.startPath(share, client) }).ifBlank { "/" }
                 val listing = client.list(target)
                 if (browsingShare?.id != share.id) return@launch  // browser switched; discard.
+                // The listing came over this route: the Files header's badge says so while it lasts.
+                LiveRoutes.record(LiveRoutes.share(share.id), LiveRoutes.BROWSER, shareClientRoute.tunnelId)
                 shareEntries = sortEntriesBy(listing, shareSortOption)
                 sharePath = target
                 // A directory change ends any active selection — the names no longer apply here.
@@ -12240,7 +12389,10 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (browsingShare?.id == share.id) shareError = e.message ?: "Share error"
+                if (browsingShare?.id == share.id) {
+                    shareError = e.message ?: "Share error"
+                    LiveRoutes.drop(LiveRoutes.share(share.id), LiveRoutes.BROWSER)
+                }
             } finally {
                 if (shareJob == coroutineContext[Job]) shareLoading = false
             }

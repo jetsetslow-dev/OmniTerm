@@ -51,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.data.*
+import com.jetsetslow.omniterm.data.shares.ShareRoute
+import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -166,6 +168,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
     val scannedHostsByIp = viewModel.hostScanResults.associateBy { it.ip }
     val credentialProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     val credentialProfilesById = credentialProfiles.associateBy { it.id }
+    val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     var showDialog by remember { mutableStateOf(false) }
     var showScanDialog by remember { mutableStateOf(false) }
     var editingShare by remember { mutableStateOf<NetworkShareEntity?>(null) }
@@ -238,7 +241,8 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
             }
         } else {
             OverflowLazyColumn(
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                // Keyed by share id: a device suite scrolls to one share's card by its id.
+                modifier = Modifier.fillMaxWidth().weight(1f).testTag("shares.list"),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(shares, key = { it.id }) { share ->
@@ -252,6 +256,8 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                             else -> listOf(share.workgroup, share.username).filter { it.isNotBlank() }.joinToString("\\").ifBlank { "credentials" }
                         },
                         browsable = viewModel.isShareBrowsable(share),
+                        tunnelDown = viewModel.shareTunnelDownReasons[share.id],
+                        onOpenTunnels = { viewModel.navigateTo(Screen.VpnTunnels) },
                         onBrowse = { viewModel.openShareBrowser(share) },
                         onTest = {
                             dismissKeyboard()
@@ -279,6 +285,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
             initial = editingShare,
             protocols = protocols,
             credentialProfiles = credentialProfiles,
+            tunnels = savedTunnels,
             defaultPort = { viewModel.defaultNetworkSharePort(it) },
             onDismiss = { showDialog = false },
             onSave = {
@@ -443,12 +450,18 @@ private fun shareDraftFromScan(hit: NetworkShareScanHit, anonymous: Boolean): Ne
         lastStatus = "online",
     )
 
+/**
+ * One saved share in the list. Its tunnel badge shows while its last check or its open browser went
+ * through a tunnel; [tunnelDown] is why its tunnel carries nothing, shown as a host's is.
+ */
 @Composable
-private fun NetworkShareCard(
+internal fun NetworkShareCard(
     share: NetworkShareEntity,
     scannedHost: AppViewModel.ScannedHost?,
     authLabel: String,
     browsable: Boolean,
+    tunnelDown: String?,
+    onOpenTunnels: () -> Unit,
     onBrowse: () -> Unit,
     onTest: () -> Unit,
     onEdit: () -> Unit,
@@ -458,8 +471,8 @@ private fun NetworkShareCard(
     val hostLabel = if (HostDisplay.hideSensitiveInfo) HostDisplay.address(share)
         else scannedHost?.hostname?.takeIf { it.isNotBlank() } ?: share.address
     val shareName = share.sharePath.ifBlank { share.name }
-    val availability = shareAvailabilityUi(share.lastStatus)
-    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = accent) {
+    val availability = shareAvailabilityUi(share.lastStatus, tunnelDown != null)
+    OmniCard(modifier = Modifier.fillMaxWidth().testTag("share.card.${share.id}"), leftAccent = accent) {
         Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.FolderShared, null, tint = accent)
@@ -488,7 +501,9 @@ private fun NetworkShareCard(
                             color = availability.color,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("share.status.${share.id}"),
                         )
+                        ShareTunnelRouteBadge(share.id, modifier = Modifier.padding(start = 6.dp), compact = true)
                     }
                     Text(hostLabel, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -534,19 +549,26 @@ private fun NetworkShareCard(
                 }
                 Text(details, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (tunnelDown != null && availability.tunnelDown) {
+                // The share was not tried: its tunnel carries nothing. Say why, and where to fix it.
+                TunnelDownNotice(tunnelDown, "share.tunnelDown.${share.id}", onOpenTunnels)
+            }
         }
     }
 }
 
-private data class ShareAvailabilityUi(val label: String, val color: Color)
+private data class ShareAvailabilityUi(val label: String, val color: Color, val tunnelDown: Boolean = false)
 
 @Composable
 @ReadOnlyComposable
-private fun shareAvailabilityUi(status: String): ShareAvailabilityUi =
+private fun shareAvailabilityUi(status: String, tunnelDown: Boolean): ShareAvailabilityUi =
     when (status.lowercase(Locale.ROOT)) {
         "online", "available", "ok" -> ShareAvailabilityUi("Available", OmniTheme.status.ok)
         "checking", "testing" -> ShareAvailabilityUi("Checking", OmniTheme.status.warn)
-        "unreachable", "offline", "failed", "error" -> ShareAvailabilityUi("Unavailable", OmniTheme.status.error)
+        // Not tried because its tunnel is down: the host list's words.
+        "unreachable", "offline", "failed", "error" ->
+            if (tunnelDown) ShareAvailabilityUi(stringResource(R.string.offline_tunnel_down), OmniTheme.status.error, tunnelDown = true)
+            else ShareAvailabilityUi("Unavailable", OmniTheme.status.error)
         else -> ShareAvailabilityUi("Unknown", OmniTheme.status.muted)
     }
 
@@ -725,7 +747,11 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back_to_share_list))
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(share.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(share.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    // This browser's own connection went through a tunnel: its badge, as the host bar's.
+                    ShareTunnelRouteBadge(share.id, modifier = Modifier.padding(start = 6.dp), use = LiveRoutes.BROWSER)
+                }
                 Text(
                     shareUri(share),
                     fontFamily = OmniFonts.mono,
@@ -1326,10 +1352,11 @@ private fun CrossClipboardBar(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NetworkShareDialog(
+internal fun NetworkShareDialog(
     initial: NetworkShareEntity?,
     protocols: List<String>,
     credentialProfiles: List<CredentialProfileEntity>,
+    tunnels: List<TunnelEntity>,
     defaultPort: (String) -> Int,
     onDismiss: () -> Unit,
     onSave: (NetworkShareEntity) -> Unit,
@@ -1346,8 +1373,13 @@ private fun NetworkShareDialog(
     var anonymous by remember(initial) { mutableStateOf(initial?.anonymous ?: true) }
     var useHttps by remember(initial) { mutableStateOf(initial?.useHttps ?: (protocol == "WEBDAV")) }
     var notes by remember(initial) { mutableStateOf(initial?.notes.orEmpty()) }
+    var tunnelId by remember(initial) { mutableStateOf(initial?.tunnelId) }
+    var tunnelHost by remember(initial) { mutableStateOf(initial?.tunnelHost.orEmpty()) }
     var menuExpanded by remember { mutableStateOf(false) }
     var errorText by remember(initial) { mutableStateOf<String?>(null) }
+    // Why the tunnel picked cannot carry this protocol (a Cloudflare Access tunnel and an SMB share).
+    val tunnelProblem = tunnelId?.let { id -> tunnels.firstOrNull { it.id == id } }
+        ?.let { ShareRoute.cannotCarry(protocol, it.kind, it.name) }
 
     fun validateDraft(): String? {
         val normalizedProtocol = protocol.uppercase(Locale.ROOT)
@@ -1361,6 +1393,7 @@ private fun NetworkShareDialog(
                 "SFTP needs a username or credential profile."
             !anonymous && authProfileId == null && username.isBlank() ->
                 "Username is required when anonymous login is off and no profile is selected."
+            tunnelProblem != null -> tunnelProblem
             else -> null
         }
     }
@@ -1504,6 +1537,16 @@ private fun NetworkShareDialog(
                         OmniPasswordField(value = password, onValueChange = { password = it }, label = stringResource(R.string.password), modifier = Modifier.fillMaxWidth())
                     }
                 }
+                VpnTunnelPicker(
+                    tunnels = tunnels,
+                    selected = tunnelId,
+                    onSelect = { tunnelId = it; errorText = null },
+                    tunnelHost = tunnelHost,
+                    onTunnelHostChange = { tunnelHost = it },
+                    text = TunnelPickerText.SHARE,
+                    tagPrefix = "share",
+                    problem = tunnelProblem,
+                )
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
                 errorText?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
@@ -1535,6 +1578,8 @@ private fun NetworkShareDialog(
                         notes = notes,
                         lastChecked = initial?.lastChecked ?: 0L,
                         lastStatus = initial?.lastStatus ?: "unknown",
+                        tunnelId = tunnelId,
+                        tunnelHost = if (tunnelId != null) tunnelHost.trim() else "",
                     )
                 )
             }) { Text(stringResource(R.string.save)) }
@@ -3235,8 +3280,13 @@ internal fun BookmarkRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    // Its host's connection goes through a tunnel now: the host list's badge.
-                    bookmark.serverId?.let { TunnelRouteBadge(it, modifier = Modifier.padding(start = 6.dp), compact = true) }
+                    // Its host's or share's connection goes through a tunnel now: their list's badge.
+                    val serverId = bookmark.serverId
+                    val shareId = bookmark.shareId
+                    when {
+                        serverId != null -> TunnelRouteBadge(serverId, modifier = Modifier.padding(start = 6.dp), compact = true)
+                        shareId != null -> ShareTunnelRouteBadge(shareId, modifier = Modifier.padding(start = 6.dp), compact = true)
+                    }
                 }
             }
             IconButton(onClick = onEdit) {

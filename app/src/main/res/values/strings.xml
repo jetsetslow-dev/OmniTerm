@@ -2068,8 +2068,8 @@
     <string name="mcp_approval_question">"Run %1$s on %2$s?"</string>
     <!-- VPN tunnels (Tools → VPN tunnels, and the host editor) -->
     <string name="vpn_title">"VPN tunnels"</string>
-    <string name="vpn_intro">"Reach hosts through WireGuard or Tailscale without using the phone's VPN. A tunnel runs inside OmniTerm only: just the connections to the hosts you pick go through it, and it starts when one of them needs it."</string>
-    <string name="vpn_never_direct">"A host with a tunnel always goes through it and never connects directly, even when the tunnel is down. The one exception is a Wi-Fi you list on the tunnel as one it is not needed on."</string>
+    <string name="vpn_intro">"Reach hosts and network shares through WireGuard or Tailscale without using the phone's VPN. A tunnel runs inside OmniTerm only: just the connections to the hosts and shares you pick go through it, and it starts when one of them needs it."</string>
+    <string name="vpn_never_direct">"A host or share with a tunnel always goes through it and never connects directly, even when the tunnel is down. The one exception is a Wi-Fi you list on the tunnel as one it is not needed on."</string>
     <string name="vpn_direct_wifi_header">"Not needed on these Wi-Fi networks"</string>
     <string name="vpn_direct_wifi_help">"On a Wi-Fi listed here, such as your home network, hosts that use this tunnel connect directly, at their own address. On any other network, or when OmniTerm cannot tell which Wi-Fi the phone is on, they go through the tunnel."</string>
     <string name="vpn_direct_wifi_name">"Wi-Fi name"</string>
@@ -2120,7 +2120,7 @@
         <item quantity="one">"%d connection"</item>
         <item quantity="other">"%d connections"</item>
     </plurals>
-    <string name="vpn_used_by_none">"No host uses it yet. Pick it in a host's settings."</string>
+    <string name="vpn_used_by_none">"No host or share uses it yet. Pick it in a host's or a share's settings."</string>
     <string name="vpn_used_by">"Used by %1$s"</string>
     <string name="vpn_edit">"Edit"</string>
     <string name="vpn_stop">"Stop"</string>
@@ -2167,6 +2167,12 @@
     <string name="vpn_access_privacy">Opt-in: Test and hosts using this tunnel contact Cloudflare, a third party. Cloudflare receives your service token, the hostname and your public IP, and carries your encrypted SSH traffic. Saving alone makes no connection.</string>
     <string name="vpn_access_host_help">Set the host’s Address through the tunnel to this same Access hostname. Cloudflare selects the SSH destination; the host’s port is used only when connecting directly on a listed Wi-Fi. This tunnel cannot reach other addresses or act as a network VPN.</string>
     <string name="vpn_access_test_ok">Connected through Cloudflare Access.</string>
+    <string name="vpn_share_none_set_up">"Connects directly. Add a tunnel under Tools → VPN tunnels to reach this share through one."</string>
+    <string name="vpn_share_direct_help">"Connects directly. To reach the share through a tunnel instead, pick one; switch back to None to connect directly again."</string>
+    <string name="vpn_share_never_direct">"Every connection to this share goes through this tunnel and never directly, even when the tunnel is down."</string>
+    <string name="vpn_share_direct_on_wifi">"Except on %1$s: the tunnel is not needed there, and the share connects directly at its address above."</string>
+    <string name="vpn_share_address_help">"When the share has another address inside the tunnel. Empty uses the share's address above."</string>
+    <string name="vpn_access_share_help">Set the share’s Address through the tunnel to this same Access hostname. Cloudflare Access carries SSH only, so an SFTP share can use this tunnel and SMB, FTP or WebDAV cannot.</string>
     <string name="vpn_access_idle">Starts when a host connects; token checked on each connection.</string>
     <string name="vpn_access_ready">Ready for connections; each connection checks the token.</string>
     <string name="type_to_terminals">Type to several terminals</string>

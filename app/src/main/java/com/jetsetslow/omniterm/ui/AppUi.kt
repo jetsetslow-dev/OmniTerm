@@ -2628,12 +2628,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 val tunnelDown = viewModel.tunnelDownReasons[server.id]
                                                 if (tunnelDown != null) {
                                                     // The host was not tried: its tunnel carries nothing. Say why, and where to fix it.
-                                                    Text(stringResource(R.string.tunnel_down_title), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
-                                                    Text(tunnelDown, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("server.tunnelDown.${server.id}"))
-                                                    TextButton(
-                                                        onClick = { viewModel.navigateTo(Screen.VpnTunnels) },
-                                                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
-                                                    ) { Text(stringResource(R.string.open_vpn_tunnels), fontSize = 11.sp) }
+                                                    TunnelDownNotice(tunnelDown, "server.tunnelDown.${server.id}") { viewModel.navigateTo(Screen.VpnTunnels) }
                                                 } else {
                                                 Text(stringResource(R.string.automatic_ssh_check_failed), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
                                                 Text(
@@ -3617,7 +3612,7 @@ fun AddServerSheet(
                         )
 
                         Spacer(Modifier.height(12.dp))
-                        HostVpnTunnelPicker(
+                        VpnTunnelPicker(
                             tunnels = savedTunnels,
                             selected = tunnelId,
                             onSelect = { tunnelId = it },
