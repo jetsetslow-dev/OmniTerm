@@ -339,6 +339,11 @@ class TunnelRoutingTest {
             "ui/AppViewModel.kt: javaSocket(id, com.jetsetslow.omniterm.data.tunnel.TunnelUse.OTHER) } },",
             // Proxmox VE's API.
             "data/ProxmoxOkHttp.kt: TunnelHttpSocketFactory(tunnelId, HostRoute.rename(server.host.trim(), server.tunnelHost)))",
+            // Network shares: smbj, commons-net (control and passive data) and OkHttp for WebDAV, as
+            // plain TCP, which Cloudflare Access refuses; and the share list's check, which says per
+            // protocol (an SFTP share's is SSH). SFTP itself is the SSH session's, below.
+            "data/shares/ShareTunnelSockets.kt: TunnelHttpSocketFactory(tunnelId, rename, route.connectTimeoutMs)",
+            "data/shares/ShareTunnelSockets.kt: javaSocket(tunnelId, use) }",
             // The SSH session, SFTP, jump hosts and proxies, through JSch.
             "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(it, rename(host, tunnelHost)) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(",

@@ -1,12 +1,16 @@
 package com.jetsetslow.omniterm
 
 import android.Manifest
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToKey
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
+import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.LiveRoute
@@ -143,6 +147,100 @@ internal fun AppRule.assertHostPing(vm: AppViewModel, host: ServerEntity, tunnel
     shot?.let { saveScreen(it) }
     runOnUiThread { vm.closeHostCheck(); vm.serverSearchText = ""; vm.navigateTo(back) }
 }
+
+// ---- Network shares: the same badge and "tunnel down" state as hosts, on Files' Shares tab ----
+
+/** The tunnel network share [shareId]'s connections ([use], or any of them) go through now; null for none. */
+internal fun liveTunnelOfShare(shareId: Int, use: String? = null): LiveRoute? =
+    LiveRoutes.route(LiveRoutes.through.value, TunnelManager.statuses.value, LiveRoutes.share(shareId), use)
+
+private fun shareCard(shareId: Int) = hasAnyAncestor(hasTestTag("share.card.$shareId"))
+
+/**
+ * Runs [block] on Files' Shares tab, with no share open, scrolled to share [shareId]'s card; then
+ * goes back to the screen the suite was on.
+ */
+private fun AppRule.onShareCard(vm: AppViewModel, shareId: Int, block: () -> Unit) {
+    val back = runOnIdle { vm.currentScreen }
+    runOnUiThread { vm.closeShareBrowser(); vm.activeSftpTab = 2; vm.navigateTo(Screen.SFTP) }
+    try {
+        waitUntil(15_000) { showsNode(hasTestTag("shares.list")) }
+        onNodeWithTag("shares.list", useUnmergedTree = true).performScrollToKey(shareId)
+        waitUntil(15_000) { showsNode(hasTestTag("share.card.$shareId")) }
+        block()
+    } finally {
+        runOnUiThread { vm.navigateTo(back) }
+    }
+}
+
+/** Share [shareId] was just checked through tunnel [tunnelName]: its card shows the badge. Saves the screen as [shot]. */
+internal fun AppRule.assertShareTunnelBadge(vm: AppViewModel, shareId: Int, tunnelId: Int, tunnelName: String, shot: String? = null) {
+    waitUntil(15_000) { liveTunnelOfShare(shareId) != null }
+    assertEquals(LiveRoute(tunnelId, tunnelName), liveTunnelOfShare(shareId))
+    onShareCard(vm, shareId) {
+        waitUntil(15_000) { showsNode(badgeOf(tunnelName) and shareCard(shareId)) }
+        shot?.let { saveScreen(it) }
+    }
+}
+
+/**
+ * Share [shareId]'s tunnel carries nothing: its card reads "Offline (tunnel down)" with the
+ * tunnel's reason, and offers VPN tunnels, as a host's does. Saves the screen as [shot].
+ */
+internal fun AppRule.assertShareTunnelDown(vm: AppViewModel, shareId: Int, shot: String? = null) {
+    waitUntil(90_000) { var down = false; runOnUiThread { down = shareId in vm.shareTunnelDownReasons }; down }
+    onShareCard(vm, shareId) {
+        waitUntil(15_000) { showsNode(hasTestTag("share.tunnelDown.$shareId")) }
+        waitUntil(15_000) { showsNode(hasTestTag("share.status.$shareId") and hasText("Offline (tunnel down)")) }
+        assertTrue(showsNode(hasText("Open VPN tunnels") and shareCard(shareId)))
+        shot?.let { saveScreen(it) }
+    }
+}
+
+/** Share [shareId] went direct, or nothing carries it: no route, and no badge naming [tunnelName] on its card. */
+internal fun AppRule.assertNoShareTunnelBadge(vm: AppViewModel, shareId: Int, tunnelName: String, shot: String? = null) {
+    assertNull(liveTunnelOfShare(shareId))
+    onShareCard(vm, shareId) {
+        waitForIdle()
+        assertFalse("no badge for $tunnelName", onAllNodes(badgeOf(tunnelName) and shareCard(shareId), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        shot?.let { saveScreen(it) }
+    }
+}
+
+/**
+ * Opens [share] in Files and waits for its listing, approving an SFTP share's disposable host key:
+ * the listing's names, or the browser's error. With [tunnelName], the open share's header shows the
+ * badge for it, as its connection goes through that tunnel. Saves the screen as [shot]. The browser
+ * is closed again.
+ */
+internal fun AppRule.browseShare(vm: AppViewModel, share: NetworkShareEntity, tunnelId: Int?, tunnelName: String?, shot: String? = null): Result<List<String>> {
+    val back = runOnIdle { vm.currentScreen }
+    runOnUiThread { vm.openShareBrowser(share); vm.activeSftpTab = 2; vm.navigateTo(Screen.SFTP) }
+    try {
+        waitUntil(90_000) {
+            var done = false
+            runOnUiThread {
+                if (vm.pendingHostKeyApproval != null) vm.approveHostKey(true)
+                // The path is set once a listing arrives, even an empty one.
+                done = vm.browsingShare?.id == share.id && !vm.shareLoading && (vm.sharePath.isNotEmpty() || vm.shareError != null)
+            }
+            done
+        }
+        val (entries, error) = runOnIdle { vm.shareEntries.map { it.name } to vm.shareError }
+        if (error != null) return Result.failure(AssertionError(error))
+        if (tunnelId != null && tunnelName != null) {
+            assertEquals(LiveRoute(tunnelId, tunnelName), liveTunnelOfShare(share.id, LiveRoutes.BROWSER))
+            waitUntil(15_000) { showsNode(badgeOf(tunnelName)) }
+        } else {
+            assertNull(liveTunnelOfShare(share.id, LiveRoutes.BROWSER))
+        }
+        shot?.let { saveScreen(it) }
+        return Result.success(entries)
+    } finally {
+        runOnUiThread { vm.closeShareBrowser(); vm.navigateTo(back) }
+    }
+}
+
 
 // ---- Shared set-up for the tunnel suites ----
 

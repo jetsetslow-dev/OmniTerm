@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 class AppDatabaseMigrationTest {
     private companion object {
         /** Keep in step with AppDatabase's @Database(version = …). */
-        const val CURRENT_VERSION = 32
+        const val CURRENT_VERSION = 33
     }
 
     @get:Rule
@@ -715,6 +715,49 @@ class AppDatabaseMigrationTest {
             db.query("SELECT pingCount FROM alert_rules WHERE id = 9").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals(5, cursor.getInt(0))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /** A share saved before connects directly, as it did; it can then be given a tunnel as a host can. */
+    @Test
+    fun migrationToThirtyThreeLeavesEveryShareDirect() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-32-share-tunnels"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 32).use { db ->
+            db.execSQL(
+                "INSERT INTO network_shares (id, name, protocol, address, port, sharePath, workgroup, username, password, " +
+                    "authProfileId, anonymous, useHttps, notes, lastChecked, lastStatus) VALUES (4, 'media', 'SMB', " +
+                    "'192.0.2.20', 445, 'media', '', 'u', 'enc:v1:x', NULL, 0, 0, '', 0, 'available')"
+            )
+        }
+
+        helper.runMigrationsAndValidate(
+            databaseName,
+            CURRENT_VERSION,
+            true,
+            *AppDatabase.ALL_MIGRATIONS,
+        ).use { db ->
+            db.query("SELECT name, address, password, lastStatus, tunnelId, tunnelHost FROM network_shares WHERE id = 4").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("media", cursor.getString(0))
+                assertEquals("192.0.2.20", cursor.getString(1))
+                assertEquals("enc:v1:x", cursor.getString(2))
+                assertEquals("available", cursor.getString(3))
+                assertTrue("an upgraded share still connects directly", cursor.isNull(4))
+                assertEquals("", cursor.getString(5))
+            }
+            db.execSQL(
+                "INSERT INTO tunnels (id, name, kind, config, createdAt, directWifi, nodeState) " +
+                    "VALUES (2, 'Home', 'wireguard', 'enc:v1:x', 1, '', '')"
+            )
+            db.execSQL("UPDATE network_shares SET tunnelId = 2, tunnelHost = '10.77.0.1' WHERE id = 4")
+            db.query("SELECT tunnelId, tunnelHost FROM network_shares WHERE id = 4").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(2, cursor.getInt(0))
+                assertEquals("10.77.0.1", cursor.getString(1))
             }
         }
         context.deleteDatabase(databaseName)
