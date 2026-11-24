@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm
 
-import android.Manifest
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
@@ -68,7 +67,7 @@ class E2eVpnTunnelTest {
         fun has(tag: String) = composeRule.showsNode(hasTestTag(tag))
         val stamp = System.currentTimeMillis().toString().takeLast(6)
         val tunnelName = "E2E WireGuard $stamp"
-        val conf = wireGuardConf(clientKey, serverPub, endpoint = "10.0.2.2:51820", dns = "10.77.0.1")
+        val conf = wireGuardTestConf(clientKey, serverPub, endpoint = "10.0.2.2:51820", dns = "10.77.0.1")
         val added = mutableListOf<Int>()
 
         fun broadcast(serverId: Int, command: String) = composeRule.tunnelBroadcast(vm, serverId, command)
@@ -143,7 +142,7 @@ class E2eVpnTunnelTest {
             // A tunnel that cannot connect fails closed too.
             var brokenSaved: String? = "pending"
             composeRule.runOnUiThread {
-                vm.saveTunnel(null, "E2E broken $stamp", wireGuardConf(clientKey, serverPub, endpoint = "10.0.2.2:51829", dns = null)) { brokenSaved = it }
+                vm.saveTunnel(null, "E2E broken $stamp", wireGuardTestConf(clientKey, serverPub, endpoint = "10.0.2.2:51829", dns = null)) { brokenSaved = it }
             }
             composeRule.waitUntil(15_000) { brokenSaved != "pending" }
             assertEquals(null, brokenSaved)
@@ -167,14 +166,7 @@ class E2eVpnTunnelTest {
             // On a Wi-Fi its tunnel is not needed on, the stranded host is reached directly: the
             // tunnel cannot connect, so an answer can only have come the direct way. Android gives
             // the Wi-Fi's name with the location permission, which a user allows in the editor.
-            val instrumentation = InstrumentationRegistry.getInstrumentation()
-            listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).forEach {
-                instrumentation.uiAutomation.grantRuntimePermission(context.packageName, it)
-            }
-            instrumentation.uiAutomation.executeShellCommand("cmd location set-location-enabled true").close()
-            CurrentWifi.refresh()
-            composeRule.waitUntil(30_000) { CurrentWifi.state.value.name != null }
-            val wifi = CurrentWifi.state.value.name!!
+            val wifi = composeRule.currentWifiName()
             composeRule.onNodeWithTag("vpn.edit.${broken.id}").performScrollTo().performClick()
             composeRule.waitUntil(10_000) { has("vpn.wifi.current") }
             composeRule.onNodeWithTag("vpn.wifi.current").performScrollTo().performClick()
@@ -237,11 +229,5 @@ class E2eVpnTunnelTest {
             }
             TunnelManager.stopAll()
         }
-    }
-
-    private fun wireGuardConf(clientKey: String, serverPub: String, endpoint: String, dns: String?) = buildString {
-        append("[Interface]\nPrivateKey = $clientKey\nAddress = 10.77.0.2/32\n")
-        if (dns != null) append("DNS = $dns\n")
-        append("\n[Peer]\nPublicKey = $serverPub\nEndpoint = $endpoint\nAllowedIPs = 10.77.0.0/24\nPersistentKeepalive = 15\n")
     }
 }

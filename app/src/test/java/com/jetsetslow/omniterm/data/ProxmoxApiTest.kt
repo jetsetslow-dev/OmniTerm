@@ -4,6 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import com.jetsetslow.omniterm.data.tunnel.GoTunnelEngine
 import com.jetsetslow.omniterm.data.tunnel.RunningTunnel
+import com.jetsetslow.omniterm.data.tunnel.SocketLink
 import com.jetsetslow.omniterm.data.tunnel.TunnelEngine
 import com.jetsetslow.omniterm.data.tunnel.TunnelLink
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
@@ -19,8 +20,6 @@ import org.junit.Before
 import org.junit.BeforeClass
 import org.junit.Test
 import java.io.File
-import java.io.InputStream
-import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -283,15 +282,6 @@ class ProxmoxApiTest {
         assertThat(Proxmox.sameHost("[fd00::1]", "FD00::1")).isTrue()
         assertThat(Proxmox.sameHost("pve.lan.", "PVE.lan")).isTrue()
         assertThat(Proxmox.sameHost("", "")).isFalse()
-    }
-
-    private class SocketLink(val socket: Socket) : TunnelLink {
-        override val input: InputStream get() = socket.getInputStream()
-        override val output: OutputStream get() = socket.getOutputStream()
-        override fun setReadTimeout(ms: Int) { socket.soTimeout = ms }
-        override fun shutdownInput() = socket.shutdownInput()
-        override fun shutdownOutput() = socket.shutdownOutput()
-        override fun close() = socket.close()
     }
 
     companion object {

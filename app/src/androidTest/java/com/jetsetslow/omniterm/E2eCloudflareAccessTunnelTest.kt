@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm
 
-import android.Manifest
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -10,7 +9,6 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
-import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
@@ -143,13 +141,7 @@ class E2eCloudflareAccessTunnelTest {
             testEditor("login.access.test", "interactive login")
             testEditor("ordinary.access.test", "did not accept an Access TCP")
             testEditor(settings.hostname, "Connected through Cloudflare Access")
-            listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).forEach {
-                instrumentation.uiAutomation.grantRuntimePermission(context.packageName, it)
-            }
-            instrumentation.uiAutomation.executeShellCommand("cmd location set-location-enabled true").close()
-            CurrentWifi.refresh()
-            rule.waitUntil(30_000) { CurrentWifi.state.value.name != null }
-            val wifi = CurrentWifi.state.value.name!!
+            val wifi = rule.currentWifiName()
             rule.onNodeWithTag("vpn.wifi.current").performScrollTo().performClick()
             rule.waitUntil(10_000) { shown("vpn.wifi.item.$wifi") }
             rule.onNodeWithTag("vpn.save").performClick()

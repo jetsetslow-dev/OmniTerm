@@ -16,8 +16,6 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -58,15 +56,6 @@ class TunnelRoutingTest {
         fun acceptedSoFar(): Int = acceptedOnce(1, waitMs = 300)
 
         override fun close() = server.close()
-    }
-
-    private class SocketLink(val socket: Socket) : TunnelLink {
-        override val input: InputStream get() = socket.getInputStream()
-        override val output: OutputStream get() = socket.getOutputStream()
-        override fun setReadTimeout(ms: Int) { socket.soTimeout = ms }
-        override fun shutdownInput() = socket.shutdownInput()
-        override fun shutdownOutput() = socket.shutdownOutput()
-        override fun close() = socket.close()
     }
 
     /** Dials everything at the echo, and records what it was asked for. */

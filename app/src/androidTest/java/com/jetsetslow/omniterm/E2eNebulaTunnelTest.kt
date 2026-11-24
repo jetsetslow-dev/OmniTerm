@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm
 
-import android.Manifest
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
@@ -17,7 +16,6 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
-import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.TailscaleNetwork
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
@@ -122,13 +120,7 @@ class E2eNebulaTunnelTest {
             // address must never fall back to that host (even after a direct session is pooled).
             val stranded = host("stranded", "10.88.0.99", 2201)
             probe(stranded, false)
-            listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).forEach {
-                instrumentation.uiAutomation.grantRuntimePermission(context.packageName, it)
-            }
-            instrumentation.uiAutomation.executeShellCommand("cmd location set-location-enabled true").close()
-            CurrentWifi.refresh()
-            rule.waitUntil(30_000) { CurrentWifi.state.value.name != null }
-            val wifi = CurrentWifi.state.value.name!!
+            val wifi = rule.currentWifiName()
             rule.onNodeWithTag("vpn.edit.${tunnel.id}").performScrollTo().performClick()
             // Test in the editor while this tunnel runs: it goes through the running tunnel, and a
             // connection already open through it keeps working, where a second node with the same

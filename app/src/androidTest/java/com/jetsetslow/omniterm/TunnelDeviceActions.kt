@@ -1,11 +1,14 @@
 package com.jetsetslow.omniterm
 
+import android.Manifest
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.test.ext.junit.rules.ActivityScenarioRule
+import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.LiveRoute
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
@@ -139,4 +142,29 @@ internal fun AppRule.assertHostPing(vm: AppViewModel, host: ServerEntity, tunnel
     }
     shot?.let { saveScreen(it) }
     runOnUiThread { vm.closeHostCheck(); vm.serverSearchText = ""; vm.navigateTo(back) }
+}
+
+// ---- Shared set-up for the tunnel suites ----
+
+/**
+ * The Wi-Fi the phone is on, by name. Android gives it with the location permission, which a user
+ * allows in the tunnel editor; this grants it and turns location on, as that does.
+ */
+internal fun AppRule.currentWifiName(): String {
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    val context = instrumentation.targetContext
+    listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).forEach {
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, it)
+    }
+    instrumentation.uiAutomation.executeShellCommand("cmd location set-location-enabled true").close()
+    CurrentWifi.refresh()
+    waitUntil(30_000) { CurrentWifi.state.value.name != null }
+    return CurrentWifi.state.value.name!!
+}
+
+/** A WireGuard configuration for the repository's `wireguard` fixture, the phone at 10.77.0.2 inside it. */
+internal fun wireGuardTestConf(clientKey: String, serverPub: String, endpoint: String, dns: String?) = buildString {
+    append("[Interface]\nPrivateKey = $clientKey\nAddress = 10.77.0.2/32\n")
+    if (dns != null) append("DNS = $dns\n")
+    append("\n[Peer]\nPublicKey = $serverPub\nEndpoint = $endpoint\nAllowedIPs = 10.77.0.0/24\nPersistentKeepalive = 15\n")
 }
