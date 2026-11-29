@@ -165,8 +165,9 @@ object FleetSchedules {
 /**
  * Runs one schedule with nobody there to confirm it, so it refuses what automation refuses: a
  * script on the danger list, a value with no default, a script gone. Its hosts are the targets'
- * hosts at the time it runs, online or not, so a host that is down fails and says so. The run is
- * in Fleet's history as Scheduled, and the schedule keeps how its last run went.
+ * hosts at the time it runs, online or not, so a host that is down fails and says so. A host with
+ * auto refresh off is skipped and says so ("skipped: auto refresh off"), without failing the run.
+ * The run is in Fleet's history as Scheduled, and the schedule keeps how its last run went.
  */
 class FleetScheduleRunner(
     context: Context,
@@ -192,6 +193,8 @@ class FleetScheduleRunner(
             val result = runSchedule(schedule, runKey)
             outcome = when {
                 result.error != null && result.hosts.isEmpty() -> UseOutcome.REFUSED
+                // Every host it names has auto refresh off: nothing ran, and nothing failed.
+                result.allSkipped -> UseOutcome.SKIPPED
                 result.succeeded -> UseOutcome.OK
                 else -> UseOutcome.FAILED
             } to result
@@ -213,8 +216,11 @@ class FleetScheduleRunner(
         val by = context.getString(R.string.fleet_schedule_by, schedule.name)
         val script = repository.getAllScripts().find { it.id == schedule.scriptId }
         val problem = UnattendedScripts.problem(script, script?.let { commandDangerHits(it.command) }.orEmpty(), UnattendedScripts.Runner.SCHEDULE)
-        val servers = if (problem == null) repository.getAllServers().filter(FleetTargets.of(schedule)::matches) else emptyList()
-        val refusal = problem ?: context.getString(R.string.fleet_schedule_no_hosts).takeIf { servers.isEmpty() }
+        val (servers, paused) = (if (problem == null) repository.getAllServers().filter(FleetTargets.of(schedule)::matches) else emptyList())
+            .partition { it.autoRefresh }
+        val note = context.getString(R.string.check_skipped_auto_refresh_off)
+        val skipped = paused.map { Automation.HostResult(it.id, it.name, exit = null, output = "", note = note, skipped = true) }
+        val refusal = problem ?: context.getString(R.string.fleet_schedule_no_hosts).takeIf { servers.isEmpty() && skipped.isEmpty() }
         if (refusal != null) {
             val result = Automation.RunResult(emptyList(), refusal)
             // Nobody saw it not run: say so, and open the schedules, since nothing is in the history.
@@ -227,8 +233,10 @@ class FleetScheduleRunner(
         return AutomationRunner(context, repository, transport, clock, runTimeoutMs).runScript(
             script!!, servers, emptyMap(), FleetRunHistory.SOURCE_SCHEDULE, RunNotify.of(schedule.notify), by, runKey,
             channel = RunNotifications.Channel.SCHEDULES,
+            skipped = skipped,
         )
     }
+
 }
 
 /** Runs a schedule's job, then sets its next run, however the run ends. */

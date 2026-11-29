@@ -396,12 +396,14 @@ abstract class AppDatabase : RoomDatabase() {
          */
         /**
          * Network shares take a VPN tunnel as hosts do. Every share saved before connects directly,
-         * as it did: no tunnel, and no address through one.
+         * as it did: no tunnel, and no address through one. Every host keeps being checked by
+         * itself, as before, until the user turns that off.
          */
         private val MIGRATION_32_33 = object : Migration(32, 33) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `network_shares` ADD COLUMN `tunnelId` INTEGER")
                 db.execSQL("ALTER TABLE `network_shares` ADD COLUMN `tunnelHost` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `servers` ADD COLUMN `autoRefresh` INTEGER NOT NULL DEFAULT 1")
             }
         }
 

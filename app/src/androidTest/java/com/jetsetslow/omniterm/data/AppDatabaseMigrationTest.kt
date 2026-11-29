@@ -720,17 +720,28 @@ class AppDatabaseMigrationTest {
         context.deleteDatabase(databaseName)
     }
 
-    /** A share saved before connects directly, as it did; it can then be given a tunnel as a host can. */
+    /**
+     * One upgrade to 33, with a share and a host saved before: the share still connects directly and
+     * can then be given a tunnel, as a host can; the host is still checked by itself and can then be
+     * left alone.
+     */
     @Test
-    fun migrationToThirtyThreeLeavesEveryShareDirect() {
+    fun migrationToThirtyThreeLeavesEveryShareDirectAndEveryHostCheckedByItself() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val databaseName = "migration-32-share-tunnels"
+        val databaseName = "migration-32-shares-and-hosts"
         context.deleteDatabase(databaseName)
         helper.createDatabase(databaseName, 32).use { db ->
             db.execSQL(
                 "INSERT INTO network_shares (id, name, protocol, address, port, sharePath, workgroup, username, password, " +
                     "authProfileId, anonymous, useHttps, notes, lastChecked, lastStatus) VALUES (4, 'media', 'SMB', " +
                     "'192.0.2.20', 445, 'media', '', 'u', 'enc:v1:x', NULL, 0, 0, '', 0, 'available')"
+            )
+            db.execSQL(
+                "INSERT INTO servers (name, host, port, username, serverColor, authType, sudoPassword, notes, keepAlive, " +
+                    "sshCompression, persistentSession, proxyCommand, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword, " +
+                    "agentForwarding, healthScore, lastLatency, status, authStatus, tunnelHost, tags, tmuxControlMode) VALUES ('nas', " +
+                    "'192.168.1.5', 22, 'u', 'Default', 'password', '', '', 30, 0, 1, '', 'none', '', 0, '', '', 0, -1, 0, 'offline', " +
+                    "'unknown', '', 'prod', 1)"
             )
         }
 
@@ -749,6 +760,12 @@ class AppDatabaseMigrationTest {
                 assertTrue("an upgraded share still connects directly", cursor.isNull(4))
                 assertEquals("", cursor.getString(5))
             }
+            db.query("SELECT tags, tmuxControlMode, autoRefresh FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("prod", cursor.getString(0))
+                assertEquals(1, cursor.getInt(1))
+                assertEquals("an upgraded host is still checked by itself", 1, cursor.getInt(2))
+            }
             db.execSQL(
                 "INSERT INTO tunnels (id, name, kind, config, createdAt, directWifi, nodeState) " +
                     "VALUES (2, 'Home', 'wireguard', 'enc:v1:x', 1, '', '')"
@@ -758,6 +775,11 @@ class AppDatabaseMigrationTest {
                 assertTrue(cursor.moveToFirst())
                 assertEquals(2, cursor.getInt(0))
                 assertEquals("10.77.0.1", cursor.getString(1))
+            }
+            db.execSQL("UPDATE servers SET autoRefresh = 0 WHERE name = 'nas'")
+            db.query("SELECT autoRefresh FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0, cursor.getInt(0))
             }
         }
         context.deleteDatabase(databaseName)

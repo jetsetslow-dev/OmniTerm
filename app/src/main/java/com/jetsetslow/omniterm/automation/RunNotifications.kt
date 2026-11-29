@@ -62,7 +62,9 @@ internal class RunNotifications(
     }
 
     fun finished(result: Automation.RunResult) {
-        if (!RunNotify.keepsResult(policy, result.succeeded)) {
+        // Every host left out on purpose (auto refresh off) is not a failure to be told about.
+        val nothingWrong = result.succeeded || result.allSkipped
+        if (!RunNotify.keepsResult(policy, nothingWrong)) {
             runCatching { manager?.cancel(id) }
             return
         }
@@ -81,7 +83,7 @@ internal class RunNotifications(
                 .setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_STATUS)
                 // A failure is worth a sound; a success the user asked to see is not.
-                .setSilent(result.succeeded),
+                .setSilent(nothingWrong),
         )
     }
 

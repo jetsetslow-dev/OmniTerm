@@ -71,6 +71,7 @@ internal fun TokenUseRow(
     val (label, color) = when (outcome) {
         UseOutcome.OK -> stringResource(R.string.token_use_ok) to OmniTheme.status.ok
         UseOutcome.REFUSED -> stringResource(R.string.token_use_refused) to OmniTheme.status.warn
+        UseOutcome.SKIPPED -> stringResource(R.string.token_use_skipped) to OmniTheme.status.muted
         else -> stringResource(R.string.token_use_failed) to OmniTheme.status.error
     }
     val time = formatShortDateTime(at)
