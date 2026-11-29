@@ -120,6 +120,9 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   to it directly: Ping and Traceroute say "Ping through home-wg isn't available yet", and a ping
   check names the tunnel. On a Wi-Fi the tunnel is not needed on, the host is direct and is pinged,
   and on the Ping tab an address also saved as a host without a tunnel is pinged.
+- Dark theme: greyed-out text (times, hints) is easier to read on cards, and card and field
+  borders are visible (they were nearly the colour of the card). AMOLED and Light borders, and
+  Light's greyed-out text, are a little darker too.
 
 ## Fixes
 
@@ -855,6 +858,23 @@ in the phone's settings, as in other Android apps (Compose 1.13).
 
   **Results:** both full unit suites pass (1520 tests each, 9 skipped), and the one-processor
   repeat passes 5 of 5.
+
+### Dark theme contrast (Unit C4, design audit)
+
+- **Cause.** Dark's muted text (#5F7B9E, times and hints) was 3.54 to 4.81:1 on its surfaces, 3.96:1
+  on a card container, under the 4.5:1 text needs. Its card and field borders (`outline`, the old
+  border token) were 1.11 to 1.51:1, 1.24:1 on a card, under the 3:1 a component boundary needs
+  (WCAG 1.4.11). AMOLED's border was 1.98:1 on black, Light's 1.29 to 1.65:1, and Light's muted
+  text 3.55:1 on its deepest surface.
+- **Fix.** Theme tokens only: Dark muted #758EAC (4.58 to 6.22:1), Light muted #5B6676 (4.56 to
+  5.82:1); `outline` Dark #5C708F (3.07 to 4.17:1), AMOLED #4B5B75 (3.05:1), Light #71829C (3.06 to
+  3.91:1). Dividers (`outlineVariant`) keep the faint border. The High Contrast themes already met
+  both.
+- **Evidence.** `ThemeContrastTest`: muted text 4.5:1 and the new
+  `cardAndFieldBordersStandOutFromEverySurface` 3:1, on every surface of all five themes. The
+  phone's Dark and Light host lists: `unitC4-2026-11-29/sort`.
+- **Negative controls.** Dark's old muted: "Dark muted on background: 4.43" and its other surfaces
+  below 4.5. Dark's old border: "Dark outline on background: 1.39" and every other surface.
 
 ## Device checks
 
