@@ -1,6 +1,11 @@
 package com.jetsetslow.omniterm.ui
 
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.tween
+import com.jetsetslow.omniterm.ui.theme.OmniMotion
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.graphics.toArgb
@@ -99,18 +104,24 @@ fun SftpScreen(viewModel: AppViewModel) {
     }
 
     val typing = typingInLandscape()
+    val pages = rememberSubtabPages(viewModel.activeSftpTab, 4) { viewModel.activeSftpTab = it }
     Column(modifier = Modifier.fillMaxSize()) {
-        if (srv != null && viewModel.activeSftpTab == 1 && !typing) {
-            // The host picker belongs to the SFTP subtab only — Transfers and Bookmarks span every
-            // endpoint and Shares has its own list, so a host bar there is misleading clutter.
-            // The reset itself is driven by SftpFilesTab's LaunchedEffect on the selected host.
+        // The host picker belongs to the SFTP subtab only — Transfers and Bookmarks span every
+        // endpoint and Shares has its own list, so a host bar there is misleading clutter.
+        // The reset itself is driven by SftpFilesTab's LaunchedEffect on the selected host. It opens
+        // and closes rather than appearing, so the tabs and pages below don't jump as a swipe settles.
+        AnimatedVisibility(
+            visible = srv != null && viewModel.activeSftpTab == 1 && !typing,
+            enter = expandVertically(tween(OmniMotion.EXPAND_MS, easing = OmniMotion.Standard)),
+            exit = shrinkVertically(tween(OmniMotion.EXPAND_MS, easing = OmniMotion.Standard)),
+        ) {
             ServerSelectorBar(viewModel, onlineOnly = true, onServerChange = {
                 viewModel.activeSftpTab = 1
             })
         }
         // Subtab order puts the Bookmarks jump list first, then the two browsing surfaces
         // (SFTP host, then network Shares), and the Transfers activity log last.
-        if (!typing) PrimaryTabRow(selectedTabIndex = viewModel.activeSftpTab) {
+        if (!typing) SubtabRow(pages) {
             Tab(selected = viewModel.activeSftpTab == 0, onClick = { viewModel.activeSftpTab = 0 }) { Text(stringResource(R.string.bookmarks), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
             Tab(selected = viewModel.activeSftpTab == 1, enabled = srv != null, onClick = { viewModel.activeSftpTab = 1 }) { Text(stringResource(R.string.sftp), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
             Tab(selected = viewModel.activeSftpTab == 2, onClick = { viewModel.activeSftpTab = 2 }) { Text(stringResource(R.string.shares), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
@@ -131,17 +142,14 @@ fun SftpScreen(viewModel: AppViewModel) {
         if (viewModel.sharedUploads.isNotEmpty() && (srv == null || viewModel.activeSftpTab != 1)) {
             Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) { SharedFilesBar(viewModel, onUpload = null) }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(12.dp)
-        ) {
-            when (viewModel.activeSftpTab) {
-                0 -> SftpBookmarksTab(viewModel)
-                1 -> if (srv != null) SftpFilesTab(viewModel) else NoOnlineSshHostMessage()
-                2 -> NetworkSharesTab(viewModel)
-                3 -> SftpTransfersTab(viewModel)
+        SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { page ->
+            Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                when (page) {
+                    0 -> SftpBookmarksTab(viewModel)
+                    1 -> if (srv != null) SftpFilesTab(viewModel) else NoOnlineSshHostMessage()
+                    2 -> NetworkSharesTab(viewModel)
+                    3 -> SftpTransfersTab(viewModel)
+                }
             }
         }
     }

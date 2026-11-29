@@ -95,8 +95,10 @@ fun MonitorScreen(viewModel: AppViewModel) {
         }
 
         // Subtabs selection navigation bar
-        if (!typing) PrimaryScrollableTabRow(
-            selectedTabIndex = viewModel.activeMonitorTab,
+        val pages = rememberSubtabPages(viewModel.activeMonitorTab, MonitorTab.entries.size) { viewModel.activeMonitorTab = it }
+        if (!typing) SubtabRow(
+            pages,
+            scrollable = true,
             edgePadding = 12.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -109,20 +111,17 @@ fun MonitorScreen(viewModel: AppViewModel) {
         }
 
         // Selected Subview render container
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-        ) {
-            when (MonitorTab.entries.getOrNull(viewModel.activeMonitorTab)) {
-                MonitorTab.Overview, null -> OverviewTab(viewModel, srv)
-                MonitorTab.Specs -> SpecsTab(viewModel, srv)
-                MonitorTab.Processes -> ProcessesTab(viewModel, srv)
-                MonitorTab.Services -> ServicesTab(viewModel, srv)
-                MonitorTab.Logs -> LogsTab(viewModel)
-                MonitorTab.Scripts -> QuickScriptsMonitorTab(viewModel, srv)
-                MonitorTab.Cron -> CronMonitorTab(viewModel, srv)
+        SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { page ->
+            Box(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                when (MonitorTab.entries.getOrNull(page)) {
+                    MonitorTab.Overview, null -> OverviewTab(viewModel, srv)
+                    MonitorTab.Specs -> SpecsTab(viewModel, srv)
+                    MonitorTab.Processes -> ProcessesTab(viewModel, srv)
+                    MonitorTab.Services -> ServicesTab(viewModel, srv)
+                    MonitorTab.Logs -> LogsTab(viewModel)
+                    MonitorTab.Scripts -> QuickScriptsMonitorTab(viewModel, srv)
+                    MonitorTab.Cron -> CronMonitorTab(viewModel, srv)
+                }
             }
         }
 

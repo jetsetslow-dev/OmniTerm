@@ -426,7 +426,9 @@ enum class HostSort(val settingValue: String) {
     Name("name"),
     Status("status"),
     Health("health"),
-    Latency("latency");
+    Latency("latency"),
+    Cpu("cpu"),
+    Memory("memory");
 
     companion object {
         fun fromSetting(value: String?): HostSort = entries.firstOrNull { it.settingValue == value } ?: Name
@@ -440,8 +442,15 @@ internal fun alertNotificationId(ruleId: Int, serverId: Int) = "alert_${ruleId}_
  * [hosts] (loaded by name) in [sort] order. Status puts online hosts first, then those being
  * checked, then offline ones. Health puts the lowest scores first, so hosts needing attention lead,
  * and hosts without a score last. Latency is fastest first, with hosts that are not online last.
+ * CPU and memory use are highest first, from the reading each host's card shows ([live]); a host
+ * without one (offline, not checked yet, or behind a tunnel that is down) comes last.
  */
-internal fun sortHosts(hosts: List<ServerEntity>, sort: HostSort, health: (ServerEntity) -> Int): List<ServerEntity> =
+internal fun sortHosts(
+    hosts: List<ServerEntity>,
+    sort: HostSort,
+    health: (ServerEntity) -> Int,
+    live: (ServerEntity) -> HostMetrics?,
+): List<ServerEntity> =
     when (sort) {
         HostSort.Name -> hosts
         HostSort.Status -> hosts.sortedBy {
@@ -453,7 +462,13 @@ internal fun sortHosts(hosts: List<ServerEntity>, sort: HostSort, health: (Serve
         }
         HostSort.Health -> hosts.sortedBy { health(it).let { score -> if (score < 0) Int.MAX_VALUE else score } }
         HostSort.Latency -> hosts.sortedBy { if (it.status == "online") it.lastLatency else Int.MAX_VALUE }
+        HostSort.Cpu -> hosts.highestFirst { live(it)?.cpuPercent }
+        HostSort.Memory -> hosts.highestFirst { metrics -> live(metrics)?.takeIf { it.memTotalBytes > 0 }?.memPercent }
     }
+
+/** Highest [reading] first; hosts without one last. Stable, so ties and the unread keep the loaded order. */
+private fun List<ServerEntity>.highestFirst(reading: (ServerEntity) -> Float?): List<ServerEntity> =
+    sortedBy { host -> reading(host)?.takeIf { !it.isNaN() }?.let { -it } ?: Float.MAX_VALUE }
 
 /**
  * An OpenSSH command line reaching [srv] as [username], through its jump host or proxy when it has
@@ -5222,11 +5237,19 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
         // At a subtab edge (or no subtabs): move to the adjacent top-level tab.
-        val idx = swipeNavOrder.indexOf(screen)
-        if (idx == -1) return
-        val nextIdx = if (forward) idx + 1 else idx - 1
-        if (nextIdx !in swipeNavOrder.indices) return
-        val target = swipeNavOrder[nextIdx]
+        swipeToScreen(forward)
+    }
+
+    /** The top-level tab a swipe past the current screen's last ([forward]) or first subtab goes to; null at the ends. */
+    fun swipeScreenTarget(forward: Boolean): Screen? {
+        val idx = swipeNavOrder.indexOf(currentScreen)
+        if (idx == -1) return null
+        return swipeNavOrder.getOrNull(if (forward) idx + 1 else idx - 1)
+    }
+
+    /** Moves to [swipeScreenTarget]. */
+    fun swipeToScreen(forward: Boolean) {
+        val target = swipeScreenTarget(forward) ?: return
         // Land on the subtab next to where the swipe came from: the first going forward, the last
         // going back, so a swipe back then forward returns to the same place.
         val targetCount = subtabCount(target)

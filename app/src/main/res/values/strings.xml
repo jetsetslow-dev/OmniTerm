@@ -1562,6 +1562,8 @@
     <string name="sort_by_status">"Status (online first)"</string>
     <string name="sort_by_health">"Health (lowest first)"</string>
     <string name="sort_by_latency">"Latency (fastest first)"</string>
+    <string name="sort_by_cpu">"CPU use (highest first)"</string>
+    <string name="sort_by_memory">"Memory use (highest first)"</string>
     <string name="last_seen_ago">"Last seen %1$s ago"</string>
     <string name="last_seen_just_now">"Last seen just now"</string>
     <string name="wake_2">"WAKE"</string>

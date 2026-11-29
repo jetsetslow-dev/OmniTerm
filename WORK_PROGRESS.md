@@ -120,6 +120,20 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   to it directly: Ping and Traceroute say "Ping through home-wg isn't available yet", and a ping
   check names the tunnel. On a Wi-Fi the tunnel is not needed on, the host is direct and is pinged,
   and on the Ping tab an address also saved as a host without a tunnel is pinged.
+- The Servers sort button has two more choices, "CPU use (highest first)" and "Memory use (highest
+  first)", sorting by the readings the cards show. A host without a reading (offline, not checked
+  yet, or behind a tunnel that is down) goes last, in name order, and the cards slide to their new
+  places as the readings change. The choice is remembered and comes back with a backup, as the
+  other sort choices do.
+- Swiping between tabs moves with your finger: the next tab's page slides in under it, the line
+  under the tabs follows, and letting go settles on the page you swiped to (a quick flick is
+  enough). Past a screen's last tab the whole screen moves, and the next screen slides in beside
+  it. A short swipe slides back. Tapping a tab slides its page in; a tab two or more away fades
+  over instead of sliding past the pages between, and a bottom-bar tap fades between screens. This
+  is the same on Fleet, Monitor, Files, Containers, and Tools' Alerts, Scripts and Network. Before,
+  a swipe did nothing until it had gone a fixed distance and then switched at once. Files' host
+  bar opens and closes instead of popping in. With animations removed in Android's settings, all
+  of it is instant.
 - Dark theme: greyed-out text (times, hints) is easier to read on cards, and card and field
   borders are visible (they were nearly the colour of the card). AMOLED and Light borders, and
   Light's greyed-out text, are a little darker too.
@@ -859,6 +873,72 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   **Results:** both full unit suites pass (1520 tests each, 9 skipped), and the one-processor
   repeat passes 5 of 5.
 
+### Servers sort by CPU and memory use (Unit C4, owner 2026-11-29)
+
+- **Change.** The existing sort menu gains "CPU use (highest first)" and "Memory use (highest
+  first)" after Latency, in the same style, the other choices and their order unchanged
+  (`HostSort.Cpu`, `HostSort.Memory`). They sort by the card's own current reading
+  (`currentMetricsForServer`: none for a host that is offline, not checked yet, or whose reading is
+  stale), highest first. Hosts without a reading go last in the list's name order (a stable sort);
+  a memory reading without a memory total counts as none. The choice is the `host_sort` setting,
+  saved when picked and carried by a settings backup. The cards move to their new places on the
+  list spring (next entry).
+- **Evidence.** `HostListTest`: CPU order with a tie and unread hosts, memory with a zero total,
+  the saved values, and `host_sort` not among the device-only settings a backup leaves out.
+  `E2eHostSortTest` on the phone (device checks).
+- **Negative control.** Lowest first: the CPU test got `[bravo, delta, alpha, charlie]` for
+  `[delta, bravo, alpha, charlie]`. Hosts without a reading first: `[alpha, charlie, delta, bravo]`.
+
+### Swiping between tabs follows the finger (Unit C4, owner 2026-11-29)
+
+- **Cause.** The shared swipe gesture waited for 96 dp of travel and then switched the tab in one
+  frame, and each screen showed its tab with a plain `when`: nothing moved under the finger, there
+  was nothing to settle, the line under the tabs jumped, a tapped tab's page cut in, and so did the
+  next screen past the last tab.
+- **Fix.** One shared component (`SwipePages.kt`), with every swipeable screen moved onto it:
+  Fleet, Monitor, Files, Containers, and Tools' Alerts, Quick scripts and Network. The old
+  `swipeTabs(onSwipe)` is gone. `rememberSubtabPages`, `SubtabRow` and `SubtabPager` (a
+  `HorizontalPager`) give a screen its subtabs; `ScreenSwipeHost` holds the screens. One gesture
+  on the screen area drags the pages, and past the first or last subtab the whole screen, with the
+  neighbouring screen sliding in beside it; a list, text field or scrolling row inside keeps its
+  own drag. On release a fling (over 400 dp/s, Pager's own threshold) or more than half the way
+  commits, anything else slides back. The tab is chosen when the finger lifts, so no tab change
+  runs mid-drag. The line under the tabs is drawn from the pages' position, so it follows the
+  finger and the settle. In a right-to-left layout (the app allows one) the next tab and screen
+  are on the left: the gesture is mirrored, so the page and the screen still move with the finger
+  and the next screen comes in from the left. A tapped neighbour slides in; a tab two or more away fades through
+  instead of sliding past the pages between; a bottom-bar tap fades through. The timings are UI
+  direction 4.1's, as `OmniMotion` tokens: the settle 300 ms on emphasized decelerate after a
+  release and on the standard curve after a tap; fade-through 90 ms out, then 210 ms in (also
+  used for the bottom bar, which 4.1 gives only as "210 ms"); 200 ms for something opening in place
+  (Files' host bar now opens and closes); list items on a 0.9 / 700 spring (the Servers cards
+  re-sorting); opacity on a no-bounce 1600 spring. Removing animations in Android's settings makes
+  all of it instant (Compose follows the animator scale).
+- **Not changed.** The editor's tab row and the Compose builder's Form / Raw toggle take taps only
+  and still switch at once (backlog).
+- **Evidence.** `SwipePagesRobolectricTest`, frame by frame: the page moves with the finger and the
+  next one is composed while it is down, with the indicator under it; on release it covers 30 to
+  70 % of the rest in the first frame and arrives in 17 to 20 frames (300 ms); a short slow swipe
+  slides back; a tapped tab covers under 20 % in its first frame, arrives in 300 ms and the
+  indicator stays with the page; a jump of three tabs fades out and never shows the pages between;
+  past the last subtab the screen follows the finger and a fling slides the next screen in;
+  a little pull slides back; right to left, a finger moving right brings in the next page from the
+  left and, past the last subtab, the next screen from the left; the line sits centred under the
+  selected tab in both directions. `OmniMotionTest`: every duration and curve against 4.1.
+  `TerminalNavigationRobolectricTest` (the swipe order between screens) unchanged and passing.
+  Recordings and frame statistics on the phone (device checks).
+- **Negative controls.** A tap that jumps (`scrollToPage`): "the page slides on the standard curve:
+  [1.0]". The settle on the tap curve: "it settles fast, then slows: [0.035, 0.18, …]". The tap on
+  the release curve: first frame 0.46. A far jump that slides: "the pages fade out before the
+  jump". Pages that do not follow the finger: "the page moves with the finger, not after it: at
+  0.0" and "moved at all: 0.0". A screen that does not follow: "the screen moves with the finger:
+  0.0" and "it moved: 0.0". `PAGE_MS` 250: "expected:<300> but was:<250>". Right to left, the
+  finger not mirrored: "the next page comes in as the finger moves right: at 0.0"; the screen's
+  offset not mirrored: "the screen moves right with the finger: 0.0"; the next screen from the
+  right: "slides in from the left: at 123.0"; the line placed without mirroring: no line under the
+  tab. The line measured at its own width, as first written: "the line (156..180) is under tab 1
+  (90..180)", off-centre to the right; the first recordings showed it, and they were made again.
+
 ### Dark theme contrast (Unit C4, design audit)
 
 - **Cause.** Dark's muted text (#5F7B9E, times and hints) was 3.54 to 4.81:1 on its surfaces, 3.96:1
@@ -1019,3 +1099,18 @@ app installed and opened. API 36.1 and 37.0 still crash-loop as on 37.1.11: surf
 `hasReadColorBufferDma`, system_server restarts every 15 to 20 seconds, 19 to 24 crashes per boot,
 in all six boots. The gate's 37.2.12 does the same on both. So API 36/37 suites stay deferred and
 `AGENTS.md` now says to retest when 37.4.x reaches stable. CI stays on API 29.
+
+### Unit C4 device checks
+
+API 35 emulator, its own AVD (`c3v-api35`, Pixel 6, 1080 × 2400) as `emulator-5554`, emulator 37.2.12,
+software rendering (SwiftShader); a clean install of each build. Recordings and screenshots:
+`unitC4-2026-11-29/swipe` and `sort` in the internal validation folder.
+
+| Check | Result |
+| --- | --- |
+| `E2eHostSortTest` (`omniterm_e2e_sort=yes`, `host`, `port`, `user`, `pass`, `second_port`, `third_port=2206`), new | 1 of 1 passed: three fixture hosts with readings and one at a closed port; the sort menu shows both new choices in its own style; CPU use put 37 %, 30 %, 20 % in that order, memory use its own order, the host without a reading last, in Light and Dark; the choice saved as `host_sort` |
+| Its first run | failed for the test, not the app: it looked for the cards on screen, and the fourth is below the fold of the lazy list; it now reads the list's own order |
+| Swipes and taps, recorded with `screenrecord`, before (main's build) and after, the same script: Fleet's three tabs and on into Monitor, back, two tab taps, then Files' four tabs and a slow partial drag | before: each swipe switches in one frame, the line under the tabs jumps. After: the page follows the finger, the line moves with it centred under the tabs, the release settles, past Fleet's last tab Monitor slides in, a short slow drag slides back, a tab two away fades through |
+| Frame statistics for that script (`dumpsys gfxinfo`, relative only: on software rendering every build misses most 16 ms frames) | before, 2 runs: 269 and 277 frames, median 53 ms, 90th percentile 65 to 73 ms, 99th 121 to 125 ms. After, 3 runs: 345 to 354 frames (the motion is drawn now), median 53 to 57 ms, 90th 69 to 73 ms, 99th 105 to 150 ms. Page changes cost no more per frame than before |
+| The first swipe after a fresh start, 7 tries with `input swipe` | 5 moved, 2 slid back. A build logging the gesture showed why: while the app composed the next page for the first time, `input swipe` delivered only 2 moves, 120 ms apart, and its release 250 px further on, so the swipe had no speed and was under half the way. Real touch input arrives batched with its history and is not affected. Not shown on a physical phone |
+| Right to left on the phone | not shown: Android's "force right-to-left" did not apply on this image without a restart of the system; the unit tests above cover it |
