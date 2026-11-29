@@ -66,7 +66,7 @@ OmniTerm is free and open-source software under the GPL-3.0 (see [LICENSE](LICEN
 OmniTerm is built natively for Android in Kotlin and Jetpack Compose.
 
 - **Connection layer** — SSH, SFTP, and port-forward tunnels use JSch (the maintained `com.github.mwiede` fork) directly from the device. Network shares go through a common `RemoteFsClient` abstraction over smbj (SMB2/3), Apache Commons Net (FTP), OkHttp (WebDAV), and JSch (SFTP), so the file browser and the streamed cross-protocol transfer engine behave identically across protocols.
-- **Data storage** — SQLite via Room stores hosts, keys, credential profiles, scripts, alert rules, saved shares, tunnels, and local metric history. Schemas are versioned and migrated (current schema v32).
+- **Data storage** — SQLite via Room stores hosts, keys, credential profiles, scripts, alert rules, saved shares, tunnels, and local metric history. Schemas are versioned and migrated (current schema v33).
 - **Security** — credentials, private keys, sudo passwords, and proxy passwords are encrypted with AES-GCM using a key managed by Android Keystore. Key size and hardware backing depend on the device's Keystore implementation.
 - **Execution model** — Foreground services and WakeLocks keep SSH terminal sessions (`tmux`-backed when available) alive across network drops and app backgrounding. Monitoring parses standard Linux `/proc` and utility output, so **zero agents** run on your servers.
 
@@ -147,7 +147,7 @@ Open the **Shares** subtab for network file shares separate from your SSH hosts.
 - **Browsing at SFTP parity** — for SMB/FTP/SFTP/WebDAV shares: navigate, create/rename/delete, upload/download, plus **multi-select batch operations, search (filter + recursive), sort, and in-app text editing**. WebDAV shares carry an explicit **Use HTTPS** toggle. (NFS and custom profiles are save-only for now.)
 - **Cross-protocol copy/paste** — copy or cut in a share and paste into another folder, another share, or the SFTP host (and vice versa). Same-host SFTP pastes run server-side (`cp`/`mv`); everything else streams through the device without buffering the whole file, so multi-GB transfers work. Whole **folders** copy recursively when you tick **Include folders**.
 - **Progress** — every surface shows a Windows-style rollup (files, bytes of total, combined speed, ETA) plus per-file cancel in the Transfers tab.
-- **Through a VPN tunnel** — a share can use a tunnel just as a host can: pick it under **VPN tunnel** in the share's settings (see **VPN tunnels** below). Browsing, copies, the share's check and **Test** then go through the tunnel and never directly, except on a Wi-Fi you listed on the tunnel. FTP through a tunnel uses passive mode only. A Cloudflare Access tunnel carries SSH only, so it works for an SFTP share and the editor says why it can't for SMB, FTP or WebDAV.
+- **Through a VPN tunnel** — a share can use a tunnel just as a host can: pick it under **VPN tunnel** in the share's settings (see **VPN tunnels** below). Browsing, copies, the share's check and **Test** then go through the tunnel and never directly, except on a Wi-Fi you listed on the tunnel. FTP through a tunnel uses passive mode only. FTP is always plain, unencrypted FTP (OmniTerm has no FTPS), through a tunnel or not; SFTP, or WebDAV over HTTPS, keeps the password private. A Cloudflare Access tunnel carries SSH only, so it works for an SFTP share and the editor says why it can't for SMB, FTP or WebDAV.
 
 ### Network tools
 Open **Network** for a tabbed suite of diagnostics:

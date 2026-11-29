@@ -57,18 +57,19 @@ internal object ShareTunnelSockets {
     }
 
     /**
-     * Opens and closes one connection to [host]:[port] through tunnel [tunnelId], for a [protocol]
+     * Opens and closes one connection to [host]:[port] through [route]'s tunnel, for a [protocol]
      * share: null when it answered, else why not. Throws
      * [com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry] when the tunnel cannot carry it.
      */
-    fun reach(tunnelId: Int, protocol: String, host: String, port: Int, timeoutMs: Int): String? {
+    fun reach(route: ShareRoute, protocol: String, host: String, port: Int, timeoutMs: Int): String? {
+        val tunnelId = route.tunnelId ?: error("reach is for a share with a tunnel")
         val use = ShareRoute.use(protocol)
-        val (_, why) = EndpointChecks.connect(host, port, timeoutMs) { TunnelSocketFactory.javaSocket(tunnelId, use) }
+        val (_, why) = EndpointChecks.connect(host, port, timeoutMs) { TunnelSocketFactory.javaSocket(tunnelId, use, route.owner) }
         return why
     }
 
     private fun factory(tunnelId: Int, rename: (String) -> String, route: ShareRoute) =
-        TunnelHttpSocketFactory(tunnelId, rename, route.connectTimeoutMs)
+        TunnelHttpSocketFactory(tunnelId, rename, route.connectTimeoutMs, route.owner)
 
     const val ACTIVE_REFUSED =
         "FTP through a VPN tunnel works in passive mode only: in active mode the server would connect back to the phone, which the tunnel cannot carry."

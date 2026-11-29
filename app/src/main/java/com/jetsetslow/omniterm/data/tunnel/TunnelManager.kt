@@ -47,6 +47,26 @@ enum class TunnelUse {
     OTHER,
 }
 
+/**
+ * Whose connection goes through a tunnel: a host's ([HOST]) or a network share's ([share]). A
+ * tunnel that no longer exists is named as that one's, with where to pick another.
+ */
+class TunnelOwner private constructor(internal val gone: String) {
+    override fun equals(other: Any?) = other is TunnelOwner && other.gone == gone
+    override fun hashCode() = gone.hashCode()
+    override fun toString() = gone
+
+    companion object {
+        val HOST = TunnelOwner("This host's tunnel no longer exists. Pick another in the host's settings.")
+
+        fun share(name: String) =
+            TunnelOwner("The VPN tunnel picked for share \"$name\" no longer exists. Pick another in the share's settings, or None.")
+
+        /** Either message above, so a share or host behind a deleted tunnel is down because of it. */
+        internal val GONE = Regex("""This host's tunnel no longer exists\.|The VPN tunnel picked for share ".*" no longer exists\.""")
+    }
+}
+
 /** A tunnel that cannot carry a connection said so, in the user's words; nothing was dialled. */
 class TunnelCannotCarry(message: String) : IOException(message)
 
@@ -146,10 +166,11 @@ object TunnelManager {
     /**
      * Connects to [host]:[port] through tunnel [tunnelId] for [use], starting it first if it is not
      * up. Blocks; call it from the thread that dials. Throws [TunnelCannotCarry] for a use the
-     * tunnel cannot carry, decided here for every caller.
+     * tunnel cannot carry, decided here for every caller. A tunnel that no longer exists is named
+     * as [owner]'s.
      */
-    fun dial(tunnelId: Int, host: String, port: Int, timeoutMs: Int, use: TunnelUse): TunnelLink {
-        val run = runningFor(tunnelId)
+    fun dial(tunnelId: Int, host: String, port: Int, timeoutMs: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST): TunnelLink {
+        val run = runningFor(tunnelId, owner)
         // Cloudflare Access opens a WebSocket to the one SSH service its hostname publishes, whatever
         // port is asked for: a port check through it would find "open" because the WebSocket opened.
         if (use != TunnelUse.SSH && run.kind in SSH_ONLY) {
@@ -240,9 +261,9 @@ object TunnelManager {
         else -> "Tunnel \"${run.name}\" is not connected yet."
     }
 
-    private fun runningFor(id: Int): Running = synchronized(locks.getOrPut(id) { Any() }) {
+    private fun runningFor(id: Int, owner: TunnelOwner = TunnelOwner.HOST): Running = synchronized(locks.getOrPut(id) { Any() }) {
         val entity = runBlocking(Dispatchers.IO) { source(id) }
-            ?: throw IOException("$GONE Pick another in the host's settings.")
+            ?: throw IOException(owner.gone)
         val fingerprint = fingerprint(entity.kind, entity.config)
         running[id]?.let { current ->
             if (current.fingerprint == fingerprint) return current
@@ -328,12 +349,10 @@ object TunnelManager {
     /**
      * Whether [message] is this manager saying a host's tunnel carries nothing now: it could not
      * start, is not signed in or approved, is not connected yet, its WireGuard peer is not
-     * answering ([silentPeer]), or it no longer exists. A host behind
+     * answering ([silentPeer]), or it no longer exists ([TunnelOwner]). A host or share behind
      * such a tunnel is offline because of the tunnel, whatever the host itself is doing.
      */
-    fun isTunnelDown(message: String): Boolean = TUNNEL_DOWN.containsMatchIn(message) || GONE in message
-
-    private const val GONE = "This host's tunnel no longer exists."
+    fun isTunnelDown(message: String): Boolean = TUNNEL_DOWN.containsMatchIn(message) || TunnelOwner.GONE.containsMatchIn(message)
     private val TUNNEL_DOWN = Regex("""Tunnel "[^"]*" (could not start|is not signed in|is waiting for|is not connected yet|is not answering)""")
 
     /** WireGuard's REJECT_AFTER_TIME: a peer silent this long has no session left. */

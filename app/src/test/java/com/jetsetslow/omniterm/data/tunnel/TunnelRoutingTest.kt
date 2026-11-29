@@ -342,15 +342,15 @@ class TunnelRoutingTest {
             // Network shares: smbj, commons-net (control and passive data) and OkHttp for WebDAV, as
             // plain TCP, which Cloudflare Access refuses; and the share list's check, which says per
             // protocol (an SFTP share's is SSH). SFTP itself is the SSH session's, below.
-            "data/shares/ShareTunnelSockets.kt: TunnelHttpSocketFactory(tunnelId, rename, route.connectTimeoutMs)",
-            "data/shares/ShareTunnelSockets.kt: javaSocket(tunnelId, use) }",
+            "data/shares/ShareTunnelSockets.kt: TunnelHttpSocketFactory(tunnelId, rename, route.connectTimeoutMs, route.owner)",
+            "data/shares/ShareTunnelSockets.kt: javaSocket(tunnelId, use, route.owner) }",
             // The SSH session, SFTP, jump hosts and proxies, through JSch.
-            "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(it, rename(host, tunnelHost)) }",
+            "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(it, rename(host, tunnelHost), owner = owner) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(",
-            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId, TunnelUse.SSH)",
-            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId: Int, use: TunnelUse): Socket =",
-            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, host, port, timeout, use) }",
-            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, rename(host), port, timeout, TunnelUse.OTHER) }",
+            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId, TunnelUse.SSH, owner)",
+            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST): Socket =",
+            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, host, port, timeout, use, owner) }",
+            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, rename(host), port, timeout, TunnelUse.OTHER, owner) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelHttpSocketFactory(",
             // A Nebula configuration's Test, through the tunnel already running it.
             "data/tunnel/TunnelProbe.kt: TunnelManager.dial(id, host.trim(), port, TIMEOUT_MS, TunnelUse.OTHER).close()",

@@ -118,6 +118,22 @@ class ShareTunnelRouteRobolectricTest {
         assertFalse(withContext(main) { share.id in model.shareTunnelDownReasons })
     }
 
+    /** A share whose tunnel no longer exists (a backup's that did not come back) names the share, and is never tried directly. */
+    @Test
+    fun aShareWhoseTunnelNoLongerExistsSaysSoInItsOwnNameAndIsNeverTriedDirectly() = withModel { model, main, repository ->
+        val share = share(repository, "media", tunnelId = 999)
+
+        withContext(main) { model.testNetworkShare(share) }
+        val message = waitForMessage(model, main)
+        assertTrue(message, message.endsWith("The VPN tunnel picked for share \"media\" no longer exists. Pick another in the share's settings, or None."))
+        assertFalse("not a host's: $message", "host" in message)
+        val reason = withContext(main) { model.shareTunnelDownReasons[share.id] }
+        assertTrue("its card says why: $reason", reason.orEmpty().contains("share \"media\" no longer exists"))
+        assertTrue("never directly: ${probe.asked}", probe.asked.isEmpty())
+        assertTrue("nothing dialled: ${engine.dials}", engine.dials.isEmpty())
+        assertEquals("unreachable", repository.getAllNetworkShares().single { it.id == share.id }.lastStatus)
+    }
+
     @Test
     fun aCloudflareAccessTunnelIsRefusedForSmbFtpAndWebDavAndTakenForSftp() = withModel { model, main, repository ->
         val edge = repository.insertTunnel(TunnelEntity(name = "Edge", kind = TunnelKinds.CLOUDFLARE_ACCESS, config = ACCESS_CONF))

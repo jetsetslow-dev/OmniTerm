@@ -12095,7 +12095,7 @@ class AppViewModel @JvmOverloads constructor(
             if (canConnect(share.address, share.port, timeoutMs = 1200)) null else "no answer"
         } else {
             try {
-                withContext(Dispatchers.IO) { ShareTunnelSockets.reach(tunnelId, share.protocol, dialled, share.port, ShareRoute.TUNNEL_CHECK_MS) }
+                withContext(Dispatchers.IO) { ShareTunnelSockets.reach(route, share.protocol, dialled, share.port, ShareRoute.TUNNEL_CHECK_MS) }
             } catch (e: TunnelCannotCarry) {
                 e.message ?: "This tunnel cannot carry this share."
             }

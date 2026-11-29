@@ -159,6 +159,9 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
 - A tunnel a share uses cannot be deleted; the message names the share. A backup of your shares
   brings the tunnels they use, encrypted, and a share whose tunnel could not be restored stays
   pointed at it (and fails, saying the tunnel no longer exists) instead of connecting directly.
+  That message names the share and says to pick another tunnel in the share's settings (it used
+  to speak of "this host").
+- OmniTerm has no FTPS (FTP over TLS): an FTP share is plain FTP, directly or through a tunnel.
 
 - A host's **⋮** menu has **Turn off auto refresh** (and **Turn on auto refresh**). Off, OmniTerm
   leaves that host alone: it is not checked in the background or by a pull to refresh, its alert
@@ -946,6 +949,35 @@ follow exactly the hosts' rules and reuse their code. No outside project's code 
 - **Limit (documented).** smbj builds an `InetSocketAddress` from the share's name before it asks
   the socket factory, so a share saved by name makes the phone ask its resolver once (the answer is
   unused; the connection still goes through the tunnel by name). FTP and WebDAV look nothing up.
+- **Review and finish (Unit C3V, 2026-11-30).** The merge `c912f4b` is exactly what `git
+  merge-tree` gives for its two parents (no hand resolutions; only this file overlapped); it
+  compiled with no fixes, and Room regenerates the same `33.json`. Each control listed below was
+  undone in place on the final tree and seen failing for its reason. Decisions, the owner's
+  through the coordinator: a share's checks start its tunnel as a host's do (both go through
+  `TunnelManager.dial`, which starts a tunnel that is not up, and battery saver stops both); the
+  smbj lookup cannot be avoided without replacing smbj (it connects by name, and the same string is
+  the SMB server name), so `PRIVACY.md` says so, with "save it by IP address" as the way round it;
+  OmniTerm has no FTPS client at all, so `PRIVACY.md` says FTP shares are plain FTP either way;
+  active FTP stays refused. Fixed here:
+  - A share whose tunnel no longer exists (deleted, or a backup's that did not come back) said
+    "This host's tunnel no longer exists. Pick another in the host's settings." `TunnelOwner`
+    (`HOST`, or `share(name)`) now goes with every dial (`TunnelManager.dial`, `javaSocket`, both
+    socket factories, `SshCredentials.tunnelOwner` for SFTP), and `ShareRoute.now` names the share:
+    "The VPN tunnel picked for share "media" no longer exists. Pick another in the share's
+    settings, or None." `isTunnelDown` knows both, so the card says "tunnel down" with it.
+  - Cloudflare Access's refusal said "not a SMB one"; it is "an SMB", "an FTP", "a WebDAV".
+  - `ToolsPathTextRobolectricTest` still counted 12 "Tools →" strings; the share picker's "Add a
+    tunnel under Tools → VPN tunnels" is the 13th (it names a real tile). The full suite found it.
+  - Evidence: `ShareTunnelRouteRobolectricTest.aShareWhoseTunnelNoLongerExistsSaysSoInItsOwnNameAndIsNeverTriedDirectly`
+    (new: its own name, not a host's, the card's reason, nothing dialled, never directly),
+    `TunnelDownClassificationTest` (the share's message is a tunnel down too, with quotes in the
+    name), `ShareTunnelSocketsTest.aSharesRouteIsPlainData` (the articles; an SFTP share's login
+    carries the share). Controls: the host's message for every dial, "media: unreachable through
+    tunnel "#999" on nas.invalid:445. This host's tunnel no longer exists. Pick another in the
+    host's settings."; `isTunnelDown` without the share's, "its card says why: null" and "not
+    offline with their reason: [The VPN tunnel picked for share …]"; the old article, "expected: …
+    not an SMB one … but was: … not a SMB one"; `ShareRoute.ssh` without the owner, "an SFTP
+    share's login names the share when its tunnel is gone".
 - **Fixtures.** The `shares` fixture joins the internal network; the WireGuard peer forwards SMB,
   FTP (with its passive range) and WebDAV at 10.77.0.1 (`shares.lab.vpn`); the Nebula node gains
   `-forward` flags for the same ports and accepts them in its firewall; `shares_behind` gives the

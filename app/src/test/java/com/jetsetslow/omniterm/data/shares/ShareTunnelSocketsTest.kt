@@ -13,6 +13,7 @@ import com.jetsetslow.omniterm.data.tunnel.TunnelEngine
 import com.jetsetslow.omniterm.data.tunnel.TunnelLink
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelNode
+import com.jetsetslow.omniterm.data.tunnel.TunnelOwner
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
 import kotlinx.coroutines.runBlocking
 import org.apache.commons.net.ftp.FTPClient
@@ -190,12 +191,12 @@ class ShareTunnelSocketsTest {
         server.use {
             engine.ports[445] = server.localPort
             engine.ports[22] = server.localPort
-            assertThat(ShareTunnelSockets.reach(TUNNEL, "SMB", "10.77.0.9", 445, 2_000)).isNull()
+            assertThat(ShareTunnelSockets.reach(ShareRoute(TUNNEL), "SMB", "10.77.0.9", 445, 2_000)).isNull()
             // Access opens the one SSH service it publishes, whatever is asked: an SMB check through
             // it would find "open" because the WebSocket opened, so it is refused before it dials.
-            val refused = assertThrows(TunnelCannotCarry::class.java) { ShareTunnelSockets.reach(ACCESS, "SMB", "ssh.example.com", 445, 2_000) }
+            val refused = assertThrows(TunnelCannotCarry::class.java) { ShareTunnelSockets.reach(ShareRoute(ACCESS), "SMB", "ssh.example.com", 445, 2_000) }
             assertThat(refused.message).contains("Cloudflare Access")
-            assertThat(ShareTunnelSockets.reach(ACCESS, "sftp", "ssh.example.com", 22, 2_000)).isNull()
+            assertThat(ShareTunnelSockets.reach(ShareRoute(ACCESS), "sftp", "ssh.example.com", 22, 2_000)).isNull()
         }
         assertThat(engine.dials).containsExactly("10.77.0.9:445", "ssh.example.com:22").inOrder()
     }
@@ -214,12 +215,15 @@ class ShareTunnelSocketsTest {
         assertThat(through.ssh(login).tunnelId).isEqualTo(TUNNEL)
         assertThat(through.ssh(login).tunnelHost).isEqualTo("10.77.0.9")
         assertThat(ShareRoute(null, "10.77.0.9").ssh(login).tunnelHost).isEmpty()
+        assertWithMessage("an SFTP share's login names the share when its tunnel is gone")
+            .that(ShareRoute(TUNNEL, owner = TunnelOwner.share("media")).ssh(login).tunnelOwner).isEqualTo(TunnelOwner.share("media"))
+        assertThat(login.tunnelOwner).isEqualTo(TunnelOwner.HOST)
 
         assertThat(ShareRoute.use("SFTP")).isEqualTo(TunnelUse.SSH)
         assertThat(ShareRoute.use("WebDAV")).isEqualTo(TunnelUse.OTHER)
-        for (protocol in listOf("SMB", "FTP", "WEBDAV")) {
+        for ((protocol, shown) in listOf("SMB" to "an SMB", "FTP" to "an FTP", "WEBDAV" to "a WebDAV")) {
             assertWithMessage(protocol).that(ShareRoute.cannotCarry(protocol, TunnelKinds.CLOUDFLARE_ACCESS, "Edge"))
-                .isEqualTo("\"Edge\" is a Cloudflare Access tunnel: it carries SSH only, so it can reach an SFTP share but not a $protocol one. Pick another tunnel, or None.")
+                .isEqualTo("\"Edge\" is a Cloudflare Access tunnel: it carries SSH only, so it can reach an SFTP share but not $shown one. Pick another tunnel, or None.")
             assertWithMessage(protocol).that(ShareRoute.cannotCarry(protocol, TunnelKinds.WIREGUARD, "Home")).isNull()
         }
         assertThat(ShareRoute.cannotCarry("SFTP", TunnelKinds.CLOUDFLARE_ACCESS, "Edge")).isNull()

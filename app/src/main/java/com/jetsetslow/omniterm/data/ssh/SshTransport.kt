@@ -199,6 +199,8 @@ data class SshCredentials(
     val tunnelId: Int? = null,
     /** The address [host] has through the tunnel, when it differs; blank means the same. */
     val tunnelHost: String = "",
+    /** Whose login this is, so a tunnel that no longer exists is named as a host's or an SFTP share's. */
+    val tunnelOwner: com.jetsetslow.omniterm.data.tunnel.TunnelOwner = com.jetsetslow.omniterm.data.tunnel.TunnelOwner.HOST,
 )
 
 /** Connection failed before/while establishing the shell or exec channel. */

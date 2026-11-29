@@ -24,6 +24,7 @@ class TunnelDownClassificationTest {
             "Tunnel \"home\" is waiting for its tailnet's admin to approve this device.",
             "Tunnel \"home\" is not connected yet.",
             "This host's tunnel no longer exists. Pick another in the host's settings.",
+            "The VPN tunnel picked for share \"media \"2\"\" no longer exists. Pick another in the share's settings, or None.",
         )
         val wrong = reasons.filterNot { reason ->
             val failure = classifySshConnectionFailure("SSH Error: $reason")
