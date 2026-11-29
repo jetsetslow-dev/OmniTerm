@@ -52,8 +52,25 @@ class ThemeContrastTest {
                 text.mapNotNull { (name, color) ->
                     ratio(color, bg).takeIf { it < 4.5f }?.let { "$kind $name on $surface: %.2f".format(it) }
                 } + listOfNotNull(
-                    ratio(status.muted, bg).takeIf { it < 3f }?.let { "$kind muted on $surface: %.2f".format(it) },
+                    // Muted is text (timestamps, hints, "Waiting for…"), so 4.5:1 as its token promises.
+                    ratio(status.muted, bg).takeIf { it < 4.5f }?.let { "$kind muted on $surface: %.2f".format(it) },
                 )
+            }
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /**
+     * A card's border, and a text field's, is what separates it from what it sits on: 3:1 on every
+     * surface (WCAG 1.4.11). Dark's was 1.24:1 on its own cards, AMOLED's 1.98:1 on black and
+     * Light's 1.46:1, so a card was told apart by its tone alone.
+     */
+    @Test
+    fun cardAndFieldBordersStandOutFromEverySurface() {
+        val bad = failures { kind ->
+            val scheme = omniColorScheme(kind)
+            scheme.surfaces().mapNotNull { (surface, bg) ->
+                ratio(scheme.outline, bg).takeIf { it < 3f }?.let { "$kind outline on $surface: %.2f".format(it) }
             }
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())

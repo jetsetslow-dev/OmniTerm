@@ -79,10 +79,11 @@ fun FleetScreen(viewModel: AppViewModel) {
         viewModel.broadcastTargetTags.removeAll { tag -> srvList.none { HostTags.has(it, tag) } }
     }
 
+    val pages = rememberSubtabPages(viewModel.fleetTabIndex, FleetTab.entries.size) { viewModel.fleetTabIndex = it }
     Column(modifier = Modifier.fillMaxSize()) {
         if (!typingInLandscape()) {
             FleetSummaryBar(viewModel, srvList)
-            PrimaryTabRow(selectedTabIndex = viewModel.fleetTabIndex) {
+            SubtabRow(pages) {
                 FleetTab.entries.forEach { tab ->
                     Tab(
                         selected = viewModel.fleetTabIndex == tab.ordinal,
@@ -93,16 +94,13 @@ fun FleetScreen(viewModel: AppViewModel) {
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(12.dp)
-        ) {
-            when (FleetTab.entries.getOrNull(viewModel.fleetTabIndex)) {
-                FleetTab.Broadcast -> FleetBroadcastView(viewModel, onlineSrvList, allHosts = srvList)
-                FleetTab.Schedules -> FleetSchedulesView(viewModel, allHosts = srvList)
-                FleetTab.Dashboard, null -> FleetDashboardView(viewModel, onlineSrvList, allHosts = srvList)
+        SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { page ->
+            Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                when (FleetTab.entries.getOrNull(page)) {
+                    FleetTab.Broadcast -> FleetBroadcastView(viewModel, onlineSrvList, allHosts = srvList)
+                    FleetTab.Schedules -> FleetSchedulesView(viewModel, allHosts = srvList)
+                    FleetTab.Dashboard, null -> FleetDashboardView(viewModel, onlineSrvList, allHosts = srvList)
+                }
             }
         }
     }

@@ -56,9 +56,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
@@ -108,36 +105,6 @@ fun rememberCopyWithConfirmation(): (String) -> Unit {
         }
     }
 }
-
-/**
- * Horizontal swipe-to-page gesture for switching tabs/subtabs. Calls [onSwipe] with `forward=true`
- * for a right-to-left drag (next) and `false` for left-to-right (previous), once a comfortable
- * distance threshold is crossed, and only when the drag is predominantly horizontal so it does not
- * fight vertical list scrolling. Fires at most once per drag.
- */
-fun Modifier.swipeTabs(onSwipe: (forward: Boolean) -> Unit): Modifier = this.then(
-    Modifier.pointerInput(Unit) {
-        // Require deliberate horizontal travel before treating a drag as tab navigation.
-        val thresholdPx = 96.dp.toPx()
-        var totalDx = 0f
-        var totalDy = 0f
-        var fired = false
-        detectHorizontalDragGestures(
-            onDragStart = { totalDx = 0f; totalDy = 0f; fired = false },
-            onDragEnd = { totalDx = 0f; totalDy = 0f; fired = false },
-            onDragCancel = { totalDx = 0f; totalDy = 0f; fired = false },
-        ) { change, dragAmount ->
-            if (fired) return@detectHorizontalDragGestures
-            totalDx += dragAmount
-            totalDy += change.positionChange().y
-            // Only act on a mostly-horizontal gesture past the threshold.
-            if (kotlin.math.abs(totalDx) > thresholdPx && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy) * 2.2f) {
-                fired = true
-                onSwipe(totalDx < 0)
-            }
-        }
-    }
-)
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Primitive components ported from nexuscomplete.jsx, rebranded for OmniTerm.

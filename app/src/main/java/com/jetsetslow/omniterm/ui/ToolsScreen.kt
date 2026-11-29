@@ -622,7 +622,8 @@ fun AlertsToolView(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     // 0: Firing alerts, 1: Rules Config, 2: History — VM-held so the global swipe gesture can page it.
-    val activeTab = viewModel.activeAlertsTab
+    val shownTab = viewModel.activeAlertsTab
+    val pages = rememberSubtabPages(shownTab, 3) { viewModel.activeAlertsTab = it }
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val alertHistory by viewModel.alertHistory.collectAsStateWithLifecycle()
     val rules by viewModel.alertRules.collectAsStateWithLifecycle()
@@ -665,7 +666,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     ToolScaffold(
         viewModel = viewModel,
         title = stringResource(R.string.alerts_center),
-        onAdd = if (activeTab == 1) { { showCreateRuleDialog = true } } else null
+        onAdd = if (shownTab == 1) { { showCreateRuleDialog = true } } else null
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
             // Honest scope: rules are evaluated by the in-app telemetry poller, so alerts only
@@ -715,296 +716,300 @@ fun AlertsToolView(viewModel: AppViewModel) {
             val acknowledgedAlerts = alerts.filter { it.acknowledged && it.mutedUntil < now }
             val mutedAlerts = alerts.filter { it.mutedUntil >= now }
 
-            PrimaryTabRow(selectedTabIndex = activeTab) {
-                Tab(selected = activeTab == 0, onClick = { viewModel.activeAlertsTab = 0 }) { Text(stringResource(R.string.active, visibleAlerts.size), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-                Tab(selected = activeTab == 1, onClick = { viewModel.activeAlertsTab = 1 }) { Text(stringResource(R.string.rules), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-                Tab(selected = activeTab == 2, onClick = { viewModel.activeAlertsTab = 2 }) { Text(stringResource(R.string.history), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+            SubtabRow(pages) {
+                Tab(selected = shownTab == 0, onClick = { viewModel.activeAlertsTab = 0 }) { Text(stringResource(R.string.active, visibleAlerts.size), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+                Tab(selected = shownTab == 1, onClick = { viewModel.activeAlertsTab = 1 }) { Text(stringResource(R.string.rules), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+                Tab(selected = shownTab == 2, onClick = { viewModel.activeAlertsTab = 2 }) { Text(stringResource(R.string.history), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (activeTab == 0) {
-                if (visibleAlerts.isEmpty() && mutedAlerts.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(stringResource(R.string.no_active_alert_incidents), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else {
-                    OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                        if (visibleAlerts.isNotEmpty()) {
-                            item {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                    TextButton(onClick = { viewModel.acknowledgeAllAlerts() }) { Text(stringResource(R.string.ack_all)) }
-                                }
+            SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { activeTab ->
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (activeTab == 0) {
+                        if (visibleAlerts.isEmpty() && mutedAlerts.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(stringResource(R.string.no_active_alert_incidents), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                        }
-                        items(visibleAlerts) { alert ->
-                            val srv = serversList.find { it.id == alert.serverId }
-                            val accentColor = if (alert.acknowledged) OmniTheme.status.muted
-                                              else if (alert.severity == "CRITICAL") OmniTheme.status.error
-                                              else OmniTheme.status.warn
-                            OmniCard(modifier = Modifier.fillMaxWidth().alpha(if (alert.acknowledged) 0.6f else 1f), leftAccent = accentColor) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(alert.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = if (alert.acknowledged) OmniTheme.status.muted else Color.Unspecified)
+                        } else {
+                            OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                if (visibleAlerts.isNotEmpty()) {
+                                    item {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                            TextButton(onClick = { viewModel.acknowledgeAllAlerts() }) { Text(stringResource(R.string.ack_all)) }
                                         }
-                                        Text(if (alert.acknowledged) stringResource(R.string.acknowledged) else alert.severity,
-                                            color = if (alert.acknowledged) OmniTheme.status.muted else if (alert.severity == "CRITICAL") OmniTheme.status.error else OmniTheme.status.warn,
-                                            fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
                                     }
-                                    Text(
-                                        stringResource(R.string.threshold_current, alertMetricDisplay(alert.metricName, alert.thresholdValue, measurementSystem, threshold = true), alertMetricDisplay(alert.metricName, alert.currentValue, measurementSystem)),
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Text(
-                                        deviceNames[alert.serverId]?.let { stringResource(R.string.alert_device_subject, it) } ?: stringResource(R.string.server, srv?.name ?: "server"),
-                                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    val runbook = rules.find { it.id == alert.ruleId }?.runbookScriptId
-                                        ?.let { id -> scripts.find { it.id == id } }
-                                    alert.runbookRunKey?.let { runKey ->
-                                        Text(
-                                            stringResource(R.string.alert_runbook_ran, runbook?.name ?: stringResource(R.string.alert_runbook)),
-                                            fontSize = 12.sp,
-                                            color = OmniTheme.status.info,
-                                            modifier = Modifier
-                                                .clickable {
-                                                    viewModel.closeAlertsPopup()
-                                                    viewModel.openFleetRun(runKey)
+                                }
+                                items(visibleAlerts) { alert ->
+                                    val srv = serversList.find { it.id == alert.serverId }
+                                    val accentColor = if (alert.acknowledged) OmniTheme.status.muted
+                                                      else if (alert.severity == "CRITICAL") OmniTheme.status.error
+                                                      else OmniTheme.status.warn
+                                    OmniCard(modifier = Modifier.fillMaxWidth().alpha(if (alert.acknowledged) 0.6f else 1f), leftAccent = accentColor) {
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(alert.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = if (alert.acknowledged) OmniTheme.status.muted else Color.Unspecified)
                                                 }
-                                                .padding(vertical = 4.dp)
-                                                .testTag("alert.runbook.ran"),
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                        if (runbook != null && alert.serverId > 0) {
-                                            TextButton(
-                                                onClick = { viewModel.openRunbook(alert.ruleId, alert.serverId) },
-                                                modifier = Modifier.testTag("alert.runbook"),
-                                            ) { Text(stringResource(R.string.alert_runbook_run, runbook.name), maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                        }
-                                        if (!alert.acknowledged) {
-                                            TextButton(onClick = { viewModel.acknowledgeAlert(alert.id) }) { Text(stringResource(R.string.acknowledge)) }
-                                        }
-                                        TextButton(onClick = { viewModel.muteAlertForOneHour(alert.id) }) { Text(stringResource(R.string.mute_1h)) }
-                                    }
-                                }
-                            }
-                        }
-                        if (mutedAlerts.isNotEmpty()) {
-                            item {
-                                Text(stringResource(R.string.muted_incidents),
-                                    fontWeight = FontWeight.Bold,
-                                    color = OmniTheme.status.accent,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                                )
-                            }
-                            items(mutedAlerts) { alert ->
-                                val srv = serversList.find { it.id == alert.serverId }
-                                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.accent) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                            Text(alert.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                            Text(stringResource(R.string.muted), color = OmniTheme.status.accent, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
-                                        }
-                                        Text(
-                                            deviceNames[alert.serverId]?.let { stringResource(R.string.alert_device_subject, it) } ?: stringResource(R.string.server_2, srv?.name ?: "server"),
-                                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Text(stringResource(R.string.until, formatShortDateTime(alert.mutedUntil)), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                            TextButton(onClick = { viewModel.unmuteAlert(alert.id) }) { Text(stringResource(R.string.unmute)) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (acknowledgedAlerts.isNotEmpty()) {
-                            item {
-                                Text(
-                                    stringResource(R.string.acknowledged_incident_s_hidden_until_recovery, acknowledgedAlerts.size),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            } else if (activeTab == 1) {
-                OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                    item {
-                        OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.accent) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(stringResource(R.string.default_alert_rules), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                    Text(
-                                        stringResource(R.string.cpu_memory_disk_90_latency_250ms, formatTemperature(80f, measurementSystem)),
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = viewModel.alertPresetsEnabled,
-                                    onCheckedChange = { on ->
-                                        if (on) {
-                                            confirm.ask(
-                                                confirm.str(R.string.enable_default_rules),
-                                                confirm.str(R.string.this_creates_editable_all_hosts_alert),
-                                                confirmLabel = confirm.str(R.string.enable),
-                                                destructive = false,
-                                            ) {
-                                                viewModel.toggleAlertPresets(true)
+                                                Text(if (alert.acknowledged) stringResource(R.string.acknowledged) else alert.severity,
+                                                    color = if (alert.acknowledged) OmniTheme.status.muted else if (alert.severity == "CRITICAL") OmniTheme.status.error else OmniTheme.status.warn,
+                                                    fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
                                             }
-                                        } else {
-                                            confirm.ask(
-                                                confirm.str(R.string.disable_default_rules),
-                                                confirm.str(R.string.this_removes_the_default_cpu_memory),
-                                                confirmLabel = confirm.str(R.string.disable),
-                                            ) {
-                                                viewModel.toggleAlertPresets(false)
+                                            Text(
+                                                stringResource(R.string.threshold_current, alertMetricDisplay(alert.metricName, alert.thresholdValue, measurementSystem, threshold = true), alertMetricDisplay(alert.metricName, alert.currentValue, measurementSystem)),
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                deviceNames[alert.serverId]?.let { stringResource(R.string.alert_device_subject, it) } ?: stringResource(R.string.server, srv?.name ?: "server"),
+                                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            val runbook = rules.find { it.id == alert.ruleId }?.runbookScriptId
+                                                ?.let { id -> scripts.find { it.id == id } }
+                                            alert.runbookRunKey?.let { runKey ->
+                                                Text(
+                                                    stringResource(R.string.alert_runbook_ran, runbook?.name ?: stringResource(R.string.alert_runbook)),
+                                                    fontSize = 12.sp,
+                                                    color = OmniTheme.status.info,
+                                                    modifier = Modifier
+                                                        .clickable {
+                                                            viewModel.closeAlertsPopup()
+                                                            viewModel.openFleetRun(runKey)
+                                                        }
+                                                        .padding(vertical = 4.dp)
+                                                        .testTag("alert.runbook.ran"),
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                                if (runbook != null && alert.serverId > 0) {
+                                                    TextButton(
+                                                        onClick = { viewModel.openRunbook(alert.ruleId, alert.serverId) },
+                                                        modifier = Modifier.testTag("alert.runbook"),
+                                                    ) { Text(stringResource(R.string.alert_runbook_run, runbook.name), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                                }
+                                                if (!alert.acknowledged) {
+                                                    TextButton(onClick = { viewModel.acknowledgeAlert(alert.id) }) { Text(stringResource(R.string.acknowledge)) }
+                                                }
+                                                TextButton(onClick = { viewModel.muteAlertForOneHour(alert.id) }) { Text(stringResource(R.string.mute_1h)) }
                                             }
                                         }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    items(rules) { r ->
-                        val srv = serversList.find { it.id == r.serverId }
-                        // A rule for one host carries that host's colour; one for all hosts has none.
-                        OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = srv?.let { getServerColor(it) } ?: OmniTheme.status.info) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(r.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                    val targetName = if (r.serverId == 0) "All Hosts" else srv?.name ?: deviceNames[r.serverId] ?: "host"
-                                    val shownThreshold = alertMetricDisplay(r.metricName, r.thresholdValue, measurementSystem, threshold = true)
-                                    Text(
-                                        when (r.metricName) {
-                                            EndpointChecks.TLS_EXPIRY -> stringResource(R.string.tls_rule_summary, targetName, shownThreshold)
-                                            // Every timed check alerts the same way: a failure, or a slow reply.
-                                            EndpointChecks.URL_CHECK, EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK ->
-                                                stringResource(R.string.url_rule_summary, targetName, shownThreshold, r.triggerWindow)
-                                            HostChecks.SCRUB_AGE -> stringResource(R.string.host_check_rule_summary_scrub, targetName, shownThreshold)
-                                            HostChecks.BACKUP_AGE -> stringResource(R.string.host_check_rule_summary_backup, targetName, shownThreshold)
-                                            in HostChecks.ALL -> when {
-                                                !HostChecks.isYesNo(r.metricName) -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
-                                                r.triggerWindow == "0m" -> stringResource(R.string.host_check_rule_summary_now, targetName)
-                                                else -> stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
-                                            }
-                                            DeviceChecks.SNMP_UPS_BATTERY_LOW -> stringResource(R.string.device_rule_summary_battery, targetName, shownThreshold, r.triggerWindow)
-                                            in DeviceChecks.ALL ->
-                                                if (r.triggerWindow == "0m") stringResource(R.string.host_check_rule_summary_now, targetName)
-                                                else stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
-                                            else -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
-                                        },
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    if (r.metricName == HostChecks.SCRIPT_CHECK) {
-                                        val name = ScriptChecks.scriptId(r)?.let { id -> scripts.find { it.id == id }?.name }
-                                        Text(
-                                            stringResource(R.string.script_check_rule_script, name ?: stringResource(R.string.script_check_no_script)),
-                                            fontSize = 11.sp,
-                                            color = if (name == null) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    }
+                                }
+                                if (mutedAlerts.isNotEmpty()) {
+                                    item {
+                                        Text(stringResource(R.string.muted_incidents),
+                                            fontWeight = FontWeight.Bold,
+                                            color = OmniTheme.status.accent,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                                         )
                                     }
-                                    r.runbookScriptId?.let { id -> scripts.find { it.id == id } }?.let { book ->
+                                    items(mutedAlerts) { alert ->
+                                        val srv = serversList.find { it.id == alert.serverId }
+                                        OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.accent) {
+                                            Column(modifier = Modifier.padding(12.dp)) {
+                                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                                    Text(alert.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                                    Text(stringResource(R.string.muted), color = OmniTheme.status.accent, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                                                }
+                                                Text(
+                                                    deviceNames[alert.serverId]?.let { stringResource(R.string.alert_device_subject, it) } ?: stringResource(R.string.server_2, srv?.name ?: "server"),
+                                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                Text(stringResource(R.string.until, formatShortDateTime(alert.mutedUntil)), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                                    TextButton(onClick = { viewModel.unmuteAlert(alert.id) }) { Text(stringResource(R.string.unmute)) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (acknowledgedAlerts.isNotEmpty()) {
+                                    item {
                                         Text(
-                                            stringResource(if (r.runbookAuto) R.string.alert_rule_runbook_auto else R.string.alert_rule_runbook, book.name),
+                                            stringResource(R.string.acknowledged_incident_s_hidden_until_recovery, acknowledgedAlerts.size),
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                                         )
                                     }
-                                    if (!r.enabled) {
-                                        Text(stringResource(R.string.alert_rule_off_note), fontSize = 11.sp, color = OmniTheme.status.warn)
-                                    } else if (EndpointChecks.isEndpointMetric(r.metricName)) {
-                                        RuleCheckLines(r, serversList, viewModel.endpointCheckResults) { EndpointChecks.breached(r, it) }
-                                    } else if (HostChecks.isHostCheck(r.metricName)) {
-                                        RuleCheckLines(r, serversList, viewModel.hostCheckResults) { HostChecks.breached(r.metricName, it, r.thresholdValue) }
-                                    } else if (DeviceChecks.isDeviceCheck(r.metricName)) {
-                                        DeviceRuleCheckLine(r, viewModel.hostCheckResults[r.id to r.serverId])
-                                    }
-                                    if (r.notes.isNotBlank()) {
-                                        Text(r.notes, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                                }
+                            }
+                        }
+                    } else if (activeTab == 1) {
+                        OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            item {
+                                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.accent) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(stringResource(R.string.default_alert_rules), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                            Text(
+                                                stringResource(R.string.cpu_memory_disk_90_latency_250ms, formatTemperature(80f, measurementSystem)),
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Switch(
+                                            checked = viewModel.alertPresetsEnabled,
+                                            onCheckedChange = { on ->
+                                                if (on) {
+                                                    confirm.ask(
+                                                        confirm.str(R.string.enable_default_rules),
+                                                        confirm.str(R.string.this_creates_editable_all_hosts_alert),
+                                                        confirmLabel = confirm.str(R.string.enable),
+                                                        destructive = false,
+                                                    ) {
+                                                        viewModel.toggleAlertPresets(true)
+                                                    }
+                                                } else {
+                                                    confirm.ask(
+                                                        confirm.str(R.string.disable_default_rules),
+                                                        confirm.str(R.string.this_removes_the_default_cpu_memory),
+                                                        confirmLabel = confirm.str(R.string.disable),
+                                                    ) {
+                                                        viewModel.toggleAlertPresets(false)
+                                                    }
+                                                }
+                                            },
+                                        )
                                     }
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    // A rule can be paused, and one restored switched off turned on.
-                                    val onLabel = stringResource(R.string.alert_rule_on)
-                                    Switch(
-                                        checked = r.enabled,
-                                        onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
-                                        modifier = Modifier.testTag("alertRule.enabled.${r.id}").semantics { contentDescription = onLabel },
-                                    )
-                                    IconButton(onClick = { editRule = r }) {
-                                        Icon(Icons.Filled.Edit, "Edit rule", tint = OmniTheme.status.info)
-                                    }
-                                    IconButton(onClick = {
-                                        confirm.ask(confirm.str(R.string.delete_rule), confirm.str(R.string.delete_the_alert_rule_for, r.metricName, srv?.name ?: deviceNames[r.serverId] ?: "this host"), confirmLabel = confirm.str(R.string.delete)) {
-                                            viewModel.deleteAlertRule(r)
+                            }
+                            items(rules) { r ->
+                                val srv = serversList.find { it.id == r.serverId }
+                                // A rule for one host carries that host's colour; one for all hosts has none.
+                                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = srv?.let { getServerColor(it) } ?: OmniTheme.status.info) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(r.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                            val targetName = if (r.serverId == 0) "All Hosts" else srv?.name ?: deviceNames[r.serverId] ?: "host"
+                                            val shownThreshold = alertMetricDisplay(r.metricName, r.thresholdValue, measurementSystem, threshold = true)
+                                            Text(
+                                                when (r.metricName) {
+                                                    EndpointChecks.TLS_EXPIRY -> stringResource(R.string.tls_rule_summary, targetName, shownThreshold)
+                                                    // Every timed check alerts the same way: a failure, or a slow reply.
+                                                    EndpointChecks.URL_CHECK, EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK ->
+                                                        stringResource(R.string.url_rule_summary, targetName, shownThreshold, r.triggerWindow)
+                                                    HostChecks.SCRUB_AGE -> stringResource(R.string.host_check_rule_summary_scrub, targetName, shownThreshold)
+                                                    HostChecks.BACKUP_AGE -> stringResource(R.string.host_check_rule_summary_backup, targetName, shownThreshold)
+                                                    in HostChecks.ALL -> when {
+                                                        !HostChecks.isYesNo(r.metricName) -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
+                                                        r.triggerWindow == "0m" -> stringResource(R.string.host_check_rule_summary_now, targetName)
+                                                        else -> stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
+                                                    }
+                                                    DeviceChecks.SNMP_UPS_BATTERY_LOW -> stringResource(R.string.device_rule_summary_battery, targetName, shownThreshold, r.triggerWindow)
+                                                    in DeviceChecks.ALL ->
+                                                        if (r.triggerWindow == "0m") stringResource(R.string.host_check_rule_summary_now, targetName)
+                                                        else stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
+                                                    else -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
+                                                },
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            if (r.metricName == HostChecks.SCRIPT_CHECK) {
+                                                val name = ScriptChecks.scriptId(r)?.let { id -> scripts.find { it.id == id }?.name }
+                                                Text(
+                                                    stringResource(R.string.script_check_rule_script, name ?: stringResource(R.string.script_check_no_script)),
+                                                    fontSize = 11.sp,
+                                                    color = if (name == null) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            r.runbookScriptId?.let { id -> scripts.find { it.id == id } }?.let { book ->
+                                                Text(
+                                                    stringResource(if (r.runbookAuto) R.string.alert_rule_runbook_auto else R.string.alert_rule_runbook, book.name),
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            if (!r.enabled) {
+                                                Text(stringResource(R.string.alert_rule_off_note), fontSize = 11.sp, color = OmniTheme.status.warn)
+                                            } else if (EndpointChecks.isEndpointMetric(r.metricName)) {
+                                                RuleCheckLines(r, serversList, viewModel.endpointCheckResults) { EndpointChecks.breached(r, it) }
+                                            } else if (HostChecks.isHostCheck(r.metricName)) {
+                                                RuleCheckLines(r, serversList, viewModel.hostCheckResults) { HostChecks.breached(r.metricName, it, r.thresholdValue) }
+                                            } else if (DeviceChecks.isDeviceCheck(r.metricName)) {
+                                                DeviceRuleCheckLine(r, viewModel.hostCheckResults[r.id to r.serverId])
+                                            }
+                                            if (r.notes.isNotBlank()) {
+                                                Text(r.notes, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                                            }
                                         }
-                                    }) {
-                                        Icon(Icons.Filled.Delete, "Delete rule", tint = OmniTheme.status.error)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            // A rule can be paused, and one restored switched off turned on.
+                                            val onLabel = stringResource(R.string.alert_rule_on)
+                                            Switch(
+                                                checked = r.enabled,
+                                                onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
+                                                modifier = Modifier.testTag("alertRule.enabled.${r.id}").semantics { contentDescription = onLabel },
+                                            )
+                                            IconButton(onClick = { editRule = r }) {
+                                                Icon(Icons.Filled.Edit, "Edit rule", tint = OmniTheme.status.info)
+                                            }
+                                            IconButton(onClick = {
+                                                confirm.ask(confirm.str(R.string.delete_rule), confirm.str(R.string.delete_the_alert_rule_for, r.metricName, srv?.name ?: deviceNames[r.serverId] ?: "this host"), confirmLabel = confirm.str(R.string.delete)) {
+                                                    viewModel.deleteAlertRule(r)
+                                                }
+                                            }) {
+                                                Icon(Icons.Filled.Delete, "Delete rule", tint = OmniTheme.status.error)
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                }
-            } else {
-                if (alertHistory.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(stringResource(R.string.no_alert_history_yet), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else {
-                    OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                        item {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(onClick = {
-                                    confirm.ask(confirm.str(R.string.clear_history_3), confirm.str(R.string.delete_all_alert_history), confirmLabel = confirm.str(R.string.clear)) {
-                                        viewModel.clearAlertHistory()
+                    } else {
+                        if (alertHistory.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(stringResource(R.string.no_alert_history_yet), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else {
+                            OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                item {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        TextButton(onClick = {
+                                            confirm.ask(confirm.str(R.string.clear_history_3), confirm.str(R.string.delete_all_alert_history), confirmLabel = confirm.str(R.string.clear)) {
+                                                viewModel.clearAlertHistory()
+                                            }
+                                        }) { Text(stringResource(R.string.clear_history)) }
                                     }
-                                }) { Text(stringResource(R.string.clear_history)) }
-                            }
-                        }
-                        items(alertHistory) { item ->
-                            val accent = when {
-                                item.status == "muted" -> OmniTheme.status.accent
-                                item.status == "resolved" -> OmniTheme.status.ok
-                                item.severity == "CRITICAL" -> OmniTheme.status.error
-                                else -> OmniTheme.status.warn
-                            }
-                            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = accent) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(item.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                            Text(item.serverName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                items(alertHistory) { item ->
+                                    val accent = when {
+                                        item.status == "muted" -> OmniTheme.status.accent
+                                        item.status == "resolved" -> OmniTheme.status.ok
+                                        item.severity == "CRITICAL" -> OmniTheme.status.error
+                                        else -> OmniTheme.status.warn
+                                    }
+                                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = accent) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(item.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                                    Text(item.serverName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                Text(item.status.uppercase(), color = accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                            }
+                                            Text(
+                                                stringResource(R.string.current_threshold_2, alertMetricDisplay(item.metricName, item.currentValue, measurementSystem), alertMetricDisplay(item.metricName, item.thresholdValue, measurementSystem, threshold = true)) +
+                                                    item.severity,
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                stringResource(R.string.triggered_recorded, formatShortDateTime(item.triggeredTime), formatShortDateTime(item.historyTime)),
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
                                         }
-                                        Text(item.status.uppercase(), color = accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                     }
-                                    Text(
-                                        stringResource(R.string.current_threshold_2, alertMetricDisplay(item.metricName, item.currentValue, measurementSystem), alertMetricDisplay(item.metricName, item.thresholdValue, measurementSystem, threshold = true)) +
-                                            item.severity,
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Text(
-                                        stringResource(R.string.triggered_recorded, formatShortDateTime(item.triggeredTime), formatShortDateTime(item.historyTime)),
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
                                 }
                             }
                         }
@@ -1653,7 +1658,8 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
     var showCreateScriptSheet by remember { mutableStateOf(false) }
     // VM-held so the global swipe gesture can page between Quick scripts / Fleet commands.
-    val activeScriptTab = viewModel.activeScriptsTab
+    val shownScriptTab = viewModel.activeScriptsTab
+    val pages = rememberSubtabPages(shownScriptTab, 2) { viewModel.activeScriptsTab = it }
     var createScriptTab by remember { mutableStateOf(0) }
     // When non-null the add/edit dialog opens pre-filled to edit this existing script.
     var editScript by remember { mutableStateOf<QuickScriptEntity?>(null) }
@@ -1670,205 +1676,209 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
         }
     }
 
-    val visibleScripts = if (activeScriptTab == 0) {
-        scripts.filter { it.availableForQuick }
-    } else {
-        scripts.filter { it.availableForFleet }
-    }
-    // Group by category, preserving the DAO ordering (category, sortOrder, name) within each group.
-    val grouped = visibleScripts.groupBy { it.category.ifBlank { "General" } }
-
     ToolScaffold(
         viewModel = viewModel,
         title = stringResource(R.string.scripts),
         onAdd = {
-            createScriptTab = activeScriptTab
+            createScriptTab = shownScriptTab
             showCreateScriptSheet = true
         }
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
-                PrimaryTabRow(selectedTabIndex = activeScriptTab) {
+                SubtabRow(pages) {
                     Tab(
-                        selected = activeScriptTab == 0,
+                        selected = shownScriptTab == 0,
                         onClick = { viewModel.activeScriptsTab = 0 }
                     ) { Text(stringResource(R.string.quick_scripts), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
                     Tab(
-                        selected = activeScriptTab == 1,
+                        selected = shownScriptTab == 1,
                         onClick = { viewModel.activeScriptsTab = 1 }
                     ) { Text(stringResource(R.string.fleet_commands), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = if (activeScriptTab == 0) {
-                        "Quick scripts run on the currently selected host and can be filtered by OS or platform."
-                    } else {
-                        "Fleet commands are broadcast commands for multiple hosts or groups from the Fleet screen."
-                    },
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                Spacer(Modifier.height(8.dp))
+                SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { activeScriptTab ->
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        val visibleScripts = if (activeScriptTab == 0) {
+                            scripts.filter { it.availableForQuick }
+                        } else {
+                            scripts.filter { it.availableForFleet }
+                        }
+                        // Group by category, preserving the DAO ordering (category, sortOrder, name) within each group.
+                        val grouped = visibleScripts.groupBy { it.category.ifBlank { "General" } }
 
-                if (activeScriptTab == 0) {
-                    OmniCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), leftAccent = OmniTheme.status.accent) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.homelab_preset_scripts), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(stringResource(R.string.proxmox_casaos_home_assistant_linux_and),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = viewModel.homelabPresetsEnabled,
-                                onCheckedChange = { on ->
-                                    if (on) {
-                                        confirm.ask(
-                                            confirm.str(R.string.enable_preset_scripts),
-                                            confirm.str(R.string.this_adds_curated_quick_scripts_for),
-                                            confirmLabel = confirm.str(R.string.enable),
-                                            destructive = false,
-                                        ) {
-                                            viewModel.toggleHomelabPresets(true)
-                                        }
-                                    } else {
-                                        confirm.ask(
-                                            confirm.str(R.string.disable_preset_scripts),
-                                            confirm.str(R.string.this_removes_the_curated_preset_scripts),
-                                            confirmLabel = confirm.str(R.string.disable),
-                                        ) {
-                                            viewModel.toggleHomelabPresets(false)
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                } else {
-                    OmniCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), leftAccent = OmniTheme.status.info) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.fleet_default_commands), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(stringResource(R.string.cpu_ram_disk_services_logs_containers),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = viewModel.fleetPresetsEnabled,
-                                onCheckedChange = { on ->
-                                    if (on) {
-                                        confirm.ask(
-                                            confirm.str(R.string.enable_fleet_defaults),
-                                            confirm.str(R.string.this_adds_built_in_fleet_broadcast),
-                                            confirmLabel = confirm.str(R.string.enable),
-                                            destructive = false,
-                                        ) {
-                                            viewModel.toggleFleetPresets(true)
-                                        }
-                                    } else {
-                                        confirm.ask(
-                                            confirm.str(R.string.disable_fleet_defaults),
-                                            confirm.str(R.string.this_removes_the_built_in_fleet),
-                                            confirmLabel = confirm.str(R.string.disable),
-                                        ) {
-                                            viewModel.toggleFleetPresets(false)
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = if (activeScriptTab == 0) {
+                                "Quick scripts run on the currently selected host and can be filtered by OS or platform."
+                            } else {
+                                "Fleet commands are broadcast commands for multiple hosts or groups from the Fleet screen."
+                            },
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
 
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)
-                ) {
-                    grouped.forEach { (category, items) ->
-                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                            Text(
-                                text = category,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = OmniTheme.status.info,
-                                modifier = Modifier.padding(top = 8.dp)
-                            )
-                        }
-                        items(items) { s ->
-                            OmniCard(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 84.dp)
-                                    .combinedClickable(
-                                        onClick = { editScript = s },
-                                        onLongClick = { editScript = s }
-                                    )
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Row(verticalAlignment = Alignment.Top) {
-                                        Text(
-                                            text = "${s.emoji} ${s.name}",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        IconButton(
-                                            onClick = { editScript = s },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(Icons.Filled.Edit, "Edit script", tint = OmniTheme.status.info, modifier = Modifier.size(16.dp))
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                confirm.ask(confirm.str(R.string.delete_script), confirm.str(R.string.delete_quick_script, s.name), confirmLabel = confirm.str(R.string.delete)) {
-                                                    viewModel.deleteQuickScript(s)
-                                                }
-                                            },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(Icons.Filled.Delete, "Delete script", tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (s.availableForQuick) OmniTag("Quick", color = OmniTheme.status.ok)
-                                        if (s.availableForFleet) OmniTag("Fleet", color = OmniTheme.status.info)
-                                        if (!s.targetOs.equals("Any", ignoreCase = true)) OmniTag(s.targetOs, color = OmniTheme.status.warn)
-                                        if (!s.targetSystem.equals("Any", ignoreCase = true)) OmniTag(s.targetSystem, color = OmniTheme.status.accent)
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = s.command,
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontFamily = OmniFonts.mono,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (s.notes.isNotBlank()) {
-                                        Text(
-                                            text = s.notes,
-                                            fontSize = 10.sp,
+                        if (activeScriptTab == 0) {
+                            OmniCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), leftAccent = OmniTheme.status.accent) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(stringResource(R.string.homelab_preset_scripts), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        Text(stringResource(R.string.proxmox_casaos_home_assistant_linux_and),
+                                            fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
                                         )
+                                    }
+                                    Switch(
+                                        checked = viewModel.homelabPresetsEnabled,
+                                        onCheckedChange = { on ->
+                                            if (on) {
+                                                confirm.ask(
+                                                    confirm.str(R.string.enable_preset_scripts),
+                                                    confirm.str(R.string.this_adds_curated_quick_scripts_for),
+                                                    confirmLabel = confirm.str(R.string.enable),
+                                                    destructive = false,
+                                                ) {
+                                                    viewModel.toggleHomelabPresets(true)
+                                                }
+                                            } else {
+                                                confirm.ask(
+                                                    confirm.str(R.string.disable_preset_scripts),
+                                                    confirm.str(R.string.this_removes_the_curated_preset_scripts),
+                                                    confirmLabel = confirm.str(R.string.disable),
+                                                ) {
+                                                    viewModel.toggleHomelabPresets(false)
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
+                            OmniCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), leftAccent = OmniTheme.status.info) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(stringResource(R.string.fleet_default_commands), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        Text(stringResource(R.string.cpu_ram_disk_services_logs_containers),
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = viewModel.fleetPresetsEnabled,
+                                        onCheckedChange = { on ->
+                                            if (on) {
+                                                confirm.ask(
+                                                    confirm.str(R.string.enable_fleet_defaults),
+                                                    confirm.str(R.string.this_adds_built_in_fleet_broadcast),
+                                                    confirmLabel = confirm.str(R.string.enable),
+                                                    destructive = false,
+                                                ) {
+                                                    viewModel.toggleFleetPresets(true)
+                                                }
+                                            } else {
+                                                confirm.ask(
+                                                    confirm.str(R.string.disable_fleet_defaults),
+                                                    confirm.str(R.string.this_removes_the_built_in_fleet),
+                                                    confirmLabel = confirm.str(R.string.disable),
+                                                ) {
+                                                    viewModel.toggleFleetPresets(false)
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)
+                        ) {
+                            grouped.forEach { (category, items) ->
+                                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        text = category,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = OmniTheme.status.info,
+                                        modifier = Modifier.padding(top = 8.dp)
+                                    )
+                                }
+                                items(items) { s ->
+                                    OmniCard(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 84.dp)
+                                            .combinedClickable(
+                                                onClick = { editScript = s },
+                                                onLongClick = { editScript = s }
+                                            )
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            Row(verticalAlignment = Alignment.Top) {
+                                                Text(
+                                                    text = "${s.emoji} ${s.name}",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 14.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                IconButton(
+                                                    onClick = { editScript = s },
+                                                    modifier = Modifier.size(24.dp)
+                                                ) {
+                                                    Icon(Icons.Filled.Edit, "Edit script", tint = OmniTheme.status.info, modifier = Modifier.size(16.dp))
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        confirm.ask(confirm.str(R.string.delete_script), confirm.str(R.string.delete_quick_script, s.name), confirmLabel = confirm.str(R.string.delete)) {
+                                                            viewModel.deleteQuickScript(s)
+                                                        }
+                                                    },
+                                                    modifier = Modifier.size(24.dp)
+                                                ) {
+                                                    Icon(Icons.Filled.Delete, "Delete script", tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                if (s.availableForQuick) OmniTag("Quick", color = OmniTheme.status.ok)
+                                                if (s.availableForFleet) OmniTag("Fleet", color = OmniTheme.status.info)
+                                                if (!s.targetOs.equals("Any", ignoreCase = true)) OmniTag(s.targetOs, color = OmniTheme.status.warn)
+                                                if (!s.targetSystem.equals("Any", ignoreCase = true)) OmniTag(s.targetSystem, color = OmniTheme.status.accent)
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = s.command,
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontFamily = OmniFonts.mono,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (s.notes.isNotBlank()) {
+                                                Text(
+                                                    text = s.notes,
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1942,25 +1952,28 @@ fun NetworkToolView(viewModel: AppViewModel) {
     // page between these tabs the same way it does Monitor/Infra/SFTP/Fleet.
     val tab = viewModel.activeNetworkTab
     val tabs = listOf("Host Scan", "Wake-on-LAN", "Ping", "Traceroute", "Port Scan", "DNS Lookup", "WHOIS", "Speed Test", "Tunnels")
+    val pages = rememberSubtabPages(tab, tabs.size) { viewModel.activeNetworkTab = it }
 
     ToolScaffold(viewModel, "Network tools") {
         Column(modifier = Modifier.fillMaxSize()) {
-            PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp, containerColor = Color.Transparent) {
+            SubtabRow(pages, scrollable = true, edgePadding = 0.dp, containerColor = Color.Transparent) {
                 tabs.forEachIndexed { i, label ->
                     Tab(selected = tab == i, onClick = { viewModel.activeNetworkTab = i }, text = { Text(label, fontSize = 12.sp) })
                 }
             }
-            Box(modifier = Modifier.fillMaxSize()) {
-                when (tab) {
-                    0 -> HostScanTab(viewModel)
-                    1 -> WolTab(viewModel)
-                    2 -> PingTab(viewModel)
-                    3 -> TracerouteTab(viewModel)
-                    4 -> PortScanTab(viewModel)
-                    5 -> DnsLookupTab(viewModel)
-                    6 -> WhoisTab(viewModel)
-                    7 -> SpeedTestTab(viewModel)
-                    else -> TunnelsTab(viewModel)
+            SubtabPager(pages, Modifier.fillMaxSize()) { page ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (page) {
+                        0 -> HostScanTab(viewModel)
+                        1 -> WolTab(viewModel)
+                        2 -> PingTab(viewModel)
+                        3 -> TracerouteTab(viewModel)
+                        4 -> PortScanTab(viewModel)
+                        5 -> DnsLookupTab(viewModel)
+                        6 -> WhoisTab(viewModel)
+                        7 -> SpeedTestTab(viewModel)
+                        else -> TunnelsTab(viewModel)
+                    }
                 }
             }
         }

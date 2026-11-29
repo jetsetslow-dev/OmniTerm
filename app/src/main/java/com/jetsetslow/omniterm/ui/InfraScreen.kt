@@ -74,8 +74,10 @@ fun InfraScreen(viewModel: AppViewModel) {
                 Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reload))
             }
         }
-        if (!typing) PrimaryScrollableTabRow(
-            selectedTabIndex = viewModel.activeInfraTab,
+        val pages = rememberSubtabPages(viewModel.activeInfraTab, INFRA_TAB_COUNT) { viewModel.activeInfraTab = it }
+        if (!typing) SubtabRow(
+            pages,
+            scrollable = true,
             edgePadding = 0.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -87,23 +89,25 @@ fun InfraScreen(viewModel: AppViewModel) {
             Tab(selected = viewModel.activeInfraTab == INFRA_TAB_KUBERNETES, onClick = { viewModel.activeInfraTab = INFRA_TAB_KUBERNETES }, modifier = Modifier.testTag("infra.tab.kubernetes")) { Text(stringResource(R.string.kubernetes), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
         }
 
-        Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(12.dp)) {
-            when {
-                viewModel.activeInfraTab == 1 ->
-                    ComposeBuilder(viewModel)
-                // A cluster's hosts often run no Docker at all, so this tab ignores the container lists' state.
-                viewModel.activeInfraTab == INFRA_TAB_KUBERNETES ->
-                    KubernetesTab(viewModel, srv)
-                viewModel.dockerLoading && viewModel.dockerContainers.isEmpty() ->
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                viewModel.dockerError != null ->
-                    ContainerRuntimeError(viewModel.dockerError!!)
-                else -> when (viewModel.activeInfraTab) {
-                    0 -> StacksView(viewModel, viewModel.dockerContainers)
-                    2 -> ImageList(viewModel, viewModel.dockerImages)
-                    3 -> VolumeList(viewModel, viewModel.dockerVolumes)
-                    4 -> NetworkList(viewModel, viewModel.dockerNetworks)
-                    else -> StacksView(viewModel, viewModel.dockerContainers)
+        SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { page ->
+            Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                when {
+                    page == INFRA_TAB_BUILDER ->
+                        ComposeBuilder(viewModel)
+                    // A cluster's hosts often run no Docker at all, so this tab ignores the container lists' state.
+                    page == INFRA_TAB_KUBERNETES ->
+                        KubernetesTab(viewModel, srv)
+                    viewModel.dockerLoading && viewModel.dockerContainers.isEmpty() ->
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    viewModel.dockerError != null ->
+                        ContainerRuntimeError(viewModel.dockerError!!)
+                    else -> when (page) {
+                        0 -> StacksView(viewModel, viewModel.dockerContainers)
+                        2 -> ImageList(viewModel, viewModel.dockerImages)
+                        3 -> VolumeList(viewModel, viewModel.dockerVolumes)
+                        4 -> NetworkList(viewModel, viewModel.dockerNetworks)
+                        else -> StacksView(viewModel, viewModel.dockerContainers)
+                    }
                 }
             }
         }

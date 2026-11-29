@@ -42,7 +42,9 @@ private val DarkColorScheme =
     surfaceContainerHighest = OmniColors.bg4,
     error = DarkStatusColors.error,
     onError = OmniColors.bg0,
-    outline = OmniColors.border,
+    // Card and field borders: 3:1 on every surface (WCAG 1.4.11), a low-chroma grey-blue so a border
+    // never reads as an accent. OmniColors.border was 1.24:1 on a card. Dividers keep the faint one.
+    outline = Color(0xFF5C708F),
     outlineVariant = OmniColors.border,
   )
 
@@ -75,7 +77,8 @@ private val LightColorScheme =
     surfaceContainerHighest = Color(0xFFDFE4EC),
     error = LightStatusColors.error,
     onError = Color.White,
-    outline = Color(0xFFC2CAD6),
+    // 3:1 on every light surface, as Dark's; #C2CAD6 was 1.46:1 on a card.
+    outline = Color(0xFF71829C),
     outlineVariant = Color(0xFFD7DDE6),
   )
 
@@ -109,7 +112,8 @@ private val AmoledColorScheme =
     error = DarkStatusColors.error,
     onError = Color.Black,
     // Brighter than the standard border so cards/dividers stay visible against pure black.
-    outline = OmniColors.borderHi,
+    // On black, a card is only its border: 3:1 (OmniColors.borderHi was 1.98:1).
+    outline = Color(0xFF4B5B75),
     outlineVariant = OmniColors.border,
   )
 

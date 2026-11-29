@@ -6,6 +6,7 @@ import androidx.annotation.StringRes
 import android.content.res.Resources
 import com.jetsetslow.omniterm.ui.theme.OmniColors
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
+import com.jetsetslow.omniterm.ui.theme.OmniMotion
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -1266,6 +1267,9 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
         },
     ) { innerPadding ->
         val allowGlobalGestures = viewModel.currentScreen != Screen.Shell
+        val swipeMotion = rememberSwipeMotion()
+        swipeMotion.screenTarget = { forward -> viewModel.swipeScreenTarget(forward) }
+        swipeMotion.leaveScreen = { forward -> viewModel.swipeToScreen(forward) }
         // The rail and the ad come and go beside the screen, never around it: the screen keeps its
         // place in the tree, so rotating or opening the keyboard keeps its fields and focus.
         Row(
@@ -1303,9 +1307,11 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         .weight(1f)
                         .then(if (allowGlobalGestures) Modifier.pullRefresh(pullRefreshState) else Modifier)
                         // Swipe horizontally to page between subtabs and, at the edges, adjacent top tabs.
-                        .then(if (allowGlobalGestures) Modifier.swipeTabs { forward -> viewModel.swipeNavigate(forward) } else Modifier)
+                        .then(if (allowGlobalGestures) Modifier.swipeTabs(swipeMotion) else Modifier)
                 ) {
-                    when (viewModel.currentScreen) {
+                    CompositionLocalProvider(LocalSwipeMotion provides swipeMotion) {
+                    ScreenSwipeHost(viewModel.currentScreen, swipeMotion) { screen ->
+                    when (screen) {
                         Screen.Servers -> ServersMainView(viewModel)
                         Screen.Fleet -> FleetScreen(viewModel)
                         Screen.Monitor -> MonitorScreen(viewModel)
@@ -1327,6 +1333,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         Screen.VpnTunnels -> VpnTunnelsToolView(viewModel)
                         Screen.Proxmox -> ProxmoxToolView(viewModel)
                         Screen.Snmp -> SnmpToolView(viewModel)
+                    }
+                    }
                     }
 
                     // In a landscape terminal the IME intentionally hides both global bars to preserve
@@ -2184,6 +2192,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 HostSort.Status -> R.string.sort_by_status
                                                 HostSort.Health -> R.string.sort_by_health
                                                 HostSort.Latency -> R.string.sort_by_latency
+                                                HostSort.Cpu -> R.string.sort_by_cpu
+                                                HostSort.Memory -> R.string.sort_by_memory
                                             }
                                         )
                                     )
@@ -2305,7 +2315,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                     matchesSearch && matchesGroup
                 },
                 viewModel.hostSort,
-            ) { viewModel.currentHealthScore(it) }
+                health = { viewModel.currentHealthScore(it) },
+                live = { viewModel.currentMetricsForServer(it.id) },
+            )
 
             if (filteredList.isEmpty()) {
                 Box(
@@ -2380,6 +2392,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                         val liveMetrics = viewModel.currentMetricsForServer(server.id)
                         Box(
                             modifier = Modifier
+                                // A re-sort (or a host coming or going) moves the cards to their new places.
+                                .animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects())
                                 .fillMaxWidth()
                                 .combinedClickable(
                                     onClick = {

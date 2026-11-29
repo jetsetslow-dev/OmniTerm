@@ -55,6 +55,7 @@ data class OmniStatusColors(
 
 // Dark and AMOLED keep the neon hues. Red and purple are lifted slightly (same hue) to reach 4.5:1
 // on the raised dark cards; muted, the track and the gridlines are brighter than the old border.
+// Muted is text, so it is 4.5:1 on every dark surface too (#5F7B9E was 3.96:1 on a card).
 internal val DarkStatusColors = OmniStatusColors(
     ok = OmniColors.green,
     warn = OmniColors.amber,
@@ -62,12 +63,13 @@ internal val DarkStatusColors = OmniStatusColors(
     info = OmniColors.cyan,
     accent = Color(0xFFE23AFF),
     caution = OmniColors.orange,
-    muted = Color(0xFF5F7B9E),
+    muted = Color(0xFF758EAC),
     track = OmniColors.border,
     grid = Color(0xFF637187),
 )
 
-// The same hues, deep enough for white and pale grey surfaces.
+// The same hues, deep enough for white and pale grey surfaces; muted text too (#6B778A was 3.55:1
+// on the deepest light surface).
 internal val LightStatusColors = OmniStatusColors(
     ok = Color(0xFF00733B),
     warn = Color(0xFF885B00),
@@ -75,7 +77,7 @@ internal val LightStatusColors = OmniStatusColors(
     info = Color(0xFF006F7C),
     accent = Color(0xFFAA00C7),
     caution = Color(0xFFA74700),
-    muted = Color(0xFF6B778A),
+    muted = Color(0xFF5B6676),
     track = Color(0xFFD5DCE6),
     grid = Color(0xFF78808C),
 )

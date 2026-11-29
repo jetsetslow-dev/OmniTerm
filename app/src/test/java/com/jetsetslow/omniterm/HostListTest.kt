@@ -1,12 +1,15 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.HostMetrics
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.WolTargetEntity
+import com.jetsetslow.omniterm.ui.DEVICE_LOCAL_SETTINGS
 import com.jetsetslow.omniterm.ui.HostSort
 import com.jetsetslow.omniterm.ui.sortHosts
 import com.jetsetslow.omniterm.ui.sshCommandFor
 import com.jetsetslow.omniterm.ui.wolTargetFor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -25,7 +28,11 @@ class HostListTest {
     )
     private val health = mapOf(1 to -1, 2 to 80, 3 to 30, 4 to 95)
 
-    private fun order(sort: HostSort) = sortHosts(hosts, sort) { health.getValue(it.id) }.map { it.name }
+    private fun order(sort: HostSort, live: Map<Int, HostMetrics> = emptyMap()) =
+        sortHosts(hosts, sort, health = { health.getValue(it.id) }, live = { live[it.id] }).map { it.name }
+
+    private fun reading(cpu: Float, memUsed: Long, memTotal: Long = 100) =
+        HostMetrics(cpu, memUsed, memTotal, 0, 0, 0f, 0f, 0f, 0, 0)
 
     @Test
     fun `name keeps the loaded order`() {
@@ -48,9 +55,37 @@ class HostListTest {
     }
 
     @Test
+    fun `cpu use is highest first from the card's reading, and hosts without one last in name order`() {
+        // alpha is offline and charlie still being checked: neither has a reading, as on their cards.
+        val live = mapOf(2 to reading(cpu = 12f, memUsed = 90), 4 to reading(cpu = 73.5f, memUsed = 20))
+        assertEquals(listOf("delta", "bravo", "alpha", "charlie"), order(HostSort.Cpu, live))
+    }
+
+    @Test
+    fun `memory use is highest first, and a reading without a memory total counts as none`() {
+        val live = mapOf(
+            1 to reading(cpu = 5f, memUsed = 0, memTotal = 0),
+            2 to reading(cpu = 12f, memUsed = 90),
+            4 to reading(cpu = 73.5f, memUsed = 20),
+        )
+        assertEquals(listOf("bravo", "delta", "alpha", "charlie"), order(HostSort.Memory, live))
+    }
+
+    @Test
+    fun `equal readings keep the name order`() {
+        val live = hosts.associate { it.id to reading(cpu = 40f, memUsed = 50) }
+        assertEquals(listOf("alpha", "bravo", "charlie", "delta"), order(HostSort.Cpu, live))
+        assertEquals(listOf("alpha", "bravo", "charlie", "delta"), order(HostSort.Memory, live))
+    }
+
+    @Test
     fun `an unknown saved sort falls back to name`() {
         assertEquals(HostSort.Name, HostSort.fromSetting("bogus"))
         assertEquals(HostSort.Health, HostSort.fromSetting("health"))
+        // The two new orders are kept as the "host_sort" setting, which a backup of settings carries.
+        assertEquals(HostSort.Cpu, HostSort.fromSetting("cpu"))
+        assertEquals(HostSort.Memory, HostSort.fromSetting("memory"))
+        assertFalse("a settings backup carries the sort", "host_sort" in DEVICE_LOCAL_SETTINGS)
     }
 
     @Test
