@@ -486,16 +486,20 @@ internal fun NetworkShareCard(
                 Icon(Icons.Filled.FolderShared, null, tint = accent)
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
+                    // The name has its line to itself (and the tunnel badge): beside the four buttons,
+                    // a status such as "Offline (tunnel down)" left it no room at all.
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             share.name,
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier.weight(1f, fill = false).testTag("share.name.${share.id}"),
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.width(8.dp))
+                        ShareTunnelRouteBadge(share.id, modifier = Modifier.padding(start = 6.dp), compact = true)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
                                 .size(9.dp)
@@ -511,7 +515,6 @@ internal fun NetworkShareCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("share.status.${share.id}"),
                         )
-                        ShareTunnelRouteBadge(share.id, modifier = Modifier.padding(start = 6.dp), compact = true)
                     }
                     Text(hostLabel, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }

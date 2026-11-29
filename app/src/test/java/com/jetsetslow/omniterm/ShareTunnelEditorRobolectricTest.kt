@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
@@ -28,6 +30,7 @@ import com.jetsetslow.omniterm.ui.NetworkShareDialog
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Rule
@@ -172,6 +175,38 @@ class ShareTunnelEditorRobolectricTest {
         TunnelManager.stopAll()
         compose.waitForIdle()
         assertEquals(0, badges())
+    }
+
+    /**
+     * On a phone's width, beside the card's four buttons, a share's name and status both show in
+     * full: the name had no room left once the status said "Offline (tunnel down)" (2026-11-30,
+     * the WireGuard share suite's pictures).
+     */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun aShareCardShowsItsNameAndStatusInFullBesideTheBadge() {
+        TunnelManager.start(HOME)
+        LiveRoutes.record(LiveRoutes.share(THROUGH), LiveRoutes.CHECK, HOME)
+        compose.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                Column {
+                    card(NetworkShareEntity(id = THROUGH, name = "media library", address = "nas.invalid", sharePath = "media", tunnelId = HOME, lastStatus = "online"), null) {}
+                    card(NetworkShareEntity(id = DOWN, name = "photos archive", address = "nas.invalid", sharePath = "photos", tunnelId = HOME, lastStatus = "unreachable"), REASON) {}
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertEquals(1, badges())
+        for (tag in listOf("share.name.$THROUGH", "share.status.$THROUGH", "share.name.$DOWN", "share.status.$DOWN")) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+            val layout = layouts.single()
+            // One line, not ellipsized, its letters ending inside the text's own width.
+            assertFalse(
+                "$tag is cut short: \"${layout.layoutInput.text}\" ends at ${layout.getLineRight(0)} of ${layout.size.width}px",
+                layout.lineCount != 1 || layout.isLineEllipsized(0) || layout.getLineRight(0) > layout.size.width,
+            )
+        }
     }
 
     private fun save() = compose.onNode(hasText("Save") and hasClickAction())

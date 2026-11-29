@@ -162,6 +162,9 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   That message names the share and says to pick another tunnel in the share's settings (it used
   to speak of "this host").
 - OmniTerm has no FTPS (FTP over TLS): an FTP share is plain FTP, directly or through a tunnel.
+- A share's card gives its name a line of its own, with the tunnel badge; its status is on the
+  line below. Beside the card's buttons the status and badge used to leave the name a few letters,
+  or none when the status said "Offline (tunnel down)".
 
 - A host's **⋮** menu has **Turn off auto refresh** (and **Turn on auto refresh**). Off, OmniTerm
   leaves that host alone: it is not checked in the background or by a pull to refresh, its alert
@@ -1310,16 +1313,37 @@ in all six boots. The gate's 37.2.12 does the same on both. So API 36/37 suites 
 
 ### Shares through tunnels (C3) device checks
 
-Not run yet: drafted without a build while C2's tests ran. To run on the API 35 emulator after the
-fixtures are rebuilt (the handover's order), each through `./scripts/test-hosts.sh suite`.
+API 35 emulator, its own AVD (`c3v-api35`) as `emulator-5554`, a clean install of the fix round
+with C4 and C5 merged, 2026-11-30. Fixtures rebuilt first, in the handover's order: `rebuild
+shares` (now on the internal network too), `rebuild wireguard` (its server key unchanged; from
+inside it `nc -z 10.77.0.1` answers on 21, 445, 8080 and 21100), and `nebula` (its Go tests pass,
+`nebulalab` rebuilt, the node forwarding the share ports). Each suite ran alone through
+`./scripts/test-hosts.sh suite`. Pictures: `unitC3-2026-11-24/device-2026-11-30` in the internal
+validation folder.
 
 | Check | Result |
 | --- | --- |
-| `E2eShareTunnelTest#sharesBehindAWireGuardTunnelAreReachedOnlyThroughIt` (`omniterm_e2e_share_tunnels=yes`, `wg_client_key`, `wg_server_pub`, `user`, `pass`, `network_host`) | not run |
-| `E2eShareTunnelTest#sharesBehindATailnetAreReachedOnlyThroughIt` (`omniterm_e2e_share_tailscale=yes`, `ts_key`, `shares_behind`, `user`, `pass`) | not run |
-| `E2eShareTunnelTest#sharesBehindANebulaNodeAreReachedOnlyThroughIt` (`omniterm_e2e_share_nebula=yes`, `nebula_config`, `user`, `pass`) | not run |
-| `AppDatabaseMigrationTest`, 32 to 33 included | not run |
-| `E2eVpnTunnelTest`, `E2eNebulaTunnelTest`, `E2eCloudflareAccessTunnelTest` (their Wi-Fi set-up moved onto one helper) | not run |
+| `E2eShareTunnelTest#sharesBehindAWireGuardTunnelAreReachedOnlyThroughIt` (`omniterm_e2e_share_tunnels=yes wg_client_key wg_server_pub user pass network_host`) | 1 of 1, 74 s, before and after the card fix below: SMB, FTP and WebDAV at `shares.lab.vpn` and SFTP at `internal-a.lab.vpn` online through the tunnel, badge on card and header, `fixture.txt` listed; active FTP refused; the broken tunnel's share "Offline (tunnel down)" and never reached directly; direct on the listed Wi-Fi; back through the tunnel off it; delete refused naming the share |
+| Its pictures, first run | the stranded share's card showed no name at all: "Offline (tunnel down)" and the badge took the room the four buttons leave (`wireguard-before-card-fix/share-tunnel-down`). Fixed below; the second run's pictures show the names (`wireguard/`) |
+| `E2eShareTunnelTest#sharesBehindATailnetAreReachedOnlyThroughIt` (`omniterm_e2e_share_tailscale=yes ts_key shares_behind user pass`) | 1 of 1, 21 s. Its first run failed in 6 s for the fixture: the disposable phone key had expired ("The control server refused this device: authkey expired"); `./scripts/test-hosts.sh tailnet-phone` made a new one |
+| `E2eShareTunnelTest#sharesBehindANebulaNodeAreReachedOnlyThroughIt` (`omniterm_e2e_share_nebula=yes nebula_config user pass`) | 1 of 1, 11 s: SMB, FTP, WebDAV and SFTP at 10.88.0.3 through Nebula, listings shown |
+| `AppDatabaseMigrationTest` (the combined 32 to 33) | 17 of 17. Control, the migration without the shares' `tunnelHost`: "Migration didn't properly handle: network_shares" |
+| `E2eVpnTunnelTest` (`omniterm_e2e_vpn=yes wg_client_key wg_server_pub user pass`) | 1 of 1, 111 s |
+| `E2eNebulaTunnelTest` (`omniterm_e2e_nebula=yes nebula_config user pass`) | 1 of 1, 48 s |
+| `E2eCloudflareAccessTunnelTest` (`omniterm_e2e_access=yes access_config access_ca user pass`) | 1 of 1, 129 s, on the Access fixture library its README describes (`build-tunnel.sh --access-fixture`); on the normal build it stops at once, as it must, because the test seam is not there (`NoSuchMethodException … cloudflareFixture`). The normal app was rebuilt after it; `check-tunnel-seam.py --built` finds no seam |
+| `E2eTailscaleTunnelTest` (`omniterm_e2e_tailscale=yes ts_key ts_behind user pass`) | 1 of 1, 26 s |
+
+**Share card name (fixed here).** A share card's header row held the name, the status dot and
+label, and the tunnel badge beside four 48 dp buttons, which leaves about 120 dp on a phone. The
+name is the only text that can shrink, so it shrank first: "E2…" beside "Available" and the
+badge, and nothing at all beside "Offline (tunnel down)". The name now has its own line with the
+badge; the dot and status go on the next, then the address as before.
+`ShareTunnelEditorRobolectricTest.aShareCardShowsItsNameAndStatusInFullBesideTheBadge` (new, at
+a 411 dp phone width with real text measuring) checks that the name and the status of a share with
+the badge and of one whose tunnel is down are not cut. Control, the old row with a test tag on the
+name: "share.name.11 is cut short: "media library" ends at 44.0 of 44px" (beside "Available" and
+the badge), and with a short name, "share.name.12 is cut short: "photos" ends at 10.0 of 2px"
+(beside "Offline (tunnel down)").
 
 ### Unit C4 device checks
 
