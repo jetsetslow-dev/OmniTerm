@@ -114,6 +114,10 @@ data class ServerEntity(
     // New tmux sessions on this host start in control mode (true) or as a plain terminal (false),
     // as last chosen on its connect card or session list; null follows Settings' default.
     val tmuxControlMode: Boolean? = null,
+    // Whether OmniTerm checks this host by itself: polling, its alert checks and schedules, and
+    // reconnecting a dropped terminal. Off, it is only reached when the user asks (connect, refresh
+    // it, pick it by name in Fleet, or a Tasker or MCP call that names it).
+    val autoRefresh: Boolean = true,
 )
 
 /**
@@ -602,8 +606,10 @@ object UseOutcome {
      * list, a value missing, a host not shared, a run not approved, or a bad token or origin.
      */
     const val REFUSED = "refused"
+    /** Nothing ran and nothing failed: every host it names has auto refresh off (a schedule). */
+    const val SKIPPED = "skipped"
 
-    val ALL = setOf(OK, FAILED, REFUSED)
+    val ALL = setOf(OK, FAILED, REFUSED, SKIPPED)
 }
 
 /**

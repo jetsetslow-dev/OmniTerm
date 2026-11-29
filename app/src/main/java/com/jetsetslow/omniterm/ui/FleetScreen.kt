@@ -100,7 +100,8 @@ fun FleetScreen(viewModel: AppViewModel) {
                 .padding(12.dp)
         ) {
             when (FleetTab.entries.getOrNull(viewModel.fleetTabIndex)) {
-                FleetTab.Broadcast -> FleetBroadcastView(viewModel, onlineSrvList, allHosts = srvList)
+                // Hosts with auto refresh off can be picked by name: OmniTerm does not check them, so it cannot say they are down.
+                FleetTab.Broadcast -> FleetBroadcastView(viewModel, srvList.filter { viewModel.isFleetPickable(it) }, allHosts = srvList)
                 FleetTab.Schedules -> FleetSchedulesView(viewModel, allHosts = srvList)
                 FleetTab.Dashboard, null -> FleetDashboardView(viewModel, onlineSrvList, allHosts = srvList)
             }
@@ -291,8 +292,8 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     val tags = (HostTags.all(srvList) + viewModel.broadcastTargetTags).distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
     val targets = viewModel.broadcastTargets
     // Picked hosts that are offline right now: they stay picked, and a run skips them.
-    val offlinePicks = allHosts.filter { host -> !viewModel.isPickableHost(host) && targets.matches(host) }
-    val selectedTargetCount = srvList.count { viewModel.isPickableHost(it) && targets.matches(it) }
+    val offlinePicks = allHosts.filter { host -> !viewModel.isFleetPickable(host) && targets.matches(host) }
+    val selectedTargetCount = viewModel.fleetRunHosts(targets, allHosts).size
     // Stop always works; Run needs a command and at least one online target.
     val canRunOrStop = viewModel.isBroadcastExecuting ||
         (viewModel.broadcastCommandText.isNotBlank() && selectedTargetCount > 0)
@@ -456,7 +457,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
         val cmd = viewModel.broadcastCommandText.trim()
         if (cmd.isBlank() || viewModel.isBroadcastExecuting) return
         dismissKeyboard()
-        val picked = viewModel.broadcastTargets.let { picks -> srvList.filter { viewModel.isPickableHost(it) && picks.matches(it) } }
+        val picked = viewModel.fleetRunHosts(viewModel.broadcastTargets, allHosts)
         if (picked.isEmpty()) return
         val mismatched = fleetHostsScriptSkips(activePreset, picked, viewModel.hostMetricsById)
         val targets = picked - mismatched.toSet()
@@ -606,7 +607,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             targetCount = selectedTargetCount,
             onPush = {
                 val push = viewModel.fleetPushPick?.copy(destination = viewModel.fleetPushDestination.trim().ifEmpty { "~/" })
-                val targets = viewModel.broadcastTargets.let { picks -> srvList.filter { viewModel.isPickableHost(it) && picks.matches(it) } }
+                val targets = viewModel.fleetRunHosts(viewModel.broadcastTargets, allHosts)
                 if (push != null && targets.isNotEmpty()) confirmPush(push, targets)
             },
             onDismiss = {
@@ -982,7 +983,7 @@ private fun BroadcastTargetPicker(
                     modifier = Modifier.clickable {
                         if (mode == FleetTargetMode.Servers) {
                             viewModel.broadcastTargetServerIds.clear()
-                            viewModel.broadcastTargetServerIds.addAll(srvList.filter { viewModel.isPickableHost(it) }.map { it.id })
+                            viewModel.broadcastTargetServerIds.addAll(viewModel.allOnlineHosts(srvList).map { it.id })
                         } else {
                             viewModel.broadcastTargetGroups.clear()
                             viewModel.broadcastTargetGroups.addAll(groups)
@@ -1017,10 +1018,10 @@ private fun BroadcastTargetPicker(
                 onToggle = { id ->
                     if (!viewModel.broadcastTargetServerIds.remove(id)) viewModel.broadcastTargetServerIds.add(id)
                 },
-                isSelectable = { viewModel.isPickableHost(it) },
+                isSelectable = { viewModel.isFleetPickable(it) },
                 onSelectAll = {
                     viewModel.broadcastTargetServerIds.clear()
-                    viewModel.broadcastTargetServerIds.addAll(srvList.filter { viewModel.isPickableHost(it) }.map { it.id })
+                    viewModel.broadcastTargetServerIds.addAll(viewModel.allOnlineHosts(srvList).map { it.id })
                 },
                 onClear = { viewModel.broadcastTargetServerIds.clear() },
                 modifier = Modifier.padding(top = 4.dp),
@@ -1040,7 +1041,7 @@ private fun BroadcastTargetPicker(
                             if (isChecked) viewModel.broadcastTargetGroups.remove(group) else viewModel.broadcastTargetGroups.add(group)
                         },
                         label = {
-                            Text("$group (${srvList.count { viewModel.isPickableHost(it) && it.groupName == group }})", fontFamily = OmniFonts.mono, fontSize = 11.sp)
+                            Text("$group (${viewModel.allOnlineHosts(srvList).count { it.groupName == group }})", fontFamily = OmniFonts.mono, fontSize = 11.sp)
                         },
                     )
                 }
@@ -1072,7 +1073,7 @@ private fun BroadcastTagPicker(viewModel: AppViewModel, srvList: List<ServerEnti
                     else viewModel.broadcastTargetTags.add(tag)
                 },
                 label = {
-                    Text("$tag (${srvList.count { viewModel.isPickableHost(it) && HostTags.has(it, tag) }})", fontFamily = OmniFonts.mono, fontSize = 11.sp)
+                    Text("$tag (${viewModel.allOnlineHosts(srvList).count { HostTags.has(it, tag) }})", fontFamily = OmniFonts.mono, fontSize = 11.sp)
                 },
                 modifier = Modifier.testTag("broadcast.tag.$tag"),
             )

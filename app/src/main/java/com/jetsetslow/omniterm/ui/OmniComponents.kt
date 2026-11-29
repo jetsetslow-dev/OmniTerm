@@ -15,6 +15,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SyncDisabled
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnLock
@@ -798,6 +800,20 @@ fun formatUptime(seconds: Long): String {
         if (h > 0 || d > 0) append("${h}h ")
         append("${mnt}m")
     }
+}
+
+/**
+ * Whether OmniTerm checks a host by itself ([on]): a sync mark, or a crossed-out one when its auto
+ * refresh is off. Quiet on purpose: it is a choice the user made, not a state, so no status colour.
+ */
+@Composable
+fun AutoRefreshMark(on: Boolean, modifier: Modifier = Modifier, size: Dp = 14.dp) {
+    Icon(
+        if (on) Icons.Filled.Sync else Icons.Filled.SyncDisabled,
+        contentDescription = stringResource(if (on) R.string.auto_refresh_on else R.string.auto_refresh_off),
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.size(size),
+    )
 }
 
 /**

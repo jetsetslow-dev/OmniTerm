@@ -147,6 +147,8 @@ class AutomationRunner(
         by: String = "",
         runKey: String = Automation.newRunKey(),
         channel: RunNotifications.Channel = RunNotifications.Channel.EXTERNAL,
+        // Hosts not run on, each with why (a schedule's hosts with auto refresh off): in the history and the result.
+        skipped: List<Automation.HostResult> = emptyList(),
     ): Automation.RunResult {
         val started = clock()
         val deadline = started + runTimeoutMs
@@ -164,7 +166,8 @@ class AutomationRunner(
             repository.endStaleLiveRuns(started, context.getString(R.string.external_run_cut_off))
             repository.recordFleetRun(
                 run,
-                servers.map { FleetRunHistory.host(it.id, it.name, BroadcastStatus.Running.name, null, "", truncated = false) },
+                servers.map { FleetRunHistory.host(it.id, it.name, BroadcastStatus.Running.name, null, "", truncated = false) } +
+                    skipped.map(::row),
             )
         }
         notice.progress(0, servers.size)
@@ -182,13 +185,13 @@ class AutomationRunner(
                     }
                 }.awaitAll()
             }
-            return Automation.RunResult(hosts, runKey = runKey)
+            return Automation.RunResult(hosts + skipped, runKey = runKey)
         } finally {
             withContext(NonCancellable) {
                 val stopped = context.getString(R.string.automation_stopped)
-                val all = hosts ?: servers.map { srv ->
+                val all = (hosts ?: servers.map { srv ->
                     done[srv.id] ?: Automation.HostResult(srv.id, srv.name, Automation.STOPPED, "", stopped)
-                }
+                }) + skipped
                 safely { repository.recordFleetRun(run.copy(finishedAt = clock()), all.map(::row)) }
                 notice.finished(Automation.RunResult(all, error = if (hosts == null) stopped else null, runKey = runKey))
             }

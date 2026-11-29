@@ -68,8 +68,9 @@ class HistoryBackupRobolectricTest {
     @Test
     fun historyFollowsItsHostsToAnotherPhoneAndIsNotAddedTwice() = withModel { model, main, repo, db ->
         val minute = System.currentTimeMillis() / 60_000 * 60_000 - 3 * 60 * 60_000L
-        // web's new tmux sessions start in control mode, as last chosen there.
-        val web = repo.insertServer(host("web").copy(tmuxControlMode = true)).toInt()
+        // web's new tmux sessions start in control mode, as last chosen there, and its auto refresh
+        // is off: OmniTerm leaves it alone on the other phone too.
+        val web = repo.insertServer(host("web").copy(tmuxControlMode = true, autoRefresh = false)).toInt()
         val dbHost = repo.insertServer(host("db")).toInt()
         repo.recordFleetRun(
             // A push, written with sudo: the file by name, where it went as the command.
@@ -132,6 +133,11 @@ class HistoryBackupRobolectricTest {
             repo.getPersistentSessions().map { Triple(it.serverId, it.tmuxName, it.controlMode) },
         )
         assertEquals("and its host with its tmux choice", true, repo.getAllServers().single { it.name == "web" }.tmuxControlMode)
+        assertEquals(
+            "a restored host keeps whether it is checked by itself; the phone's own db keeps its own",
+            mapOf("web" to false, "db" to true),
+            repo.getAllServers().associate { it.name to it.autoRefresh },
+        )
         waitWhileOnMain(main) { model.restorablePersistentSessions.isEmpty() }
         assertEquals("media", repo.getAllStacks().single { it.serverId == dbHere }.project)
 

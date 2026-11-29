@@ -169,9 +169,12 @@ fun ServerSelectorBar(
     }
     val accent = getServerColor(srv)
     // A host being re-checked shows "…", as on the Hosts list, rather than a moment of "offline".
+    // Not checked by itself: says so rather than "offline", which no check of its own found.
+    val pausedUnchecked = !srv.autoRefresh && srv.status != "online" && !viewModel.probedServerIds.containsKey(srv.id)
     val latency = when {
         srv.status == "online" -> "${srv.lastLatency}ms"
         viewModel.isPickableHost(srv) -> "…"
+        pausedUnchecked -> stringResource(R.string.auto_refresh_off).lowercase()
         else -> viewModel.offlineLabel(srv.id).lowercase()
     }
     // Anchor width, so the dropdown spans the full bar instead of wrapping its widest row.
@@ -215,10 +218,19 @@ fun ServerSelectorBar(
                 if (leadingContent != null) {
                     leadingContent()
                 }
-                HostStatusMark(identity = accent, state = if (viewModel.isPickableHost(srv)) DotState.Online else DotState.Offline)
+                HostStatusMark(
+                    identity = accent,
+                    state = when {
+                        viewModel.isPickableHost(srv) -> DotState.Online
+                        pausedUnchecked -> DotState.Unknown
+                        else -> DotState.Offline
+                    },
+                )
                 Text(srv.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
                 TunnelRouteBadge(srv.id, use = routeUse)
+                // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
+                if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
                 Text(
                     subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
                     fontSize = 12.sp,
@@ -2123,7 +2135,8 @@ fun ServersMainView(viewModel: AppViewModel) {
             ) {
                 val total = srvList.size
                 val online = srvList.count { it.status == "online" }
-                val offline = srvList.count { it.status == "offline" }
+                // A host with auto refresh off is offline only when a check the user asked for found it so.
+                val offline = srvList.count { it.status == "offline" && (it.autoRefresh || viewModel.probedServerIds.containsKey(it.id)) }
                 val groups = srvList.mapNotNull { it.groupName }.distinct().size
 
                 Row(
@@ -2413,9 +2426,11 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 Spacer(modifier = Modifier.width(4.dp))
                                             }
                                             // The card's stripe carries the host's colour; the dot only its state.
+                                            val pausedUnchecked = !server.autoRefresh && !viewModel.probedServerIds.containsKey(server.id)
                                             StatusDot(
                                                 state = when {
                                                     server.status == "connecting" -> DotState.Warning
+                                                    server.status != "online" && pausedUnchecked -> DotState.Unknown
                                                     server.status != "online" -> DotState.Offline
                                                     liveMetrics == null -> DotState.Unknown
                                                     else -> DotState.Online
@@ -2437,10 +2452,15 @@ fun ServersMainView(viewModel: AppViewModel) {
 
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             val probed = viewModel.probedServerIds.containsKey(server.id)
+                                            AutoRefreshMark(server.autoRefresh, Modifier.testTag("server.autoRefresh.${server.id}"))
+                                            Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = when {
                                                     server.status == "online" -> "${server.lastLatency}ms"
-                                                    server.status == "connecting" || !probed -> "…"
+                                                    server.status == "connecting" -> "…"
+                                                    // Not checked by itself: nothing is being waited for.
+                                                    !server.autoRefresh && !probed -> ""
+                                                    !probed -> "…"
                                                     else -> viewModel.offlineLabel(server.id)
                                                 },
                                                 fontSize = 12.sp,
@@ -2495,6 +2515,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                         )
                                     }
+
+                                    if (!server.autoRefresh) AutoRefreshOffLine(viewModel, server)
 
                                     // Online + auth OK → show real gauges (hardcoded values removed).
                                     // Online + auth FAILED → show the actual error, no fake metrics.
@@ -2606,6 +2628,49 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 },
                                                 color = identityColor,
                                                 small = true
+                                            )
+                                        }
+                                    } else if (server.status != "connecting" && !server.autoRefresh) {
+                                        // Auto refresh off: no error from checks the user turned off,
+                                        // just the ways to reach it now.
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().testTag("server.paused.${server.id}"),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                        ) {
+                                            wolTargetFor(server, wolTargets)?.let { target ->
+                                                OmniButton(
+                                                    label = stringResource(R.string.wake_2),
+                                                    onClick = { confirmAndWake(confirm, viewModel, target, context) },
+                                                    color = OmniTheme.status.ok,
+                                                    small = true,
+                                                )
+                                            }
+                                            OmniButton(
+                                                label = stringResource(R.string.ssh),
+                                                onClick = {
+                                                    viewModel.selectedServerId = server.id
+                                                    viewModel.connectTerminal()
+                                                    if (viewModel.offlineConnectPromptServer == null) viewModel.navigateTo(Screen.Shell)
+                                                },
+                                                color = identityColor,
+                                                small = true,
+                                                modifier = Modifier.testTag("server.paused.ssh.${server.id}"),
+                                            )
+                                            OmniButton(
+                                                label = stringResource(R.string.ping_2),
+                                                onClick = {
+                                                    dismissKeyboard()
+                                                    viewModel.runHostCheck(server, HostCheck.Ping)
+                                                },
+                                                color = identityColor,
+                                                small = true,
+                                            )
+                                            OmniButton(
+                                                label = stringResource(R.string.refresh),
+                                                onClick = { viewModel.refreshServer(server.id) },
+                                                color = identityColor,
+                                                small = true,
+                                                modifier = Modifier.testTag("server.paused.refresh.${server.id}"),
                                             )
                                         }
                                     } else if (server.status == "connecting" || !viewModel.probedServerIds.containsKey(server.id)) {
@@ -2752,6 +2817,19 @@ fun ServersMainView(viewModel: AppViewModel) {
                             Icon(Icons.Filled.Edit, null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.edit_server_configuration))
+                        }
+                        // Off: OmniTerm leaves this host alone (no polling, alert checks, schedules or
+                        // reconnects) until the user reaches it; for a host known to be off.
+                        TextButton(
+                            onClick = {
+                                selectedForActionSheet = null
+                                viewModel.setAutoRefresh(srv.id, !srv.autoRefresh)
+                            },
+                            modifier = Modifier.testTag("hosts.auto_refresh"),
+                        ) {
+                            Icon(if (srv.autoRefresh) Icons.Filled.SyncDisabled else Icons.Filled.Sync, null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(if (srv.autoRefresh) R.string.auto_refresh_turn_off else R.string.auto_refresh_turn_on))
                         }
                         TextButton(
                             onClick = {
@@ -3788,4 +3866,29 @@ internal fun screenHost(
         onHostChange(srv)
     }
     return srv
+}
+
+/**
+ * A host with auto refresh off says so on its row, with what was last known of it and when: the
+ * last check the user asked for, else when it was last seen, else that it has not been checked.
+ */
+@Composable
+private fun AutoRefreshOffLine(viewModel: AppViewModel, server: ServerEntity) {
+    val checkedAt = viewModel.lastCheckedAt[server.id]
+    val seenAt = viewModel.lastSeenAt[server.id]
+    val checked = checkedAt != null && viewModel.probedServerIds.containsKey(server.id)
+    val known = when {
+        checked && server.status == "online" ->
+            ageText(R.string.auto_refresh_last_checked_ago, R.string.auto_refresh_last_checked_just_now, checkedAt!!)
+        checked && server.status == "offline" ->
+            ageText(R.string.auto_refresh_offline_checked_ago, R.string.auto_refresh_offline_checked_just_now, checkedAt!!)
+        seenAt != null -> ageText(R.string.last_seen_ago, R.string.last_seen_just_now, seenAt)
+        else -> stringResource(R.string.endpoint_not_checked_yet)
+    }
+    Text(
+        stringResource(R.string.auto_refresh_off) + " · " + known,
+        fontSize = 11.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).testTag("server.autoRefreshOff.${server.id}"),
+    )
 }

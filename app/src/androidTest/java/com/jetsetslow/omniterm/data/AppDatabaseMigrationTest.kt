@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 class AppDatabaseMigrationTest {
     private companion object {
         /** Keep in step with AppDatabase's @Database(version = …). */
-        const val CURRENT_VERSION = 32
+        const val CURRENT_VERSION = 33
     }
 
     @get:Rule
@@ -715,6 +715,43 @@ class AppDatabaseMigrationTest {
             db.query("SELECT pingCount FROM alert_rules WHERE id = 9").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals(5, cursor.getInt(0))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /** Every host keeps being checked by itself after the upgrade; a host can then be left alone. */
+    @Test
+    fun migrationToThirtyThreeKeepsEveryHostCheckedByItself() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-32-auto-refresh"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 32).use { db ->
+            db.execSQL(
+                "INSERT INTO servers (name, host, port, username, serverColor, authType, sudoPassword, notes, keepAlive, " +
+                    "sshCompression, persistentSession, proxyCommand, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword, " +
+                    "agentForwarding, healthScore, lastLatency, status, authStatus, tunnelHost, tags, tmuxControlMode) VALUES ('nas', " +
+                    "'192.168.1.5', 22, 'u', 'Default', 'password', '', '', 30, 0, 1, '', 'none', '', 0, '', '', 0, -1, 0, 'offline', " +
+                    "'unknown', '', 'prod', 1)"
+            )
+        }
+
+        helper.runMigrationsAndValidate(
+            databaseName,
+            CURRENT_VERSION,
+            true,
+            *AppDatabase.ALL_MIGRATIONS,
+        ).use { db ->
+            db.query("SELECT tags, tmuxControlMode, autoRefresh FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("prod", cursor.getString(0))
+                assertEquals(1, cursor.getInt(1))
+                assertEquals("an upgraded host is still checked by itself", 1, cursor.getInt(2))
+            }
+            db.execSQL("UPDATE servers SET autoRefresh = 0 WHERE name = 'nas'")
+            db.query("SELECT autoRefresh FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0, cursor.getInt(0))
             }
         }
         context.deleteDatabase(databaseName)

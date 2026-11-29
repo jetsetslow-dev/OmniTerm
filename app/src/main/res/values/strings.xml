@@ -1564,6 +1564,16 @@
     <string name="sort_by_latency">"Latency (fastest first)"</string>
     <string name="last_seen_ago">"Last seen %1$s ago"</string>
     <string name="last_seen_just_now">"Last seen just now"</string>
+    <string name="auto_refresh_on">"Auto refresh on"</string>
+    <string name="auto_refresh_off">"Auto refresh off"</string>
+    <string name="auto_refresh_turn_off">"Turn off auto refresh"</string>
+    <string name="auto_refresh_turn_on">"Turn on auto refresh"</string>
+    <string name="auto_refresh_last_checked_ago">"Last checked %1$s ago"</string>
+    <string name="auto_refresh_last_checked_just_now">"Last checked just now"</string>
+    <string name="auto_refresh_offline_checked_ago">"Offline when checked %1$s ago"</string>
+    <string name="auto_refresh_offline_checked_just_now">"Offline when checked just now"</string>
+    <string name="check_skipped_auto_refresh_off">"skipped: auto refresh off"</string>
+    <string name="connection_lost_auto_refresh_off">"Connection lost. Auto refresh is off for this host, so it does not reconnect by itself: tap Reconnect."</string>
     <string name="wake_2">"WAKE"</string>
     <string name="magic_packet_sent_to">"Magic packet sent to %1$s"</string>
     <string name="failed_to_send_magic_packet_to">"Failed to send magic packet to %1$s"</string>
@@ -2035,6 +2045,7 @@
     <string name="token_use_ok">"Succeeded"</string>
     <string name="token_use_failed">"Failed"</string>
     <string name="token_use_refused">"Refused"</string>
+    <string name="token_use_skipped">"Skipped: auto refresh off"</string>
     <string name="token_use_open_run">"Open the run"</string>
     <string name="run_notify_title">"Notifications"</string>
     <string name="run_notify_off">"Off"</string>

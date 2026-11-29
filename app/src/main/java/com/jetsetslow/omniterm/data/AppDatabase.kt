@@ -42,7 +42,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     // against the exact prior shape. Versions ≤7 predate schema export (several v5 builds shipped
     // with differing schemas), so upgrades from those still fall back to a destructive wipe — but
     // from v8 on, a version bump without a Migration must fail loudly instead of deleting data.
-    version = 32,
+    version = 33,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -395,6 +395,13 @@ abstract class AppDatabase : RoomDatabase() {
          * saved before resumes in its host's mode.
          */
         /** How many pings each Ping check sends: one, as before, until the user picks more. */
+        /** Every host keeps being checked by itself, as before, until the user turns that off. */
+        private val MIGRATION_32_33 = object : Migration(32, 33) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `servers` ADD COLUMN `autoRefresh` INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         private val MIGRATION_31_32 = object : Migration(31, 32) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `alert_rules` ADD COLUMN `pingCount` INTEGER NOT NULL DEFAULT 1")
@@ -535,6 +542,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_29_30,
             MIGRATION_30_31,
             MIGRATION_31_32,
+            MIGRATION_32_33,
         )
 
         fun getDatabase(context: Context): AppDatabase {

@@ -120,6 +120,15 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   to it directly: Ping and Traceroute say "Ping through home-wg isn't available yet", and a ping
   check names the tunnel. On a Wi-Fi the tunnel is not needed on, the host is direct and is pinged,
   and on the Ping tab an address also saved as a host without a tunnel is pinged.
+- A host's **⋮** menu has **Turn off auto refresh** (and **Turn on auto refresh**). Off, OmniTerm
+  leaves that host alone: it is not checked in the background or by a pull to refresh, its alert
+  checks say "skipped: auto refresh off" and raise no alert, Fleet schedules skip it without failing,
+  and a terminal whose connection drops waits for Reconnect. A host you know is switched off no
+  longer fills its card with errors. Every host card, and the host bar on Monitor, Term, Files and
+  Containers, has a quiet sync mark: plain when the host is checked, crossed out when it is not, and
+  the card then says "Auto refresh off" with when the host was last seen or checked. Connecting,
+  refreshing that host, picking it by name in Fleet and a Tasker or MCP call that names it still
+  work. It comes back with a backup.
 
 ## Fixes
 
@@ -856,6 +865,76 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   **Results:** both full unit suites pass (1520 tests each, 9 skipped), and the one-processor
   repeat passes 5 of 5.
 
+### Auto refresh per host (Unit C5, owner's ask, 2026-11-29)
+
+- **Ask.** "add an option to the server menu to exclude it from automatic refreshes so a known
+  offline server is not pinged or connected to showing the errors. have an indicator that auto
+  refresh or connect is disabled similarly have a indicator for auto refresh enabled as well."
+- **What.** `servers.autoRefresh` (Room 32 to 33, `DEFAULT 1`, so every upgraded host is still
+  checked), set from the Servers row's ⋮ menu (the existing menu's own `TextButton` row, "Turn off
+  auto refresh" / "Turn on auto refresh"). There is no other host screen with a menu. Off, nothing
+  automatic reaches the host. Each place changed:
+  - the polling loop (`startTelemetryPolling`): skipped, so no TCP, ping or SSH probe and no
+    metrics; its host checks show "skipped: auto refresh off";
+  - pull to refresh (`refreshAllServers`) and a route's re-check (`recheckHostsOf`): left out, so it
+    is never marked "connecting"; a changed address is not probed either;
+  - endpoint checks (`runEndpointChecks`): each rule's line for it says "skipped: auto refresh off",
+    with no reading and no due time;
+  - alerts (`evaluateAlertRules`, `startHostChecks`, `evaluateHostOffline`,
+    `evaluateCachedAlertTargets`): never judged, even after a refresh the user asked for, so no
+    incident and no runbook (`AlertRunbookRunner` also refuses the host);
+  - a dropped terminal (the output loop's reconnect) and a route change (`leaveRouteOf`): no
+    automatic reconnect; the terminal says "Connection lost. Auto refresh is off for this host, so it
+    does not reconnect by itself: tap Reconnect.";
+  - Fleet schedules (`FleetScheduleRunner`): the host is a "Not run" row with "skipped: auto refresh
+    off" in the run's history; a run whose hosts are all paused contacts nobody, is kept as
+    `UseOutcome.SKIPPED` ("Skipped: auto refresh off", muted) and its notification is not a failure;
+  - Fleet Broadcast: All online, groups and tags leave it out (`allOnlineHosts`, `fleetRunHosts`);
+    picked by name it can be chosen even while it shows offline (`isFleetPickable`) and runs;
+  - Proxmox VE servers and SNMP devices have no host link, so nothing there changes.
+  Still works: Connect / Open terminal, the card's REFRESH (`refreshServer`), Ping and Traceroute,
+  Reconnect (`retrySession`), picking it in Fleet by name, and Tasker grants and MCP tools, which
+  name their hosts. Turning it on checks the host at once.
+- **Indicators.** `AutoRefreshMark` (one shared component): `Sync` / `SyncDisabled`, 14 dp,
+  `onSurfaceVariant` (a theme token, no status colour), TalkBack "Auto refresh on" / "Auto refresh
+  off"; in every card's header and in `ServerSelectorBar` (Monitor, Term, Files, Containers). A
+  paused card says "Auto refresh off · Last seen 3h ago" (or "Last checked …", "Offline when
+  checked …", "Not checked yet"), its dot is grey (not known) instead of red until the user checks
+  it, its header has no "…", and instead of "Automatic SSH check failed" it has WAKE (with a WoL
+  target), SSH, PING and REFRESH. The Offline counter counts it only when a check the user asked
+  for found it offline.
+- **Backup.** The server JSON carries `autoRefresh`; a backup from before restores it on.
+- **Database.** One `ALTER TABLE servers ADD COLUMN autoRefresh INTEGER NOT NULL DEFAULT 1`, as
+  `MIGRATION_32_33`, with `33.json` exported. Unit C3's share tunnels also take version 33 on their
+  own branch: shipped in the same PR, the two become one 32 to 33 migration with one `33.json`,
+  tested from 32 with rows in both tables; if C3 is cut, it moves to 33 to 34. Nothing already
+  pushed is renumbered.
+- **Evidence.** `AutoRefreshRobolectricTest` (new): beside a host that is checked (reached; its
+  TCP rule opens its incident), the paused host is never reached by polling or a pull, stays
+  "offline" (not "connecting"), has no incident, and its TCP Port and Host offline rules read
+  "skipped: auto refresh off"; Fleet's All online and a group leave it out, picked by name it runs
+  even while it shows offline; its card's refresh reaches it and still raises no alert. A dropped
+  terminal and a route change open no new connection, the terminal says why, and Reconnect opens
+  one. `FleetScheduleRobolectricTest` (one new test): a paused host is not contacted, is "NotRun"
+  with the note in the history, the run is OK; a schedule of only paused hosts contacts nobody
+  and is SKIPPED. `HistoryBackupRobolectricTest`: a restored host keeps auto refresh off, and the
+  phone's own copy of a host keeps its own. `AppDatabaseMigrationTest` (on the emulator, 17 of 17):
+  an upgraded host has auto refresh on and can turn it off. The shared test fake
+  `RecordingShellTransport` replaces `HostRouteChangeRobolectricTest`'s own copy.
+- **Negative controls, each seen failing for its reason.** Polling not skipping the host: "the
+  paused host was never reached expected 0 but was 2". Endpoint checks running: "its port rule says
+  it was skipped … was not accepting connections: Connection refused". Host offline judged: "no
+  incident from a check the user asked for". The pull not filtering: "nor shown as being checked
+  expected offline but was connecting". A new rule not marked: "its Host offline rule too expected
+  skipped … was null". The drop reconnecting: "no new connection by itself"; the route change
+  reconnecting: "no new connection through the tunnel by itself". All online with paused hosts, and
+  a group reaching them: "[live] but was [live, paused]" (lines 102 and 103); by name only while
+  online: "even while it shows offline expected [paused] but was []". Schedules running on paused
+  hosts: "pi is not contacted"; an all-skipped run as failed: "expected skipped but was failed".
+  Backup without the field, and restore ignoring it: "{web=false, db=true} but was {db=true,
+  web=true}". The migration with `DEFAULT 0`: "an upgraded host is still checked by itself
+  expected 1 but was 0" (on the emulator).
+
 ## Device checks
 
 API 35 emulator (clean install of this branch's debug build), repo SSH fixtures only. App Lock set
@@ -999,3 +1078,21 @@ app installed and opened. API 36.1 and 37.0 still crash-loop as on 37.1.11: surf
 `hasReadColorBufferDma`, system_server restarts every 15 to 20 seconds, 19 to 24 crashes per boot,
 in all six boots. The gate's 37.2.12 does the same on both. So API 36/37 suites stay deferred and
 `AGENTS.md` now says to retest when 37.4.x reaches stable. CI stays on API 29.
+
+### Unit C5 device checks
+
+API 35 emulator, my own AVD `c3v-api35` on `emulator-5554` (the shared `omniterm-api35` was left
+alone), a clean install of this branch's debug build, repo fixtures only. Screenshots:
+`unitC5-2026-11-29/auto-refresh` in the internal validation folder.
+
+| Check | Result |
+| --- | --- |
+| `E2eAutoRefreshTest` (new; `omniterm_e2e_autorefresh=yes host port user pass second_port`) | 1 of 1 passed, twice (the first run's pictures had the emulator's "Pixel Launcher isn't responding" dialog over them; dismissed and run again). Polling at 5 s |
+| Before | three hosts on: the down host (port 2298) shows "Automatic SSH check failed", Offline 1 (`1-all-on-down-shows-errors-light`) |
+| Turned off from the ⋮ menu, two hosts | sync mark crossed out on both, plain on the third (TalkBack "Auto refresh off" / "Auto refresh on" asserted); the down host's card: grey dot, "Auto refresh off · Not checked yet", SSH, PING, REFRESH, no error; Offline 0; the online one keeps its last reading with "Auto refresh off · Last seen just now" (`2-two-off-indicators-light`, `-dark`) |
+| Four polling rounds | the checked host got a new reading; the paused host none; neither was ever "connecting"; no error shown (`3-after-4-rounds-light`) |
+| Host bar on Monitor | the crossed-out mark, "Auto refresh off" (`4-host-bar-off-light`) |
+| Open Terminal Console from its menu | connected (`5-connected-by-hand-light`) |
+| Turned on again | a new reading at once; plain mark (`6-on-again-light`) |
+| `AppDatabaseMigrationTest` | 17 of 17; with the control above, 1 failed for its reason |
+| Not shown on a device | a schedule's or alert's "skipped" lines (JVM only); a terminal dropping by itself (JVM only) |

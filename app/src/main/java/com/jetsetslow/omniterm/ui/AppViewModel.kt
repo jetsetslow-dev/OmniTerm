@@ -2926,7 +2926,10 @@ class AppViewModel @JvmOverloads constructor(
         telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
             repository.updateAuthState(srv.id, "ok", null)
             repository.updateReachability(srv.id, "online", srv.lastLatency.coerceAtLeast(0))
-            withContext(Dispatchers.Main) { probedServerIds[srv.id] = true }
+            withContext(Dispatchers.Main) {
+                probedServerIds[srv.id] = true
+                lastCheckedAt[srv.id] = System.currentTimeMillis()
+            }
         }
     }
 
@@ -3734,6 +3737,12 @@ class AppViewModel @JvmOverloads constructor(
                 // Probe all hosts concurrently so a slow/unreachable host doesn't block others.
                 // We use independent jobs so a slow probe doesn't block the global interval tick.
                 for (srv in currentServers) {
+                    // Auto refresh off: never checked by itself, so it keeps its last known state
+                    // instead of an error the user chose not to see. Its checks say they were skipped.
+                    if (!srv.autoRefresh) {
+                        markHostChecksSkipped(srv)
+                        continue
+                    }
                     if (activeProbes[srv.id]?.isActive != true) {
                         // Deliberately owned by viewModelScope rather than launched as a child of
                         // pollingJob: `pollingJob.cancel()` above would otherwise cancel every probe
@@ -3843,7 +3852,10 @@ class AppViewModel @JvmOverloads constructor(
                 // cancellation branch above for why this is NonCancellable.
                 if (completed) {
                     withContext(NonCancellable) {
-                        withContext(Dispatchers.Main) { probedServerIds[srv.id] = true }
+                        withContext(Dispatchers.Main) {
+                            probedServerIds[srv.id] = true
+                            lastCheckedAt[srv.id] = System.currentTimeMillis()
+                        }
                     }
                 }
             }
@@ -4105,6 +4117,77 @@ class AppViewModel @JvmOverloads constructor(
     fun isPickableHost(server: ServerEntity): Boolean =
         server.status == "online" || (server.status == "connecting" && server.id in recheckingOnlineIds)
 
+    /**
+     * Whether Fleet lets the user pick [server] by name: online, or with auto refresh off, whose
+     * state OmniTerm does not check, so only the user decides to run on it.
+     */
+    fun isFleetPickable(server: ServerEntity): Boolean = isPickableHost(server) || !server.autoRefresh
+
+    /**
+     * The hosts a Fleet run on [targets] reaches out of [hosts]: online ones, and hosts with auto
+     * refresh off only when picked by name. A group, a tag or All online leaves those out.
+     */
+    internal fun fleetRunHosts(targets: FleetTargets, hosts: List<ServerEntity>): List<ServerEntity> =
+        hosts.filter { host ->
+            targets.matches(host) && if (host.autoRefresh) isPickableHost(host) else targets.mode == FleetTargetMode.Servers
+        }
+
+    /** Fleet's All online: the online hosts that are checked by themselves. */
+    fun allOnlineHosts(hosts: List<ServerEntity>): List<ServerEntity> = hosts.filter { it.autoRefresh && isPickableHost(it) }
+
+    /** Whether host [serverId] is checked, and its terminals reconnected, by OmniTerm itself. */
+    private fun autoRefreshOn(serverId: Int): Boolean = servers.value.firstOrNull { it.id == serverId }?.autoRefresh != false
+
+    /** When each host was last checked, by the poll or by hand, for the state a host with auto refresh off shows. */
+    val lastCheckedAt = mutableStateMapOf<Int, Long>()
+
+    /**
+     * Turns host [serverId]'s auto refresh on or off. Off, nothing automatic reaches it: no polling,
+     * no alert checks, schedules and pulls skip it, and a dropped terminal waits for Reconnect. On
+     * again, it is checked at once and then with the others.
+     */
+    fun setAutoRefresh(serverId: Int, on: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateAutoRefresh(serverId, on)
+            if (!on) {
+                // A check under way stops, and what the automatic checks found stops showing:
+                // the row shows the last known state instead, until the user checks it.
+                activeProbes.remove(serverId)?.cancel()
+                val wasOnline = withContext(Dispatchers.Main) { serverId in recheckingOnlineIds }
+                if (repository.getServerById(serverId)?.status == "connecting") {
+                    repository.updateReachability(serverId, if (wasOnline) "online" else "offline", 0)
+                }
+                withContext(Dispatchers.Main) {
+                    probedServerIds.remove(serverId)
+                    recheckingOnlineIds.remove(serverId)
+                    tunnelDownReasons.remove(serverId)
+                }
+                repository.getServerById(serverId)?.let { markHostChecksSkipped(it) }
+                startEndpointChecks()
+                return@launch
+            }
+            val srv = repository.getServerById(serverId) ?: return@launch
+            if (activeProbes[srv.id]?.isActive != true) {
+                activeProbes[srv.id] = viewModelScope.launch(Dispatchers.IO) { probeServer(srv) }
+            }
+            startEndpointChecks()
+        }
+    }
+
+    /** What one of a host's checks shows while its auto refresh is off: skipped, not failed. */
+    private fun skippedCheck(target: String = "") =
+        EndpointChecks.Result(null, getApplication<Application>().getString(R.string.check_skipped_auto_refresh_off), target)
+
+    /** Host [srv]'s host checks (Host offline and the ones run on it) say they were skipped: its auto refresh is off. */
+    private suspend fun markHostChecksSkipped(srv: ServerEntity) {
+        if (!alertsEnabled) return
+        val rules = (repository.getRulesForServer(srv.id) + repository.getRulesForServer(0))
+            .filter { it.enabled && HostChecks.isHostCheck(it.metricName) }
+        if (rules.isEmpty()) return
+        val skipped = skippedCheck()
+        withContext(Dispatchers.Main) { rules.forEach { hostCheckResults[it.id to srv.id] = skipped } }
+    }
+
     /** Shows [list] as being checked, remembering which of them were online. */
     private suspend fun markChecking(list: List<ServerEntity>) {
         withContext(Dispatchers.Main) {
@@ -4166,7 +4249,8 @@ class AppViewModel @JvmOverloads constructor(
         mounts: List<DiskUsage> = emptyList(),
         cpuTempC: Float? = null,
     ) = alertStateMutex.withLock {
-        if (!alertsEnabled) return@withLock
+        // A host with auto refresh off raises no alert, even from a refresh the user asked for.
+        if (!alertsEnabled || !srv.autoRefresh) return@withLock
         // TLS and URL checks and host checks are not metrics: they run on their own pace
         // (runEndpointChecks, runHostChecks, evaluateHostOffline), and here they would read as
         // "not breaching" and close their incidents every poll.
@@ -4308,6 +4392,12 @@ class AppViewModel @JvmOverloads constructor(
             for (rule in rules) {
                 for (srv in servers.filter { rule.serverId == 0 || it.id == rule.serverId }) {
                     val key = rule.id to srv.id
+                    if (!srv.autoRefresh) {
+                        // Not checked, so no alert either: the rule says why rather than failing.
+                        endpointChecksDueAt.remove(key)
+                        withContext(Dispatchers.Main) { endpointCheckResults[key] = skippedCheck(rule.target) }
+                        continue
+                    }
                     if (System.currentTimeMillis() < (endpointChecksDueAt[key] ?: 0L)) continue
                     launch {
                         limit.withPermit {
@@ -4397,7 +4487,7 @@ class AppViewModel @JvmOverloads constructor(
      * Asked during a run (a rule just added), it runs again right after, if that is due.
      */
     private fun startHostChecks(srv: ServerEntity, disks: List<DiskUsage>) {
-        if (!alertsEnabled) return
+        if (!alertsEnabled || !srv.autoRefresh) return
         hostCheckRuns.computeIfAbsent(srv.id) { LatestRun(viewModelScope, Dispatchers.IO) }.request {
             if (System.currentTimeMillis() >= (hostChecksDueAt[srv.id] ?: 0L)) runHostChecks(srv, disks)
         }
@@ -4679,7 +4769,7 @@ class AppViewModel @JvmOverloads constructor(
      * that left the host still being checked.
      */
     private suspend fun evaluateHostOffline(srv: ServerEntity) {
-        if (!alertsEnabled) return
+        if (!alertsEnabled || !srv.autoRefresh) return
         val rules = (repository.getRulesForServer(srv.id) + repository.getRulesForServer(0))
             .filter { it.enabled && it.metricName == HostChecks.HOST_OFFLINE }
         if (rules.isEmpty()) return
@@ -5288,7 +5378,8 @@ class AppViewModel @JvmOverloads constructor(
                 manualRefreshError = null
             }
             try {
-                val list = repository.getAllServers()
+                // Hosts with auto refresh off are left as they are: a pull refreshes the others.
+                val list = repository.getAllServers().filter { it.autoRefresh }
                 markChecking(list)
                 startTelemetryPolling() // Restart polling immediately
                 // Wait for this pull's probes to actually reach a verdict. The old code span a
@@ -5986,9 +6077,12 @@ class AppViewModel @JvmOverloads constructor(
                 // Health, metrics and sparklines describe the old address. Measure the new one.
                 forgetTelemetryFor(server.id)
                 invalidateCurrentHealth(server.id, "Host address changed. Waiting for current metrics.")
-                repository.updateReachability(server.id, "connecting", 0)
-                repository.getServerById(server.id)?.let { updated ->
-                    activeProbes[server.id] = viewModelScope.launch(Dispatchers.IO) { probeServer(updated) }
+                // With auto refresh off it is not checked: it shows as not checked until the user asks.
+                if (server.autoRefresh) {
+                    repository.updateReachability(server.id, "connecting", 0)
+                    repository.getServerById(server.id)?.let { updated ->
+                        activeProbes[server.id] = viewModelScope.launch(Dispatchers.IO) { probeServer(updated) }
+                    }
                 }
             }
             val rerouted = previous != null && (previous.tunnelId != server.tunnelId || previous.tunnelHost != server.tunnelHost)
@@ -6591,6 +6685,11 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun evaluateCachedAlertTargets(serverId: Int) {
         val targets = repository.getAllServers().filter { serverId == 0 || it.id == serverId }
         for (server in targets) {
+            // A host with auto refresh off is not judged: its new rules say they were skipped.
+            if (!server.autoRefresh) {
+                markHostChecksSkipped(server)
+                continue
+            }
             if (probedServerIds[server.id] == true) evaluateHostOffline(server)
             val metrics = hostMetricsById[server.id] ?: continue
             startHostChecks(server, metrics.disks)
@@ -9001,7 +9100,11 @@ class AppViewModel @JvmOverloads constructor(
                 shellSession.isConnected = false
                 TerminalSessionManager.updateKeepaliveCount()
                 if (shellSession.tmuxSessionMissing) return@withContext
-                if (shouldReconnect) {
+                if (shouldReconnect && !autoRefreshOn(shellSession.serverId)) {
+                    // Auto refresh off: the terminal stays as it is, with Reconnect, until the user taps it.
+                    rememberRestorablePersistentSession(shellSession)
+                    shellSession.disconnectError = getApplication<Application>().getString(R.string.connection_lost_auto_refresh_off)
+                } else if (shouldReconnect) {
                     invalidateCurrentHealth(shellSession.serverId, "Connection lost. Waiting for current metrics.")
                     rememberRestorablePersistentSession(shellSession)
                     reconnectSession(shellSession)
@@ -15171,7 +15274,8 @@ class AppViewModel @JvmOverloads constructor(
                 // the real SSH result for that row.
                 // In the confirmed order, which a rolling run's batches follow.
                 resolvedIds != null -> allServers.associateBy { it.id }.let { byId -> resolvedIds.distinct().mapNotNull(byId::get) }
-                else -> allServers.filter { it.status == "online" && targets.matches(it) }
+                // Online hosts, and hosts with auto refresh off only when picked by name.
+                else -> fleetRunHosts(targets, allServers)
             }
             if (selected.isEmpty()) {
                 isBroadcastExecuting = false
@@ -16309,7 +16413,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Checks the hosts of [tunnelIds] again now, shown as being checked until each answers. */
     private suspend fun recheckHostsOf(tunnelIds: Set<Int>) {
-        val hosts = repository.getAllServers().filter { it.tunnelId in tunnelIds }
+        val hosts = repository.getAllServers().filter { it.tunnelId in tunnelIds && it.autoRefresh }
         if (hosts.isEmpty()) return
         markChecking(hosts)
         coroutineScope {
@@ -16351,11 +16455,17 @@ class AppViewModel @JvmOverloads constructor(
         val forwards = repository.getAllPortForwards().filter { it.serverId == serverId && isTunnelActive(it.id) }
         forwards.forEach { stopTunnel(it.id) }
         val shells = activeSessions.filter { it.serverId == serverId && !it.userClosed }
+        val reconnect = autoRefreshOn(serverId)
         shells.forEach { shell ->
             runCatching { shell.session.close() }
-            reconnectSession(shell)
+            if (reconnect) {
+                reconnectSession(shell)
+            } else {
+                // Auto refresh off: closed on the old route, reconnected when the user asks.
+                shell.disconnectError = getApplication<Application>().getString(R.string.connection_lost_auto_refresh_off)
+            }
         }
-        return shells.size to forwards.size
+        return (if (reconnect) shells.size else 0) to forwards.size
     }
 
     /** Takes tunnel [id] down now; it starts again when a host next needs it. */
@@ -16864,6 +16974,7 @@ class AppViewModel @JvmOverloads constructor(
                 put("tunnelHost", s.tunnelHost)
                 put("tags", s.tags)
                 s.tmuxControlMode?.let { put("tmuxControlMode", it) }
+                put("autoRefresh", s.autoRefresh)
             })
         }
         val keyArr = org.json.JSONArray()
@@ -17904,6 +18015,8 @@ class AppViewModel @JvmOverloads constructor(
                                     tunnelHost = o.optString("tunnelHost", ""),
                                     tags = HostTags.format(HostTags.parse(o.optString("tags", ""))),
                                     tmuxControlMode = jsonNullableBoolean(o, "tmuxControlMode"),
+                                    // Backups from before it was a choice: checked by itself, as then.
+                                    autoRefresh = o.optBoolean("autoRefresh", true),
                                 )
                             ).toInt()
                             if (oldId != 0) serverIdMap[oldId] = newId
