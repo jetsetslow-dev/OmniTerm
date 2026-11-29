@@ -1,10 +1,13 @@
-# Fixes from the owner's 2026-11-22 report
+# Fix round: the owner's 2026-11-22 report
 
-Scope: fixes from the owner's 2026-11-22 report against main after #154. Branch
-`kotlin-fixes-nov22`. The private investigation is in the internal docs as
-`BUG_INVESTIGATION_2026-11-22.md` (items 1, 9 and 10, and the host-key finding; items 3, 5, 7 and 8:
-themes, Fleet swiping, the history chart and the host and tunnel editors). The previous
-round's tracker (#154) is archived in the internal docs. Review and merge remain the owner's.
+The record of this pull request, from main after #154: the fixes and asks from the owner's
+2026-11-22 report (units A, B, C1 and C2), the automated dependency pull requests #155 to #159
+folded in with the updates found since (unit D and the final unit), and the README, privacy and
+guide pages for all of it. Shares through VPN tunnels, and the Servers sort and smoother swiping,
+continue in the next pull request. The investigation behind the fixes (items 1, 9 and 10, and the
+host-key finding; items 3, 5, 7 and 8: themes, Fleet swiping, the history chart and the host and
+tunnel editors) is kept outside the repository; each fix below gives its cause, evidence and
+negative control. Review and merge remain the owner's.
 
 ## User-visible changes
 
@@ -433,8 +436,7 @@ round's tracker (#154) is archived in the internal docs. Review and merge remain
   `TermHostViewRobolectricTest.anOfflineHostsFailedConnectShowsOnItsOwnCard` (the fixture host can
   now be unreachable), and `E2eTermHostErrorsTest` on the device. **Negative control:** without the
   fix the unit test showed A's session instead of B's card, and the device suite failed at "C's own
-  card" with C's "Connection refused" under A's name
-  (`term-negative-control-unfixed.png`).
+  card" with C's "Connection refused" under A's name.
 
 ### Which way a connection went, and a tunnel that is down (item 4)
 
@@ -541,6 +543,10 @@ in the phone's settings, as in other Android apps (Compose 1.13).
 | update check | github/codeql-action v4.39.3 to v4.39.4 (`1bd86f2f`, 5 pins), which runs CodeQL 2.27.5; `scripts/local-codeql.sh` moves to 2.27.5 with both bundle digests from the release | yes |
 | update check | github.com/DefinedNet/dnsconfig to `v0.0.0-20261119194303-d9705e440e9c` in `tunnel/` (MIT; upstream changed its CI, tests and x/net only) | yes |
 | hold lifted | Kotlin (and the Compose compiler plugin) 2.4.0 to 2.4.21 | yes |
+| final check (2026-11-29) | AGP 9.5.2 to 9.5.3 | yes |
+| final check | Gradle wrapper 9.9.2 to 9.9.3, by the wrapper task with Gradle's published SHA-256 (`4f2135b7...`, the same on gradle.org's checksum page and `services.gradle.org`); the wrapper jar and scripts did not change | yes |
+| final check | github/codeql-action v4.39.4 to v4.39.5 (`915412ff`, 5 pins), which runs CodeQL 2.27.6; `scripts/local-codeql.sh` moves to 2.27.6 with both bundle digests from the release | yes |
+| final check | tailscale.com v1.104.7 to v1.106.1 in `tunnel/`, with its wireguard-go fork, gvisor, klauspost/compress 1.20.2 and x/mod 0.43.0 (same Go 1.27.4; gomobile's x/mobile unchanged) | yes |
 
 - **Compose BOM and compileSdk 37.1.** BOM 2026.11.01 brings Compose 1.13.0 and Material 3 1.5.0,
   which require compileSdk 37.1: `checkAarMetadata` failed six Compose artifacts against
@@ -582,6 +588,14 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   bring. The BOM's POM and the Material 3 and UI AARs match Google Maven's files. Advisories: none
   (210 Maven, 78 Go, 13 Actions); updates: none left. The app, its instrumentation APK and the
   benchmark build against 37.1. The full unit tests run in the quick gate.
+
+- **Evidence for the final check's updates (2026-11-29).** All four were released after unit
+  D's check. `--write` then `--verify` (metadata unchanged by it): 43 components and 88 artifacts
+  added, all AGP 9.5.3 and its tools, each with SHA-256 and SHA-512, none removed, trust rules
+  unchanged. `test-tunnel.sh` and `check-licenses.py` pass with Tailscale 1.106.1 (78 modules, all
+  allowed); its changelog had no 1.106 entry yet when checked, so its device suite
+  (`E2eTailscaleTunnelTest`) is what proves it. Updates: none left. Advisories: none (210 Maven,
+  78 Go, 13 Actions). Only GitHub-owned Actions moved, so the Actions allowlist is unchanged.
 
 ### Memory colours, Light's chips and the test rules (Unit B and D's leftovers)
 
@@ -856,6 +870,23 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   **Results:** both full unit suites pass (1520 tests each, 9 skipped), and the one-processor
   repeat passes 5 of 5.
 
+### Documentation checked against the code (final unit)
+
+- The README, privacy and guide pages for this round were checked against the app's strings and
+  code. Two corrections: the VPN guide quoted "Ping through the tunnel isn't available yet", but
+  the app names the tunnel ("Ping through <tunnel> isn't available yet", and the same for
+  Traceroute); and the privacy policy said Traceroute stops when you leave its screen, which only a
+  host's Traceroute pop-up does. A traceroute from Network tools stops at the host, after 30 hops,
+  or on Stop, and the policy now says so.
+- New public documents for the next pull requests: `docs/IMPROVEMENT_BACKLOG.md` (improvements
+  found but not built yet), `docs/IOS_PORT_GAPS.md` (what the iOS app needs, with the owner's
+  answers of 2026-11-23) and `docs/EMULATOR_API36_37.md` (why device suites stay on API 35),
+  which `AGENTS.md` now links where it defers API 36/37.
+- Found, not changed: all six site screenshots in `docs/assets/` predate this round's theme
+  changes (per-tab colours in the header dot and navigation, the host's colour in the status dot,
+  copper and amber charts, and Dark as pure black). `E2eDocsScreenshotsTest` retakes them; its
+  Containers shot needs a Compose project running on the Docker fixture.
+
 ## Device checks
 
 API 35 emulator (clean install of this branch's debug build), repo SSH fixtures only. App Lock set
@@ -947,8 +978,8 @@ Solarized shows base03 instead of base02, and a light terminal would show white.
 API 35 emulator (`omniterm-api35`, emulator 37.2.12), a clean install of this branch's debug build
 (both packages uninstalled first), repo fixtures only: the SSH fleet (`up`), the SNMP device
 (`snmp`, rebuilt with "public") and the Proxmox VE fake (`proxmox`). Each suite ran through
-`./scripts/test-hosts.sh suite` with the arguments shown. Screenshots: `unitC2-2026-11-23/discovery`,
-`vpn` and `colours` in the internal validation folder.
+`./scripts/test-hosts.sh suite` with the arguments shown. The screenshots taken are kept outside
+the repository.
 
 | Check | Result |
 | --- | --- |
@@ -998,4 +1029,5 @@ API 35, 36.1 and 37.0 for five minutes each. API 35 is clean: system_server neve
 app installed and opened. API 36.1 and 37.0 still crash-loop as on 37.1.11: surfaceflinger aborts on
 `hasReadColorBufferDma`, system_server restarts every 15 to 20 seconds, 19 to 24 crashes per boot,
 in all six boots. The gate's 37.2.12 does the same on both. So API 36/37 suites stay deferred and
-`AGENTS.md` now says to retest when 37.4.x reaches stable. CI stays on API 29.
+`AGENTS.md` now says to retest when 37.4.x reaches stable. CI stays on API 29. The check, with its
+versions and per-boot results, is in `docs/EMULATOR_API36_37.md`.
