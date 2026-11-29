@@ -29,8 +29,8 @@
 <p>Directly from the phone to the hosts and proxies you configure, or through a VPN tunnel you chose for a host. The exceptions are those you turn on: alert forwarding to the address you enter, automation results to the app that asked, and MCP answers to the assistant presenting its token. The Play Store build also contacts Google for ads, consent and billing; the open-source build has no ad SDK.</p>
 <h2>Protections</h2>
 <ul>
-<li>SSH host-key pinning; a changed key is rejected until reviewed.</li>
-<li>Optional App Lock with biometrics or PIN. Cold starts always lock.</li>
+<li>SSH host-key pinning; a changed key is rejected until reviewed. Resuming a saved tmux session asks about the host key too, and after a change <strong>Remove &amp; reconnect</strong> asks you to trust the new key.</li>
+<li>Optional App Lock with biometrics or PIN. It asks again when the time you chose is up, when you close OmniTerm yourself (Back twice, or swiping it away in Recents), after a restart, force stop, crash or update, and when you tap Lock now. Switching apps, Home, turning the screen off, rotating, or Android closing OmniTerm in the background to free memory keeps it unlocked for the time you chose.</li>
 <li>Everything that runs with sudo asks first, every time (App Lock, the phone's screen lock, or a plain confirmation on a phone without one).</li>
 <li>FIDO2 security keys and SSH certificates; agent forwarding off by default.</li>
 <li>Opt-in automation and MCP with tokens that are shown once and stored only as fingerprints.</li>

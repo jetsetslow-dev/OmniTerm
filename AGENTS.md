@@ -136,7 +136,8 @@ state that a screen reads.
   oldest. Do not raise CI's API level to match: hosted runners may lack KVM, and API >= 36 images
   are still crash-looping on stable emulator 37.3.10 (2026-11-23), as on 37.2.12 and 37.1.11
   before it: surfaceflinger aborts on `hasReadColorBufferDma` and system_server restarts every
-  15 to 20 seconds. Retest API 36/37 when 37.4.x reaches stable.
+  15 to 20 seconds. Retest API 36/37 when 37.4.x reaches stable; the check, its versions and its
+  per-boot results are in [docs/EMULATOR_API36_37.md](docs/EMULATOR_API36_37.md).
 - An emulator satisfies the migration matrix; no physical device is required. A crash-looping
   emulator misreports as an app bug (`am start` says the launcher activity does not exist even
   though `adb install` succeeded) — confirm against a system app before blaming the APK.
