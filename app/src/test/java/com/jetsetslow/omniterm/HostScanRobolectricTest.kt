@@ -56,14 +56,14 @@ class HostScanRobolectricTest {
 
     private val application: Application get() = ApplicationProvider.getApplicationContext()
 
-    /** Answers [answering] at the [answerOn]th try; with [hold], every other address waits until cancelled. */
-    private class Pings(val answering: Set<String>, val answerOn: Int = 1, val hold: Boolean = false) : PingEngine {
+    /** Answers [answering] at the [answerOn]th try; each of [holding] waits until cancelled. */
+    private class Pings(val answering: Set<String>, val answerOn: Int = 1, val holding: Set<String> = emptySet()) : PingEngine {
         val asked = CopyOnWriteArrayList<String>()
         override fun echo(target: String, count: Int, timeoutMs: Int, ttl: Int?): Flow<PingEvent> = emptyFlow()
         override suspend fun reachable(target: String, timeoutMs: Int): Boolean {
             asked += target
             if (target in answering) return asked.count { it == target } >= answerOn
-            if (hold) awaitCancellation()
+            if (target in holding) awaitCancellation()
             return false
         }
     }
@@ -227,14 +227,24 @@ class HostScanRobolectricTest {
 
     @Test
     fun cancellingStopsTheScanAtOnceAndKeepsWhatItFound() = scanTest { model, main ->
-        val pings = Pings(answering = setOf("192.0.2.1"), hold = true)
+        // The first 32 addresses wait until cancelled: fewer than the scan probes at once
+        // (LanScan.CONCURRENCY, 64), so it stays under way, and whatever order its probes start in,
+        // the one that answers, far past the first 64, is still reached. Holding every other address
+        // let 64 held ones take every place first when threads ran in another order, and the
+        // answering one was never asked.
+        val held = (1..32).map { "192.0.2.$it" }.toSet()
+        val answering = "192.0.2.200"
+        val pings = Pings(answering = setOf(answering), holding = held)
         withContext(main) {
             model.pingEngine = pings
+            model.portProbe = PortProbe { _, _, _ -> false }
+            model.hostScanSnmp = false
             model.lanLinks = { listOf(LanNetwork.Link(LanNetwork.Kind.WIFI, "192.0.2.50", 24, active = true)) }
             model.hostScanPings = "1"
             model.startLanScan()
         }
-        assertTrue("found the one that answers", waitUntil(main, check = { hostScanResults.any { it.ip == "192.0.2.1" } }, model = model))
+        val found = waitUntil(main, check = { hostScanResults.any { it.ip == answering } }, model = model)
+        assertTrue("found the one that answers (${pings.asked.size} addresses asked, $answering ${if (answering in pings.asked) "among them" else "not"})", found)
         val stopped = CompletableDeferred<LanScanOutcome?>()
         withContext(main) {
             model.cancelLanScan()
@@ -247,12 +257,12 @@ class HostScanRobolectricTest {
         assertEquals("192.0.2.0/24", cancelled.cidr)
         assertEquals(254, cancelled.total)
         assertEquals(1, cancelled.count)
-        assertTrue(cancelled.toString(), cancelled.done < 254)
+        assertTrue("the held ones were still out: $cancelled", cancelled.done <= 254 - held.size)
         val asked = pings.asked.size
         delay(500)
         assertEquals("no probe starts after a cancel", asked, pings.asked.size)
         withContext(main) {
-            assertEquals(listOf("192.0.2.1"), model.hostScanResults.map { it.ip })
+            assertEquals(listOf(answering), model.hostScanResults.map { it.ip })
             assertFalse("a stopped scan is not a fresh one", model.isLanScanFresh())
         }
     }

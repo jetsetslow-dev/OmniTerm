@@ -839,6 +839,18 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   model test with one ping per address whatever was set: "3 tries for one that never answers
   expected 3 but was 1"; with Cancel leaving the state to the scan's own end: the cancel test
   fails.
+- **The cancel test's race (found by the release unit's full gate).** The gate's one-processor
+  repeats failed `cancellingStopsTheScanAtOnceAndKeepsWhatItFound` once in five: "found the one
+  that answers" timed out. The test held every address but the one that answers (192.0.2.1) until
+  cancelled, and the scan probes 64 at once in the order its threads reach the limit, not address
+  order; when 64 held ones got there first, the answering one was never asked and could not be.
+  The app is not affected (a real probe times out and frees its place). The test now holds the
+  first 32 addresses only, fewer than 64, so the scan stays under way and still reaches an
+  answering address far past the first 64 (192.0.2.200) in any order; ports and SNMP are faked, so
+  only that address's name lookup touches the network; the failure says how many addresses were
+  asked and whether the answering one was. **Control,** the old shape (every other address held)
+  with the answer at 192.0.2.200: "found the one that answers (64 addresses asked, 192.0.2.200
+  not)".
 
 ### SNMP auto-discovery in Host Scan (Unit C2)
 
