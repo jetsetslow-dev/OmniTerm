@@ -1712,6 +1712,18 @@ the release had it. Every pull request now checks everything the app ships, not 
   the job's token, read by `gh` only. `scripts/test-workflow-guards.sh` fails if a scan leaves either
   job, gains a condition, or runs before the Go toolchain; PR Check's change filter now includes
   `dependency-review.yml` and `codeql.yml`, so that guard runs when they change.
+- **Release (owner, 2026-11-30: "make the release runs run the scans before it published a release
+  as part of this pr").** `android-release.yml` has a new first job, **Scan for known
+  vulnerabilities**, on the exact commit the run would publish (`BUILD_SHA`, now set for the whole
+  workflow): govulncheck, then both release Maven graphs (`scripts/generate-release-sboms.sh`, the
+  Gradle configurations and init script the release's own SBOMs use, now shared with PR Check's SBOM
+  job), and the advisory check over them, the Go modules and packages and the Actions. It has the
+  release job's own `if`, so the main prerelease, a tag and a dispatch (dry run included) all run it;
+  `contents: read`, no environment, no secrets. The build job `needs:` it, so a finding stops the run
+  before the build job asks for its environment (production's approval), decodes a secret or uploads
+  anything. The Maven graphs are built in the scan job, not taken from the release job's SBOMs,
+  because that job only builds them after it holds the environment and its secrets. The release
+  workflow first runs on GitHub after this merges, as the next `main` prerelease.
 - **Exceptions.** `.github/vulnerability-exceptions.toml`, empty, read by both checks
   (`scripts/vulnerability_checks.py`). Each entry has an ID, reason, reachability, impact, fixed
   version, added and expiry dates and its approver; an expired or incomplete one fails, one within 7
@@ -1729,3 +1741,8 @@ the release had it. Every pull request now checks everything the app ships, not 
 | `test-vulnerability-checks.py`, `test-check-dependency-advisories.py`, `test-check-go-vulnerabilities.py` | passed; each of 10 rules removed from a copy of the scripts made them fail |
 | `test-workflow-guards.sh` | passed; its 5 new broken copies fail for their reasons |
 | govulncheck step (build govulncheck, then scan) | 4 to 8 s with a warm module cache; 49 s with empty module and build caches, as on a CI runner |
+| release scan's commands, on a copy of this commit with main's `tunnel/go.mod` and `go.sum` and the release SBOMs | govulncheck failed on GO-2026-6865; the advisory check failed on GHSA-fpmh-frq8-7rj8 (210 Maven, 443 Go, 13 Actions) |
+| the same on this branch's `tunnel/`, with the release SBOMs the release unit built (read, not changed) | both passed: none reachable; no advisory (210 Maven, 444 Go, 13 Actions) |
+| `generate-release-sboms.sh` with a stand-in `gradlew` (no Gradle: the machine lock was held) | passed: placeholder settings and a throwaway keystore (mode 600) given to each build, both baselines checked, each SBOM kept, the keystore removed |
+| `test-workflow-guards.sh`, release rules | passed; 7 broken copies fail: scan missing, publishing not waiting for it, scan after an upload, a tag push skipping the job, a condition on govulncheck, the job holding an environment, the Maven graphs left out |
+| release scan job's steps | govulncheck 2 to 8 s warm (49 s cold); advisory check 9 s; SBOMs 73 s and Gradle setup 15 s on a GitHub runner (PR Check's SBOM job, 2026-11-30); about 3 minutes in all before the build job starts |
