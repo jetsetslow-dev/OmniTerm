@@ -30,6 +30,18 @@ For an explicit version use `./scripts/release.sh --tag vMAJOR.MINOR.PATCH[-SUFF
 
 Google Play gets the bundle. The GitHub release gets the open-source app as one APK per architecture, `OmniTerm-OpenSource-<tag>-arm64-v8a.apk`, `-armeabi-v7a.apk` and `-x86_64.apk`, next to the universal `OmniTerm-OpenSource-<tag>.apk` (the build passes `-Pomniterm.abiSplits=true`; 32-bit x86 is not built). Every APK carries the release's own versionCode, the same as the bundle's: Play never receives these APKs, so per-architecture offsets buy nothing, and equal codes let a phone move between the universal and its own APK in either direction. Before anything is hashed, attested or uploaded, `scripts/verify-release-apks.py` checks each file's package, version name and code, that it holds native code for exactly the architectures its name says, and that every APK is signed by one certificate; `scripts/test-workflow-guards.sh` keeps that step ahead of the uploads.
 
+## Vulnerability scan before publishing
+
+Every run of the release workflow (the automatic `main` prerelease, a tag push, and a manual dispatch, dry runs included) first runs the **Scan for known vulnerabilities** job on the exact commit it would publish: govulncheck on the Go tunnel library (`scripts/check-go-vulnerabilities.py`), and GitHub's advisory database on both release Maven graphs, the Go modules and packages and the pinned Actions (`scripts/check-dependency-advisories.py`). They are the same checks every pull request runs (see [CONTRIBUTING.md](../CONTRIBUTING.md#vulnerability-scans)). The job reads only; it has no environment and no secrets. The build job waits for it, so a finding stops the release before the build job asks for its environment (and production's approval), decodes a secret, or uploads anything. `scripts/test-workflow-guards.sh` keeps it that way.
+
+When the scan blocks a release:
+
+1. Open the failed job's log. It names each vulnerability's ID, the dependency and version, and the version that fixes it.
+2. Raise the dependency to the fixed version or later in a pull request, as CONTRIBUTING.md describes (for the Go library: `go get <module>@<fixed version>`, `go mod tidy` in `tunnel/`, then the tunnel's tests and device suites). Merge it; its `main` commit starts a new prerelease, and a production tag then promotes that one. Rerunning the blocked run scans the same commit again, so it fails again.
+3. Only when no usable fix exists (none is released, or the fix breaks the app as a failing test or device suite shows), add an entry to `.github/vulnerability-exceptions.toml` under the rules in its header. The maintainer approves it as the file's code owner; an AI agent working for the maintainer may add one under the delegation in [AI_FIRST_DEVELOPMENT.md](../AI_FIRST_DEVELOPMENT.md). The entry expires; plan the fix before it does.
+
+A finding also shows on `main` in the weekly Dependency review run, usually before a release meets it.
+
 ## Publication transaction and retries
 
 CI creates or updates a GitHub **draft**, uploads the AAB and matching R8 mapping directly to Play, then a separate finalization job publishes the GitHub Release. A Play failure therefore leaves a draft and never presents the APK as successfully shipped. If only finalization fails, use **Rerun failed jobs** so the Play upload is not repeated. A rerun after full success sees the published release marker and skips the external uploads.

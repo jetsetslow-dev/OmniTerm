@@ -281,35 +281,11 @@ jobs:
       - name: Set up Android Gradle
         uses: ./.github/actions/setup-android-gradle
 
-      # cyclonedxBom only resolves and inspects the release dependency graph; it never signs or
-      # packages anything, so a throwaway keystore and Google's published sample AdMob IDs are
-      # sufficient here (real secrets stay confined to android-release.yml).
-      - name: Provide ephemeral release keystore
-        run: |
-          umask 077
-          keytool -genkeypair -keystore release-check.keystore -storepass android -keypass android \
-            -alias androidcheckkey -dname CN=Android-SBOM-Check -keyalg RSA -keysize 2048 -validity 1
-
+      # cyclonedxBom only resolves and inspects the release dependency graphs; the script configures
+      # the release build with a throwaway keystore and Google's sample AdMob IDs (real secrets stay
+      # confined to android-release.yml). The release workflow's vulnerability scan runs it too.
       - name: Generate release SBOMs
-        env:
-          ADMOB_APP_ID: "ca-app-pub-0000000000000000~0000000000"
-          ADMOB_BANNER_UNIT_ID: "ca-app-pub-0000000000000000/0000000000"
-          KEYSTORE_PATH: ${{ github.workspace }}/release-check.keystore
-          STORE_PASSWORD: android
-          KEY_ALIAS: androidcheckkey
-          KEY_PASSWORD: android
-        run: |
-          set -euo pipefail
-          for config in playStoreReleaseRuntimeClasspath openSourceReleaseRuntimeClasspath; do
-            echo "::group::cyclonedxBom ($config)"
-            SBOM_CONFIGURATION="$config" \
-              ./gradlew cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon
-            python3 scripts/verify-native-sbom-baselines.py build/reports/cyclonedx/bom.json \
-              --configuration "$config"
-            # Kept per graph for the advisory check below; the next graph overwrites bom.json.
-            cp build/reports/cyclonedx/bom.json "build/reports/cyclonedx/$config.bom.json"
-            echo "::endgroup::"
-          done
+        run: ./scripts/generate-release-sboms.sh
 
       # GitHub's advisory database on the two release graphs just built, as scripts/local-pr-check.sh
       # does: Dependency review checks only the dependencies a pull request changes. The token only
@@ -321,10 +297,6 @@ jobs:
           python3 -I scripts/check-dependency-advisories.py
           --cyclonedx build/reports/cyclonedx/playStoreReleaseRuntimeClasspath.bom.json
           --cyclonedx build/reports/cyclonedx/openSourceReleaseRuntimeClasspath.bom.json
-
-      - name: Delete ephemeral release keystore
-        if: always()
-        run: rm -f release-check.keystore
 
   sbom-check-skip:
     # Companion no-op: keeps this workflow's job set consistent on PRs that change no code.
