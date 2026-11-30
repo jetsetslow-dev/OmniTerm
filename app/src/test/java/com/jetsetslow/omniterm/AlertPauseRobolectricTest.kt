@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -142,6 +143,31 @@ class AlertPauseRobolectricTest {
         }
     }
 
+    @Test
+    fun ackAllLeavesAPausedAlertToItsNextCheck() = withIncident { model, main, repo, paused ->
+        val firing = openIncident(model, main, repo, "router")
+        val pausedNotification = alertNotificationId(paused.ruleId, paused.serverId)
+        withContext(main) { model.setAutoRefresh(paused.serverId, on = false) }
+        waitFor("the alert pauses") { repo.getActiveAlerts().singleOrNull { OpenAlerts.isPaused(it) } }
+
+        withContext(main) { model.acknowledgeAllAlerts() }
+        waitFor("Ack All acknowledges the firing alert") { repo.getActiveAlerts().singleOrNull { it.id == firing.id && it.acknowledged } }
+        assertEquals("acknowledged", history(repo, firing).status)
+        assertNull("and withdraws its notification", notifications.getNotification(alertNotificationId(firing.ruleId, firing.serverId)))
+        val untouched = repo.getActiveAlerts().single { it.id == paused.id }
+        assertFalse("Ack All leaves the paused alert unacknowledged", untouched.acknowledged)
+        assertTrue("and paused", OpenAlerts.isPaused(untouched))
+        assertEquals("its history still says paused", "paused", history(repo, paused).status)
+
+        // So the first check after auto refresh is back on opens it again as a firing alert, notifying.
+        manager.cancelAll()
+        withContext(main) { model.setAutoRefresh(paused.serverId, on = true) }
+        waitFor("the next check opens it again with a notification") { notifications.getNotification(pausedNotification) }
+        val reopened = repo.getActiveAlerts().single { it.id == paused.id }
+        assertTrue("firing, not acknowledged", OpenAlerts.isFiring(reopened, System.currentTimeMillis()))
+        assertEquals("reopened", history(repo, paused).status)
+    }
+
     private suspend fun history(repo: AppRepository, incident: ActiveAlertEntity): AlertHistoryEntity =
         repo.getAlertHistory().single { it.activeAlertId == incident.id }
 
@@ -162,13 +188,23 @@ class AlertPauseRobolectricTest {
     }
 
     /**
-     * A host on a loopback port nothing listens on, a "Host offline" rule for it, and the incident
-     * the app's own polling opens, notifying.
+     * A host [name] on a loopback port nothing listens on, a "Host offline" rule for it, and the
+     * incident the app's own polling opens, notifying.
      */
+    private suspend fun openIncident(model: AppViewModel, main: ExecutorCoroutineDispatcher, repo: AppRepository, name: String): ActiveAlertEntity {
+        val closedPort = ServerSocket(0, 1, InetAddress.getByName(LOOPBACK)).use { it.localPort }
+        val host = repo.insertServer(ServerEntity(name = name, host = LOOPBACK, port = closedPort, username = "fixture")).toInt()
+        waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == host } }
+        withContext(main) { model.addAlertRule(host, HostChecks.HOST_OFFLINE, "/", 0f, "CRITICAL", "0m") }
+        val incident = waitFor("$name's incident opens", 45_000) { repo.getActiveAlerts().singleOrNull { it.serverId == host } }
+        waitFor("its notification") { notifications.getNotification(alertNotificationId(incident.ruleId, host)) }
+        return incident
+    }
+
+    /** [openIncident] for one host, "nas", with the app polling every 5 s. */
     private fun withIncident(block: suspend (AppViewModel, ExecutorCoroutineDispatcher, AppRepository, ActiveAlertEntity) -> Unit) =
         runBlocking<Unit> {
             shadowOf(application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-            val closedPort = ServerSocket(0, 1, InetAddress.getByName(LOOPBACK)).use { it.localPort }
             // Real time: AppViewModel deliberately does database work on Dispatchers.IO.
             val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
             Dispatchers.setMain(main)
@@ -181,12 +217,7 @@ class AlertPauseRobolectricTest {
                 val model = withContext(main) { AppViewModel(application, RecordingShellTransport { _, _ -> "SSH Error: connection refused" }) }
                 store.put("test", model)
                 withContext(main) { model.saveTelemetryInterval(5) }
-                val host = repo.insertServer(ServerEntity(name = "nas", host = LOOPBACK, port = closedPort, username = "fixture")).toInt()
-                waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == host } }
-                withContext(main) { model.addAlertRule(host, HostChecks.HOST_OFFLINE, "/", 0f, "CRITICAL", "0m") }
-                val incident = waitFor("the host's incident opens", 45_000) { repo.getActiveAlerts().singleOrNull { it.serverId == host } }
-                waitFor("its notification") { notifications.getNotification(alertNotificationId(incident.ruleId, host)) }
-                block(model, main, repo, incident)
+                block(model, main, repo, openIncident(model, main, repo, "nas"))
             } finally {
                 try {
                     clearViewModelsAndAwaitTerminalJobs(store, main)

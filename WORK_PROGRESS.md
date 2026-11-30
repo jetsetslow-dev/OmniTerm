@@ -1289,6 +1289,13 @@ follow exactly the hosts' rules and reuse their code. No outside project's code 
   pauses". The upgrade marking alerts paused (`DEFAULT 1`): "an upgraded alert was never paused
   expected [0, 0] but was [1, 0]". On the emulator, a build without the Paused group in the Active
   tab: `E2eAlertPauseTest.kt:112` timed out waiting for the paused card.
+- **Ack All (release unit).** `AlertPauseRobolectricTest.ackAllLeavesAPausedAlertToItsNextCheck`
+  (new): two hosts' incidents, one paused; **Ack All** acknowledges the firing one (history
+  "acknowledged", notification withdrawn) and leaves the paused one unacknowledged, paused, its
+  history "paused"; back on, its next check opens it again firing, with its notification. Controls,
+  each seen failing: `acknowledgeAll()` without its paused filter: "Ack All leaves the paused alert
+  unacknowledged"; the history and notification step picking unacknowledged alerts instead of
+  firing ones: "its history still says paused expected:<[paus]ed> but was:<[acknowledg]ed>".
 
 ### Documentation checked against the code (final unit)
 
