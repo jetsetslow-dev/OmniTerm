@@ -40,7 +40,8 @@ These rules apply to every contributor and automation tool working in this repos
   and Scorecard's Dockerfile rule: every base image pinned by digest, one digest per image and tag
   (`scripts/check-pinned-images.py`). Scorecard annotates the pull request instead of failing a check.
 - `--full` also catches what GitHub would only report after the push: updates Dependabot would
-  open a PR for (`scripts/check-dependency-updates.py`; take them in the change, or hold one in
+  open a PR for (`scripts/check-dependency-updates.py`, run first so a new release fails the gate in
+  seconds; take them in the change, or hold one in
   `.github/dependabot.yml` with its reason and the condition that lifts it), dependencies with a known
   vulnerability (`scripts/check-dependency-advisories.py`, Dependabot's database and graphs, the Go
   modules and packages included, unrated advisories failing; and `scripts/check-go-vulnerabilities.py`,

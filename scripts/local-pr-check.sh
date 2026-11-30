@@ -58,6 +58,15 @@ if [[ ! -f "$ROOT/debug.keystore" ]]; then
 fi
 
 echo "Preflight host: $OS_NAME/$ARCH_NAME"
+if [[ "$MODE" == "--full" ]]; then
+  # First, what Dependabot's weekly run would open a pull request for: newer Gradle dependencies,
+  # plugins, wrapper, pinned Actions and Go modules, under .github/dependabot.yml's holds. Taken
+  # here, they ship in this change instead of arriving as automated PRs. It reads only the build
+  # files and the module lists, nothing a build makes, so it runs before everything else: a release
+  # that came out since the last run fails the gate in seconds. At the end it failed the release
+  # unit's fourth run after 50 minutes (Roborazzi 1.80.0, 2026-11-30).
+  python3 ./scripts/check-dependency-updates.py
+fi
 git diff --check
 ./scripts/test-secret-scan.sh
 ./scripts/secret-scan.sh
@@ -149,10 +158,8 @@ if [[ "$MODE" == "--full" ]]; then
       --go-package tunnel \
       --actions .github &&
     python3 -I ./scripts/check-go-vulnerabilities.py)
-  # And what Dependabot's weekly run would open a pull request for: newer Gradle dependencies,
-  # plugins, wrapper and pinned Actions, under .github/dependabot.yml's holds. Taken here, they
-  # ship in this change instead of arriving as automated PRs.
-  python3 ./scripts/check-dependency-updates.py
+  # The update check runs first, at the top: it needs no build. These two stay here, after the
+  # release graphs are resolved, because the advisory check reads those graphs.
 fi
 
 if command -v adb >/dev/null 2>&1 &&
