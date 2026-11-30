@@ -616,6 +616,7 @@ in the phone's settings, as in other Android apps (Compose 1.13).
 | final check | github/codeql-action v4.39.4 to v4.39.5 (`915412ff`, 5 pins), which runs CodeQL 2.27.6; `scripts/local-codeql.sh` moves to 2.27.6 with both bundle digests from the release | yes |
 | final check | tailscale.com v1.104.7 to v1.106.1 in `tunnel/`, with its wireguard-go fork, gvisor, klauspost/compress 1.20.2 and x/mod 0.43.0 (same Go 1.27.4; gomobile's x/mobile unchanged) | no: held at 1.104.7 by the release unit's device sweep (below) |
 | release unit (2026-11-30) | github.com/klauspost/compress v1.20.1 to v1.20.2 in `tunnel/` (indirect, through Tailscale's control client): GO-2026-6865, a panic on two-block frames, which govulncheck found reachable from the tunnel library with Tailscale 1.104.7; the released app has 1.20.1 | yes |
+| release unit's fourth gate (2026-11-30) | Roborazzi 1.79.0 to 1.80.0, the screenshot-test library and its Gradle plugin (tests only: nothing in the app changes), released at 09:21 UTC while that gate ran | yes |
 
 - **Compose BOM and compileSdk 37.1.** BOM 2026.11.01 brings Compose 1.13.0 and Material 3 1.5.0,
   which require compileSdk 37.1: `checkAarMetadata` failed six Compose artifacts against
@@ -719,6 +720,29 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   `E2eVpnTunnelTest` 1 of 1 (218 s, was 127 s, for the same reason). None of the five tailnet runs
   met a slow first handshake, so on the device they show the fix keeps what worked; the slow
   handshake itself is the JVM test's. `TunnelRoutingTest` 10 of 10 on one processor.
+- **Roborazzi 1.80.0, and the update check now runs first (release unit, 2026-11-30).** The
+  fourth gate passed everything up to the update check, which then found Roborazzi 1.80.0, released
+  that morning, 50 minutes in. The owner took it. Its release notes change no default for recording
+  or comparing screenshots: they add an optional setting for how hard each kind of problem fails
+  (`roborazzi.problemSeverity.<id>`; a preview drawn at the wrong scale still fails by default),
+  list only the actions screen readers get in the experimental accessibility legend (the app
+  records no legend), and load the project's classes so a warm test process can be reused.
+  `--write` added the ten Roborazzi 1.80.0 components (17 files, SHA-256 and SHA-512), nothing else
+  and nothing removed; `--verify` passed without changing it.
+  **The screenshot test compared nothing.** `GreetingScreenshotTest`'s recorded image,
+  `app/src/test/screenshots/greeting.png`, was damaged when it was first committed (edcab96): its
+  first byte was rewritten as two (`c2 89` instead of `89`) and its line ends changed, as when a
+  tool saves an image as text, so no version of Roborazzi can read it. The gate and CI run the test
+  without Roborazzi's verify mode, where it only draws, so it passed. It is recorded again with
+  1.80.0 (a real PNG, 227 x 63, the word "Robolectric"). In verify mode it passes with 1.80.0 and
+  with 1.79.0 (the same image from both), and fails with "greeting.png is changed" when another
+  picture is put in its place; the ordinary run passes as before.
+  **The update check runs first.** It reads only the build files, the Actions pins and the Go module
+  lists, nothing a build makes, so `local-pr-check.sh --full` now runs it before anything else and a
+  release that came out since the last run fails the gate in seconds. A copy of this branch with
+  Roborazzi back at 1.79.0 failed the gate after 15 s, naming the four Roborazzi entries; this
+  branch passes it. The advisory check and govulncheck stay where they were, after the release
+  graphs they read are resolved.
 
 ### Memory colours, Light's chips and the test rules (Unit B and D's leftovers)
 
