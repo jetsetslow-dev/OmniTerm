@@ -134,7 +134,7 @@ class E2eShareTunnelTest {
             val config = TailscaleSettings("http://10.0.2.2:8085", authKey, "omniterm-e2e-shares-$stamp").toConfig()
             val tunnelId = saveTunnel(vm, tunnelName, config, TunnelKinds.TAILSCALE)
             // The fixture's address on the internal network, which the tailnet's subnet router routes.
-            throughTunnel(vm, tunnelId, tunnelName, user, pass, address = behind, sftpAddress = null, sftpPort = 0, shot = "share-tunnel-tailscale")
+            throughTunnel(vm, tunnelId, tunnelName, user, pass, address = behind, sftpAddress = null, sftpPort = 0, shot = "share-tunnel-tailscale", firstContact = true)
         }
     }
 
@@ -153,11 +153,12 @@ class E2eShareTunnelTest {
 
     /**
      * SMB, FTP and WebDAV shares at [address] (and SFTP at [sftpAddress], when given) through tunnel
-     * [tunnelId]: each is checked through it, shows its badge, and lists the fixture's files.
+     * [tunnelId]: each is checked through it, shows its badge, and lists the fixture's files. With
+     * [firstContact] the first check is the tunnel's first traffic ([firstContactCheck]).
      */
     private fun throughTunnel(
         vm: AppViewModel, tunnelId: Int, tunnelName: String, user: String, pass: String,
-        address: String, sftpAddress: String?, sftpPort: Int, shot: String,
+        address: String, sftpAddress: String?, sftpPort: Int, shot: String, firstContact: Boolean = false,
     ) {
         fun share(protocol: String, at: String, port: Int, path: String) = NetworkShareEntity(
             name = "E2E share $protocol $stamp", protocol = protocol, address = at, port = port, sharePath = path,
@@ -171,11 +172,9 @@ class E2eShareTunnelTest {
             sftpAddress?.let { share("SFTP", it, sftpPort, "/") },
         ).map(::addShare)
         for (share in shares) {
-            val message = check(vm, share)
-            assertEquals(
-                "${share.name}: online through tunnel \"$tunnelName\" on ${share.address}:${share.port}.",
-                message,
-            )
+            val online = "${share.name}: online through tunnel \"$tunnelName\" on ${share.address}:${share.port}."
+            val message = if (firstContact && share == shares.first()) firstContactCheck(vm, share, tunnelId, online) else check(vm, share)
+            assertEquals(online, message)
             val protocol = share.protocol.lowercase()
             composeRule.assertShareTunnelBadge(vm, share.id, tunnelId, tunnelName, shot = "$shot-$protocol-card")
             val listed = composeRule.browseShare(vm, share, tunnelId, tunnelName, shot = "$shot-$protocol-browse")
@@ -236,6 +235,28 @@ class E2eShareTunnelTest {
         composeRule.waitUntil(timeoutMs) { composeRule.runOnUiThread { message = vm.networkShareMessage }; message != null }
         return message!!
     }
+
+    /**
+     * The first check through a new tailnet node. WireGuard sends nothing until something is dialled,
+     * so this check starts the node's first handshake with the subnet router, and against the
+     * repository's Headscale that took 10 to 20 s (answered on the second or third try), past one
+     * check's 15 s ([ShareRoute.TUNNEL_CHECK_MS]). So a check that failed while the tunnel had no
+     * handshake yet is made again, within [timeoutMs]; once one is done, the next answer is the
+     * result. A tunnel that never shakes hands fails here, saying so.
+     */
+    private fun firstContactCheck(vm: AppViewModel, share: NetworkShareEntity, tunnelId: Int, online: String, timeoutMs: Long = 90_000): String {
+        val until = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val shookHands = handshakeAt(tunnelId) > 0
+            val message = check(vm, share)
+            if (message == online || shookHands) return message
+            assertTrue("no handshake through the tunnel in ${timeoutMs / 1000} s: $message", System.currentTimeMillis() < until)
+            println("E2eShareTunnelTest: first contact before any handshake, checking again: $message")
+        }
+    }
+
+    /** When [tunnelId]'s newest handshake completed (Unix seconds), as of its last connection; 0 before the first. */
+    private fun handshakeAt(tunnelId: Int): Long = TunnelManager.statuses.value[tunnelId]?.lastHandshake ?: 0L
 
     /** Tests [share] again every 20 s until [done], within [timeoutMs]: the last message. */
     private fun checkUntil(vm: AppViewModel, share: NetworkShareEntity, timeoutMs: Long, done: () -> Boolean): String {

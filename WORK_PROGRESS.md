@@ -685,6 +685,19 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   `check-licenses.py` (78 modules, all allowed) pass, and the advisory check finds none at moderate
   or above (210 Maven, 78 Go, 13 Actions). On the device, with this set: `E2eTailscaleTunnelTest`
   1 of 1, 27 s; the tailnet share case failed its first run and passed its second (the flake below).
+- **The tailnet share case's first check (release unit, 2026-11-30).** It failed 2 of 5 runs on
+  Tailscale 1.104.7 with the shares' set ("unreachable through tunnel ... timeout: socket is not
+  established"), on main's set too. **Cause.** WireGuard sends nothing until something is dialled, so
+  the case's first share check is the new node's first traffic, and it dialled at once after sign-in.
+  With tsnet's own log routed to logcat in a test copy of the library, the router answered the first
+  handshake on the second or third try, 10 to 20 s in (then re-advertised its disco key over TSMP),
+  past the check's 15 s (`ShareRoute.TUNNEL_CHECK_MS`); a failed run ended with the handshake still
+  unanswered. The router's own counters agreed (no handshake in failed runs). **Fix (test).** The
+  case's first check is made again only while the tunnel has had no handshake (its
+  `TunnelManager.statuses` handshake time, within 90 s); once one is done, the next answer must be
+  "online", and a tunnel that never shakes hands fails, saying so. **Control.** On the 1.106.1
+  library, which sends nothing, the case fails after 90 s with "no handshake through the tunnel in
+  90 s" (5 checks). **Result.** 5 of 5 on the final set, one of them after one repeat.
 
 ### Memory colours, Light's chips and the test rules (Unit B and D's leftovers)
 
