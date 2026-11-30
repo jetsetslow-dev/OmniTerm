@@ -1583,3 +1583,46 @@ alone), a clean install of this branch's debug build, repo fixtures only. Screen
 | Turned on again | a new reading at once; plain mark (`6-on-again-light`) |
 | `AppDatabaseMigrationTest` | 17 of 17; with the control above, 1 failed for its reason |
 | Not shown on a device | a schedule's or alert's "skipped" lines (JVM only); a terminal dropping by itself (JVM only) |
+
+## CI vulnerability scans (owner, 2026-11-30)
+
+The owner: "make sure these are part of ci vulnerability scans in git so other maintainers prs get
+this caught". govulncheck found GO-2026-6865 (a panic on two-block frames in
+github.com/klauspost/compress 1.20.1, reachable through Tailscale's control client) after main and
+the release had it. Every pull request now checks everything the app ships, not only what it changes.
+
+- **Why it was missed.** GitHub's advisory database has it as GHSA-fpmh-frq8-7rj8, rated **high**,
+  but under the package `github.com/klauspost/compress/zstd`, and `check-dependency-advisories.py`
+  asked only about the modules in `tunnel/go.mod`. It now also asks about each package the shipped
+  library compiles in (`go list -deps`, the Android build with its tags: 444 Go names instead of 78)
+  and fails on unrated advisories as well (`unknown`, which the Go database's entries are); low ones
+  warn. The script ran only in the local gate, and Dependency review sees only changed dependencies.
+- **govulncheck** (golang.org/x/vuln 1.10.0, pinned in the new tools module `tunnel/tools/go.mod`,
+  which Dependabot keeps current) runs on `./omnitunnel` for `android/arm64`, no cgo, with the
+  library's build tags (`scripts/check-go-vulnerabilities.py`). It fails only on code the library can
+  call and prints the ID, the module, the fixed version and how to raise it.
+- **Where.** Both run in **Review dependency changes** (`dependency-review.yml`, already required,
+  run on every PR with no path filter); the advisory check on both release graphs runs in **Validate
+  release SBOM generation** (already required, which builds them). No required check changes. The
+  same workflow runs weekly on main (Monday 02:23 UTC) and by hand, with main's release Maven graph
+  from GitHub's SPDX export of the dependency graph. Permissions stay `contents: read`; `GH_TOKEN` is
+  the job's token, read by `gh` only. `scripts/test-workflow-guards.sh` fails if a scan leaves either
+  job, gains a condition, or runs before the Go toolchain; PR Check's change filter now includes
+  `dependency-review.yml` and `codeql.yml`, so that guard runs when they change.
+- **Exceptions.** `.github/vulnerability-exceptions.toml`, empty, read by both checks
+  (`scripts/vulnerability_checks.py`). Each entry has an ID, reason, reachability, impact, fixed
+  version, added and expiry dates and its approver; an expired or incomplete one fails, one within 7
+  days warns, and every suppressed finding is still printed. AI agents may add one under the
+  maintainer's delegation (no working fix, at most 30 days, one renewal, a backlog row, listed in the
+  PR body; `AI_FIRST_DEVELOPMENT.md`); CODEOWNERS makes @sbvino the file's required reviewer.
+
+| Check | Result |
+| --- | --- |
+| govulncheck, main's `tunnel/` (tailscale.com 1.104.7, compress 1.20.1), scratch copy | failed: GO-2026-6865, compress v1.20.1, fixed in v1.20.2 |
+| the same with compress 1.20.2 (`go get`, `go mod tidy`) | passed: none reachable |
+| advisory check, the same two sets (`--go-mod --go-package --actions`) | failed: GHSA-fpmh-frq8-7rj8 (high) on `compress/zstd@1.20.1`; then passed |
+| this branch's own `tunnel/` | both passed |
+| exception for GHSA-fpmh-frq8-7rj8: current / expired / another ID / agent's for 31 days / 4 days left | passed with "suppressed by exception ..., expires ..." / failed / failed / failed / passed with a warning |
+| `test-vulnerability-checks.py`, `test-check-dependency-advisories.py`, `test-check-go-vulnerabilities.py` | passed; each of 10 rules removed from a copy of the scripts made them fail |
+| `test-workflow-guards.sh` | passed; its 5 new broken copies fail for their reasons |
+| govulncheck step (build govulncheck, then scan) | 4 to 8 s with a warm module cache; 49 s with empty module and build caches, as on a CI runner |

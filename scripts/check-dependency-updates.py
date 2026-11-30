@@ -4,7 +4,7 @@
 Dependabot's weekly run proposes newer versions of what .github/dependabot.yml covers: the Gradle
 dependencies and plugins (the version catalog, coordinates written into build scripts, the plugins
 in settings.gradle.kts, the Gradle wrapper), the pinned GitHub Actions and the Go tunnel library's
-direct modules (tunnel/go.mod). This asks the same
+direct modules (tunnel/go.mod) and govulncheck's (tunnel/tools/go.mod). This asks the same
 repositories about the same dependencies, honours the same ignore rules, and lists each update it
 finds. check-dependency-advisories.py is its counterpart for known vulnerabilities; that one alone
 let AGP 9.5.0 sit for four pushes until Dependabot opened #133. It also lists a newer patch of the
@@ -208,16 +208,20 @@ def action_update(repo, commit, version, tags, rules):
     return found if found and tags[found] != commit else None
 
 
-def go_listing(root):
-    """`go list -m -u -json all` for tunnel/, with the repository's pinned Go toolchain."""
-    if not (root / "tunnel/go.mod").exists():
+# The Go modules Dependabot updates (.github/dependabot.yml's gomod entries).
+GO_MODULES = ("tunnel", "tunnel/tools")
+
+
+def go_listing(root, module="tunnel"):
+    """`go list -m -u -json all` for [module], with the repository's pinned Go toolchain."""
+    if not (root / module / "go.mod").exists():
         return ""
     result = subprocess.run(
-        ["bash", "-c", 'eval "$(./scripts/go-toolchain.sh)" && cd tunnel && go list -m -u -json all'],
+        ["bash", "-c", f'eval "$(./scripts/go-toolchain.sh)" && cd {module} && go list -m -u -json all'],
         cwd=root, capture_output=True, text=True,
     )
     if result.returncode != 0:
-        sys.exit(f"Could not list tunnel/'s Go modules: {result.stderr.strip()}")
+        sys.exit(f"Could not list {module}/'s Go modules: {result.stderr.strip()}")
     return result.stdout
 
 
@@ -285,16 +289,16 @@ def main():
         if found:
             updates.append(f"{repo} {version} -> {found} ({path.relative_to(root).as_posix()})")
 
-    go_modules = go_updates(go_listing(root), rules_for(config, "gomod"))
-    for module, version, found in go_modules:
-        updates.append(f"{module} {version} -> {found} (tunnel/go.mod)")
+    for directory in GO_MODULES:
+        for module, version, found in go_updates(go_listing(root, directory), rules_for(config, "gomod")):
+            updates.append(f"{module} {version} -> {found} ({directory}/go.mod)")
     pinned_go = re.search(r"^GO_VERSION=(\S+)$", (root / "scripts/go-toolchain.sh").read_text(), re.M)
     if pinned_go:
         found = go_toolchain_update(pinned_go.group(1), json.loads(fetch(GO_RELEASES) or "[]"))
         if found:
             updates.append(f"Go {pinned_go.group(1)} -> {found} (scripts/go-toolchain.sh: version and checksums)")
 
-    checked = f"{len(dependencies)} Gradle, {len(actions)} Actions, Go tunnel modules"
+    checked = f"{len(dependencies)} Gradle, {len(actions)} Actions, Go modules (tunnel, tunnel/tools)"
     for line in updates:
         print(line)
     if updates:

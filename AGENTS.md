@@ -43,7 +43,8 @@ These rules apply to every contributor and automation tool working in this repos
   open a PR for (`scripts/check-dependency-updates.py`; take them in the change, or hold one in
   `.github/dependabot.yml` with its reason and the condition that lifts it), dependencies with a known
   vulnerability (`scripts/check-dependency-advisories.py`, Dependabot's database and graphs, the Go
-  modules included) and CodeQL alerts in Kotlin/Java and Go (`scripts/local-codeql.sh`, the
+  modules and packages included, unrated advisories failing; and `scripts/check-go-vulnerabilities.py`,
+  govulncheck on the tunnel library; both also run on every PR, in required checks) and CodeQL alerts in Kotlin/Java and Go (`scripts/local-codeql.sh`, the
   workflow's CLI version and `security-extended` queries, over the test sources too, which only
   main's run compiles; it prints how to install the Java CLI and
   fetches the Go bundle itself, checked against its digest). Bump the CLI pin and both digests in
@@ -51,6 +52,10 @@ These rules apply to every contributor and automation tool working in this repos
   the release workflow makes (R8 on both flavors, the Play bundle, one open-source APK per
   architecture plus the universal one) and checks it with `scripts/verify-release-apks.py`, as the
   workflow does before it uploads; the workflow guards keep that check ahead of every upload.
+- A vulnerability with no usable fix passes only through an entry in
+  `.github/vulnerability-exceptions.toml`. An agent may add one without asking first, strictly under
+  the rules in that file's header and `AI_FIRST_DEVELOPMENT.md` (no working fix, at most 30 days, a
+  backlog row, listed under "Vulnerability exceptions" in the PR body); never when a fix works.
 - Do not copy a block of code to reuse it: extract the shared code and move every copy onto it.
   `scripts/check-duplicates.py` fails the gate and CI on a new copied block. Its baseline
   (`scripts/duplicate-code-baseline.json`) is empty; only `--update-baseline` adds to it, and that
