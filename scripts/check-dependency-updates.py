@@ -11,9 +11,14 @@ let AGP 9.5.0 sit for four pushes until Dependabot opened #133. It also lists a 
 Go toolchain scripts/go-toolchain.sh pins, which Dependabot cannot see: its security fixes ship
 inside the app's tunnel library.
 
-Usage: check-dependency-updates.py [--root DIR]
+With --report FILE it only reports: it prints the same list, writes it to FILE for the dependency
+lane (the pull requests that take updates, apart from features and fixes) and exits 0, as the push
+gate runs it. Without it, as `local-pr-check.sh --full` runs it, any update fails.
+
+Usage: check-dependency-updates.py [--root DIR] [--report FILE]
 """
 import argparse
+import datetime
 import importlib.util
 import json
 import pathlib
@@ -257,6 +262,18 @@ def go_toolchain_update(pinned, releases):
     return max(newer, key=version_key, default=None)
 
 
+def write_report(path, root, updates, checked):
+    """The update list for the dependency lane, at [path]: what was checked, when, on which commit."""
+    commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+    when = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f"# Updates Dependabot would propose, {when}, on {commit or 'an unknown commit'} ({checked} checked)."]
+    lines += ["# None." if not updates else "# Each goes to the dependency lane: Dependabot's own pull request, or one of its own."]
+    path.write_text("\n".join(lines + updates) + "\n")
+    print(f"Dependency updates: {len(updates)} Dependabot would propose ({checked} checked); report only, "
+          f"listed in {path} for the dependency lane.")
+
+
 def rules_for(config, ecosystem):
     return [r for u in config["updates"] if u["package-ecosystem"] == ecosystem for r in u.get("ignore", [])]
 
@@ -264,6 +281,8 @@ def rules_for(config, ecosystem):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", default=pathlib.Path(__file__).resolve().parent.parent, type=pathlib.Path)
+    parser.add_argument("--report", type=pathlib.Path,
+                        help="report only: list the updates, write them to this file and exit 0")
     args = parser.parse_args()
     root = args.root
     config = yaml.safe_load((root / ".github/dependabot.yml").read_text())
@@ -301,6 +320,9 @@ def main():
     checked = f"{len(dependencies)} Gradle, {len(actions)} Actions, Go modules (tunnel, tunnel/tools)"
     for line in updates:
         print(line)
+    if args.report:
+        write_report(args.report, root, updates, checked)
+        return
     if updates:
         sys.exit(
             f"Dependency updates: {len(updates)} Dependabot would propose ({checked} checked). Take "
