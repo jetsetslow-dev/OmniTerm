@@ -91,6 +91,8 @@ object TunnelManager {
         val node: String,
     ) {
         @Volatile var lastUsed: Long = 0
+        /** When it started ([clock]). */
+        @Volatile var startedAt: Long = 0
     }
 
     private val running = ConcurrentHashMap<Int, Running>()
@@ -181,7 +183,7 @@ object TunnelManager {
             // A tunnel that is up but not signed in fails closed here, whatever its kind.
             notRunning(run)?.let { throw IOException(it) }
             return try {
-                run.tunnel.dial(host, port, timeoutMs)
+                dialUntilFirstHandshake(run, host, port, timeoutMs)
             } catch (e: IOException) {
                 throw silentPeer(run, e) ?: e
             }
@@ -236,13 +238,40 @@ object TunnelManager {
     }
 
     /**
+     * Dials [host]:[port] through [run], letting a tunnel that just started finish its first
+     * handshake. WireGuard sends nothing until a connection is dialled, so the first one starts the
+     * handshake, and the peer can answer it late: a tailnet's subnet router answers once its control
+     * server has told it about this new node (10 to 20 s against the repository's Headscale), past a
+     * share check's or an SSH connect's 15 s. So, through a kind that reports its handshakes, a dial
+     * that timed out before the tunnel's first handshake, within [FIRST_HANDSHAKE_WINDOW_MS] of its
+     * start, is made again, at most [FIRST_HANDSHAKE_REDIALS] times. After a handshake, or later, a
+     * timeout is the answer, so a peer that never answers costs one timeout per dial again. Nebula
+     * and Cloudflare Access report no handshakes and dial once.
+     */
+    private fun dialUntilFirstHandshake(run: Running, host: String, port: Int, timeoutMs: Int): TunnelLink {
+        var redials = if (run.kind in REPORTS_HANDSHAKES) FIRST_HANDSHAKE_REDIALS else 0
+        while (true) {
+            val beforeFirstHandshake = run.tunnel.lastHandshake <= 0
+            try {
+                return run.tunnel.dial(host, port, timeoutMs)
+            } catch (e: IOException) {
+                val justStarted = clock() - run.startedAt < FIRST_HANDSHAKE_WINDOW_MS
+                if (!beforeFirstHandshake || !justStarted || !timedOut(e) || redials-- <= 0) throw e
+            }
+        }
+    }
+
+    /** Whether [failure] is a dial that nothing answered in time, as the Go library and Java report it. */
+    private fun timedOut(failure: IOException): Boolean = failure.message?.contains("timeout", ignoreCase = true) == true
+
+    /**
      * A WireGuard tunnel starts without its peer (WireGuard has no connection to fail), so a peer
      * that does not answer showed as each host behind it timing out. A dial that timed out while
      * the peer has sent no handshake for [PEER_SILENT_AFTER_S] is the tunnel down, in its name;
      * with a recent handshake it is the host that did not answer. Null when it is not that.
      */
     private fun silentPeer(run: Running, failure: IOException): IOException? {
-        if (run.kind != TunnelKinds.WIREGUARD || failure.message?.contains("timeout", ignoreCase = true) != true) return null
+        if (run.kind != TunnelKinds.WIREGUARD || !timedOut(failure)) return null
         val last = run.tunnel.lastHandshake
         val silentFor = clock() / 1000 - last
         if (last > 0 && silentFor <= PEER_SILENT_AFTER_S) return null
@@ -296,6 +325,7 @@ object TunnelManager {
         _problems.value = _problems.value - id
         Running(tunnel, fingerprint, entity.name, entity.kind, identity).also {
             it.lastUsed = clock()
+            it.startedAt = it.lastUsed
             running[id] = it
             refresh()
         }
@@ -357,6 +387,15 @@ object TunnelManager {
 
     /** WireGuard's REJECT_AFTER_TIME: a peer silent this long has no session left. */
     const val PEER_SILENT_AFTER_S = 180L
+
+    /** How many more times a dial that timed out before a tunnel's first handshake is made ([dialUntilFirstHandshake]). */
+    const val FIRST_HANDSHAKE_REDIALS = 2
+
+    /** How long after a tunnel starts its first handshake is waited for ([dialUntilFirstHandshake]). */
+    const val FIRST_HANDSHAKE_WINDOW_MS = 60_000L
+
+    /** Kinds whose engine reports when a handshake completed; the others report 0 throughout. */
+    private val REPORTS_HANDSHAKES = setOf(TunnelKinds.WIREGUARD, TunnelKinds.TAILSCALE)
 
     /** Kinds that carry only a host's SSH session ([TunnelUse.SSH]). */
     private val SSH_ONLY = setOf(TunnelKinds.CLOUDFLARE_ACCESS)

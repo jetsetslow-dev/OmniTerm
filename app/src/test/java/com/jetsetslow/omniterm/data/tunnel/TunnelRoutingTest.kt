@@ -8,6 +8,8 @@ import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.PingEngine
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
+import com.jetsetslow.omniterm.data.shares.ShareRoute
+import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.socketFactoryFor
 import org.junit.After
@@ -87,6 +89,12 @@ class TunnelRoutingTest {
                     if (host == "refused.inside") throw IOException("Connection refused through the tunnel")
                     // What the Go library says when nothing answered within the timeout.
                     if (host == "silent.inside") throw IOException("timeout: socket is not established")
+                    // A peer that answers the tunnel's first handshake late: the dial that started it
+                    // timed out, and by the next one the peer has answered.
+                    if (host == "late.inside" && handshake <= 0L) {
+                        handshake = now / 1000
+                        throw IOException("timeout: socket is not established")
+                    }
                     return SocketLink(Socket("127.0.0.1", inside.port)).also { synchronized(open) { open += it } }
                 }
                 override val connections: Int get() = synchronized(open) { open.count { !it.socket.isClosed } }
@@ -199,6 +207,59 @@ class TunnelRoutingTest {
         tunnels[1] = tunnels.getValue(1).copy(kind = TunnelKinds.NEBULA)
         engine.handshake = 0
         assertThat(TunnelManager.isTunnelDown(dialFailure())).isFalse()
+    }
+
+    /**
+     * The first dial through a new tunnel starts its first handshake, and the peer can answer late (a
+     * tailnet's subnet router answers once its control server has told it about the new node). That
+     * dial timed out, so a share's first check said "unreachable" and a host's first connect failed,
+     * and the next was fine. A dial that timed out before any handshake, in the tunnel's first
+     * minute, is now made again, at most twice; after a handshake, or later, a timeout is the answer.
+     */
+    @Test
+    fun theFirstDialThroughATunnelWaitsForItsFirstHandshake() {
+        val check = ShareRoute.TUNNEL_CHECK_MS
+        for (kind in listOf(TunnelKinds.WIREGUARD, TunnelKinds.TAILSCALE)) {
+            TunnelManager.stopAll()
+            tunnels[1] = tunnels.getValue(1).copy(kind = kind)
+            engine.handshake = 0
+            engine.dials.clear()
+            val answer = ShareTunnelSockets.reach(ShareRoute(1), "SMB", "late.inside", 445, check)
+            assertWithMessage("$kind: a share's first check").that(answer).isNull()
+            assertThat(engine.dials).containsExactly("late.inside:445/$check", "late.inside:445/$check").inOrder()
+
+            engine.handshake = 0
+            val host = SshCredentials("late.inside", 22, "u", tunnelId = 1)
+            socketFactoryFor(host).createSocket(host.host, host.port).close()
+        }
+
+        // After a handshake, a timeout is the host's: one dial.
+        TunnelManager.stopAll()
+        tunnels[1] = tunnels.getValue(1).copy(kind = TunnelKinds.WIREGUARD)
+        val silent = SshCredentials("silent.inside", 22, "u", tunnelId = 1)
+        engine.handshake = now / 1000 - 60
+        engine.dials.clear()
+        assertThrows(JSchException::class.java) { socketFactoryFor(silent).createSocket(silent.host, silent.port) }
+        assertThat(engine.dials).hasSize(1)
+
+        // A peer that never answers: the first dial and two more, then the tunnel is down.
+        engine.handshake = 0
+        engine.dials.clear()
+        val never = assertThrows(JSchException::class.java) { socketFactoryFor(silent).createSocket(silent.host, silent.port) }
+        assertThat(engine.dials).hasSize(1 + TunnelManager.FIRST_HANDSHAKE_REDIALS)
+        assertThat(TunnelManager.isTunnelDown(never.message.orEmpty())).isTrue()
+        // A minute after the tunnel started, it is no longer waited for: one timeout per dial.
+        now += TunnelManager.FIRST_HANDSHAKE_WINDOW_MS
+        engine.dials.clear()
+        assertThrows(JSchException::class.java) { socketFactoryFor(silent).createSocket(silent.host, silent.port) }
+        assertThat(engine.dials).hasSize(1)
+
+        // Nebula reports no handshakes, so nothing tells a slow first one from a host that is down.
+        TunnelManager.stopAll()
+        tunnels[1] = tunnels.getValue(1).copy(kind = TunnelKinds.NEBULA)
+        engine.dials.clear()
+        assertThrows(JSchException::class.java) { socketFactoryFor(silent).createSocket(silent.host, silent.port) }
+        assertThat(engine.dials).hasSize(1)
     }
 
     @Test

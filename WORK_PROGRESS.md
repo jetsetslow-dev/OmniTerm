@@ -168,6 +168,10 @@ negative control. Review and merge remain the owner's.
   That message names the share and says to pick another tunnel in the share's settings (it used
   to speak of "this host").
 - OmniTerm has no FTPS (FTP over TLS): an FTP share is plain FTP, directly or through a tunnel.
+- The first check of a share, or the first connection to a host, through a WireGuard or Tailscale
+  tunnel that just started waits for the tunnel to finish connecting, instead of saying
+  "unreachable" when the other end is slow to answer at first. It tries up to three times in the
+  tunnel's first minute; after that, or once the tunnel is connected, one try is the answer.
 - A share's card gives its name a line of its own, with the tunnel badge; its status is on the
   line below. Beside the card's buttons the status and badge used to leave the name a few letters,
   or none when the status said "Offline (tunnel down)".
@@ -687,19 +691,34 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   `check-licenses.py` (78 modules, all allowed) pass, and the advisory check finds none at moderate
   or above (210 Maven, 78 Go, 13 Actions). On the device, with this set: `E2eTailscaleTunnelTest`
   1 of 1, 27 s; the tailnet share case failed its first run and passed its second (the flake below).
-- **The tailnet share case's first check (release unit, 2026-11-30).** It failed 2 of 5 runs on
-  Tailscale 1.104.7 with the shares' set ("unreachable through tunnel ... timeout: socket is not
-  established"), on main's set too. **Cause.** WireGuard sends nothing until something is dialled, so
-  the case's first share check is the new node's first traffic, and it dialled at once after sign-in.
-  With tsnet's own log routed to logcat in a test copy of the library, the router answered the first
-  handshake on the second or third try, 10 to 20 s in (then re-advertised its disco key over TSMP),
-  past the check's 15 s (`ShareRoute.TUNNEL_CHECK_MS`); a failed run ended with the handshake still
-  unanswered. The router's own counters agreed (no handshake in failed runs). **Fix (test).** The
-  case's first check is made again only while the tunnel has had no handshake (its
-  `TunnelManager.statuses` handshake time, within 90 s); once one is done, the next answer must be
-  "online", and a tunnel that never shakes hands fails, saying so. **Control.** On the 1.106.1
-  library, which sends nothing, the case fails after 90 s with "no handshake through the tunnel in
-  90 s" (5 checks). **Result.** 5 of 5 on the final set, one of them after one repeat.
+- **The first check through a tunnel that just started (release unit, 2026-11-30; the owner: "fix
+  in the pr").** **Symptom.** The tailnet share device case failed 2 of 5 runs ("unreachable through
+  tunnel ... timeout: socket is not established"), on main's Tailscale too, and passed on the next
+  run. **Cause.** WireGuard sends nothing until something is dialled, so a tunnel's first dial
+  starts its first handshake, and the case dialled at once after sign-in. With tsnet's own log
+  routed to logcat in a test copy of the library, the subnet router answered the first handshake on
+  the second or third try, 10 to 20 s in (it answers once Headscale has told it about the new node,
+  then re-advertised its disco key over TSMP), past the share check's 15 s
+  (`ShareRoute.TUNNEL_CHECK_MS`, the app's own limit); the router's counters agreed. A host's first
+  SSH connect has the same 15 s and the same race; the host suite passed only because its screens
+  take time before it dials. **Fix (app).** `TunnelManager.dial`, which every host, share, check
+  and HTTP client goes through, now makes a dial that timed out before the tunnel's first
+  handshake, within a minute of its start, again, at most twice (`FIRST_HANDSHAKE_REDIALS`,
+  `FIRST_HANDSHAKE_WINDOW_MS`), for the kinds that report handshakes (WireGuard, Tailscale). After a
+  handshake, or later, a timeout is the answer as before, so a peer that never answers costs one
+  timeout per dial again after the first minute. The test-side wait first added for it (`ffedd63`)
+  is gone, so the device case proves the app. **Test.**
+  `TunnelRoutingTest.theFirstDialThroughATunnelWaitsForItsFirstHandshake`: a peer that answers the
+  first handshake late, for a share's check and a host's connect, on WireGuard and Tailscale; one
+  dial after a handshake; three for a silent peer, then one after the first minute; one for Nebula.
+  **Control.** With the single dial back, it fails: "wireguard: a share's first check, expected:
+  null, but was: timeout: socket is not established". The 61 tests of the tunnel classes pass.
+  **Device**, on the fixed build with the test-side wait gone: the tailnet share case 5 of 5 (21 to
+  27 s), the Nebula case 5 of 5, the WireGuard case 5 of 5 (134 s, was 75 s: its tunnel whose peer
+  never answers now gets the first minute's redials), `E2eTailscaleTunnelTest` 1 of 1 (27 s) and
+  `E2eVpnTunnelTest` 1 of 1 (218 s, was 127 s, for the same reason). None of the five tailnet runs
+  met a slow first handshake, so on the device they show the fix keeps what worked; the slow
+  handshake itself is the JVM test's. `TunnelRoutingTest` 10 of 10 on one processor.
 
 ### Memory colours, Light's chips and the test rules (Unit B and D's leftovers)
 
@@ -1630,7 +1649,9 @@ API 35 emulator (own AVD `c3v-api35`, `emulator-5554`), clean installs of the de
 fixtures only (`./scripts/test-hosts.sh verify` passed, nothing rebuilt), each suite through
 `./scripts/test-hosts.sh suite`. The suites ran on `ffedd63`; backup, Access and the normal rebuild
 on the merge with the vulnerability scans (`a99af73`), which changes no app code. 42 tests run, 42
-passed, none failed; one skipped by its opt-in and then run on its own.
+passed, none failed; one skipped by its opt-in and then run on its own. The first-handshake fix
+(above, under the dependency updates) changed how every tunnel dials, so the tunnel suites it
+touches ran again on it, as the last rows say.
 
 | Install | Suite (arguments) | Result |
 | --- | --- | --- |
@@ -1649,12 +1670,12 @@ passed, none failed; one skipped by its opt-in and then run on its own.
 | same | `E2eProxmoxTest` (`omniterm_e2e_proxmox=yes pve_token pve_audit_token pve_fingerprint`) | 3 of 3; 1 skipped by its opt-in |
 | same | `E2eProxmoxTest#aServerBehindATailnetIsReadThroughItAndNeverDirectly` (`omniterm_e2e_proxmox=yes omniterm_e2e_proxmox_tailnet=yes pve_token pve_fingerprint ts_key pve_behind`) | 1 of 1 |
 | same | `E2eLevelColoursTest` (`omniterm_e2e_colours=yes`) | 1 of 1, 10 s |
-| same | `E2eVpnTunnelTest` (`omniterm_e2e_vpn=yes wg_client_key wg_server_pub user pass`) | 1 of 1, 127 s |
-| same | `E2eTailscaleTunnelTest` (`omniterm_e2e_tailscale=yes ts_key ts_behind user pass`) | 1 of 1, 27 s (Tailscale 1.104.7) |
+| same | `E2eVpnTunnelTest` (`omniterm_e2e_vpn=yes wg_client_key wg_server_pub user pass`) | 1 of 1, 127 s, then 1 of 1 on the fix (218 s) |
+| same | `E2eTailscaleTunnelTest` (`omniterm_e2e_tailscale=yes ts_key ts_behind user pass`) | 1 of 1, 27 s (Tailscale 1.104.7), then 1 of 1 on the fix |
 | same | `E2eNebulaTunnelTest` (`omniterm_e2e_nebula=yes nebula_config user pass`) | 1 of 1, 63 s |
-| same | `E2eShareTunnelTest#sharesBehindAWireGuardTunnelAreReachedOnlyThroughIt` (`omniterm_e2e_share_tunnels=yes wg_client_key wg_server_pub user pass network_host`) | 1 of 1, 75 s |
-| same | `E2eShareTunnelTest#sharesBehindATailnetAreReachedOnlyThroughIt` (`omniterm_e2e_share_tailscale=yes ts_key shares_behind user pass`) | 1 of 1, 22 s, no repeat needed (5 of 5 before, one after a repeat) |
-| same | `E2eShareTunnelTest#sharesBehindANebulaNodeAreReachedOnlyThroughIt` (`omniterm_e2e_share_nebula=yes nebula_config user pass`) | 1 of 1, 12 s |
+| same | `E2eShareTunnelTest#sharesBehindAWireGuardTunnelAreReachedOnlyThroughIt` (`omniterm_e2e_share_tunnels=yes wg_client_key wg_server_pub user pass network_host`) | 1 of 1, 75 s, then 5 of 5 on the fix (134 s) |
+| same | `E2eShareTunnelTest#sharesBehindATailnetAreReachedOnlyThroughIt` (`omniterm_e2e_share_tailscale=yes ts_key shares_behind user pass`) | 1 of 1, 22 s, then 5 of 5 on the first-handshake fix with no wait in the test |
+| same | `E2eShareTunnelTest#sharesBehindANebulaNodeAreReachedOnlyThroughIt` (`omniterm_e2e_share_nebula=yes nebula_config user pass`) | 1 of 1, 12 s, then 5 of 5 on the fix |
 | clean | `E2eBackupRestoreSettingsTest#makeABackupWithTheSettingsChanged` (`omniterm_e2e_backup_settings=make`), the backup copied off, a clean install, copied back, then `#restoreItOnACleanInstallAndSeeEachSettingBack` (`=check`) | 1 of 1 and 1 of 1, 16 s and 14 s |
 | clean, Access fixture library (`build-tunnel.sh --access-fixture`), lab hosts | `E2eCloudflareAccessTunnelTest` (`omniterm_e2e_access=yes access_config access_ca user pass`) | 1 of 1, 130 s; then the normal app rebuilt and `check-tunnel-seam.py --built`: 7 files free of the seam |
 
