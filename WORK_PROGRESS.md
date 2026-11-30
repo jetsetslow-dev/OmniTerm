@@ -610,7 +610,8 @@ in the phone's settings, as in other Android apps (Compose 1.13).
 | final check (2026-11-29) | AGP 9.5.2 to 9.5.3 | yes |
 | final check | Gradle wrapper 9.9.2 to 9.9.3, by the wrapper task with Gradle's published SHA-256 (`4f2135b7...`, the same on gradle.org's checksum page and `services.gradle.org`); the wrapper jar and scripts did not change | yes |
 | final check | github/codeql-action v4.39.4 to v4.39.5 (`915412ff`, 5 pins), which runs CodeQL 2.27.6; `scripts/local-codeql.sh` moves to 2.27.6 with both bundle digests from the release | yes |
-| final check | tailscale.com v1.104.7 to v1.106.1 in `tunnel/`, with its wireguard-go fork, gvisor, klauspost/compress 1.20.2 and x/mod 0.43.0 (same Go 1.27.4; gomobile's x/mobile unchanged) | yes |
+| final check | tailscale.com v1.104.7 to v1.106.1 in `tunnel/`, with its wireguard-go fork, gvisor, klauspost/compress 1.20.2 and x/mod 0.43.0 (same Go 1.27.4; gomobile's x/mobile unchanged) | no: held at 1.104.7 by the release unit's device sweep (below) |
+| release unit (2026-11-30) | github.com/klauspost/compress v1.20.1 to v1.20.2 in `tunnel/` (indirect, through Tailscale's control client): GO-2026-6865, a panic on two-block frames, which govulncheck found reachable from the tunnel library with Tailscale 1.104.7; the released app has 1.20.1 | yes |
 
 - **Compose BOM and compileSdk 37.1.** BOM 2026.11.01 brings Compose 1.13.0 and Material 3 1.5.0,
   which require compileSdk 37.1: `checkAarMetadata` failed six Compose artifacts against
@@ -660,6 +661,30 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   allowed); its changelog had no 1.106 entry yet when checked, so its device suite
   (`E2eTailscaleTunnelTest`) is what proves it. Updates: none left. Advisories: none (210 Maven,
   78 Go, 13 Actions). Only GitHub-owned Actions moved, so the Actions allowlist is unchanged.
+
+- **Tailscale 1.106.1 held (release unit, 2026-11-30).** Its device suite did not pass:
+  `E2eTailscaleTunnelTest` failed 4 of 4 on the 1.106.1 build ("SSH Error: timeout: socket is not
+  established"). Control had the phone (the node connected, with its endpoints, disco key and home
+  relay in the router's map), but the router got nothing from it (`rx=0 tx=0`, no handshake,
+  polled every 3 s through each run). The same app built against main's module set (tailscale.com
+  1.104.7, by `-Pomniterm.tunnelAar` with an `android/amd64` library from `build-tunnel.sh`, its
+  `libgojni.so` reading v1.104.7) passed 2 of 2, with traffic both ways. The update changed only
+  `tunnel/go.mod` and `go.sum`, so both are back at their state before it: tailscale.com 1.104.7
+  with the wireguard-go fork, gVisor, klauspost/compress 1.20.1 and x/mod 0.42.0 it was proved
+  with, keeping #161's other update (golang.org/x/net 0.63.0) and DefinedNet/dnsconfig, which need
+  nothing newer. `.github/dependabot.yml` holds tailscale.com `>= 1.106.0, < 1.107.0`, so 1.107 and
+  later are still proposed. Why 1.106 sends nothing to a subnet router here is in the backlog.
+- **GO-2026-6865 (release unit, 2026-11-30).** Before the hold, govulncheck 1.10.0 (source mode,
+  `GOOS=android GOARCH=arm64`, the library's build tags, `./omnitunnel`) found one reachable entry in
+  the 1.104.7 set: GO-2026-6865, a panic on two-block frames in github.com/klauspost/compress 1.20.1,
+  fixed in 1.20.2. The released app has 1.20.1; 1.106.1 brought 1.20.2. `check-dependency-advisories.py`
+  reported none at moderate or above, as the entry has no severity rating. No Tailscale security
+  bulletin was fixed in 1.106.0 or 1.106.1, and none affects 1.104.7. So, with the owner's approval,
+  only klauspost/compress moves, to 1.20.2 (its `go.sum` hashes the same as the 1.106.1 set's;
+  `go mod tidy -diff` clean). govulncheck on the final set: 0 reachable. `test-tunnel.sh` and
+  `check-licenses.py` (78 modules, all allowed) pass, and the advisory check finds none at moderate
+  or above (210 Maven, 78 Go, 13 Actions). On the device, with this set: `E2eTailscaleTunnelTest`
+  1 of 1, 27 s; the tailnet share case failed its first run and passed its second (the flake below).
 
 ### Memory colours, Light's chips and the test rules (Unit B and D's leftovers)
 
