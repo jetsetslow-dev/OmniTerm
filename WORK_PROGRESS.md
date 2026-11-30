@@ -678,7 +678,9 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   `GOOS=android GOARCH=arm64`, the library's build tags, `./omnitunnel`) found one reachable entry in
   the 1.104.7 set: GO-2026-6865, a panic on two-block frames in github.com/klauspost/compress 1.20.1,
   fixed in 1.20.2. The released app has 1.20.1; 1.106.1 brought 1.20.2. `check-dependency-advisories.py`
-  reported none at moderate or above, as the entry has no severity rating. No Tailscale security
+  reported none at moderate or above: GitHub rates the advisory (GHSA-fpmh-frq8-7rj8) high but files
+  it under the package `github.com/klauspost/compress/zstd`, and the script asked about module names
+  only (it asks about packages too since the vulnerability scans merged here). No Tailscale security
   bulletin was fixed in 1.106.0 or 1.106.1, and none affects 1.104.7. So, with the owner's approval,
   only klauspost/compress moves, to 1.20.2 (its `go.sum` hashes the same as the 1.106.1 set's;
   `go mod tidy -diff` clean). govulncheck on the final set: 0 reachable. `test-tunnel.sh` and
@@ -1621,6 +1623,48 @@ alone), a clean install of this branch's debug build, repo fixtures only. Screen
 | Turned on again | a new reading at once; plain mark (`6-on-again-light`) |
 | `AppDatabaseMigrationTest` | 17 of 17; with the control above, 1 failed for its reason |
 | Not shown on a device | a schedule's or alert's "skipped" lines (JVM only); a terminal dropping by itself (JVM only) |
+
+### Release device sweep (2026-11-30)
+
+API 35 emulator (own AVD `c3v-api35`, `emulator-5554`), clean installs of the debug build, repository
+fixtures only (`./scripts/test-hosts.sh verify` passed, nothing rebuilt), each suite through
+`./scripts/test-hosts.sh suite`. The suites ran on `ffedd63`; backup, Access and the normal rebuild
+on the merge with the vulnerability scans (`a99af73`), which changes no app code. 42 tests run, 42
+passed, none failed; one skipped by its opt-in and then run on its own.
+
+| Install | Suite (arguments) | Result |
+| --- | --- | --- |
+| clean, no lab host | `E2eHostSortTest` (`omniterm_e2e_sort=yes host port user pass second_port third_port=2206`) | 1 of 1, 13 s |
+| clean, no lab host | `E2eAlertPauseTest` (`omniterm_e2e_alert_pause=yes host port user pass second_port`) | 1 of 1, 37 s |
+| clean, no lab host | `E2eAutoRefreshTest` (`omniterm_e2e_autorefresh=yes host port user pass second_port`) | 1 of 1, 47 s |
+| clean, no lab host | `data.AppDatabaseMigrationTest` | 17 of 17, 7 s |
+| clean, lab host provisioned and trusted | `E2eFleetTagsTest` (`omniterm_e2e_fleet_tags=yes host`) | 1 of 1, 16 s |
+| same, plus the persistent split host | `E2eAppSurfaceStressTest` (`omniterm_e2e_surfaces=yes omniterm_e2e_sftp_home`) | 1 of 1, 17 s |
+| same | `E2eAppLockWindowTest` (`omniterm_e2e_applock_window=yes`) | 1 of 1, 92 s |
+| same | `E2eTerminalStressTest` (`omniterm_e2e_terminal=yes`) | 1 of 1, 79 s |
+| same | `E2ePingCountsTest` (`omniterm_e2e_ping=yes`) | 1 of 1, 39 s |
+| same | `E2eTermHostErrorsTest` (`omniterm_e2e_term_hosts=yes user pass`) | 1 of 1, 26 s |
+| same | `E2eHostScanDiscoveryTest` (`omniterm_e2e_discovery=yes`) | 1 of 1, 25 s |
+| same | `E2eSnmpDevicesTest` (`omniterm_e2e_snmp=yes snmp_community snmp_pass`) | 1 of 1, 34 s |
+| same | `E2eProxmoxTest` (`omniterm_e2e_proxmox=yes pve_token pve_audit_token pve_fingerprint`) | 3 of 3; 1 skipped by its opt-in |
+| same | `E2eProxmoxTest#aServerBehindATailnetIsReadThroughItAndNeverDirectly` (`omniterm_e2e_proxmox=yes omniterm_e2e_proxmox_tailnet=yes pve_token pve_fingerprint ts_key pve_behind`) | 1 of 1 |
+| same | `E2eLevelColoursTest` (`omniterm_e2e_colours=yes`) | 1 of 1, 10 s |
+| same | `E2eVpnTunnelTest` (`omniterm_e2e_vpn=yes wg_client_key wg_server_pub user pass`) | 1 of 1, 127 s |
+| same | `E2eTailscaleTunnelTest` (`omniterm_e2e_tailscale=yes ts_key ts_behind user pass`) | 1 of 1, 27 s (Tailscale 1.104.7) |
+| same | `E2eNebulaTunnelTest` (`omniterm_e2e_nebula=yes nebula_config user pass`) | 1 of 1, 63 s |
+| same | `E2eShareTunnelTest#sharesBehindAWireGuardTunnelAreReachedOnlyThroughIt` (`omniterm_e2e_share_tunnels=yes wg_client_key wg_server_pub user pass network_host`) | 1 of 1, 75 s |
+| same | `E2eShareTunnelTest#sharesBehindATailnetAreReachedOnlyThroughIt` (`omniterm_e2e_share_tailscale=yes ts_key shares_behind user pass`) | 1 of 1, 22 s, no repeat needed (5 of 5 before, one after a repeat) |
+| same | `E2eShareTunnelTest#sharesBehindANebulaNodeAreReachedOnlyThroughIt` (`omniterm_e2e_share_nebula=yes nebula_config user pass`) | 1 of 1, 12 s |
+| clean | `E2eBackupRestoreSettingsTest#makeABackupWithTheSettingsChanged` (`omniterm_e2e_backup_settings=make`), the backup copied off, a clean install, copied back, then `#restoreItOnACleanInstallAndSeeEachSettingBack` (`=check`) | 1 of 1 and 1 of 1, 16 s and 14 s |
+| clean, Access fixture library (`build-tunnel.sh --access-fixture`), lab hosts | `E2eCloudflareAccessTunnelTest` (`omniterm_e2e_access=yes access_config access_ca user pass`) | 1 of 1, 130 s; then the normal app rebuilt and `check-tunnel-seam.py --built`: 7 files free of the seam |
+
+The first pass (on `8cf7b95`, with Tailscale 1.106.1) had seven failures. Two were the Tailscale
+regression (`E2eTailscaleTunnelTest`, and the tailnet share case's run). Five came from the sweep's
+setup and one-offs. `E2eFleetTagsTest`, `E2eHostSortTest`, `E2eAlertPauseTest` and
+`E2eAutoRefreshTest` met a second row with the lab host's address, and the app refused the
+duplicate, as it should: the sweep's copied persistent host for the first, the provisioned lab host
+for the other three. Hence the installs above. `E2eHostScanDiscoveryTest` once lost window focus
+(Espresso found no focused root when it closed the keyboard) and passed on the next run.
 
 ## CI vulnerability scans (owner, 2026-11-30)
 
