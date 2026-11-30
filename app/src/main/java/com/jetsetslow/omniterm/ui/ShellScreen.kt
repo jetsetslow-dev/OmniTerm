@@ -90,6 +90,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -97,8 +100,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -116,6 +117,7 @@ import com.jetsetslow.omniterm.data.term.TermRow
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.data.term.TerminalSnapshot
 import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -126,13 +128,19 @@ import kotlin.math.ceil
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.ui.theme.TerminalPalette
+import com.jetsetslow.omniterm.ui.theme.terminalPalette
 
+/**
+ * [srv]'s own sessions: open in the background, and saved tmux sessions to resume, with a new
+ * session (and its tmux choice) below. Other hosts' sessions are in the header's Open menu.
+ */
 @Composable
-private fun SessionPicker(viewModel: AppViewModel) {
+private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
     val chrome = shellChromePalette()
-    val sessions = viewModel.activeSessions
+    val sessions = viewModel.activeSessions.filter { it.serverId == srv.id }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
-    val restorableSessions = viewModel.resumableSavedSessions
+    val restorableSessions = viewModel.resumableSavedSessions.filter { it.serverId == srv.id }
     val ageNowMs = rememberSessionAgeClock(active = true)
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text(stringResource(R.string.active_sessions), color = chrome.text, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.display, fontSize = 20.sp)
@@ -153,13 +161,17 @@ private fun SessionPicker(viewModel: AppViewModel) {
                         },
                         leftAccent = when {
                             s.isConnected -> hostAccent(servers, s.serverId)
-                            s.reconnecting -> OmniColors.amber
-                            else -> Color.Gray
+                            s.reconnecting -> OmniTheme.status.warn
+                            else -> OmniTheme.status.muted
                         }
                     ) {
                         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(s.serverName, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(s.serverName, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
+                                    // This terminal's own way: it keeps the route it was opened with.
+                                    TunnelRouteBadge(s.serverId, modifier = Modifier.padding(start = 6.dp), compact = true, use = LiveRoutes.terminal(s.id))
+                                }
                                 if (s.persistent) {
                                     Text(
                                         displayTmuxSessionName(s.tmuxName),
@@ -179,20 +191,20 @@ private fun SessionPicker(viewModel: AppViewModel) {
                                     },
                                     fontSize = 12.sp,
                                     color = when {
-                                        s.isConnected -> OmniColors.green
-                                        s.reconnecting -> OmniColors.amber
-                                        else -> Color.Gray
+                                        s.isConnected -> OmniTheme.status.ok
+                                        s.reconnecting -> OmniTheme.status.warn
+                                        else -> OmniTheme.status.muted
                                     }
                                 )
                             }
                             // Manual reconnect for a dropped session whose auto-retry gave up.
                             if (!s.isConnected && !s.reconnecting && s.endedExitStatus == null) {
                                 IconButton(onClick = { viewModel.retrySession(s.id) }) {
-                                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reconnect), tint = OmniColors.cyan)
+                                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reconnect), tint = OmniTheme.status.info)
                                 }
                             }
                             IconButton(onClick = { viewModel.requestDisconnectSession(s.id) }) {
-                                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.close), tint = OmniColors.red)
+                                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.close), tint = OmniTheme.status.error)
                             }
                         }
                     }
@@ -227,13 +239,13 @@ private fun SessionPicker(viewModel: AppViewModel) {
                                         fontFamily = OmniFonts.mono,
                                     )
                                     SessionAgeLine(s.createdAt, s.backgroundedAt, ageNowMs, fontSize = 12.sp, color = chrome.mutedText)
-                                    Text(stringResource(R.string.tap_to_reattach_tmux_session), fontSize = 12.sp, color = OmniColors.amber)
+                                    Text(stringResource(R.string.tap_to_reattach_tmux_session), fontSize = 12.sp, color = OmniTheme.status.warn)
                                 }
                                 IconButton(onClick = { viewModel.resumePersistentSession(s.serverId, s.tmuxName) }) {
-                                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.resume), tint = OmniColors.cyan)
+                                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.resume), tint = OmniTheme.status.info)
                                 }
                                 IconButton(onClick = { viewModel.requestRemoveSavedSession(s.serverId, s.tmuxName) }) {
-                                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniColors.red)
+                                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniTheme.status.error)
                                 }
                             }
                         }
@@ -242,35 +254,65 @@ private fun SessionPicker(viewModel: AppViewModel) {
             }
         }
         Spacer(Modifier.height(16.dp))
-        val targetName = viewModel.selectedServer?.name ?: "server"
         Button(
             onClick = { viewModel.connectTerminal() },
             modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = OmniColors.cyan)
+            colors = statusButtonColors(OmniTheme.status.info)
         ) {
-            Text(stringResource(R.string.new_session_2, targetName), fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.new_session_2, srv.name), fontWeight = FontWeight.Bold)
+        }
+        PersistentSessionOptions(srv, viewModel, Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp))
+    }
+}
+
+/**
+ * Whether a new tmux session on [srv] attaches in control mode. Offered wherever one can be
+ * started on a persistent host (its connect card, its session list, the Open menu's New session)
+ * and remembered for that host; a host never chosen for follows Settings' default.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel, modifier: Modifier = Modifier) {
+    // Only a persistent (tmux) session has a control mode to choose.
+    if (!srv.persistentSession) return
+    val chrome = shellChromePalette()
+    val checked = viewModel.tmuxControlModeFor(srv)
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
+        // The box and its label are one control: a tap on either toggles it, and a screen reader
+        // reads one checkbox named by the label.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .testTag(CONTROL_MODE_ROW_TAG)
+                .toggleable(value = checked, role = Role.Checkbox, onValueChange = { viewModel.rememberTmuxControlMode(srv, it) })
+                .padding(end = 4.dp),
+        ) {
+            Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.padding(12.dp))
+            Text(stringResource(R.string.attach_in_control_mode), fontSize = 11.sp, color = chrome.text)
+        }
+        TooltipBox(
+            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+            tooltip = { PlainTooltip { Text(stringResource(R.string.control_mode_explanation)) } },
+            state = rememberTooltipState(),
+        ) {
+            Icon(
+                Icons.Outlined.Info,
+                contentDescription = stringResource(R.string.control_mode_explanation),
+                tint = chrome.mutedText,
+                modifier = Modifier.size(14.dp),
+            )
         }
     }
 }
+
+/** The tmux control-mode choice's row, box and label together. */
+internal const val CONTROL_MODE_ROW_TAG = "term.controlMode"
 
 private val TerminalTextStyle = TextStyle(
     fontFamily = OmniFonts.mono,
     fontSize = 14.sp,
     lineHeight = 16.sp,
     letterSpacing = 0.sp,
-)
-
-private data class TerminalPalette(
-    val background: Color,
-    val foreground: Color,
-    val cursor: Color,
-    /**
-     * Optional replacement for the 16 base ANSI colours when used as *text*. The emulator's palette
-     * is tuned for dark backgrounds; on a light background those bright tones (yellow, white, cyan…)
-     * wash out to near-invisible. Only the foreground role is remapped — coloured background blocks
-     * stay saturated and visible on either background.
-     */
-    val ansiFgOverride: IntArray? = null,
 )
 
 private data class ShellChromePalette(
@@ -310,27 +352,6 @@ private fun shellChromePalette(): ShellChromePalette {
     )
 }
 
-// ANSI-16 text colours for the light terminal theme: same hue identity as the dark palette but deep
-// enough to clear contrast on the near-white background (bright yellow/white/cyan were unreadable).
-private val LIGHT_ANSI_FG = intArrayOf(
-    0xFF000000.toInt(), // 0 black
-    0xFFC42B1C.toInt(), // 1 red
-    0xFF0E7A0B.toInt(), // 2 green
-    0xFF8A6A00.toInt(), // 3 yellow → dark amber
-    0xFF0451A5.toInt(), // 4 blue
-    0xFFA1259E.toInt(), // 5 magenta
-    0xFF067A8C.toInt(), // 6 cyan
-    0xFF555F6E.toInt(), // 7 white → readable grey
-    0xFF66707F.toInt(), // 8 bright black
-    0xFFD13438.toInt(), // 9 bright red
-    0xFF10893E.toInt(), // 10 bright green
-    0xFF9A7100.toInt(), // 11 bright yellow
-    0xFF2563EB.toInt(), // 12 bright blue
-    0xFFB4009E.toInt(), // 13 bright magenta
-    0xFF038387.toInt(), // 14 bright cyan
-    0xFF24292F.toInt(), // 15 bright white → near-black
-)
-
 /**
  * Recover the ANSI-16 index from a cell's resolved ARGB, or -1 if the colour didn't come from the
  * base palette (cube/truecolour). Cells store resolved ints, so this value scan is how the renderer
@@ -342,21 +363,8 @@ private fun ansi16Index(argb: Int): Int {
 }
 
 @Composable
-private fun terminalPalette(key: String): TerminalPalette {
-    val scheme = MaterialTheme.colorScheme
-    val appIsLight = relativeLuminance(scheme.background.toArgb()) > 0.5f
-    return when (key) {
-    "solarized_dark" -> TerminalPalette(Color(0xFF002B36), Color(0xFFEEE8D5), Color(0xFFB58900))
-    "matrix" -> TerminalPalette(Color(0xFF050805), Color(0xFF8CFF9A), Color(0xFF00FF41))
-    "omni_dark" -> TerminalPalette(OmniColors.bg0, OmniColors.textPrimary, OmniColors.cyan)
-    "light" -> TerminalPalette(Color(0xFFFFFFFF), Color(0xFF111827), Color(0xFF005FCC), LIGHT_ANSI_FG)
-    else -> if (appIsLight) {
-        TerminalPalette(Color(0xFFFFFFFF), Color(0xFF111827), scheme.primary, LIGHT_ANSI_FG)
-    } else {
-        TerminalPalette(scheme.background, scheme.onBackground, scheme.primary)
-    }
-    }
-}
+private fun currentTerminalPalette(key: String): TerminalPalette =
+    terminalPalette(key, OmniTheme.kind, MaterialTheme.colorScheme)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -388,6 +396,9 @@ fun ShellScreen(viewModel: AppViewModel) {
     // the session picker reachable when no saved host is online (or none exists).
     val srv = headerSession?.let { s -> servers.find { it.id == s.serverId } ?: s.unsavedHost }
         ?: onlineServers.find { it.id == viewModel.selectedServerId }
+        // A failed connect shows on its own host's card, offline as such a host often is, not on
+        // the first online host's view in its place.
+        ?: viewModel.selectedServer?.takeIf { viewModel.hasOwnConnectError(it.id) }
         ?: onlineServers.firstOrNull()
         ?: viewModel.selectedServer.takeIf {
             viewModel.activeSessions.isNotEmpty() ||
@@ -444,6 +455,18 @@ fun ShellScreen(viewModel: AppViewModel) {
         }
     }
 
+    val body = when {
+        // Split view takes priority: it manages its own connecting/empty panes, so it stays
+        // mounted even while one pane is mid-connect.
+        viewModel.isMultiSsh -> TermBody.Split
+        viewModel.isTerminalConnecting -> TermBody.Connecting
+        currentSession != null -> TermBody.Terminal
+        // Per host (owner, 2026-11-22): the shown host's own sessions, or its connect card when it
+        // has none, whatever other hosts have.
+        hostHasSessions(viewModel, srv) -> TermBody.Sessions
+        else -> TermBody.ConnectCard
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -454,14 +477,16 @@ fun ShellScreen(viewModel: AppViewModel) {
         if (viewModel.isTerminalConnecting && viewModel.isMultiSsh) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(viewModel.terminalConnectionPhase, Modifier.weight(1f), color = OmniColors.cyan)
+                Text(viewModel.terminalConnectionPhase, Modifier.weight(1f), color = OmniTheme.status.info)
                 TextButton(onClick = { viewModel.cancelConnect() }) { Text(stringResource(R.string.cancel)) }
             }
         }
-        if (!viewModel.isTerminalConnecting) {
+        // The connect card shows a failed connect itself, with its own Retry and Dismiss; this row is
+        // for the views without one (a session list, a live terminal, split view).
+        if (!viewModel.isTerminalConnecting && body != TermBody.ConnectCard) {
             viewModel.terminalConnectError?.let { error ->
                 Column(Modifier.fillMaxWidth().padding(8.dp)) {
-                    Text(error, Modifier.fillMaxWidth().heightIn(max = 90.dp).verticalScrollWithIndicators(rememberScrollState()), color = OmniColors.red)
+                    Text(error, Modifier.fillMaxWidth().heightIn(max = 90.dp).verticalScrollWithIndicators(rememberScrollState()), color = OmniTheme.status.error)
                     Row {
                         TextButton(onClick = { viewModel.retryTerminalConnectError() }) { Text(stringResource(R.string.retry)) }
                         TextButton(onClick = { viewModel.dismissTerminalConnectError() }) { Text(stringResource(R.string.dismiss)) }
@@ -476,21 +501,12 @@ fun ShellScreen(viewModel: AppViewModel) {
                 val density = LocalDensity.current
                 var headerHeight by remember(compactIme) { mutableStateOf(if (compactIme) 0.dp else 64.dp) }
                 Box(Modifier.fillMaxSize().padding(top = headerHeight)) {
-                    when {
-                        // Split view takes priority: it manages its own connecting/empty panes, so
-                        // it stays mounted even while one pane is mid-connect.
-                        viewModel.isMultiSsh -> MultiSshTerminalView(viewModel, confirm)
-                        viewModel.isTerminalConnecting -> ConnectingView(viewModel.terminalConnectionPhase) { viewModel.cancelConnect() }
-                        currentSession != null -> ActiveTerminal(viewModel, confirm)
-                        else -> {
-                            val activeHasAny = viewModel.activeSessions.isNotEmpty()
-                            val restorableHasAny = viewModel.resumableSavedSessions.isNotEmpty()
-                            if (activeHasAny || restorableHasAny) {
-                                SessionPicker(viewModel)
-                            } else {
-                                ConnectPrompt(srv, viewModel)
-                            }
-                        }
+                    when (body) {
+                        TermBody.Split -> MultiSshTerminalView(viewModel, confirm)
+                        TermBody.Connecting -> ConnectingView(viewModel.terminalConnectionPhase) { viewModel.cancelConnect() }
+                        TermBody.Terminal -> ActiveTerminal(viewModel, confirm)
+                        TermBody.Sessions -> SessionPicker(viewModel, srv)
+                        TermBody.ConnectCard -> ConnectPrompt(srv, viewModel)
                     }
                 }
                 if (!compactIme) ServerSelectorBar(
@@ -499,6 +515,8 @@ fun ShellScreen(viewModel: AppViewModel) {
                     onlineOnly = true,
                     overrideServer = headerSession?.let { s -> servers.find { it.id == s.serverId } ?: s.unsavedHost } ?: srv,
                     subtitle = headerSession?.let { unsavedSessionSubtitle(it) },
+                    // The shown terminal's own way, not the host's other connections'.
+                    routeUse = headerSession?.let { LiveRoutes.terminal(it.id) },
                     onServerChange = {
                         val newServerId = viewModel.selectedServerId
                         if (headerSession != null && headerSession.serverId != newServerId) {
@@ -800,22 +818,34 @@ fun InteractiveAuthDialog(viewModel: AppViewModel) {
                 }
                 prompts.forEachIndexed { i, prompt ->
                     val last = i == prompts.lastIndex
-                    OutlinedTextField(
-                        value = answers[i].value,
-                        onValueChange = { answers[i].value = it },
-                        label = { Text(prompt.text.trim().removeSuffix(":")) },
-                        singleLine = true,
-                        visualTransformation = if (prompt.echo) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = if (prompt.echo) KeyboardType.Text else KeyboardType.Password,
+                    val answerModifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("interactiveAuth.answer.$i")
+                        .let { if (i == 0) it.focusRequester(firstField) else it }
+                    if (prompt.echo) {
+                        OutlinedTextField(
+                            value = answers[i].value,
+                            onValueChange = { answers[i].value = it },
+                            label = { Text(prompt.text.trim().removeSuffix(":")) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Text,
+                                imeAction = if (last) ImeAction.Done else ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submit() }),
+                            modifier = answerModifier,
+                        )
+                    } else {
+                        // Done submits; Next moves on, as the keyboard does by itself.
+                        OmniSecretField(
+                            value = answers[i].value,
+                            onValueChange = { answers[i].value = it },
+                            label = { Text(prompt.text.trim().removeSuffix(":")) },
                             imeAction = if (last) ImeAction.Done else ImeAction.Next,
-                        ),
-                        keyboardActions = KeyboardActions(onDone = { submit() }),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("interactiveAuth.answer.$i")
-                            .let { if (i == 0) it.focusRequester(firstField) else it },
-                    )
+                            onImeAction = if (last) submit else null,
+                            modifier = answerModifier,
+                        )
+                    }
                 }
             }
         },
@@ -881,6 +911,14 @@ private fun TerminalHeaderAction(
  * ages have minute resolution, so ticking faster would only cost recompositions; when the menu is
  * closed the clock stops entirely.
  */
+/** What the Term screen shows below its header. */
+private enum class TermBody { Split, Connecting, Terminal, Sessions, ConnectCard }
+
+/** Whether [srv] has a session open in the background or saved to resume. */
+private fun hostHasSessions(viewModel: AppViewModel, srv: ServerEntity): Boolean =
+    viewModel.activeSessions.any { it.serverId == srv.id } ||
+        viewModel.resumableSavedSessions.any { it.serverId == srv.id }
+
 @Composable
 private fun rememberSessionAgeClock(active: Boolean): Long =
     produceState(initialValue = System.currentTimeMillis(), active) {
@@ -1020,6 +1058,9 @@ private fun TerminalOpenPicker(
                     expanded = false
                 },
             )
+            viewModel.selectedServer?.let { target ->
+                PersistentSessionOptions(target, viewModel, Modifier.padding(start = 8.dp))
+            }
             // Opening a session to somewhere that isn't in the hosts list belongs in the same menu
             // as every other "open a session" action, rather than as another chip in a row that
             // already divides its width five ways. Unlock-only: the free build has to save a host
@@ -1074,7 +1115,6 @@ private fun unsavedSessionSubtitle(session: ShellSession): String? {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
     val chrome = shellChromePalette()
@@ -1087,7 +1127,7 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 .border(1.dp, chrome.border, RoundedCornerShape(12.dp))
                 .padding(28.dp),
         ) {
-            Text(">_", color = OmniColors.cyan, fontSize = 34.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold)
+            Text(">_", color = OmniTheme.status.info, fontSize = 34.sp, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
             Text(srv.name, color = chrome.text, fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = OmniFonts.mono)
             Text(
@@ -1101,12 +1141,12 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .background(OmniColors.red.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
-                        .border(1.dp, OmniColors.red.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .background(OmniTheme.status.error.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                        .border(1.dp, OmniTheme.status.error.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
                     Text(stringResource(R.string.connection_failed),
-                        color = OmniColors.red,
+                        color = OmniTheme.status.error,
                         fontSize = 11.sp,
                         fontFamily = OmniFonts.mono,
                         fontWeight = FontWeight.Bold,
@@ -1120,6 +1160,11 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                         fontFamily = OmniFonts.mono,
                         textAlign = TextAlign.Center,
                     )
+                    if (viewModel.terminalConnectError != null) {
+                        TextButton(onClick = { viewModel.dismissTerminalConnectError() }) {
+                            Text(stringResource(R.string.dismiss), fontSize = 12.sp)
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(18.dp))
@@ -1142,35 +1187,13 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                     letterSpacing = 1.sp,
                 )
             }
-            // Only a persistent (tmux) session has a control mode to choose.
-            if (srv.persistentSession) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
-                    Checkbox(
-                        checked = viewModel.attachInControlMode,
-                        onCheckedChange = { viewModel.attachInControlMode = it },
-                    )
-                    Text(stringResource(R.string.attach_in_control_mode), fontSize = 11.sp, color = chrome.text)
-                    Spacer(Modifier.width(4.dp))
-                    TooltipBox(
-                        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                        tooltip = { PlainTooltip { Text(stringResource(R.string.control_mode_explanation)) } },
-                        state = rememberTooltipState(),
-                    ) {
-                        Icon(
-                            Icons.Outlined.Info,
-                            contentDescription = stringResource(R.string.control_mode_explanation),
-                            tint = chrome.mutedText,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-            }
+            PersistentSessionOptions(srv, viewModel, Modifier.padding(top = 6.dp))
             // Absent on the free build, like the other Quick connect entries: shown and refused
             // would be a button that does nothing.
             if (viewModel.isQuickConnectAvailable) {
                 Spacer(Modifier.height(10.dp))
                 TextButton(onClick = { viewModel.quickConnectSheetOpen = true }) {
-                    Text(stringResource(R.string.quick_connect_to_another_host), fontSize = 12.sp, color = OmniColors.cyan)
+                    Text(stringResource(R.string.quick_connect_to_another_host), fontSize = 12.sp, color = OmniTheme.status.info)
                 }
             }
         }
@@ -1329,17 +1352,14 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                 }
 
                 when (authType) {
-                    "password" -> OutlinedTextField(
+                    "password" -> OmniSecretField(
                         value = password,
                         onValueChange = { password = it },
                         label = { Text(stringResource(R.string.password)) },
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     )
                     "key" -> if (savedKeys.isEmpty()) {
-                        Text(stringResource(R.string.no_saved_ssh_keys_add_one), fontSize = 11.sp, color = OmniColors.red)
+                        Text(stringResource(R.string.no_saved_ssh_keys_add_one), fontSize = 11.sp, color = OmniTheme.status.error)
                     } else {
                         OverflowLazyColumn(modifier = Modifier.heightIn(max = 120.dp)) {
                             items(savedKeys) { key ->
@@ -1358,7 +1378,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                         }
                     }
                     else -> if (savedProfiles.isEmpty()) {
-                        Text(stringResource(R.string.no_credential_profiles_saved), fontSize = 11.sp, color = OmniColors.red)
+                        Text(stringResource(R.string.no_credential_profiles_saved), fontSize = 11.sp, color = OmniTheme.status.error)
                     } else {
                         OverflowLazyColumn(modifier = Modifier.heightIn(max = 120.dp)) {
                             items(savedProfiles) { profile ->
@@ -1430,14 +1450,11 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                     )
-                    OutlinedTextField(
+                    OmniSecretField(
                         value = proxyPassword,
                         onValueChange = { proxyPassword = it },
                         label = { Text(if (proxyType == "ssh") stringResource(R.string.jump_password_optional) else stringResource(R.string.proxy_password_optional)) },
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     )
                     if (proxyType == "ssh" && savedKeys.isNotEmpty()) {
                         Text(stringResource(R.string.jump_host_key_optional_2), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1463,7 +1480,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                 }
 
                 errorText?.let {
-                    Text(it, color = OmniColors.red, fontSize = 12.sp)
+                    Text(it, color = OmniTheme.status.error, fontSize = 12.sp)
                 }
             }
         },
@@ -1507,12 +1524,12 @@ private fun ConnectingView(phase: String, onCancel: () -> Unit) {
     val chrome = shellChromePalette()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(color = OmniColors.cyan, strokeWidth = 2.dp)
+            CircularProgressIndicator(color = OmniTheme.status.info, strokeWidth = 2.dp)
             Spacer(Modifier.height(12.dp))
             Text(phase, color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 14.sp)
             Spacer(Modifier.height(16.dp))
             TextButton(onClick = onCancel) {
-                Text(stringResource(R.string.cancel), color = OmniColors.red)
+                Text(stringResource(R.string.cancel), color = OmniTheme.status.error)
             }
         }
     }
@@ -1625,7 +1642,7 @@ fun TerminalPaneFrame(
             .clip(RoundedCornerShape(6.dp))
             .border(
                 width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) OmniColors.cyan else chrome.border,
+                color = if (isFocused) OmniTheme.status.info else chrome.border,
                 shape = RoundedCornerShape(6.dp),
             )
             .background(chrome.paneBackground)
@@ -1709,10 +1726,10 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, paneIndex: Int, session:
         Box(
             Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(
                 when {
-                    session?.isConnected == true -> OmniColors.green
-                    session?.reconnecting == true -> OmniColors.amber
-                    session != null -> OmniColors.red
-                    else -> Color.Gray
+                    session?.isConnected == true -> OmniTheme.status.ok
+                    session?.reconnecting == true -> OmniTheme.status.warn
+                    session != null -> OmniTheme.status.error
+                    else -> OmniTheme.status.muted
                 }
             )
         )
@@ -1725,8 +1742,12 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, paneIndex: Int, session:
             fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f, fill = false),
         )
+        if (session != null) {
+            TunnelRouteBadge(session.serverId, modifier = Modifier.padding(start = 4.dp), compact = true, use = LiveRoutes.terminal(session.id))
+        }
+        Spacer(Modifier.weight(1f))
         MultiSshPanePicker(viewModel, paneIndex, session, compact = true)
         if (session != null) {
             Spacer(Modifier.width(2.dp))
@@ -1883,7 +1904,7 @@ private fun MultiSshPanePicker(
                                 )
                             }
                         },
-                        leadingIcon = { StatusDot(online = true, color = getServerColor(server), size = 8.dp) },
+                        leadingIcon = { HostStatusMark(identity = getServerColor(server), state = DotState.Online) },
                         enabled = !viewModel.isTerminalConnecting,
                         onClick = {
                             currentSession?.let { viewModel.leaveOrBackgroundSession(it.id) }
@@ -1893,6 +1914,8 @@ private fun MultiSshPanePicker(
                             expanded = false
                         },
                     )
+                    // The connect card's tmux choice for this host, remembered the same way.
+                    PersistentSessionOptions(server, viewModel, Modifier.padding(start = 8.dp))
                 }
             }
             if (selectableSessions.isEmpty() && resumableSessions.isEmpty() && onlineServers.isEmpty()) {
@@ -1918,12 +1941,12 @@ private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            CircularProgressIndicator(color = OmniColors.cyan, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+            CircularProgressIndicator(color = OmniTheme.status.info, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
             Spacer(Modifier.height(10.dp))
             Text(viewModel.terminalConnectionPhase, color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 12.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = { viewModel.cancelConnect() }) {
-                Text(stringResource(R.string.cancel), color = OmniColors.red, fontSize = 12.sp)
+                Text(stringResource(R.string.cancel), color = OmniTheme.status.error, fontSize = 12.sp)
             }
         }
         return
@@ -1942,7 +1965,7 @@ private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
         if (viewModel.multiSshFocusedPane == paneIndex) {
             viewModel.terminalConnectError?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(it, color = OmniColors.red, fontSize = 11.sp, fontFamily = OmniFonts.mono, textAlign = TextAlign.Center)
+                Text(it, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, textAlign = TextAlign.Center)
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -1991,7 +2014,7 @@ private fun PaneTerminalContent(
     val currentSession = session
     val sessionId = currentSession.id
     val snapshot = currentSession.terminalScreen
-    val palette = terminalPalette(viewModel.terminalTheme)
+    val palette = currentTerminalPalette(viewModel.terminalTheme)
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val linkContext = LocalContext.current
@@ -2414,11 +2437,11 @@ private fun PaneTerminalContent(
                             onClick = { viewModel.requestDisconnectSession(currentSession.id) },
                             modifier = Modifier.testTag("shell.dismiss"),
                         ) {
-                            Text(stringResource(R.string.dismiss), color = OmniColors.cyan, fontSize = 11.sp)
+                            Text(stringResource(R.string.dismiss), color = OmniTheme.status.info, fontSize = 11.sp)
                         }
                     } else if (!reconnecting && !currentSession.isConnected) {
                         TextButton(onClick = { viewModel.retrySession(currentSession.id) }) {
-                            Text(stringResource(R.string.retry), color = OmniColors.cyan, fontSize = 11.sp)
+                            Text(stringResource(R.string.retry), color = OmniTheme.status.info, fontSize = 11.sp)
                         }
                     }
                 }
@@ -3112,6 +3135,9 @@ private fun TerminalCanvas(
     val foregroundArgb = palette.foreground.toArgb()
     val cursorArgb = palette.cursor.toArgb()
     val ansiFg = palette.ansiFgOverride
+    val ansiBg = palette.ansiBgOverride
+    val findArgb = OmniTheme.status.warn.copy(alpha = 0.4f).toArgb()
+    val findBorderArgb = OmniTheme.status.warn.toArgb()
     Canvas(modifier.background(palette.background)) {
         val rowsToDraw = ceil(size.height / cellHeightPx).toInt().coerceAtLeast(1)
         val end = rowsToDraw.coerceAtMost(snapshot.rows.size)
@@ -3137,11 +3163,11 @@ private fun TerminalCanvas(
                 color = cursorArgb
             }
             // Laid over the text, light enough to read through; the current match also gets a border.
-            val findPaint = Paint().apply { style = Paint.Style.FILL; color = OmniColors.amber.copy(alpha = 0.4f).toArgb() }
+            val findPaint = Paint().apply { style = Paint.Style.FILL; color = findArgb }
             val findBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 2.dp.toPx()
-                color = OmniColors.amber.toArgb()
+                color = findBorderArgb
             }
             val fm = regularPaint.fontMetrics
             val baselineOffset = (cellHeightPx - fm.ascent - fm.descent) / 2f
@@ -3161,9 +3187,10 @@ private fun TerminalCanvas(
                     // Cell background: theme background for the default, theme foreground for an
                     // inverse-of-default block, raw colour otherwise. (DEFAULT_FG can't collide with
                     // a palette value — 0xFFC8D4E8 is not in the xterm 256 table.)
-                    val effectiveBg = when (bgInt) {
-                        TerminalEmulator.DEFAULT_BG -> backgroundArgb
-                        TerminalEmulator.DEFAULT_FG -> foregroundArgb
+                    val effectiveBg = when {
+                        bgInt == TerminalEmulator.DEFAULT_BG -> backgroundArgb
+                        bgInt == TerminalEmulator.DEFAULT_FG -> foregroundArgb
+                        ansiBg != null -> ansi16Index(bgInt).let { if (it >= 0) ansiBg[it] else bgInt }
                         else -> bgInt
                     }
                     val resolvedFg = when {
@@ -3328,11 +3355,11 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     listOf("~", "_", ".", ":", ";", "'", "\"", "`", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "|").forEach { symbol ->
                         KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                     }
-                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniColors.purple) {
+                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) {
                         showSymbols = false
                         viewModel.isFunctionSetVisible = false
                     }
-                    KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniColors.amber) {
+                    KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) {
                         showSymbols = false
                         viewModel.isFunctionSetVisible = true
                     }
@@ -3352,11 +3379,11 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     KeyCap("END", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.END) }
                     KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
                     KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
-                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniColors.purple) {
+                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) {
                         viewModel.isFunctionSetVisible = false
                         showSymbols = true
                     }
-                    KeyCap("NAV", Modifier.weight(1f), active = true, activeColor = OmniColors.amber) { viewModel.isFunctionSetVisible = false }
+                    KeyCap("NAV", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) { viewModel.isFunctionSetVisible = false }
                 }
                 else -> {
                     // Same left-to-right zone order as the two-row bar, flattened onto one line. An
@@ -3386,8 +3413,8 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
                     KeyCap("DEL", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DELETE) }
                     KeyCap("↵", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ENTER) }
-                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniColors.purple) { showSymbols = true }
-                    KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniColors.amber) { viewModel.isFunctionSetVisible = true }
+                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) { showSymbols = true }
+                    KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) { viewModel.isFunctionSetVisible = true }
                 }
             }
         }
@@ -3408,7 +3435,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 listOf("~", "_", ".", ":", ";", "'", "\"", "`", "|", "\\").forEach { symbol ->
                     KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                 }
-                KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniColors.amber) {
+                KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) {
                     showSymbols = false
                     viewModel.isFunctionSetVisible = true
                 }
@@ -3418,7 +3445,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 listOf("\$", "&", "*", "(", ")", "[", "]", "{", "}", "!").forEach { symbol ->
                     KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                 }
-                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniColors.purple) {
+                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) {
                     showSymbols = false
                     viewModel.isFunctionSetVisible = false
                 }
@@ -3450,7 +3477,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("PGUP", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_UP) }
                 KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
                 KeyCap("DEL", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DELETE) }
-                KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniColors.amber) { viewModel.isFunctionSetVisible = true }
+                KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) { viewModel.isFunctionSetVisible = true }
             }
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
@@ -3464,7 +3491,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("PGDN", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_DOWN) }
                 KeyCap("↵", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ENTER) }
                 KeyCap("SHFT", Modifier.weight(1f), active = viewModel.isShiftPressed) { viewModel.isShiftPressed = !viewModel.isShiftPressed }
-                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniColors.purple) { showSymbols = true }
+                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) { showSymbols = true }
             }
         } else {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
@@ -3478,7 +3505,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("HOME", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.HOME) }
                 KeyCap("↑", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.UP) }
                 KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
-                KeyCap("NAV", Modifier.weight(1f), active = true, activeColor = OmniColors.amber) { viewModel.isFunctionSetVisible = false }
+                KeyCap("NAV", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) { viewModel.isFunctionSetVisible = false }
             }
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
@@ -3492,7 +3519,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("END", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.END) }
                 KeyCap("↓", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DOWN) }
                 KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
-                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniColors.purple) {
+                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) {
                     viewModel.isFunctionSetVisible = false
                     showSymbols = true
                 }
@@ -3506,7 +3533,7 @@ private fun KeyCap(
     label: String,
     modifier: Modifier = Modifier,
     active: Boolean = false,
-    activeColor: Color = OmniColors.amber,
+    activeColor: Color = OmniTheme.status.warn,
     repeatable: Boolean = false,
     onClick: () -> Unit
 ) {
@@ -3640,7 +3667,7 @@ private fun SavedSessionMenuItem(
         onClick = onResume,
         trailingIcon = {
             IconButton(onClick = onRemove) {
-                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniColors.red)
+                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_saved_session), tint = OmniTheme.status.error)
             }
         },
     )

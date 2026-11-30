@@ -1,2 +1,5 @@
 # Every change needs review from one of the two trusted maintainers.
 * @jetsetslow-dev @sbvino
+# A security control: every change to the vulnerability exceptions needs the maintainer's own review.
+# AI agents work as jetsetslow-dev, so that account's approval does not count here.
+/.github/vulnerability-exceptions.toml @sbvino

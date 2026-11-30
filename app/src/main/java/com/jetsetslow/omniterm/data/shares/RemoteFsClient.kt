@@ -44,9 +44,10 @@ object ShareClients {
     /**
      * Build a client for [share] with credentials already resolved (profile lookup + decryption is
      * the caller's job). For SMB the first segment of [NetworkShareEntity.sharePath] is the share
-     * name; everything after it is just a starting directory (see [startPath]).
+     * name; everything after it is just a starting directory (see [startPath]). [route] is the way
+     * to it now ([ShareRoute.now]); every protocol follows it, SFTP through its SSH session.
      */
-    fun forShare(share: NetworkShareEntity, username: String, password: String): RemoteFsClient =
+    fun forShare(share: NetworkShareEntity, username: String, password: String, route: ShareRoute = ShareRoute.DIRECT): RemoteFsClient =
         when (share.protocol.uppercase(Locale.ROOT)) {
             "SMB" -> SmbFsClient(
                 host = share.address,
@@ -57,8 +58,9 @@ object ShareClients {
                 username = username,
                 password = password,
                 anonymous = share.anonymous,
+                route = route,
             )
-            "FTP" -> FtpFsClient(share.address, share.port, username, password, share.anonymous)
+            "FTP" -> FtpFsClient(share.address, share.port, username, password, share.anonymous, route)
             "WEBDAV" -> WebDavFsClient(
                 host = share.address,
                 port = share.port,
@@ -66,10 +68,15 @@ object ShareClients {
                 username = username,
                 password = password,
                 anonymous = share.anonymous,
+                route = route,
             )
-            "SFTP" -> JschSftp(SshCredentials(share.address, share.port, username, password = password))
+            "SFTP" -> JschSftp(route.ssh(sftpCredentials(share, username, password)))
             else -> throw UnsupportedShareProtocolException(share.protocol)
         }
+
+    /** An SFTP share's SSH login by user and password, without its route ([ShareRoute.ssh] adds it). */
+    fun sftpCredentials(share: NetworkShareEntity, username: String, password: String): SshCredentials =
+        SshCredentials(share.address, share.port, username, password = password)
 
     /** Directory the browser should open first; falls back to the client's [RemoteFsClient.home]. */
     suspend fun startPath(share: NetworkShareEntity, client: RemoteFsClient): String {

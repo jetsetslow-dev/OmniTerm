@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AlertForwarding
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import java.net.URI
 import java.text.DateFormat
 import java.util.Date
@@ -62,7 +62,7 @@ internal fun AlertForwardingRow(viewModel: AppViewModel) {
                         stringResource(R.string.alert_forwarding_last_failed, time, outcome.detail)
                     },
                     fontSize = 11.sp,
-                    color = if (outcome.ok) MaterialTheme.colorScheme.onSurfaceVariant else OmniColors.red,
+                    color = if (outcome.ok) MaterialTheme.colorScheme.onSurfaceVariant else OmniTheme.status.error,
                 )
             }
         }
@@ -143,7 +143,7 @@ private fun AlertForwardingDialog(viewModel: AppViewModel, onDismiss: () -> Unit
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("alertForward.topic"),
                         )
-                        Text(stringResource(R.string.alert_forwarding_ntfy_topic_note), fontSize = 11.sp, color = OmniColors.amber)
+                        Text(stringResource(R.string.alert_forwarding_ntfy_topic_note), fontSize = 11.sp, color = OmniTheme.status.warn)
                     }
                     OmniPasswordField(
                         value = token,
@@ -162,9 +162,9 @@ private fun AlertForwardingDialog(viewModel: AppViewModel, onDismiss: () -> Unit
                         Switch(checked = includeResolved, onCheckedChange = { includeResolved = it })
                     }
                     if (AlertForwarding.isCleartext(draft)) {
-                        Text(stringResource(R.string.alert_forwarding_cleartext), fontSize = 11.sp, color = OmniColors.amber)
+                        Text(stringResource(R.string.alert_forwarding_cleartext), fontSize = 11.sp, color = OmniTheme.status.warn)
                     }
-                    error?.let { Text(it, fontSize = 11.sp, color = OmniColors.red) }
+                    error?.let { Text(it, fontSize = 11.sp, color = OmniTheme.status.error) }
                     TextButton(
                         enabled = error == null && !testing,
                         onClick = {
@@ -184,7 +184,7 @@ private fun AlertForwardingDialog(viewModel: AppViewModel, onDismiss: () -> Unit
                                 stringResource(R.string.alert_forwarding_test_failed, outcome.detail)
                             },
                             fontSize = 11.sp,
-                            color = if (outcome.ok) OmniColors.green else OmniColors.red,
+                            color = if (outcome.ok) OmniTheme.status.ok else OmniTheme.status.error,
                             modifier = Modifier.testTag("alertForward.testResult"),
                         )
                     }

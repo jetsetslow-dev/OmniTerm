@@ -4,6 +4,8 @@ env:
   GIT_CONFIG_COUNT: 1
   GIT_CONFIG_KEY_0: init.defaultBranch
   GIT_CONFIG_VALUE_0: main
+  # The commit this run builds and publishes; the vulnerability scan checks out the same one.
+  BUILD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 # Release publishing only:
 #   - Manual "Run workflow": signed AAB + optional source-available APK, with optional publication.
@@ -61,8 +63,65 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The CI vulnerability scans, on the exact commit this run would publish, before the publishing job
+  # starts: a finding fails this job, so `release` (which needs it) never runs, never asks for its
+  # environment (production's approval included) and never decodes a secret, and nothing is
+  # uploaded. Every trigger runs it, dry runs included: its `if` is the release job's own, and none of
+  # its steps has a condition (scripts/test-workflow-guards.sh keeps all of that). Read-only, no
+  # environment, no secrets. The Maven graphs come from the same Gradle configurations and init
+  # script as the SBOMs the release job publishes (scripts/generate-release-sboms.sh), built here
+  # because the release job only builds them after it has the environment and its secrets.
+  # .github/vulnerability-exceptions.toml applies; docs/RELEASE_RUNBOOK.md says what to do when this
+  # blocks a release.
+  vulnerability-scan:
+    name: Scan for known vulnerabilities
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == 'main') ||
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.BUILD_SHA }}
+
+      - name: Set up the pinned Go toolchain
+        run: ./scripts/go-toolchain.sh --github
+
+      - name: Scan the Go tunnel library with govulncheck
+        run: python3 -I scripts/check-go-vulnerabilities.py
+
+      - name: Set up Android Gradle
+        uses: ./.github/actions/setup-android-gradle
+        with:
+          cache-read-only: "true"
+
+      - name: Generate release SBOMs
+        run: ./scripts/generate-release-sboms.sh
+
+      # GitHub's advisory database on both release graphs, the Go modules and packages and the
+      # pinned Actions. The token only reads public advisories; gh never prints it.
+      - name: Check release dependencies against GitHub's advisories
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -I scripts/check-dependency-advisories.py
+          --cyclonedx build/reports/cyclonedx/playStoreReleaseRuntimeClasspath.bom.json
+          --cyclonedx build/reports/cyclonedx/openSourceReleaseRuntimeClasspath.bom.json
+          --go-mod tunnel/go.mod --go-package tunnel --actions .github
+
   release:
     name: Build signed AAB and APK
+    needs: vulnerability-scan
     if: >-
       (github.event_name == 'workflow_run' &&
        github.event.workflow_run.conclusion == 'success' &&
@@ -94,7 +153,6 @@ jobs:
 
     env:
       PUBLISH_EXTERNAL: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_artifacts }}
-      BUILD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
       KEYSTORE_PATH: ${{ github.workspace }}/omniterm-upload-key.jks
       # Comma-separated AdMob test-device IDs so a test build can serve test ads (a new real unit
       # returns "no fill" for unregistered devices). An environment VARIABLE (not a secret — the ID

@@ -2,7 +2,6 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.foundation.layout.Column
-import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider

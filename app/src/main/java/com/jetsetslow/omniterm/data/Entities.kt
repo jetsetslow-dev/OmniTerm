@@ -31,6 +31,11 @@ data class PersistentSessionEntity(
      * user's other tmux clients share them.
      */
     val adopted: Boolean = false,
+    /**
+     * Whether the session was started in tmux control mode, so it resumes the way it was started.
+     * Null for a session saved before OmniTerm recorded it: it resumes in its host's mode.
+     */
+    val controlMode: Boolean? = null,
 )
 
 /**
@@ -106,6 +111,13 @@ data class ServerEntity(
     // The user's tags, as HostTags.format writes them ("db, prod"): a host has one group and any
     // number of tags, and Fleet can target hosts by tag.
     val tags: String = "",
+    // New tmux sessions on this host start in control mode (true) or as a plain terminal (false),
+    // as last chosen on its connect card or session list; null follows Settings' default.
+    val tmuxControlMode: Boolean? = null,
+    // Whether OmniTerm checks this host by itself: polling, its alert checks and schedules, and
+    // reconnecting a dropped terminal. Off, it is only reached when the user asks (connect, refresh
+    // it, pick it by name in Fleet, or a Tasker or MCP call that names it).
+    val autoRefresh: Boolean = true,
 )
 
 /**
@@ -242,6 +254,9 @@ data class AlertRuleEntity(
     // A Backup Age rule's repository password, encrypted here and decrypted by AppRepository;
     // sent to the host on the check's standard input only. Blank for every other rule.
     val secret: String = "",
+    // How many pings a Ping check sends each time, 1 to EndpointChecks.MAX_PING_COUNT; one before
+    // version 32. Unused by the other metrics.
+    val pingCount: Int = 1,
 )
 
 @Entity(
@@ -261,6 +276,11 @@ data class ActiveAlertEntity(
     val mutedUntil: Long = 0L, // timestamp, 0 if not muted
     // The run in Fleet's history the rule's runbook made when this incident opened, if it ran one.
     val runbookRunKey: String? = null,
+    // When its host's auto refresh was last turned off while it was open (0: never). Paused, it
+    // stays listed but sends nothing and counts nowhere, until a check after auto refresh is back
+    // on opens it again or resolves it, at [resumedAt]. See [OpenAlerts].
+    val pausedAt: Long = 0L,
+    val resumedAt: Long = 0L,
 )
 
 @Entity(
@@ -278,7 +298,11 @@ data class AlertHistoryEntity(
     val severity: String,
     val triggeredTime: Long,
     val historyTime: Long,
-    val status: String
+    val status: String,
+    // When the incident was last paused (its host's auto refresh turned off) and resumed (the first
+    // check after it came back on), 0 for not; see [ActiveAlertEntity.pausedAt].
+    val pausedAt: Long = 0L,
+    val resumedAt: Long = 0L,
 )
 
 @Entity(tableName = "quick_scripts")
@@ -431,7 +455,12 @@ data class NetworkShareEntity(
     val useHttps: Boolean = false,
     val notes: String = "",
     val lastChecked: Long = 0L,
-    val lastStatus: String = "unknown"
+    val lastStatus: String = "unknown",
+    // The tunnel (tunnels.id) the share is reached through, as a host's: through the tunnel only,
+    // never directly, except on a Wi-Fi the tunnel is not needed on; null connects directly.
+    val tunnelId: Int? = null,
+    // The share's address through the tunnel when it differs from [address]; blank means the same.
+    val tunnelHost: String = "",
 )
 
 @Entity(tableName = "app_settings")
@@ -591,8 +620,10 @@ object UseOutcome {
      * list, a value missing, a host not shared, a run not approved, or a bad token or origin.
      */
     const val REFUSED = "refused"
+    /** Nothing ran and nothing failed: every host it names has auto refresh off (a schedule). */
+    const val SKIPPED = "skipped"
 
-    val ALL = setOf(OK, FAILED, REFUSED)
+    val ALL = setOf(OK, FAILED, REFUSED, SKIPPED)
 }
 
 /**

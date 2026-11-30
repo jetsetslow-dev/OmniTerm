@@ -35,6 +35,8 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun updateReachability(id: Int, status: String, latency: Int) =
         db.serverDao().updateReachability(id, status, latency)
     suspend fun updateHealthScore(id: Int, health: Int) = db.serverDao().updateHealthScore(id, health)
+    suspend fun updateTmuxControlMode(id: Int, controlMode: Boolean?) = db.serverDao().updateTmuxControlMode(id, controlMode)
+    suspend fun updateAutoRefresh(id: Int, on: Boolean) = db.serverDao().updateAutoRefresh(id, on)
     suspend fun updateAuthState(id: Int, authStatus: String, authError: String?) =
         db.serverDao().updateAuthState(id, authStatus, authError)
     suspend fun deleteServer(server: ServerEntity) = db.serverDao().deleteServer(server)
@@ -129,6 +131,8 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun updateAlertCurrentValue(id: Int, currentValue: Float) =
         db.activeAlertDao().updateCurrentValue(id, currentValue)
     suspend fun setAlertRunbookRunKey(id: Int, runKey: String) = db.activeAlertDao().setRunbookRunKey(id, runKey)
+    suspend fun pauseAlertsOf(serverId: Int, now: Long) = db.activeAlertDao().pauseForServer(serverId, now)
+    suspend fun resumeAlert(id: Int, now: Long) = db.activeAlertDao().resume(id, now)
 
     // Alert History functions
     val alertHistoryFlow: Flow<List<AlertHistoryEntity>> = db.alertHistoryDao().getAlertHistoryFlow()
@@ -184,7 +188,7 @@ class AppRepository(private val db: AppDatabase) {
         id, requireNotNull(SecretStore.encrypt(state)) { "The tunnel's state could not be encrypted on this phone." },
     )
     /**
-     * Deletes [id] unless a host still goes through it, and returns those hosts' names. A host whose
+     * Deletes [id] unless a host or share still goes through it, and returns their names. One whose
      * tunnel is selected never goes direct, so the user picks another tunnel or None for it first.
      */
     suspend fun deleteTunnel(id: Int): List<String> = db.withTransaction {

@@ -72,7 +72,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
@@ -480,7 +480,7 @@ fun FullScreenCodeEditor(
                     if (error != null && !saving) {
                         Text(
                             error,
-                            color = OmniColors.red,
+                            color = OmniTheme.status.error,
                             fontSize = 11.sp,
                             fontFamily = OmniFonts.mono,
                             modifier = Modifier
@@ -568,26 +568,26 @@ private fun EditorToolbar(
             Icon(
                 if (showFind) Icons.Filled.Close else Icons.Filled.Search,
                 contentDescription = if (showFind) stringResource(R.string.hide_find) else stringResource(R.string.find_replace),
-                tint = if (showFind) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (showFind) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         IconButton(onClick = onToggleWrap, enabled = enabled) {
             Icon(
                 Icons.AutoMirrored.Filled.WrapText,
                 contentDescription = if (wrap) stringResource(R.string.word_wrap_on) else stringResource(R.string.word_wrap_off),
-                tint = if (wrap) OmniColors.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (wrap) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Spacer(Modifier.width(4.dp))
         Text(stringResource(R.string.line), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(4.dp))
-        BasicTextField(
+        ValueBasicTextField(
             value = gotoText,
-            onValueChange = { s -> gotoText = s.filter { it.isDigit() }.take(7) },
+            onValueChange = { gotoText = it },
+            filter = { s -> s.filter { it.isDigit() }.take(7) },
             enabled = enabled,
-            singleLine = true,
             textStyle = TextStyle(fontFamily = OmniFonts.mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface),
-            cursorBrush = SolidColor(OmniColors.amber),
+            cursorBrush = SolidColor(OmniTheme.status.warn),
             keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
             modifier = Modifier
                 .width(56.dp)
@@ -635,7 +635,7 @@ private fun FindReplaceBar(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(selected = caseSensitive, onClick = { onCase(!caseSensitive) }, label = { Text(stringResource(R.string.aa), fontSize = 11.sp) })
             FilterChip(selected = useRegex, onClick = { onRegex(!useRegex) }, label = { Text(".*", fontSize = 11.sp) })
-            if (error != null) Text(error, color = OmniColors.red, fontSize = 11.sp)
+            if (error != null) Text(error, color = OmniTheme.status.error, fontSize = 11.sp)
         }
     }
 }
@@ -778,7 +778,7 @@ private fun EditorBody(
             visualTransformation = highlight,
             onTextLayout = { textLayoutResult = it },
             textStyle = TextStyle(fontFamily = OmniFonts.mono, fontSize = fontSize, color = MaterialTheme.colorScheme.onSurface),
-            cursorBrush = SolidColor(OmniColors.amber),
+            cursorBrush = SolidColor(OmniTheme.status.warn),
             modifier = Modifier
                 .fillMaxSize()
                 .heightIn(min = with(density) { viewportHeight.toDp() })

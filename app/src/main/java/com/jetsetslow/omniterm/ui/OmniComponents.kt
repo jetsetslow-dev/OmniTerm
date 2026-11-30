@@ -15,18 +15,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SyncDisabled
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VpnLock
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +49,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -50,9 +58,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
@@ -60,11 +65,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import com.jetsetslow.omniterm.data.HostTags
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.tunnel.LiveRoute
+import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
+import com.jetsetslow.omniterm.data.tunnel.TunnelManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
+import com.jetsetslow.omniterm.ui.theme.OmniStatusColors
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
+import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.ButtonDefaults
+import com.jetsetslow.omniterm.ui.theme.readableOn
 
 /** Copy plain text through Compose's current, suspend-based clipboard API. */
 @Composable
@@ -94,36 +108,6 @@ fun rememberCopyWithConfirmation(): (String) -> Unit {
     }
 }
 
-/**
- * Horizontal swipe-to-page gesture for switching tabs/subtabs. Calls [onSwipe] with `forward=true`
- * for a right-to-left drag (next) and `false` for left-to-right (previous), once a comfortable
- * distance threshold is crossed, and only when the drag is predominantly horizontal so it does not
- * fight vertical list scrolling. Fires at most once per drag.
- */
-fun Modifier.swipeTabs(onSwipe: (forward: Boolean) -> Unit): Modifier = this.then(
-    Modifier.pointerInput(Unit) {
-        // Require deliberate horizontal travel before treating a drag as tab navigation.
-        val thresholdPx = 96.dp.toPx()
-        var totalDx = 0f
-        var totalDy = 0f
-        var fired = false
-        detectHorizontalDragGestures(
-            onDragStart = { totalDx = 0f; totalDy = 0f; fired = false },
-            onDragEnd = { totalDx = 0f; totalDy = 0f; fired = false },
-            onDragCancel = { totalDx = 0f; totalDy = 0f; fired = false },
-        ) { change, dragAmount ->
-            if (fired) return@detectHorizontalDragGestures
-            totalDx += dragAmount
-            totalDy += change.positionChange().y
-            // Only act on a mostly-horizontal gesture past the threshold.
-            if (kotlin.math.abs(totalDx) > thresholdPx && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy) * 2.2f) {
-                fired = true
-                onSwipe(totalDx < 0)
-            }
-        }
-    }
-)
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Primitive components ported from nexuscomplete.jsx, rebranded for OmniTerm.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -136,21 +120,27 @@ object OmniTextSize {
     val Tag = 10.sp
 }
 
-/** Thin metric bar; turns amber >70% and red >85%, like the prototype. */
+/**
+ * The colour of a usage level in percent: the theme's critical colour above 85, its warning colour
+ * above 70, and [normal] up to 70. Gauges, the host card's figures and Monitor's memory chart.
+ */
+fun usageLevelColor(percent: Float, status: OmniStatusColors, normal: Color = status.ok): Color = when {
+    percent > 85f -> status.error
+    percent > 70f -> status.warn
+    else -> normal
+}
+
+/** Thin metric bar in [color], or the warning or critical colour once [value] is that high ([usageLevelColor]). */
 @Composable
-fun GaugeBar(value: Float, modifier: Modifier = Modifier, color: Color = OmniColors.cyan, height: Dp = 4.dp, contentDescription: String? = null) {
-    val barColor = when {
-        value > 85 -> OmniColors.red
-        value > 70 -> OmniColors.amber
-        else -> color
-    }
+fun GaugeBar(value: Float, modifier: Modifier = Modifier, color: Color = OmniTheme.status.info, height: Dp = 4.dp, contentDescription: String? = null) {
+    val barColor = usageLevelColor(value, OmniTheme.status, normal = color)
     val cdMod = if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier
     Box(
         modifier.then(cdMod)
             .fillMaxWidth()
             .height(height)
             .clip(RoundedCornerShape(50))
-            .background(OmniColors.border),
+            .background(OmniTheme.status.track),
     ) {
         Box(
             Modifier
@@ -163,26 +153,81 @@ fun GaugeBar(value: Float, modifier: Modifier = Modifier, color: Color = OmniCol
 }
 
 /**
- * A host's status dot, read out as "Server online" or "Server offline". Anything else passes its own
- * [contentDescription], or "" when the row already prints the state, so the dot stays silent.
+ * A slider over whole numbers in [range] with [steps] stops between its ends (Settings' sizes and
+ * limits). Material's SliderState follows [value] on every recomposition, as its value-based
+ * Slider (deprecated in Material 3 1.5) did.
  */
 @Composable
-fun StatusDot(online: Boolean, modifier: Modifier = Modifier, color: Color = OmniColors.green, size: Dp = 8.dp, contentDescription: String? = null) {
-    val c = if (online) color else OmniColors.red
-    val desc = contentDescription ?: if (online) "Server online" else "Server offline"
+fun IntSlider(value: Int, onValueChange: (Int) -> Unit, range: IntRange, steps: Int, modifier: Modifier = Modifier) {
+    val trackRange = range.first.toFloat()..range.last.toFloat()
+    val state = remember(steps, trackRange) { androidx.compose.material3.SliderState(value.toFloat(), steps, trackRange) }
+    state.value = value.toFloat()
+    androidx.compose.material3.Slider(state = state, onValueChange = { onValueChange(it.toInt()) }, modifier = modifier)
+}
+
+/** A filled button in a status colour [fill], its text black or white, whichever reads on [fill]. */
+@Composable
+fun statusButtonColors(fill: Color): ButtonColors =
+    ButtonDefaults.buttonColors(containerColor = fill, contentColor = readableOn(fill))
+
+/** What a status dot shows. Each state has its theme's status colour; nothing else colours a dot. */
+enum class DotState { Online, Offline, Warning, Unknown }
+
+/** [state]'s colour in the current theme. */
+@Composable
+@ReadOnlyComposable
+fun dotColor(state: DotState): Color = when (state) {
+    DotState.Online -> OmniTheme.status.ok
+    DotState.Offline -> OmniTheme.status.error
+    DotState.Warning -> OmniTheme.status.warn
+    DotState.Unknown -> OmniTheme.status.muted
+}
+
+/**
+ * A status dot, read out as "Server online" or "Server offline". Anything else passes its own
+ * [contentDescription], or "" when the row already prints the state, so the dot stays silent.
+ *
+ * The dot always shows the state. A host's own colour goes on its row's stripe ([OmniCard]'s
+ * `leftAccent`, or [HostStatusMark] where there is no card): a host coloured green or red looked
+ * online or failed whatever its state.
+ */
+@Composable
+fun StatusDot(state: DotState, modifier: Modifier = Modifier, size: Dp = 8.dp, contentDescription: String? = null) {
+    val desc = contentDescription ?: when (state) {
+        DotState.Online -> "Server online"
+        DotState.Offline -> "Server offline"
+        DotState.Warning -> "Server connecting"
+        DotState.Unknown -> "Server status unknown"
+    }
     val described = if (desc.isEmpty()) Modifier else Modifier.semantics { this.contentDescription = desc }
-    Box(modifier.size(size).clip(CircleShape).background(c).then(described))
+    Box(modifier.size(size).clip(CircleShape).background(dotColor(state)).then(described))
+}
+
+@Composable
+fun StatusDot(online: Boolean, modifier: Modifier = Modifier, size: Dp = 8.dp, contentDescription: String? = null) =
+    StatusDot(if (online) DotState.Online else DotState.Offline, modifier, size, contentDescription)
+
+/**
+ * A host in a list without a card of its own (pickers, menus, the host bar): its colour as a short
+ * stripe, the same mark as a card's left stripe, then its status dot.
+ */
+@Composable
+fun HostStatusMark(identity: Color, state: DotState, modifier: Modifier = Modifier, contentDescription: String? = null) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.width(3.dp).height(16.dp).clip(RoundedCornerShape(2.dp)).background(identity))
+        StatusDot(state, size = 8.dp, contentDescription = contentDescription)
+    }
 }
 
 /** Circular health score gauge with the value in the centre (display font). */
 @Composable
 fun ScoreRing(score: Int, modifier: Modifier = Modifier, size: Dp = 44.dp, contentDescription: String? = null) {
     val color = when {
-        score < 0 -> OmniColors.textMuted
-        score >= 90 -> OmniColors.green
-        score >= 70 -> OmniColors.cyan
-        score >= 50 -> OmniColors.amber
-        else -> OmniColors.red
+        score < 0 -> OmniTheme.status.muted
+        score >= 90 -> OmniTheme.status.ok
+        score >= 70 -> OmniTheme.status.info
+        score >= 50 -> OmniTheme.status.warn
+        else -> OmniTheme.status.error
     }
     val desc = contentDescription ?: if (score < 0) "Health unavailable. Waiting for verified metrics." else "Health score: $score out of 100"
     Box(modifier.size(size).semantics { this.contentDescription = desc }, contentAlignment = Alignment.Center) {
@@ -200,12 +245,13 @@ fun ScoreRing(score: Int, modifier: Modifier = Modifier, size: Dp = 44.dp, conte
 /** A ring filled clockwise from the top by [fraction] over a full grey track, at least 3 px thick. */
 @Composable
 private fun ProgressRing(fraction: Float, color: Color, strokeWidth: Dp) {
+    val track = OmniTheme.status.track
     Canvas(Modifier.fillMaxSize()) {
         val stroke = strokeWidth.toPx().coerceAtLeast(3f)
         val inset = stroke / 2 + 1f
         val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
         drawArc(
-            color = OmniColors.border,
+            color = track,
             startAngle = 0f, sweepAngle = 360f, useCenter = false,
             topLeft = Offset(inset, inset), size = arcSize,
             style = Stroke(width = stroke),
@@ -230,7 +276,7 @@ fun RefreshCountdown(
     intervalMs: Long,
     modifier: Modifier = Modifier,
     size: Dp = 30.dp,
-    color: Color = OmniColors.cyan,
+    color: Color = OmniTheme.status.info,
     contentDescription: String? = null,
 ) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -259,7 +305,7 @@ fun RefreshCountdown(
 
 /** Small uppercase pill, e.g. a group label. */
 @Composable
-fun OmniTag(label: String, modifier: Modifier = Modifier, color: Color = OmniColors.cyan) {
+fun OmniTag(label: String, modifier: Modifier = Modifier, color: Color = OmniTheme.status.info) {
     Box(
         modifier
             .clip(RoundedCornerShape(4.dp))
@@ -272,11 +318,98 @@ fun OmniTag(label: String, modifier: Modifier = Modifier, color: Color = OmniCol
 }
 
 /**
+ * "Through <tunnel>" while [route] is a live connection's VPN tunnel; nothing for a direct
+ * connection, or for none. [compact] shows the icon alone, where a row has no room for the name;
+ * either way it reads "Connected through tunnel <name>" to a screen reader. It is the theme's
+ * neutral accent ([tunnelBadgeColor]), never a status or host colour: it says how, not how well.
+ */
+@Composable
+fun TunnelRouteBadge(route: LiveRoute?, modifier: Modifier = Modifier, compact: Boolean = false) {
+    route ?: return
+    val color = tunnelBadgeColor(MaterialTheme.colorScheme)
+    val description = stringResource(R.string.tunnel_badge_description, route.tunnelName)
+    Row(
+        modifier
+            .testTag(TUNNEL_BADGE_TAG)
+            .clearAndSetSemantics { contentDescription = description }
+            .outlinedBadge(color, compact),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.VpnLock, contentDescription = null, tint = color, modifier = Modifier.size(12.dp))
+        if (!compact) {
+            Spacer(Modifier.width(3.dp))
+            Text(
+                route.tunnelName,
+                color = color,
+                fontFamily = OmniFonts.mono,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 110.dp),
+            )
+        }
+    }
+}
+
+/**
+ * The app's small outlined badge (the tunnel badge, Host Scan's SNMP, SSH and Proxmox VE badges):
+ * a thin border in [color] around a short label. Outlined, not tinted: a tint behind the name took
+ * Light's darkest cards below 4.5:1.
+ */
+fun Modifier.outlinedBadge(color: Color, compact: Boolean = false): Modifier =
+    clip(RoundedCornerShape(4.dp))
+        .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+        .padding(horizontal = if (compact) 3.dp else 5.dp, vertical = 1.dp)
+
+/** The badge for host [serverId]: the tunnel any of its live connections goes through, or [use]'s alone. */
+@Composable
+fun TunnelRouteBadge(serverId: Int, modifier: Modifier = Modifier, compact: Boolean = false, use: String? = null) =
+    TunnelRouteBadge(rememberLiveRoute(LiveRoutes.host(serverId), use), modifier, compact)
+
+/**
+ * The badge for network share [shareId]: the tunnel its last check or its open Files browser went
+ * through ([LiveRoutes.CHECK], [LiveRoutes.BROWSER]), or [use]'s alone.
+ */
+@Composable
+fun ShareTunnelRouteBadge(shareId: Int, modifier: Modifier = Modifier, compact: Boolean = false, use: String? = null) =
+    TunnelRouteBadge(rememberLiveRoute(LiveRoutes.share(shareId), use), modifier, compact)
+
+/**
+ * What a host or share whose VPN tunnel carries nothing shows instead of its own failure: it was
+ * not tried, the tunnel's [reason] in its own words (tagged [reasonTag]), and a way to VPN tunnels,
+ * where it is fixed. Emits its rows into the caller's column.
+ */
+@Composable
+fun TunnelDownNotice(reason: String, reasonTag: String, onOpenTunnels: () -> Unit) {
+    Text(stringResource(R.string.tunnel_down_title), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
+    Text(reason, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag(reasonTag))
+    TextButton(
+        onClick = onOpenTunnels,
+        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+    ) { Text(stringResource(R.string.open_vpn_tunnels), fontSize = 11.sp) }
+}
+
+/** [LiveRoutes.route] for [subject], following both the connections and the tunnels as they change. */
+@Composable
+fun rememberLiveRoute(subject: String, use: String? = null): LiveRoute? {
+    val through by LiveRoutes.through.collectAsStateWithLifecycle()
+    val tunnels by TunnelManager.statuses.collectAsStateWithLifecycle()
+    return LiveRoutes.route(through, tunnels, subject, use)
+}
+
+/** The tunnel badge's colour: the theme's neutral accent, readable as text on every surface. */
+fun tunnelBadgeColor(scheme: ColorScheme): Color = scheme.primary
+
+/** Every tunnel badge's test tag. */
+const val TUNNEL_BADGE_TAG = "route.badge"
+
+/**
  * Translucent accent button. Pass [enabled] = false while the action cannot run (no command, no
  * host, already running): the button greys out and ignores taps instead of looking ready.
  */
 @Composable
-fun OmniButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = OmniColors.cyan, small: Boolean = false, contentDescription: String? = null, enabled: Boolean = true) {
+fun OmniButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = OmniTheme.status.info, small: Boolean = false, contentDescription: String? = null, enabled: Boolean = true) {
     val cdMod = if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier
     val tint = if (enabled) color else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
     // Minimum heights keep these tappable (a11y touch targets) without inflating dense rows to
@@ -300,15 +433,11 @@ fun MiniMetric(
     label: String,
     value: Float,
     modifier: Modifier = Modifier,
-    color: Color = OmniColors.cyan,
+    color: Color = OmniTheme.status.info,
     displayValue: Float = value,
     unit: String = "%",
 ) {
-    val metricColor = when {
-        value > 85f -> OmniColors.red
-        value > 70f -> OmniColors.amber
-        else -> color
-    }
+    val metricColor = usageLevelColor(value, OmniTheme.status, normal = color)
     Column(modifier) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono, fontSize = 10.sp)
@@ -330,12 +459,12 @@ fun OmniStatBox(value: String, label: String, modifier: Modifier = Modifier, col
 
 @Composable
 fun omniTextFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = OmniColors.cyan,
+    focusedBorderColor = OmniTheme.status.info,
     unfocusedBorderColor = MaterialTheme.colorScheme.outline,
     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-    cursorColor = OmniColors.cyan,
-    focusedLabelColor = OmniColors.cyan,
+    cursorColor = OmniTheme.status.info,
+    focusedLabelColor = OmniTheme.status.info,
 )
 
 /** Card surface with an optional coloured left accent (host-colour coding in the prototype). */
@@ -384,7 +513,6 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: (@Comp
 
 @Composable
 fun OmniAppBar(
-    activeColor: Color,
     alertCount: Int,
     keepScreenOn: Boolean,
     onHome: () -> Unit,
@@ -392,6 +520,7 @@ fun OmniAppBar(
     onToggleKeepScreenOn: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val divider = MaterialTheme.colorScheme.outlineVariant
     Row(
         modifier
             .fillMaxWidth()
@@ -399,7 +528,7 @@ fun OmniAppBar(
             .background(MaterialTheme.colorScheme.surface)
             .statusBarsPadding()
             .height(52.dp)
-            .drawBehind { drawRect(OmniColors.border, topLeft = Offset(0f, size.height - 1f), size = Size(size.width, 1f)) }
+            .drawBehind { drawRect(divider, topLeft = Offset(0f, size.height - 1f), size = Size(size.width, 1f)) }
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -407,7 +536,8 @@ fun OmniAppBar(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { onHome() }.padding(4.dp),
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(activeColor))
+            // The app's one neutral accent, as on the selected tab; red, green and amber only mean a status.
+            Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
             Spacer(Modifier.width(8.dp))
             Text(stringResource(R.string.omniterm_2),
                 color = MaterialTheme.colorScheme.onSurface,
@@ -422,7 +552,7 @@ fun OmniAppBar(
             Icon(
                 Icons.Filled.Lightbulb,
                 contentDescription = if (keepScreenOn) stringResource(R.string.disable_keep_screen_on) else stringResource(R.string.enable_keep_screen_on),
-                tint = if (keepScreenOn) OmniColors.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (keepScreenOn) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         IconButton(onClick = onAlerts) {
@@ -440,7 +570,7 @@ fun OmniAppBar(
                     } else {
                         "Open alerts popup"
                     },
-                    tint = if (alertCount > 0) OmniColors.red else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (alertCount > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -449,15 +579,18 @@ fun OmniAppBar(
 
 // ─── Bottom navigation ───────────────────────────────────────────────────────
 
-data class OmniNavItem(val key: Any, val label: String, val icon: ImageVector, val color: Color)
+/** A destination in the bottom bar and the landscape rail. The selected one takes the theme's `primary`. */
+data class OmniNavItem(val key: Any, val label: String, val icon: ImageVector)
 
 @Composable
 fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNavigate: (Any) -> Unit, modifier: Modifier = Modifier) {
+    val divider = MaterialTheme.colorScheme.outlineVariant
+    val selected = MaterialTheme.colorScheme.primary
     Row(
         modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .drawBehind { drawRect(OmniColors.border, size = Size(size.width, 1f)) }
+            .drawBehind { drawRect(divider, size = Size(size.width, 1f)) }
             .navigationBarsPadding(),
     ) {
         items.forEach { item ->
@@ -468,7 +601,7 @@ fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNaviga
                     .defaultMinSize(minHeight = 48.dp) // a11y touch-target floor
                     .clickable { onNavigate(item.key) }
                     .drawBehind {
-                        if (active) drawRect(item.color, size = Size(size.width, 2f))
+                        if (active) drawRect(selected, size = Size(size.width, 2f))
                     }
                     .padding(top = 8.dp, bottom = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -476,13 +609,13 @@ fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNaviga
                 Icon(
                     item.icon,
                     contentDescription = item.label,
-                    tint = if (active) item.color else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (active) selected else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
                     item.label,
-                    color = if (active) item.color else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (active) selected else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontFamily = OmniFonts.mono,
                     fontWeight = FontWeight.Bold,
                     fontSize = 10.sp,
@@ -518,7 +651,6 @@ fun OmniLandscapeNav(
     items: List<OmniNavItem>,
     isActive: (Any) -> Boolean,
     onNavigate: (Any) -> Unit,
-    activeColor: Color,
     alertCount: Int,
     keepScreenOn: Boolean,
     showFreePlan: Boolean,
@@ -528,12 +660,14 @@ fun OmniLandscapeNav(
     onUnlock: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val divider = MaterialTheme.colorScheme.outlineVariant
+    val selected = MaterialTheme.colorScheme.primary
     Column(
         modifier
             .width(82.dp)
             .fillMaxHeight()
             .background(MaterialTheme.colorScheme.surface)
-            .drawBehind { drawRect(OmniColors.border, topLeft = Offset(size.width - 1f, 0f), size = Size(1f, size.height)) }
+            .drawBehind { drawRect(divider, topLeft = Offset(size.width - 1f, 0f), size = Size(1f, size.height)) }
             .verticalScrollWithIndicators(rememberScrollState())
             .padding(vertical = 4.dp),
     ) {
@@ -546,7 +680,7 @@ fun OmniLandscapeNav(
         ) {
             Text(
                 "OT",
-                color = activeColor,
+                color = selected,
                 fontFamily = OmniFonts.display,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.5.sp,
@@ -558,24 +692,24 @@ fun OmniLandscapeNav(
                 label = item.label,
                 description = item.label,
                 icon = item.icon,
-                color = if (active) item.color else MaterialTheme.colorScheme.onSurfaceVariant,
-                marker = if (active) item.color else null,
+                color = if (active) selected else MaterialTheme.colorScheme.onSurfaceVariant,
+                marker = if (active) selected else null,
                 onClick = { onNavigate(item.key) },
             )
         }
-        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = OmniColors.border)
+        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = divider)
         OmniRailItem(
             label = stringResource(R.string.awake),
             description = if (keepScreenOn) stringResource(R.string.disable_keep_screen_on) else stringResource(R.string.enable_keep_screen_on),
             icon = Icons.Filled.Lightbulb,
-            color = if (keepScreenOn) OmniColors.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (keepScreenOn) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
             onClick = onToggleKeepScreenOn,
         )
         OmniRailItem(
             label = stringResource(R.string.alerts),
             description = if (alertCount > 0) "Open alerts popup, $alertCount active" else stringResource(R.string.open_alerts_popup),
             icon = Icons.Filled.Notifications,
-            color = if (alertCount > 0) OmniColors.red else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (alertCount > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
             badge = alertCount,
             onClick = onAlerts,
         )
@@ -584,7 +718,7 @@ fun OmniLandscapeNav(
                 label = stringResource(R.string.free_plan_rail_label),
                 description = stringResource(R.string.free_plan_unlock_unlimited_hosts),
                 icon = Icons.Filled.WorkspacePremium,
-                color = OmniColors.cyan,
+                color = OmniTheme.status.info,
                 onClick = onUnlock,
             )
         }
@@ -657,6 +791,20 @@ fun formatUptime(seconds: Long): String {
         if (h > 0 || d > 0) append("${h}h ")
         append("${mnt}m")
     }
+}
+
+/**
+ * Whether OmniTerm checks a host by itself ([on]): a sync mark, or a crossed-out one when its auto
+ * refresh is off. Quiet on purpose: it is a choice the user made, not a state, so no status colour.
+ */
+@Composable
+fun AutoRefreshMark(on: Boolean, modifier: Modifier = Modifier, size: Dp = 14.dp) {
+    Icon(
+        if (on) Icons.Filled.Sync else Icons.Filled.SyncDisabled,
+        contentDescription = stringResource(if (on) R.string.auto_refresh_on else R.string.auto_refresh_off),
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.size(size),
+    )
 }
 
 /**
@@ -751,7 +899,7 @@ fun HostPickerField(
         Icon(
             Icons.Filled.ArrowDropDown,
             contentDescription = stringResource(R.string.choose_hosts),
-            tint = OmniColors.cyan,
+            tint = OmniTheme.status.info,
         )
     }
 
@@ -818,7 +966,7 @@ fun HostPickerDialog(
                             Spacer(Modifier.width(12.dp))
                             Text(stringResource(R.string.clear),
                                 fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                                color = OmniColors.red,
+                                color = OmniTheme.status.error,
                                 modifier = Modifier.clickable { onClear() }.padding(4.dp),
                             )
                         }
@@ -833,7 +981,7 @@ fun HostPickerDialog(
                                 name = "All hosts",
                                 detail = "Applies to every saved host",
                                 online = true,
-                                dotColor = OmniColors.cyan,
+                                identity = null,
                                 checked = 0 in selectedIds,
                                 enabled = true,
                                 singleSelect = singleSelect,
@@ -850,7 +998,7 @@ fun HostPickerDialog(
                             name = s.name,
                             detail = HostDisplay.userAtHost(s) + if (selectable) "" else " · offline",
                             online = s.status == "online",
-                            dotColor = getServerColor(s),
+                            identity = getServerColor(s),
                             checked = s.id in selectedIds,
                             enabled = enabled,
                             singleSelect = singleSelect,
@@ -874,7 +1022,8 @@ private fun HostPickerRow(
     name: String,
     detail: String,
     online: Boolean,
-    dotColor: Color,
+    /** The host's colour; null for a row that is not one host ("All hosts"), which gets no mark. */
+    identity: Color?,
     checked: Boolean,
     enabled: Boolean,
     singleSelect: Boolean,
@@ -890,7 +1039,11 @@ private fun HostPickerRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        StatusDot(online = online, color = dotColor, size = 8.dp)
+        if (identity != null) {
+            HostStatusMark(identity = identity, state = if (online) DotState.Online else DotState.Offline)
+        } else {
+            Spacer(Modifier.width(17.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 name,
@@ -921,20 +1074,12 @@ fun OmniPasswordField(
     modifier: Modifier = Modifier,
 ) {
     var visible by remember { mutableStateOf(false) }
-    androidx.compose.material3.OutlinedTextField(
+    OmniSecretField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(label) },
         modifier = modifier,
-        singleLine = true,
-        visualTransformation = if (visible) {
-            androidx.compose.ui.text.input.VisualTransformation.None
-        } else {
-            androidx.compose.ui.text.input.PasswordVisualTransformation()
-        },
-        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password
-        ),
+        visible = visible,
         trailingIcon = {
             IconButton(onClick = { visible = !visible }) {
                 Icon(
@@ -953,7 +1098,7 @@ fun OmniPasswordField(
  */
 @Composable
 fun PlainHttpWarning(message: String, modifier: Modifier = Modifier) {
-    Text(message, fontSize = 12.sp, color = OmniColors.amber, modifier = modifier.fillMaxWidth())
+    Text(message, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = modifier.fillMaxWidth())
 }
 
 /** Tags shown on a host's card; the rest are in its editor. */

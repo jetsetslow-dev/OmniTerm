@@ -1,0 +1,135 @@
+package com.jetsetslow.omniterm
+
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.HostSort
+import com.jetsetslow.omniterm.ui.Screen
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+
+/**
+ * Servers' sort by CPU use and by memory use, as the phone shows it, on fixture hosts reporting real
+ * readings. Three fixture hosts answer; a fourth, at a port nothing listens on, never has a reading
+ * and comes last. The expected order is worked out from the readings themselves, so it holds
+ * whatever the machine running the fixtures is doing. Run with
+ * `./scripts/test-hosts.sh suite E2eHostSortTest omniterm_e2e_sort=yes host port user pass second_port third_port=2206`.
+ * Pictures of the sort menu and both orders, in Light and Dark.
+ */
+class E2eHostSortTest {
+    @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
+
+    private fun has(text: String) = composeRule.onAllNodes(hasText(text), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+    /** The hosts in [ids] in the order the list holds their cards (a lazy list: not all are on screen). */
+    private fun shownOrder(ids: Collection<Int>): List<Int> {
+        val indexOf = composeRule.onNodeWithTag("hosts.list").fetchSemanticsNode().config[SemanticsProperties.IndexForKey]
+        return ids.sortedBy { id -> indexOf(id).also { check(it >= 0) { "host $id is not in the list" } } }
+    }
+
+    /** What the sort should show: highest [reading] first, ties and hosts without one in name order. */
+    private fun expected(hosts: List<ServerEntity>, reading: (ServerEntity) -> Float?): List<Int> {
+        val (read, unread) = hosts.sortedBy { it.name }.partition { reading(it) != null }
+        return (read.sortedByDescending { reading(it)!! } + unread).map { it.id }
+    }
+
+    /** Checks the cards against the readings; readings move, so both are taken together, up to 3 times. */
+    private fun assertSorted(what: String, hosts: List<ServerEntity>, reading: (ServerEntity) -> Float?) {
+        var last = ""
+        repeat(3) {
+            composeRule.waitForIdle()
+            val want = composeRule.runOnIdle { expected(hosts, reading) }
+            val shown = shownOrder(hosts.map { it.id })
+            if (shown == want) return
+            last = "readings ${hosts.map { it.name to reading(it) }}: want $want, shown $shown"
+            Thread.sleep(1_000)
+        }
+        throw AssertionError("$what: $last")
+    }
+
+    @Test fun cpuAndMemorySortsPutTheBusiestHostFirstAndHostsWithoutAReadingLast() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("omniterm_e2e_sort") == "yes")
+        val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
+        composeRule.runOnUiThread { vm.isAppLocked = false }
+        val address = E2eArgs.require("host")
+        val user = E2eArgs.require("user")
+        val pass = E2eArgs.require("pass")
+        val ports = listOf("port", "second_port", "third_port").map { E2eArgs.require(it).toInt() }
+        val sort = vm.hostSort
+        val dark = vm.isDarkModeEnabled
+        val search = vm.serverSearchText
+        val names = listOf("E2E Sort A", "E2E Sort B", "E2E Sort C")
+        val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
+        try {
+            val answering = names.zip(ports).map { (name, port) ->
+                E2eLabHosts.add(vm, name, address, port, user, pass).also { E2eLabHosts.connectOnce(vm, it) }
+            }
+            val silent = E2eLabHosts.save(vm, ServerEntity(name = "E2E Sort D", host = address, port = CLOSED_PORT, username = user))
+            val hosts = answering + silent
+            composeRule.runOnUiThread {
+                vm.updateHostSort(HostSort.Name)
+                vm.serverSearchText = "E2E Sort"
+                vm.navigateTo(Screen.Servers)
+            }
+            composeRule.waitUntil(180_000) { answering.all { vm.currentMetricsForServer(it.id) != null } }
+            composeRule.waitUntil(60_000) { vm.servers.value.single { it.id == silent.id }.status != "online" }
+
+            for (darkTheme in listOf(false, true)) {
+                composeRule.runOnUiThread { vm.saveDarkModeToggle(darkTheme) }
+                composeRule.waitUntil(5_000) { vm.isDarkModeEnabled == darkTheme }
+                val theme = if (darkTheme) "dark" else "light"
+
+                composeRule.onNodeWithContentDescription("Sort hosts").performClick()
+                composeRule.waitUntil(5_000) { has("CPU use (highest first)") && has("Memory use (highest first)") }
+                composeRule.saveScreen("sort-menu-$theme")
+                composeRule.onNodeWithText("CPU use (highest first)").performClick()
+                composeRule.waitUntil(5_000) { vm.hostSort == HostSort.Cpu }
+                assertSorted("CPU use", hosts) { vm.currentMetricsForServer(it.id)?.cpuPercent }
+                composeRule.saveScreen("sorted-by-cpu-$theme")
+
+                composeRule.onNodeWithContentDescription("Sort hosts").performClick()
+                composeRule.waitUntil(5_000) { has("Memory use (highest first)") }
+                composeRule.onNodeWithText("Memory use (highest first)").performClick()
+                composeRule.waitUntil(5_000) { vm.hostSort == HostSort.Memory }
+                assertSorted("Memory use", hosts) { host -> vm.currentMetricsForServer(host.id)?.takeIf { it.memTotalBytes > 0 }?.memPercent }
+                composeRule.saveScreen("sorted-by-memory-$theme")
+                assertEquals("the host that never answered is last", silent.id, shownOrder(hosts.map { it.id }).last())
+                composeRule.runOnUiThread { vm.updateHostSort(HostSort.Name) }
+            }
+            // Remembered like the list's other choices: saved as soon as it is picked.
+            composeRule.onNodeWithContentDescription("Sort hosts").performClick()
+            composeRule.onNodeWithText("Memory use (highest first)").performClick()
+            composeRule.waitUntil(5_000) { vm.hostSort == HostSort.Memory }
+            val repository = AppRepository(AppDatabase.getDatabase(composeRule.activity))
+            var stored: String? = null
+            repeat(50) { if (stored != "memory") { stored = repository.getSetting("host_sort"); Thread.sleep(100) } }
+            assertEquals("memory", stored)
+        } finally {
+            composeRule.runOnUiThread {
+                vm.updateHostSort(sort)
+                vm.saveDarkModeToggle(dark)
+                vm.serverSearchText = search
+            }
+            (names + "E2E Sort D").forEach { runCatching { E2eLabHosts.remove(vm, it) } }
+            runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
+        }
+    }
+
+    private companion object {
+        /** Nothing listens here: the fixtures' ports are 2201 to 2207 and 2299. */
+        const val CLOSED_PORT = 2298
+    }
+}

@@ -84,7 +84,8 @@ class McpTools(private val backend: McpBackend) {
         name = "host_status",
         title = "Host status",
         description = "Gives a shared host's latest metrics as OmniTerm last measured them (CPU, memory and disk " +
-            "use in percent, CPU temperature, network in and out in KB/s, latency) and the alerts firing on it. " +
+            "use in percent, CPU temperature, network in and out in KB/s, latency) and the alerts firing on it " +
+            "(not those paused while its auto refresh is off). " +
             "Without host_id, gives every shared host. Reads OmniTerm's own records; nothing runs on the host.",
         inputSchema = schema(optional = mapOf("host_id" to intProp("A host id from list_hosts"))),
         readOnly = true, destructive = false, idempotent = true, openWorld = false,

@@ -192,7 +192,7 @@ internal fun buildJschSession(
 
 /** How the phone dials [creds]'s first hop: through its tunnel when it has one, else directly. */
 internal fun socketFactoryFor(creds: SshCredentials): com.jcraft.jsch.SocketFactory =
-    com.jetsetslow.omniterm.data.tunnel.HostRoute.socketFactory(creds.host, creds.tunnelId, creds.tunnelHost)
+    com.jetsetslow.omniterm.data.tunnel.HostRoute.socketFactory(creds.host, creds.tunnelId, creds.tunnelHost, creds.tunnelOwner)
         ?: EveryAddressSocketFactory()
 
 /**

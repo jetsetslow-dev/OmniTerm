@@ -38,7 +38,7 @@ import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AlertSubjects
 import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.SnmpDevices
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import kotlinx.coroutines.delay
 
@@ -61,6 +61,10 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
     val devices by viewModel.snmpDevices.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
     var deleting by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
+    // A device Host Scan found: its Add dialog, filled in.
+    LaunchedEffect(viewModel.pendingSnmpPrefill) {
+        viewModel.pendingSnmpPrefill?.let { editing = it; viewModel.pendingSnmpPrefill = null }
+    }
     LaunchedEffect(devices.map { it.id to it.hashCode() }) {
         while (true) {
             devices.forEach(viewModel::pollSnmpDevice)
@@ -70,12 +74,21 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.snmp_intro), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            OmniButton(
-                label = stringResource(R.string.snmp_add),
-                onClick = { editing = SnmpDeviceEntity(name = "", host = "") },
-                small = true,
-                modifier = Modifier.testTag("snmp.add"),
-            )
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OmniButton(
+                    label = stringResource(R.string.snmp_add),
+                    onClick = { editing = SnmpDeviceEntity(name = "", host = "") },
+                    small = true,
+                    modifier = Modifier.testTag("snmp.add"),
+                )
+                // Host Scan, where a scan the user starts finds the devices on this network.
+                OmniButton(
+                    label = stringResource(R.string.snmp_find),
+                    onClick = { viewModel.openHostScan() },
+                    small = true,
+                    modifier = Modifier.testTag("snmp.find"),
+                )
+            }
         }
         Spacer(Modifier.size(8.dp))
         if (devices.isEmpty()) {
@@ -105,7 +118,7 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
             text = { Text(stringResource(R.string.snmp_delete_text)) },
             confirmButton = {
                 TextButton(onClick = { viewModel.deleteSnmpDevice(device); deleting = null }, modifier = Modifier.testTag("snmp.delete.confirm")) {
-                    Text(stringResource(R.string.delete), color = OmniColors.red)
+                    Text(stringResource(R.string.delete), color = OmniTheme.status.error)
                 }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
@@ -126,11 +139,11 @@ private fun SnmpDeviceCard(
     val outcome = reading?.outcome
     val accent = when (outcome) {
         is SnmpDevices.Outcome.Answered -> when {
-            outcome.snapshot.ups?.batteryLow == true -> OmniColors.red
-            outcome.snapshot.ups?.onBattery == true || outcome.snapshot.interfacesDown.isNotEmpty() -> OmniColors.amber
-            else -> OmniColors.green
+            outcome.snapshot.ups?.batteryLow == true -> OmniTheme.status.error
+            outcome.snapshot.ups?.onBattery == true || outcome.snapshot.interfacesDown.isNotEmpty() -> OmniTheme.status.warn
+            else -> OmniTheme.status.ok
         }
-        is SnmpDevices.Outcome.Failed -> OmniColors.red
+        is SnmpDevices.Outcome.Failed -> OmniTheme.status.error
         null -> MaterialTheme.colorScheme.outlineVariant
     }
     OmniCard(modifier = Modifier.fillMaxWidth().testTag("snmp.device.${device.id}"), leftAccent = accent) {
@@ -147,14 +160,14 @@ private fun SnmpDeviceCard(
                 Spacer(Modifier.width(6.dp))
                 OmniButton(stringResource(R.string.edit), onEdit, small = true, modifier = Modifier.testTag("snmp.edit.${device.id}"))
                 Spacer(Modifier.width(6.dp))
-                OmniButton(stringResource(R.string.delete), onDelete, small = true, color = OmniColors.red, modifier = Modifier.testTag("snmp.delete.${device.id}"))
+                OmniButton(stringResource(R.string.delete), onDelete, small = true, color = OmniTheme.status.error, modifier = Modifier.testTag("snmp.delete.${device.id}"))
             }
             alerts()
             Spacer(Modifier.size(6.dp))
             when (outcome) {
                 null -> Text(stringResource(if (polling) R.string.snmp_polling else R.string.snmp_not_polled), fontSize = 12.sp, modifier = Modifier.testTag("snmp.status.${device.id}"))
                 is SnmpDevices.Outcome.Failed ->
-                    Text(outcome.reason, fontSize = 12.sp, color = OmniColors.red, modifier = Modifier.testTag("snmp.status.${device.id}"))
+                    Text(outcome.reason, fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("snmp.status.${device.id}"))
                 is SnmpDevices.Outcome.Answered -> SnmpSnapshotView(device.id, outcome.snapshot, reading.rates, reading.problems)
             }
         }
@@ -189,8 +202,8 @@ private fun UpsLines(id: Int, ups: SnmpDevices.Ups) {
         stringResource(R.string.snmp_ups_line, ups.model.ifBlank { "UPS" }, state),
         fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
         color = when {
-            ups.batteryLow -> OmniColors.red
-            ups.onBattery -> OmniColors.amber
+            ups.batteryLow -> OmniTheme.status.error
+            ups.onBattery -> OmniTheme.status.warn
             else -> MaterialTheme.colorScheme.onSurface
         },
         modifier = Modifier.testTag("snmp.ups.$id"),
@@ -215,7 +228,7 @@ private fun InterfaceProblems(id: Int, i: SnmpDevices.Interface, new: SnmpDevice
     Text(
         stringResource(R.string.snmp_if_problems, shown[0], shown[1], shown[2], shown[3]),
         fontSize = 10.sp, fontFamily = OmniFonts.mono,
-        color = if ((new?.errors ?: 0L) > 0L) OmniColors.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if ((new?.errors ?: 0L) > 0L) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 12.dp).testTag("snmp.ifproblems.$id.${i.index}"),
     )
 }
@@ -237,7 +250,7 @@ private fun SnmpSnapshotView(id: Int, snap: SnmpDevices.Snapshot, rates: Map<Int
         val pct = s.usedPercent ?: continue
         Text(
             stringResource(R.string.snmp_storage, s.name.ifBlank { s.kind.name }, pct.toInt(), formatBytes(s.usedBytes), formatBytes(s.totalBytes)),
-            fontSize = 11.sp, color = if (pct >= 90f) OmniColors.amber else MaterialTheme.colorScheme.onSurface,
+            fontSize = 11.sp, color = if (pct >= 90f) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.testTag("snmp.storage.$id.${s.index}"),
         )
     }
@@ -247,7 +260,7 @@ private fun SnmpSnapshotView(id: Int, snap: SnmpDevices.Snapshot, rates: Map<Int
         Text(
             pluralStringResource(R.plurals.snmp_interfaces, snap.interfaces.size, snap.interfaces.size)
                 .let { if (down > 0) stringResource(R.string.snmp_interfaces_down, it, down) else it },
-            fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (down > 0) OmniColors.amber else MaterialTheme.colorScheme.onSurface,
+            fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (down > 0) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurface,
         )
         // Down first, then the ones passing traffic; at most 24, a big switch is read in full elsewhere.
         val shown = snap.interfaces.sortedWith(compareByDescending<SnmpDevices.Interface> { it.down }.thenBy { it.operUp != true }.thenBy { it.index }).take(24)
@@ -263,7 +276,7 @@ private fun SnmpSnapshotView(id: Int, snap: SnmpDevices.Snapshot, rates: Map<Int
             Text(
                 "${i.name}${if (i.alias.isNotBlank()) " (${i.alias})" else ""}: $state$speed$traffic",
                 fontSize = 11.sp, fontFamily = OmniFonts.mono,
-                color = if (i.down) OmniColors.amber else MaterialTheme.colorScheme.onSurface,
+                color = if (i.down) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.testTag("snmp.if.$id.${i.index}"),
             )
             InterfaceProblems(id, i, problems[i.index])

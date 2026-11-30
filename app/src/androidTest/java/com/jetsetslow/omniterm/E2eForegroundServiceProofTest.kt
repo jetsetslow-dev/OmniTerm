@@ -9,6 +9,7 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.KEEP_ALIVE_PROMPT_SETTING
 import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.delay
@@ -36,8 +37,7 @@ class E2eForegroundServiceProofTest {
         try {
             // Keep endpoint setup completely black in screenrecord. Only the endpoint-free About
             // screen is allowed to become capturable below.
-            composeRule.runOnUiThread { vm.saveFlagSecureToggle(true) }
-            await("private setup window", 5_000) { vm.isFlagSecureEnabled }
+            composeRule.blockE2eScreenshots(vm, true)
             await("sanitized fixture host", 15_000) {
                 vm.servers.value.any { it.name == SAFE_HOST_LABEL }
             }
@@ -55,8 +55,8 @@ class E2eForegroundServiceProofTest {
                 vm.navigateTo(Screen.About)
             }
             await("background keep-alive setting", 5_000) { vm.isBackgroundKeepAlive }
-            composeRule.runOnUiThread { vm.saveFlagSecureToggle(false) }
-            await("recording-safe About window", 5_000) { !vm.isFlagSecureEnabled }
+            askKeepAliveQuestionAgain(vm)
+            composeRule.blockE2eScreenshots(vm, false)
             composeRule.waitForIdle()
             DeviceShell.run("input keyevent KEYCODE_WAKEUP")
             DeviceShell.run("wm dismiss-keyguard")
@@ -94,8 +94,8 @@ class E2eForegroundServiceProofTest {
             composeRule.runOnUiThread {
                 vm.closeAllSessions()
                 vm.saveBackgroundKeepAliveToggle(previousKeepAlive)
-                vm.saveFlagSecureToggle(previousFlagSecure)
             }
+            runCatching { composeRule.blockE2eScreenshots(vm, previousFlagSecure) }
         }
     }
 
@@ -137,8 +137,7 @@ class E2eForegroundServiceProofTest {
             // to the sanitized address once the session is live. Inserting `192.0.2.10` up front and
             // connecting to it could never work off a lab where that TEST-NET-1 address is routed;
             // this is the same connect-then-relabel order E2ePlayStoreScreenshotFixture already uses.
-            composeRule.runOnUiThread { vm.saveFlagSecureToggle(true) }
-            await("private setup window", 5_000) { vm.isFlagSecureEnabled }
+            composeRule.blockE2eScreenshots(vm, true)
 
             val args = InstrumentationRegistry.getArguments()
             val demoHost = args.getString("omniterm_e2e_demo_host") ?: "127.0.0.1"
@@ -193,8 +192,8 @@ class E2eForegroundServiceProofTest {
                 vm.navigateTo(Screen.About)
             }
             await("background keep-alive setting", 5_000) { vm.isBackgroundKeepAlive }
-            composeRule.runOnUiThread { vm.saveFlagSecureToggle(false) }
-            await("recording-safe About window", 5_000) { !vm.isFlagSecureEnabled }
+            askKeepAliveQuestionAgain(vm)
+            composeRule.blockE2eScreenshots(vm, false)
             composeRule.waitForIdle()
             DeviceShell.run("input keyevent KEYCODE_WAKEUP")
             DeviceShell.run("wm dismiss-keyguard")
@@ -276,8 +275,8 @@ class E2eForegroundServiceProofTest {
             onMain {
                 vm.closeAllSessions()
                 vm.saveBackgroundKeepAliveToggle(previousKeepAlive)
-                vm.saveFlagSecureToggle(previousFlagSecure)
             }
+            runCatching { composeRule.blockE2eScreenshots(vm, previousFlagSecure) }
             runCatching {
                 demoId?.let { repository.getAllServers().filter { s -> s.id == it }.forEach { s -> repository.deleteServerAndDependents(s.id) } }
             }
@@ -287,6 +286,16 @@ class E2eForegroundServiceProofTest {
 
     private fun latestHeartbeat(buffer: String): Int =
         Regex("session heartbeat (\\d{4})").findAll(buffer).lastOrNull()?.groupValues?.get(1)?.toIntOrNull() ?: -1
+
+    /**
+     * "Keep sessions active in background?" is asked once and its answer kept (owner, 2026-11-22).
+     * A recording shows it being asked, so forget an answer from an earlier run first.
+     */
+    private suspend fun askKeepAliveQuestionAgain(vm: AppViewModel) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        AppRepository(AppDatabase.getDatabase(context)).deleteSetting(KEEP_ALIVE_PROMPT_SETTING)
+        await("keep-alive question unanswered", 5_000) { !vm.keepAlivePromptAnswered }
+    }
 
     private suspend fun await(label: String, timeoutMs: Long, predicate: () -> Boolean) {
         try {

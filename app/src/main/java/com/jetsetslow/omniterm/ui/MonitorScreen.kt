@@ -1,6 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,6 +38,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.ui.theme.OmniBlackPane
 
 @Composable
 fun MonitorScreen(viewModel: AppViewModel) {
@@ -73,7 +74,7 @@ fun MonitorScreen(viewModel: AppViewModel) {
             trailingContent = {
                 RefreshCountdown(viewModel.lastTelemetryStartMs, viewModel.telemetryIntervalMs, size = 28.dp, color = getServerColor(srv))
                 IconButton(onClick = { showRebootDialog = true }, enabled = srv.status == "online", modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniColors.red, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
                 }
             }
         )
@@ -87,15 +88,17 @@ fun MonitorScreen(viewModel: AppViewModel) {
                     TextButton(onClick = {
                         showRebootDialog = false
                         viewModel.rebootSelectedServer()
-                    }) { Text(stringResource(R.string.reboot), color = OmniColors.red) }
+                    }) { Text(stringResource(R.string.reboot), color = OmniTheme.status.error) }
                 },
                 dismissButton = { TextButton(onClick = { showRebootDialog = false }) { Text(stringResource(R.string.cancel)) } },
             )
         }
 
         // Subtabs selection navigation bar
-        if (!typing) PrimaryScrollableTabRow(
-            selectedTabIndex = viewModel.activeMonitorTab,
+        val pages = rememberSubtabPages(viewModel.activeMonitorTab, MonitorTab.entries.size) { viewModel.activeMonitorTab = it }
+        if (!typing) SubtabRow(
+            pages,
+            scrollable = true,
             edgePadding = 12.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -108,20 +111,17 @@ fun MonitorScreen(viewModel: AppViewModel) {
         }
 
         // Selected Subview render container
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-        ) {
-            when (MonitorTab.entries.getOrNull(viewModel.activeMonitorTab)) {
-                MonitorTab.Overview, null -> OverviewTab(viewModel, srv)
-                MonitorTab.Specs -> SpecsTab(viewModel, srv)
-                MonitorTab.Processes -> ProcessesTab(viewModel, srv)
-                MonitorTab.Services -> ServicesTab(viewModel, srv)
-                MonitorTab.Logs -> LogsTab(viewModel)
-                MonitorTab.Scripts -> QuickScriptsMonitorTab(viewModel, srv)
-                MonitorTab.Cron -> CronMonitorTab(viewModel, srv)
+        SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { page ->
+            Box(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                when (MonitorTab.entries.getOrNull(page)) {
+                    MonitorTab.Overview, null -> OverviewTab(viewModel, srv)
+                    MonitorTab.Specs -> SpecsTab(viewModel, srv)
+                    MonitorTab.Processes -> ProcessesTab(viewModel, srv)
+                    MonitorTab.Services -> ServicesTab(viewModel, srv)
+                    MonitorTab.Logs -> LogsTab(viewModel)
+                    MonitorTab.Scripts -> QuickScriptsMonitorTab(viewModel, srv)
+                    MonitorTab.Cron -> CronMonitorTab(viewModel, srv)
+                }
             }
         }
 
@@ -212,7 +212,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
         modifier = Modifier.fillMaxSize()
     ) {
         item {
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.green) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.ok) {
                 Text(stringResource(R.string.custom_command), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
@@ -270,7 +270,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                         text = category,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        color = OmniColors.cyan,
+                        color = OmniTheme.status.info,
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
@@ -297,8 +297,8 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (!script.targetOs.equals("Any", ignoreCase = true)) OmniTag(script.targetOs, color = OmniColors.amber)
-                                if (!script.targetSystem.equals("Any", ignoreCase = true)) OmniTag(script.targetSystem, color = OmniColors.purple)
+                                if (!script.targetOs.equals("Any", ignoreCase = true)) OmniTag(script.targetOs, color = OmniTheme.status.warn)
+                                if (!script.targetSystem.equals("Any", ignoreCase = true)) OmniTag(script.targetSystem, color = OmniTheme.status.accent)
                             }
                         }
                     }
@@ -350,7 +350,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.amber) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.warn) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -380,7 +380,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                 Text(
                     viewModel.cronStatus,
                     fontSize = 12.sp,
-                    color = if (viewModel.cronStatus.contains("saved", ignoreCase = true)) OmniColors.green else OmniColors.red,
+                    color = if (viewModel.cronStatus.contains("saved", ignoreCase = true)) OmniTheme.status.ok else OmniTheme.status.error,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
@@ -392,7 +392,7 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                     }
                 else -> {
-                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.amber) {
+                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.warn) {
                         if (cronLines.isEmpty()) {
                             Text(stringResource(R.string.no_crontab_entries_for, srv.username), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                         } else {
@@ -486,12 +486,12 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
                 if (line.editable) line.command else line.raw,
                 fontFamily = OmniFonts.mono,
                 fontSize = 11.sp,
-                color = if (line.raw.startsWith("#")) Color.Gray else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (line.raw.startsWith("#")) OmniTheme.status.muted else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
             if (line.editable) {
-                Text(line.expression, fontFamily = OmniFonts.mono, fontSize = 10.sp, color = OmniColors.amber)
+                Text(line.expression, fontFamily = OmniFonts.mono, fontSize = 10.sp, color = OmniTheme.status.warn)
             }
         }
         Row {
@@ -499,7 +499,7 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
                 Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_cron_entry), modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_cron_entry), tint = OmniColors.red, modifier = Modifier.size(18.dp))
+                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_cron_entry), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -561,7 +561,7 @@ private fun CronScheduleDialog(
                 CronPartField("Day", day, { day = it; preset = "custom" }, "1-31 or *")
                 CronPartField("Month", month, { month = it; preset = "custom" }, "1-12 or *")
                 CronPartField("Weekday", weekday, { weekday = it; preset = "custom" }, "0-7, Sunday=0/7")
-                Text(stringResource(R.string.preview_2, cronSummary(expression)), fontSize = 12.sp, color = OmniColors.amber)
+                Text(stringResource(R.string.preview_2, cronSummary(expression)), fontSize = 12.sp, color = OmniTheme.status.warn)
                 Text(expression, fontSize = 12.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(
                     value = name,
@@ -717,7 +717,6 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
     LaunchedEffect(srv.id) {
         viewModel.seedHostMetricsFromCache(srv.id)
         viewModel.loadHostMetrics()
-        viewModel.loadMetricsHistory(srv.id)
     }
     val currentMetrics = viewModel.currentMetricsForServer(srv.id)
     val metricsAvailable = currentMetrics != null
@@ -752,7 +751,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                             Text(
                                 stringResource(R.string.temp, formatTemperature(it, measurementSystem)),
                                 fontSize = 12.sp,
-                                color = if (it >= 80f) OmniColors.red else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (it >= 80f) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -781,26 +780,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
             }
         }
 
-        item {
-            OmniCard(modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.memory_occupancy), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    if (metricsAvailable) stringResource(R.string.of_occupied, RemoteParsers.humanBytes(m.memUsedBytes), RemoteParsers.humanBytes(m.memTotalBytes), m.memPercent.roundToInt()) else stringResource(R.string.current_memory_unavailable),
-                    fontSize = 14.sp
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                GaugeBar(value = m.memPercent, color = OmniColors.amber, height = 7.dp)
-                Spacer(modifier = Modifier.height(12.dp))
-                MetricLineChart(
-                    points = ramSpark,
-                    timestamps = sparkTimes,
-                    color = OmniColors.amber,
-                    label = stringResource(R.string.ram_utilisation),
-                    unit = "%",
-                )
-            }
-        }
+        item { MemoryOccupancyCard(if (metricsAvailable) m else null, ramSpark, sparkTimes) }
 
         if (metricsAvailable) {
         item {
@@ -826,7 +806,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                     Text(
                         disksUnavailable,
                         fontSize = 11.sp,
-                        color = OmniColors.amber,
+                        color = OmniTheme.status.warn,
                     )
                 } else if (mounts.isEmpty()) {
                     Text("—", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -841,7 +821,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                                     Text(
                                         d.health,
                                         fontSize = 10.sp, fontFamily = OmniFonts.mono,
-                                        color = if (d.health.equals("Passed", true) || d.health.equals("OK", true)) OmniColors.green else OmniColors.red,
+                                        color = if (d.health.equals("Passed", true) || d.health.equals("OK", true)) OmniTheme.status.ok else OmniTheme.status.error,
                                     )
                                 }
                             }
@@ -851,13 +831,13 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                             )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
-                        GaugeBar(value = d.percent, color = OmniColors.purple, height = 6.dp)
+                        GaugeBar(value = d.percent, color = OmniTheme.status.accent, height = 6.dp)
                     }
                     // The root summary can succeed while the full per-mount listing is blocked, so
                     // explain the partial result rather than quietly showing one row.
                     if (m.disks.isEmpty() && disksUnavailable != null) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(disksUnavailable, fontSize = 10.sp, color = OmniColors.amber)
+                        Text(disksUnavailable, fontSize = 10.sp, color = OmniTheme.status.warn)
                     }
                 }
             }
@@ -903,55 +883,12 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                 StatRow("Uptime", formatUptime(m.uptimeSeconds))
                 StatRow("Processes", if (m.procCount > 0) m.procCount.toString() else "—")
                 StatRow("Latency", if (srv.status == "online") "${srv.lastLatency} ms" else "—")
-                StatRow("Status", if (srv.status == "online") "Online" else "Offline")
+                StatRow("Status", if (srv.status == "online") "Online" else viewModel.offlineLabel(srv.id))
             }
         }
 
         }
-        val history = viewModel.metricsHistory
-        if (history.size >= 2) {
-            item {
-                OmniCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.str_7_day_history), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    val series = remember(history) { buildHourlyMetricSeries(history) }
-                    MetricLineChart(
-                        points = series.cpu.map { it.value },
-                        timestamps = series.cpu.map { it.timestamp },
-                        color = accent,
-                        label = stringResource(R.string.cpu_hourly_avg),
-                        unit = "%",
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    MetricLineChart(
-                        points = series.ram.map { it.value },
-                        timestamps = series.ram.map { it.timestamp },
-                        color = OmniColors.amber,
-                        label = stringResource(R.string.ram_hourly_avg),
-                        unit = "%",
-                    )
-                    if (series.temperature.isNotEmpty()) {
-                        val displayedTemperatures = series.temperature.map {
-                            celsiusToDisplay(it.value, measurementSystem)
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        MetricLineChart(
-                            points = displayedTemperatures,
-                            timestamps = series.temperature.map { it.timestamp },
-                            color = OmniColors.red,
-                            label = stringResource(R.string.temperature_hourly_avg),
-                            unit = temperatureUnit(measurementSystem),
-                            maxY = maxOf(
-                                celsiusToDisplay(100f, measurementSystem),
-                                displayedTemperatures.max(),
-                            ),
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(stringResource(R.string.data_points_over_the_last_7, history.size), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
+        item { MetricHistoryCard(viewModel, srv, accent) }
     }
 }
 
@@ -972,7 +909,7 @@ private fun StatRow(label: String, value: String, modifier: Modifier = Modifier)
 @Composable
 private fun ProcessStat(value: String, label: String, busy: Boolean) {
     Column(horizontalAlignment = Alignment.End) {
-        Text(value, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = if (busy) Color.Red else MaterialTheme.colorScheme.onSurface)
+        Text(value, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = if (busy) OmniTheme.status.error else MaterialTheme.colorScheme.onSurface)
         Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -987,12 +924,14 @@ private class KillWording(
 )
 
 /** The gentle and the forced way to end a process; Windows has no signals, so it says taskkill. */
+@Composable
+@ReadOnlyComposable
 private fun killWordings(windows: Boolean): List<KillWording> = if (windows) listOf(
-    KillWording(15, R.string.end_process_button, R.string.end_process_q, R.string.ask_pid_to_close_with_taskkill, R.string.end_process, OmniColors.amber),
-    KillWording(9, R.string.force_end_process_button, R.string.force_end_process_q, R.string.force_end_pid_with_taskkill, R.string.force_end_process, OmniColors.red),
+    KillWording(15, R.string.end_process_button, R.string.end_process_q, R.string.ask_pid_to_close_with_taskkill, R.string.end_process, OmniTheme.status.warn),
+    KillWording(9, R.string.force_end_process_button, R.string.force_end_process_q, R.string.force_end_pid_with_taskkill, R.string.force_end_process, OmniTheme.status.error),
 ) else listOf(
-    KillWording(15, R.string.kill_15, R.string.send_sigterm, R.string.gracefully_terminate_pid_with_kill_15, R.string.kill_15_2, OmniColors.amber),
-    KillWording(9, R.string.kill_9, R.string.force_kill_sigkill, R.string.forcibly_kill_pid_with_kill_9, R.string.kill_9_2, OmniColors.red),
+    KillWording(15, R.string.kill_15, R.string.send_sigterm, R.string.gracefully_terminate_pid_with_kill_15, R.string.kill_15_2, OmniTheme.status.warn),
+    KillWording(9, R.string.kill_9, R.string.force_kill_sigkill, R.string.forcibly_kill_pid_with_kill_9, R.string.kill_9_2, OmniTheme.status.error),
 )
 
 @Composable
@@ -1084,7 +1023,7 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(proc.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    OmniTag(proc.state, color = if (proc.state == "R") OmniColors.green else OmniColors.cyan)
+                                    OmniTag(proc.state, color = if (proc.state == "R") OmniTheme.status.ok else OmniTheme.status.info)
                                 }
                                 Text(
                                     stringResource(R.string.pid, proc.pid, proc.owner) + (if (proc.uptime.isNotBlank()) " · up ${proc.uptime}" else ""),
@@ -1187,7 +1126,7 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
             )
         }
         serviceOutputFeedback?.let {
-            OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), leftAccent = OmniColors.cyan) {
+            OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), leftAccent = OmniTheme.status.info) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1214,7 +1153,7 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                         ) {
                             Column {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    StatusDot(online = svc.status == "running", color = OmniColors.green, size = 8.dp, contentDescription = svc.status)
+                                    StatusDot(online = svc.status == "running", size = 8.dp, contentDescription = svc.status)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(svc.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, fontFamily = OmniFonts.mono)
                                 }
@@ -1224,8 +1163,8 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                             OmniTag(
                                 svc.subState,
                                 color = when(svc.subState) {
-                                    "active" -> OmniColors.green
-                                    "failed" -> OmniColors.red
+                                    "active" -> OmniTheme.status.ok
+                                    "failed" -> OmniTheme.status.error
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                             )
@@ -1246,7 +1185,7 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                         confirmLabel = confirm.str(R.string.restart),
                                     ) { viewModel.runServiceCommand(svc.name, "restart") }
                                 },
-                                color = OmniColors.cyan,
+                                color = OmniTheme.status.info,
                                 small = true
                             )
                             if (svc.status == "running") {
@@ -1259,14 +1198,14 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                             confirmLabel = confirm.str(R.string.stop),
                                         ) { viewModel.runServiceCommand(svc.name, "stop") }
                                     },
-                                    color = OmniColors.red,
+                                    color = OmniTheme.status.error,
                                     small = true
                                 )
                             } else {
                                 OmniButton(
                                     label = stringResource(R.string.start),
                                     onClick = { viewModel.runServiceCommand(svc.name, "start") },
-                                    color = OmniColors.green,
+                                    color = OmniTheme.status.ok,
                                     small = true
                                 )
                             }
@@ -1278,13 +1217,13 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
                                             viewModel.runServiceCommand(svc.name, "disable")
                                         }
                                     },
-                                    color = OmniColors.amber, small = true
+                                    color = OmniTheme.status.warn, small = true
                                 )
                             } else {
                                 OmniButton(
                                     label = stringResource(R.string.enable),
                                     onClick = { viewModel.runServiceCommand(svc.name, "enable") },
-                                    color = OmniColors.purple, small = true
+                                    color = OmniTheme.status.accent, small = true
                                 )
                             }
                         }
@@ -1347,7 +1286,7 @@ fun LogsTab(viewModel: AppViewModel) {
             ) {
                 Text(
                     stringResource(R.string.no_readable_log_source),
-                    color = Color(0xFF9CA3AF),
+                    color = OmniBlackPane.muted,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(24.dp),
                 )
@@ -1370,7 +1309,7 @@ fun LogsTab(viewModel: AppViewModel) {
                     ) {
                         Text(
                             text = "[${entry.time}]",
-                            color = Color.LightGray,
+                            color = OmniBlackPane.muted,
                             fontFamily = OmniFonts.mono,
                             fontSize = 11.sp,
                             modifier = Modifier.width(72.dp)
@@ -1378,9 +1317,9 @@ fun LogsTab(viewModel: AppViewModel) {
                         Text(
                             text = entry.level.padEnd(5),
                             color = when (entry.level) {
-                                "ERROR" -> Color.Red
-                                "WARN" -> Color(0xFFF59E0B)
-                                else -> Color(0xFF14B8A6)
+                                "ERROR" -> OmniBlackPane.status.error
+                                "WARN" -> OmniBlackPane.status.warn
+                                else -> OmniBlackPane.status.info
                             },
                             fontSize = 11.sp,
                             fontFamily = OmniFonts.mono,
@@ -1403,3 +1342,32 @@ fun LogsTab(viewModel: AppViewModel) {
         }
     }
 }
+
+/** Monitor's live memory: how much is in use of [metrics] (null while none has arrived), its gauge and its chart. */
+@Composable
+internal fun MemoryOccupancyCard(metrics: HostMetrics?, points: List<Float>, timestamps: List<Long>) {
+    OmniCard(modifier = Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.memory_occupancy), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            if (metrics != null) stringResource(R.string.of_occupied, RemoteParsers.humanBytes(metrics.memUsedBytes), RemoteParsers.humanBytes(metrics.memTotalBytes), metrics.memPercent.roundToInt()) else stringResource(R.string.current_memory_unavailable),
+            fontSize = 14.sp
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        // Normal, warning or critical by how full memory is now, the gauge and the chart alike.
+        val level = usageLevelColor(metrics?.memPercent ?: 0f, OmniTheme.status)
+        GaugeBar(value = metrics?.memPercent ?: 0f, color = level, height = 7.dp, modifier = Modifier.testTag(MEMORY_GAUGE_TAG))
+        Spacer(modifier = Modifier.height(12.dp))
+        MetricLineChart(
+            points = points,
+            timestamps = timestamps,
+            color = level,
+            label = stringResource(R.string.ram_utilisation),
+            unit = "%",
+            modifier = Modifier.testTag(MEMORY_CHART_TAG),
+        )
+    }
+}
+
+internal const val MEMORY_GAUGE_TAG = "monitor.memory.gauge"
+internal const val MEMORY_CHART_TAG = "monitor.memory.chart"

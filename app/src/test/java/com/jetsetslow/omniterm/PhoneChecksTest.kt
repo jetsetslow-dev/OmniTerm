@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.SystemPingEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -123,22 +124,26 @@ class PhoneChecksTest {
         val unknown = stub("ping-unknown", "echo 'ping: nas.invalid: Name or service not known'; exit 2")
         val args = stub("ping-args", "echo \"\$@\" > \"${tmp.root}/args\"; exit 1")
 
-        assertEquals(0.42f to null, EndpointChecks.ping("nas", 3_000, replying.path))
-        assertEquals(EndpointChecks.URL_NO_RESPONSE to null, EndpointChecks.ping("nas", 3_000, silent.path))
-        assertEquals(EndpointChecks.URL_NO_RESPONSE to "nas.invalid: Name or service not known", EndpointChecks.ping("nas.invalid", 3_000, unknown.path))
+        fun ping(host: String, timeoutMs: Int, binary: File, count: Int = 1) =
+            EndpointChecks.ping(host, timeoutMs, count, SystemPingEngine(binary.path)).let { it.value to it.problem }
+        assertEquals(0.42f to null, ping("nas", 3_000, replying))
+        assertEquals(EndpointChecks.URL_NO_RESPONSE to null, ping("nas", 3_000, silent))
+        assertEquals(EndpointChecks.URL_NO_RESPONSE to "nas.invalid: Name or service not known", ping("nas.invalid", 3_000, unknown))
         assertEquals("0.4 ms", EndpointChecks.describe(EndpointChecks.PING, 0.42f))
         assertEquals("no reply", EndpointChecks.describe(EndpointChecks.PING, -1f))
 
-        EndpointChecks.ping("nas", 3_000, args.path)
+        ping("nas", 3_000, args)
         assertEquals("one try, a whole-second wait, the host last", "-c 1 -W 3 nas", File(tmp.root, "args").readText().trim())
-        EndpointChecks.ping("[fd00::5]", 2_500, args.path)
+        ping("[fd00::5]", 2_500, args)
         assertEquals("-c 1 -W 3 fd00::5", File(tmp.root, "args").readText().trim())
-        assertEquals("an option is never passed", EndpointChecks.URL_NO_RESPONSE, EndpointChecks.ping("-f", 3_000, replying.path).first)
+        ping("nas", 3_000, args, count = 3)
+        assertEquals("three tries, each loss reported as it goes", "-c 3 -W 3 -O nas", File(tmp.root, "args").readText().trim())
+        assertEquals("an option is never passed", EndpointChecks.URL_NO_RESPONSE, ping("-f", 3_000, replying).first)
 
-        // One process, as ping is, that outlives its limit: the watchdog ends it.
+        // One process, as ping is, that outlives its limit: it is stopped.
         val hanging = stub("ping-hang", "exec sleep 60")
         val started = System.nanoTime()
-        assertEquals(EndpointChecks.URL_NO_RESPONSE to "timed out", EndpointChecks.ping("nas", 500, hanging.path))
+        assertEquals(EndpointChecks.URL_NO_RESPONSE to "timed out", ping("nas", 500, hanging))
         assertTrue("stopped near its limit, not after the minute", (System.nanoTime() - started) / 1_000_000 < 15_000)
     }
 

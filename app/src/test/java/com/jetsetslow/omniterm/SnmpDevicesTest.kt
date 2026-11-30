@@ -3,6 +3,8 @@ package com.jetsetslow.omniterm
 import com.jetsetslow.omniterm.data.Snmp4jEngine
 import com.jetsetslow.omniterm.data.SnmpAnswer
 import com.jetsetslow.omniterm.data.SnmpDevices
+import com.jetsetslow.omniterm.data.SnmpDiscovery
+import com.jetsetslow.omniterm.data.SnmpSystem
 import com.jetsetslow.omniterm.data.SnmpDevices.Access
 import com.jetsetslow.omniterm.data.SnmpDevices.Outcome
 import com.jetsetslow.omniterm.data.SnmpDevices.StorageKind
@@ -94,6 +96,36 @@ class SnmpDevicesTest {
         ), ups)
         assertEquals("only reads", setOf(PDU.GET, PDU.GETBULK), agent.seen.toSet())
         assertTrue("reads whole columns over several bulk requests", agent.seen.count { it == PDU.GETBULK } >= SnmpDevices.COLUMNS.size + SnmpDevices.UPS_COLUMNS.size)
+    }
+
+    /**
+     * Host Scan's discovery through the adapter: "public" over v2c reads the system's name and
+     * description with one GET, an agent with another community does not answer it, and v3's
+     * unauthenticated discovery reads the engine ID either way.
+     */
+    @Test
+    fun hostScansDiscoveryReadsPublicOverV2cAndTheV3EngineId() {
+        val open = Agent(accepts = "public")
+        try {
+            Snmp4jEngine.openDiscovery(SnmpDiscovery.TIMEOUT_MS).use { session ->
+                assertEquals(SnmpSystem("sw1", "Fixture switch"), session.publicSystem("127.0.0.1", open.port))
+                assertEquals("only one GET", listOf(PDU.GET), open.seen.toList())
+                val found = SnmpDiscovery.probe(session, "127.0.0.1", open.port)!!
+                assertTrue(found.v2c && found.v3)
+                assertEquals("text", found.engineId!!.format)
+                assertEquals("omniterm-test-agent", found.engineId.detail)
+                assertTrue(open.engineId.contentEquals(session.engineId("127.0.0.1", open.port)))
+
+                // The usual agent's community is its own: "public" gets nothing, v3 still names it.
+                assertNull(session.publicSystem("127.0.0.1", agent.port))
+                val v3Only = SnmpDiscovery.probe(session, "127.0.0.1", agent.port)!!
+                assertFalse(v3Only.v2c)
+                assertTrue(agent.engineId.contentEquals(session.engineId("127.0.0.1", agent.port)))
+                assertEquals("no request reached it but discovery", emptyList<Int>(), agent.seen.toList())
+            }
+        } finally {
+            open.close()
+        }
     }
 
     @Test
@@ -211,8 +243,8 @@ class SnmpDevicesTest {
         assertTrue(SnmpDevices.rates(null, later).isEmpty())
     }
 
-    /** A read-only agent answering GET and GETBULK from [mib], with a v2c community and one v3 user. */
-    private inner class Agent : CommandResponder {
+    /** A read-only agent answering GET and GETBULK from [mib], with the v2c community [accepts] and one v3 user. */
+    private inner class Agent(private val accepts: String = community) : CommandResponder {
         val seen = CopyOnWriteArrayList<Int>()
         val models = CopyOnWriteArrayList<Int>()
         private val mib = TreeMap<OID, Variable>().apply {
@@ -256,6 +288,8 @@ class SnmpDevicesTest {
         }
         private val snmp: Snmp
         val port: Int
+        /** Its v3 engine ID, as an agent reports it to a discovery request. */
+        val engineId: ByteArray
 
         init {
             val transport = DefaultUdpTransportMapping(UdpAddress("127.0.0.1/0"))
@@ -265,6 +299,7 @@ class SnmpDevicesTest {
                 addAuthenticationProtocol(AuthSHA()); addAuthenticationProtocol(AuthHMAC192SHA256()); addPrivacyProtocol(PrivAES128())
             }
             val engine = OctetString(MPv3.createLocalEngineID(OctetString("omniterm-test-agent")))
+            engineId = engine.value
             val usm = USM(protocols, engine, 0)
             usm.addUser(OctetString("monitor"), engine, UsmUser(OctetString("monitor"), AuthHMAC192SHA256.ID, OctetString(authPass), PrivAES128.ID, OctetString(privPass)))
             dispatcher.addMessageProcessingModel(MPv3(usm))
@@ -278,7 +313,7 @@ class SnmpDevicesTest {
 
         override fun <A : Address> processPdu(event: CommandResponderEvent<A>) {
             val pdu = event.pdu ?: return
-            if (event.messageProcessingModel == 1 && OctetString(event.securityName) != OctetString(community)) return
+            if (event.messageProcessingModel == 1 && OctetString(event.securityName) != OctetString(accepts)) return
             seen += pdu.type
             if (event.messageProcessingModel == 3) models += event.securityModel
             val bindings = when (pdu.type) {

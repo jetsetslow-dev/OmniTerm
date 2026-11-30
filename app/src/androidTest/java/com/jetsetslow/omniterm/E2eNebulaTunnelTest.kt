@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm
 
-import android.Manifest
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
@@ -17,7 +16,6 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
-import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.TailscaleNetwork
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelUse
@@ -37,7 +35,8 @@ import org.junit.Test
  * node bridging to internal-a. Run with
  * `./scripts/test-hosts.sh suite E2eNebulaTunnelTest omniterm_e2e_nebula=yes nebula_config user pass`:
  * the phone's identity reaches the app's private files on adb's standard input. No certificate or
- * key is put in instrumentation arguments, source, logs or screenshots.
+ * key is put in instrumentation arguments, source, logs or screenshots. The host list's badge names
+ * the tunnel for a host reached through it, and none on the Wi-Fi the tunnel is not needed on.
  */
 class E2eNebulaTunnelTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
@@ -82,6 +81,7 @@ class E2eNebulaTunnelTest {
                 assertFalse("Host must never be reached by its direct address", output.contains(marker))
             }
         }
+        val screenshotsBlocked = rule.allowE2eScreenshots(vm)
         try {
             rule.runOnUiThread { vm.isAppLocked = false; vm.navigateTo(Screen.VpnTunnels) }
             rule.waitUntil(15_000) { visible("vpn.add.nebula") }
@@ -94,7 +94,7 @@ class E2eNebulaTunnelTest {
             rule.onNodeWithTag("vpn.config").performTextReplacement(config)
             rule.waitUntil(10_000) { !visible("vpn.check") }
             rule.onNodeWithTag("vpn.nebula.host").performScrollTo().performTextInput("10.88.0.3")
-            rule.onNodeWithTag("vpn.nebula.test").performScrollTo().performClick()
+            rule.onNodeWithTag("vpn.nebula.test").performClick()
             rule.waitUntil(30_000) { visible("vpn.nebula.result") }
             rule.onNodeWithTag("vpn.nebula.result").assert(hasText("Connected through Nebula", substring = true))
             assertTrue("Nebula alone must register for Android network changes", TailscaleNetwork.followingChanges)
@@ -109,7 +109,9 @@ class E2eNebulaTunnelTest {
                 assertFalse("Encrypted at rest", AppDatabase.getDatabase(context).tunnelDao().get(tunnel.id)!!.config.contains("NEBULA"))
             }
             // Same direct address but overlay SSH port is 22. Only the fixture node can answer.
-            probe(host("inside", "10.88.0.3", 22), true)
+            val inside = host("inside", "10.88.0.3", 22)
+            probe(inside, true)
+            rule.assertTunnelBadge(vm, inside, tunnel.id, name, shot = "nebula-badge-through-tunnel")
             rule.waitUntil(10_000) { visible("vpn.kind.${tunnel.id}") }
             rule.onNodeWithTag("vpn.kind.${tunnel.id}").assert(hasText("Nebula"))
             rule.waitUntil(10_000) { (TunnelManager.statuses.value[tunnel.id]?.bytesIn ?: 0) > 0 }
@@ -118,13 +120,7 @@ class E2eNebulaTunnelTest {
             // address must never fall back to that host (even after a direct session is pooled).
             val stranded = host("stranded", "10.88.0.99", 2201)
             probe(stranded, false)
-            listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).forEach {
-                instrumentation.uiAutomation.grantRuntimePermission(context.packageName, it)
-            }
-            instrumentation.uiAutomation.executeShellCommand("cmd location set-location-enabled true").close()
-            CurrentWifi.refresh()
-            rule.waitUntil(30_000) { CurrentWifi.state.value.name != null }
-            val wifi = CurrentWifi.state.value.name!!
+            val wifi = rule.currentWifiName()
             rule.onNodeWithTag("vpn.edit.${tunnel.id}").performScrollTo().performClick()
             // Test in the editor while this tunnel runs: it goes through the running tunnel, and a
             // connection already open through it keeps working, where a second node with the same
@@ -139,7 +135,7 @@ class E2eNebulaTunnelTest {
                 rule.onNodeWithTag("vpn.config").performTextReplacement(config)
                 rule.waitUntil(10_000) { !visible("vpn.check") }
                 rule.onNodeWithTag("vpn.nebula.host").performScrollTo().performTextInput("10.88.0.3")
-                rule.onNodeWithTag("vpn.nebula.test").performScrollTo().performClick()
+                rule.onNodeWithTag("vpn.nebula.test").performClick()
                 rule.waitUntil(30_000) { visible("vpn.nebula.result") }
                 rule.onNodeWithTag("vpn.nebula.result").assert(hasText("already running", substring = true))
                 open.output.write("SSH-2.0-OmniTermE2e\r\n".toByteArray())
@@ -152,6 +148,8 @@ class E2eNebulaTunnelTest {
             rule.onNodeWithTag("vpn.save").performClick()
             rule.waitUntil(15_000) { vm.tunnels.value.single { it.id == tunnel.id }.directWifi == wifi }
             probe(stranded, true)
+            // Direct on that Wi-Fi: no badge.
+            rule.assertNoTunnelBadge(vm, stranded, name, shot = "nebula-home-wifi-no-badge")
             // Removing the positive Wi-Fi exception closes pooled direct sessions.
             save { callback -> vm.saveTunnel(tunnel.id, name, null, emptyList(), TunnelKinds.NEBULA, callback) }
             rule.waitUntil(15_000) { vm.tunnels.value.single { it.id == tunnel.id }.directWifi.isEmpty() }
@@ -159,6 +157,7 @@ class E2eNebulaTunnelTest {
             // An address outside the certificate is refused at once, even though it answers direct.
             probe(host("outside", "127.0.0.1", 2201), false)
         } finally {
+            runCatching { rule.blockE2eScreenshots(vm, screenshotsBlocked) }
             rule.runOnUiThread { hosts.forEach { id -> vm.servers.value.find { it.id == id }?.let { vm.deleteServer(it) } } }
             rule.waitUntil(15_000) { vm.servers.value.none { it.id in hosts } }
             tunnelId?.let { id -> save { callback -> vm.deleteTunnel(id, callback) } }

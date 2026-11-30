@@ -1,6 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -38,6 +38,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -51,9 +54,15 @@ import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.data.*
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.annotation.StringRes
 import com.jetsetslow.omniterm.R
 
-internal const val FLEET_TAB_COUNT = 2
+/** Fleet's tabs, in order: the tab bar and swiping between them both walk this list. */
+internal enum class FleetTab(@StringRes val label: Int, val testTag: String) {
+    Dashboard(R.string.dashboard, "fleet.tab.dashboard"),
+    Broadcast(R.string.broadcast, "fleet.tab.broadcast"),
+    Schedules(R.string.fleet_tab_schedules, "fleet.tab.schedules"),
+}
 
 @Composable
 fun FleetScreen(viewModel: AppViewModel) {
@@ -70,36 +79,29 @@ fun FleetScreen(viewModel: AppViewModel) {
         viewModel.broadcastTargetTags.removeAll { tag -> srvList.none { HostTags.has(it, tag) } }
     }
 
+    val pages = rememberSubtabPages(viewModel.fleetTabIndex, FleetTab.entries.size) { viewModel.fleetTabIndex = it }
     Column(modifier = Modifier.fillMaxSize()) {
         if (!typingInLandscape()) {
             FleetSummaryBar(viewModel, srvList)
-            PrimaryTabRow(selectedTabIndex = viewModel.fleetTabIndex) {
-                Tab(
-                    selected = viewModel.fleetTabIndex == 0,
-                    onClick = { viewModel.fleetTabIndex = 0 }
-                ) { Text(stringResource(R.string.dashboard), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-                Tab(
-                    selected = viewModel.fleetTabIndex == 1,
-                    onClick = { viewModel.fleetTabIndex = 1 }
-                ) { Text(stringResource(R.string.broadcast), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-                Tab(
-                    selected = viewModel.fleetTabIndex == 2,
-                    onClick = { viewModel.fleetTabIndex = 2 },
-                    modifier = Modifier.testTag("fleet.tab.schedules"),
-                ) { Text(stringResource(R.string.fleet_tab_schedules), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+            SubtabRow(pages) {
+                FleetTab.entries.forEach { tab ->
+                    Tab(
+                        selected = viewModel.fleetTabIndex == tab.ordinal,
+                        onClick = { viewModel.fleetTabIndex = tab.ordinal },
+                        modifier = Modifier.testTag(tab.testTag),
+                    ) { Text(stringResource(tab.label), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+                }
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(12.dp)
-        ) {
-            when (viewModel.fleetTabIndex) {
-                1 -> FleetBroadcastView(viewModel, onlineSrvList, allHosts = srvList)
-                2 -> FleetSchedulesView(viewModel, allHosts = srvList)
-                else -> FleetDashboardView(viewModel, onlineSrvList, allHosts = srvList)
+        SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { page ->
+            Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                when (FleetTab.entries.getOrNull(page)) {
+                    // Hosts with auto refresh off can be picked by name: OmniTerm does not check them, so it cannot say they are down.
+                    FleetTab.Broadcast -> FleetBroadcastView(viewModel, srvList.filter { viewModel.isFleetPickable(it) }, allHosts = srvList)
+                    FleetTab.Schedules -> FleetSchedulesView(viewModel, allHosts = srvList)
+                    FleetTab.Dashboard, null -> FleetDashboardView(viewModel, onlineSrvList, allHosts = srvList)
+                }
             }
         }
     }
@@ -131,10 +133,10 @@ fun FleetSummaryBar(viewModel: AppViewModel, srvList: List<ServerEntity>) {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.fleet_2), fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 16.sp, letterSpacing = 1.sp)
-                Text(stringResource(R.string.avg_score, if (avgScore < 0) "—" else avgScore), fontSize = 12.sp, color = OmniColors.cyan, fontWeight = FontWeight.Bold)
-                Text(stringResource(R.string.online_2, online, total), fontSize = 12.sp, color = if (critical > 0) OmniColors.red else OmniColors.green)
+                Text(stringResource(R.string.avg_score, if (avgScore < 0) "—" else avgScore), fontSize = 12.sp, color = OmniTheme.status.info, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.online_2, online, total), fontSize = 12.sp, color = if (critical > 0) OmniTheme.status.error else OmniTheme.status.ok)
             }
-            RefreshCountdown(viewModel.lastTelemetryStartMs, viewModel.telemetryIntervalMs, size = 16.dp, color = OmniColors.green)
+            RefreshCountdown(viewModel.lastTelemetryStartMs, viewModel.telemetryIntervalMs, size = 16.dp, color = OmniTheme.status.ok)
         }
     }
 }
@@ -156,9 +158,9 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                 val (total, online, critical, avgScore) = fleetTotals(viewModel, allHosts)
 
                 OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = "$total", label = stringResource(R.string.hosts)) }
-                OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = "$online", label = stringResource(R.string.online_3), color = OmniColors.green) }
-                OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = "$critical", label = stringResource(R.string.critical), color = if (critical > 0) OmniColors.red else MaterialTheme.colorScheme.onSurfaceVariant) }
-                OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = if (avgScore < 0) "—" else "$avgScore", label = stringResource(R.string.avg_score_2), color = OmniColors.cyan) }
+                OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = "$online", label = stringResource(R.string.online_3), color = OmniTheme.status.ok) }
+                OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = "$critical", label = stringResource(R.string.critical), color = if (critical > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant) }
+                OmniCard(modifier = Modifier.weight(1f)) { OmniStatBox(value = if (avgScore < 0) "—" else "$avgScore", label = stringResource(R.string.avg_score_2), color = OmniTheme.status.info) }
             }
         }
 
@@ -180,9 +182,10 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                     ) {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                StatusDot(online = s.status == "online", color = accentColor, size = 8.dp)
+                                StatusDot(online = s.status == "online", size = 8.dp)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(s.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, fontFamily = OmniFonts.mono)
+                                TunnelRouteBadge(s.id, modifier = Modifier.padding(start = 6.dp))
                             }
                             Text(text = "${HostDisplay.userAtHost(s)}:${s.port}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -243,10 +246,10 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                             // i = 0 is 24h ago … 23 is the current hour.
                             val hoursAgo = 23 - i
                             val color = when {
-                                !haveData -> Color.Gray.copy(alpha = 0.25f)              // unknown
-                                upHours > hoursAgo -> Color(0xFF10B981).copy(alpha = 0.85f) // up this hour
-                                upHours == hoursAgo -> OmniColors.amber.copy(alpha = 0.8f)  // booted this hour
-                                else -> Color.Gray.copy(alpha = 0.25f)                    // before boot: unknown
+                                !haveData -> OmniTheme.status.muted.copy(alpha = 0.25f)              // unknown
+                                upHours > hoursAgo -> OmniTheme.status.ok.copy(alpha = 0.85f) // up this hour
+                                upHours == hoursAgo -> OmniTheme.status.warn.copy(alpha = 0.8f)  // booted this hour
+                                else -> OmniTheme.status.muted.copy(alpha = 0.25f)                    // before boot: unknown
                             }
                             Box(
                                 modifier = Modifier
@@ -287,8 +290,8 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     val tags = (HostTags.all(srvList) + viewModel.broadcastTargetTags).distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
     val targets = viewModel.broadcastTargets
     // Picked hosts that are offline right now: they stay picked, and a run skips them.
-    val offlinePicks = allHosts.filter { host -> !viewModel.isPickableHost(host) && targets.matches(host) }
-    val selectedTargetCount = srvList.count { viewModel.isPickableHost(it) && targets.matches(it) }
+    val offlinePicks = allHosts.filter { host -> !viewModel.isFleetPickable(host) && targets.matches(host) }
+    val selectedTargetCount = viewModel.fleetRunHosts(targets, allHosts).size
     // Stop always works; Run needs a command and at least one online target.
     val canRunOrStop = viewModel.isBroadcastExecuting ||
         (viewModel.broadcastCommandText.isNotBlank() && selectedTargetCount > 0)
@@ -452,7 +455,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
         val cmd = viewModel.broadcastCommandText.trim()
         if (cmd.isBlank() || viewModel.isBroadcastExecuting) return
         dismissKeyboard()
-        val picked = viewModel.broadcastTargets.let { picks -> srvList.filter { viewModel.isPickableHost(it) && picks.matches(it) } }
+        val picked = viewModel.fleetRunHosts(viewModel.broadcastTargets, allHosts)
         if (picked.isEmpty()) return
         val mismatched = fleetHostsScriptSkips(activePreset, picked, viewModel.hostMetricsById)
         val targets = picked - mismatched.toSet()
@@ -602,7 +605,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             targetCount = selectedTargetCount,
             onPush = {
                 val push = viewModel.fleetPushPick?.copy(destination = viewModel.fleetPushDestination.trim().ifEmpty { "~/" })
-                val targets = viewModel.broadcastTargets.let { picks -> srvList.filter { viewModel.isPickableHost(it) && picks.matches(it) } }
+                val targets = viewModel.fleetRunHosts(viewModel.broadcastTargets, allHosts)
                 if (push != null && targets.isNotEmpty()) confirmPush(push, targets)
             },
             onDismiss = {
@@ -617,7 +620,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                 label = if (viewModel.isBroadcastExecuting) "STOP BROADCAST" else "RUN ON $selectedTargetCount HOSTS",
                 onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast() },
                 modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.run"),
-                color = if (viewModel.isBroadcastExecuting) OmniColors.red else OmniColors.cyan,
+                color = if (viewModel.isBroadcastExecuting) OmniTheme.status.error else OmniTheme.status.info,
                 enabled = canRunOrStop,
             )
         } else {
@@ -625,7 +628,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                 label = if (viewModel.isBroadcastExecuting) "STOP" else "RUN $selectedTargetCount",
                 onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast() },
                 modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.run"),
-                color = if (viewModel.isBroadcastExecuting) OmniColors.red else OmniColors.cyan,
+                color = if (viewModel.isBroadcastExecuting) OmniTheme.status.error else OmniTheme.status.info,
                 small = true,
                 enabled = canRunOrStop,
             )
@@ -654,7 +657,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                         Text(
                             stringResource(R.string.broadcast_retry_failed, retryable),
                             fontSize = 11.sp,
-                            color = OmniColors.amber,
+                            color = OmniTheme.status.warn,
                             modifier = Modifier.clickable { confirmRetryFailed() }.padding(vertical = 4.dp).testTag("fleet.broadcast.retry"),
                         )
                     }
@@ -668,7 +671,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                     Text(
                         stringResource(R.string.clear_outputs),
                         fontSize = 11.sp,
-                        color = Color.Red,
+                        color = OmniTheme.status.error,
                         modifier = Modifier.clickable { confirmClearOutputs = true }.padding(vertical = 4.dp),
                     )
             }
@@ -801,7 +804,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                         viewModel.clearBroadcastOutputs()
                         confirmClearOutputs = false
                     }
-                ) { Text(stringResource(R.string.clear), color = Color.Red) }
+                ) { Text(stringResource(R.string.clear), color = OmniTheme.status.error) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearOutputs = false }) { Text(stringResource(R.string.cancel)) }
@@ -978,7 +981,7 @@ private fun BroadcastTargetPicker(
                     modifier = Modifier.clickable {
                         if (mode == FleetTargetMode.Servers) {
                             viewModel.broadcastTargetServerIds.clear()
-                            viewModel.broadcastTargetServerIds.addAll(srvList.filter { viewModel.isPickableHost(it) }.map { it.id })
+                            viewModel.broadcastTargetServerIds.addAll(viewModel.allOnlineHosts(srvList).map { it.id })
                         } else {
                             viewModel.broadcastTargetGroups.clear()
                             viewModel.broadcastTargetGroups.addAll(groups)
@@ -990,7 +993,7 @@ private fun BroadcastTargetPicker(
             Text(stringResource(R.string.clear),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.Red,
+                color = OmniTheme.status.error,
                 modifier = Modifier.clickable {
                     viewModel.broadcastTargetServerIds.clear()
                     viewModel.broadcastTargetGroups.clear()
@@ -1013,10 +1016,10 @@ private fun BroadcastTargetPicker(
                 onToggle = { id ->
                     if (!viewModel.broadcastTargetServerIds.remove(id)) viewModel.broadcastTargetServerIds.add(id)
                 },
-                isSelectable = { viewModel.isPickableHost(it) },
+                isSelectable = { viewModel.isFleetPickable(it) },
                 onSelectAll = {
                     viewModel.broadcastTargetServerIds.clear()
-                    viewModel.broadcastTargetServerIds.addAll(srvList.filter { viewModel.isPickableHost(it) }.map { it.id })
+                    viewModel.broadcastTargetServerIds.addAll(viewModel.allOnlineHosts(srvList).map { it.id })
                 },
                 onClear = { viewModel.broadcastTargetServerIds.clear() },
                 modifier = Modifier.padding(top = 4.dp),
@@ -1036,7 +1039,7 @@ private fun BroadcastTargetPicker(
                             if (isChecked) viewModel.broadcastTargetGroups.remove(group) else viewModel.broadcastTargetGroups.add(group)
                         },
                         label = {
-                            Text("$group (${srvList.count { viewModel.isPickableHost(it) && it.groupName == group }})", fontFamily = OmniFonts.mono, fontSize = 11.sp)
+                            Text("$group (${viewModel.allOnlineHosts(srvList).count { it.groupName == group }})", fontFamily = OmniFonts.mono, fontSize = 11.sp)
                         },
                     )
                 }
@@ -1068,7 +1071,7 @@ private fun BroadcastTagPicker(viewModel: AppViewModel, srvList: List<ServerEnti
                     else viewModel.broadcastTargetTags.add(tag)
                 },
                 label = {
-                    Text("$tag (${srvList.count { viewModel.isPickableHost(it) && HostTags.has(it, tag) }})", fontFamily = OmniFonts.mono, fontSize = 11.sp)
+                    Text("$tag (${viewModel.allOnlineHosts(srvList).count { HostTags.has(it, tag) }})", fontFamily = OmniFonts.mono, fontSize = 11.sp)
                 },
                 modifier = Modifier.testTag("broadcast.tag.$tag"),
             )
@@ -1209,7 +1212,7 @@ private fun FleetPushDialog(viewModel: AppViewModel, targetCount: Int, onPush: (
                     )
                 }
                 viewModel.fleetPushError?.let {
-                    Text(it, color = OmniColors.red, fontSize = 12.sp, modifier = Modifier.testTag("fleet.push.error"))
+                    Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.testTag("fleet.push.error"))
                 }
                 OutlinedTextField(
                     value = viewModel.fleetPushDestination,
@@ -1244,25 +1247,40 @@ fun StatBox(value: String, label: String, tint: Color = MaterialTheme.colorSchem
 /**
  * Compact line chart with a labelled Y axis (0..[maxY]), baseline gridlines, the current value,
  * and real endpoint timestamps — so the trend reads clearly instead of being a bare line.
+ *
+ * With a [window] (start and end times) the points are placed by their time in it, each standing
+ * for [bucketMs]: a stretch with no data breaks the line and is shaded, a lone point is a dot, and
+ * the labels are the window's ends. Without one, points are evenly spaced (a live sparkline).
+ * [countText] replaces the "N samples" heading, and the chart is read out as what it holds.
  */
 @Composable
 fun MetricLineChart(
     points: List<Float>,
     timestamps: List<Long> = emptyList(),
     modifier: Modifier = Modifier,
-    color: Color = OmniColors.cyan,
+    color: Color = OmniTheme.status.info,
     label: String = "CPU",
     unit: String = "%",
     maxY: Float = 100f,
+    window: Pair<Long, Long>? = null,
+    bucketMs: Long = HOUR_MS,
+    countText: String? = null,
 ) {
     val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val endpointLabels = remember(timestamps) { chartEndpointLabels(timestamps) }
+    val endpointLabels = remember(timestamps, window) {
+        chartEndpointLabels(window?.let { listOf(it.first, it.second) } ?: timestamps)
+    }
+    val layout = remember(points, timestamps, window, bucketMs, maxY) {
+        window?.let { (start, end) ->
+            chartLayout(points.zip(timestamps) { value, ts -> TimedMetricPoint(ts, value) }, start, end, bucketMs, maxY)
+        }
+    }
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             // "1 samples" is the first thing shown after connecting to a host, which is exactly
             // when someone is deciding whether this app is careful.
             Text(
-                "$label · ${points.size} ${if (points.size == 1) "sample" else "samples"}",
+                "$label · ${countText ?: "${points.size} ${if (points.size == 1) "sample" else "samples"}"}",
                 fontSize = 10.sp,
                 color = axisColor,
                 fontFamily = OmniFonts.mono,
@@ -1283,13 +1301,44 @@ fun MetricLineChart(
                 Text("${(maxY / 2).toInt()}", fontSize = 10.sp, color = axisColor, fontFamily = OmniFonts.mono)
                 Text("0", fontSize = 10.sp, color = axisColor, fontFamily = OmniFonts.mono)
             }
-            Canvas(Modifier.fillMaxHeight().weight(1f)) {
+            val grid = OmniTheme.status.grid
+            val gapShade = grid.copy(alpha = 0.3f)
+            val description = layout?.let {
+                stringResource(
+                    R.string.history_chart_description,
+                    label,
+                    countText ?: points.size.toString(),
+                    pluralStringResource(R.plurals.history_runs, it.segments.size, it.segments.size),
+                )
+            }
+            val described = if (description != null) Modifier.semantics { contentDescription = description } else Modifier
+            Canvas(Modifier.fillMaxHeight().weight(1f).then(described)) {
+                // Spans with no data, under everything else.
+                layout?.gaps?.forEach { (from, to) ->
+                    drawRect(gapShade, topLeft = Offset(from * size.width, 0f), size = Size((to - from) * size.width, size.height))
+                }
                 // Baseline gridlines at 0 / 50 / 100.
                 listOf(0f, 0.5f, 1f).forEach { f ->
                     val y = size.height * f
-                    drawLine(OmniColors.border, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                    drawLine(grid, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
                 }
-                if (points.size > 1) {
+                if (layout != null) {
+                    val stroke = 1.5.dp.toPx()
+                    layout.segments.forEach { run ->
+                        if (run.size == 1) {
+                            val p = run.single()
+                            drawCircle(color, radius = stroke * 1.5f, center = Offset(p.x * size.width, size.height - p.y * size.height))
+                        } else {
+                            val path = Path()
+                            run.forEachIndexed { i, p ->
+                                val x = p.x * size.width
+                                val y = size.height - p.y * size.height
+                                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            drawPath(path, color = color, style = Stroke(width = stroke))
+                        }
+                    }
+                } else if (points.size > 1) {
                     val path = Path()
                     val dx = size.width / (points.size - 1)
                     points.forEachIndexed { i, p ->
@@ -1367,10 +1416,10 @@ private fun shareFleetReport(context: android.content.Context, report: String) {
 /** A host's status colour on its result card. */
 @Composable
 private fun broadcastAccent(status: BroadcastStatus): Color = when (status) {
-    BroadcastStatus.Running -> OmniColors.cyan
-    BroadcastStatus.Success -> OmniColors.green
-    BroadcastStatus.Failure -> OmniColors.red
-    BroadcastStatus.Reconnecting, BroadcastStatus.Detached, BroadcastStatus.NeedsTmux, BroadcastStatus.NotRun -> OmniColors.amber
+    BroadcastStatus.Running -> OmniTheme.status.info
+    BroadcastStatus.Success -> OmniTheme.status.ok
+    BroadcastStatus.Failure -> OmniTheme.status.error
+    BroadcastStatus.Reconnecting, BroadcastStatus.Detached, BroadcastStatus.NeedsTmux, BroadcastStatus.NotRun -> OmniTheme.status.warn
     BroadcastStatus.Waiting -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
@@ -1455,7 +1504,11 @@ private fun BroadcastResultCard(
                     fontSize = 14.sp,
                     fontFamily = OmniFonts.mono,
                     color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                if (!shared) TunnelRouteBadge(item.serverId, modifier = Modifier.padding(start = 6.dp), compact = true)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (item.status == BroadcastStatus.Running || item.status == BroadcastStatus.Reconnecting) {
@@ -1611,10 +1664,10 @@ private fun FleetRunHistoryDialog(viewModel: AppViewModel, allHosts: List<Server
                 ) {
                     items(shown, key = { it.run.id }) { summary ->
                         val accent = when {
-                            summary.running > 0 -> OmniColors.cyan
-                            summary.hosts > 0 && summary.succeeded == summary.hosts -> OmniColors.green
-                            summary.succeeded == 0 -> OmniColors.red
-                            else -> OmniColors.amber
+                            summary.running > 0 -> OmniTheme.status.info
+                            summary.hosts > 0 && summary.succeeded == summary.hosts -> OmniTheme.status.ok
+                            summary.succeeded == 0 -> OmniTheme.status.error
+                            else -> OmniTheme.status.warn
                         }
                         OmniCard(
                             modifier = Modifier.fillMaxWidth().testTag("fleet.history.run.${summary.run.id}"),
@@ -1640,7 +1693,7 @@ private fun FleetRunHistoryDialog(viewModel: AppViewModel, allHosts: List<Server
         dismissButton = {
             if (runs.isNotEmpty()) {
                 TextButton(onClick = { confirmClear = true }, modifier = Modifier.testTag("fleet.history.clear")) {
-                    Text(stringResource(R.string.fleet_history_clear), color = Color.Red)
+                    Text(stringResource(R.string.fleet_history_clear), color = OmniTheme.status.error)
                 }
             }
         },
@@ -1657,7 +1710,7 @@ private fun FleetRunHistoryDialog(viewModel: AppViewModel, allHosts: List<Server
                         confirmClear = false
                     },
                     modifier = Modifier.testTag("fleet.history.clear.confirm"),
-                ) { Text(stringResource(R.string.clear), color = Color.Red) }
+                ) { Text(stringResource(R.string.clear), color = OmniTheme.status.error) }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.cancel)) } },
         )
@@ -1769,7 +1822,7 @@ private fun FleetRunDetailsDialog(
             Row {
                 // A run still going would only save itself again; it can go once it ends.
                 TextButton(onClick = { confirmDelete = true }, enabled = !running, modifier = Modifier.testTag("fleet.history.delete")) {
-                    Text(stringResource(R.string.delete), color = if (running) Color.Unspecified else Color.Red)
+                    Text(stringResource(R.string.delete), color = if (running) Color.Unspecified else OmniTheme.status.error)
                 }
                 TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
             }
@@ -1788,7 +1841,7 @@ private fun FleetRunDetailsDialog(
                         onBack()
                     },
                     modifier = Modifier.testTag("fleet.history.delete.confirm"),
-                ) { Text(stringResource(R.string.delete), color = Color.Red) }
+                ) { Text(stringResource(R.string.delete), color = OmniTheme.status.error) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) } },
         )

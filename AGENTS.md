@@ -40,10 +40,12 @@ These rules apply to every contributor and automation tool working in this repos
   and Scorecard's Dockerfile rule: every base image pinned by digest, one digest per image and tag
   (`scripts/check-pinned-images.py`). Scorecard annotates the pull request instead of failing a check.
 - `--full` also catches what GitHub would only report after the push: updates Dependabot would
-  open a PR for (`scripts/check-dependency-updates.py`; take them in the change, or hold one in
+  open a PR for (`scripts/check-dependency-updates.py`, run first so a new release fails the gate in
+  seconds; take them in the change, or hold one in
   `.github/dependabot.yml` with its reason and the condition that lifts it), dependencies with a known
   vulnerability (`scripts/check-dependency-advisories.py`, Dependabot's database and graphs, the Go
-  modules included) and CodeQL alerts in Kotlin/Java and Go (`scripts/local-codeql.sh`, the
+  modules and packages included, unrated advisories failing; and `scripts/check-go-vulnerabilities.py`,
+  govulncheck on the tunnel library; both also run on every PR, in required checks) and CodeQL alerts in Kotlin/Java and Go (`scripts/local-codeql.sh`, the
   workflow's CLI version and `security-extended` queries, over the test sources too, which only
   main's run compiles; it prints how to install the Java CLI and
   fetches the Go bundle itself, checked against its digest). Bump the CLI pin and both digests in
@@ -51,6 +53,10 @@ These rules apply to every contributor and automation tool working in this repos
   the release workflow makes (R8 on both flavors, the Play bundle, one open-source APK per
   architecture plus the universal one) and checks it with `scripts/verify-release-apks.py`, as the
   workflow does before it uploads; the workflow guards keep that check ahead of every upload.
+- A vulnerability with no usable fix passes only through an entry in
+  `.github/vulnerability-exceptions.toml`. An agent may add one without asking first, strictly under
+  the rules in that file's header and `AI_FIRST_DEVELOPMENT.md` (no working fix, at most 30 days, a
+  backlog row, listed under "Vulnerability exceptions" in the PR body); never when a fix works.
 - Do not copy a block of code to reuse it: extract the shared code and move every copy onto it.
   `scripts/check-duplicates.py` fails the gate and CI on a new copied block. Its baseline
   (`scripts/duplicate-code-baseline.json`) is empty; only `--update-baseline` adds to it, and that
@@ -134,8 +140,10 @@ state that a screen reads.
   it locally against **API 35**, the newest level the current stable emulator can boot, so the
   modern end of the supported range (`targetSdk` 37, `minSdk` 24) is exercised and not just the
   oldest. Do not raise CI's API level to match: hosted runners may lack KVM, and API >= 36 images
-  cannot boot at all on emulator 37.1.11 — surfaceflinger aborts on `hasReadColorBufferDma` and
-  crash-loops system_server. Re-test API 36/37 when a stable emulator newer than 37.1.11 ships.
+  are still crash-looping on stable emulator 37.3.10 (2026-11-23), as on 37.2.12 and 37.1.11
+  before it: surfaceflinger aborts on `hasReadColorBufferDma` and system_server restarts every
+  15 to 20 seconds. Retest API 36/37 when 37.4.x reaches stable; the check, its versions and its
+  per-boot results are in [docs/EMULATOR_API36_37.md](docs/EMULATOR_API36_37.md).
 - An emulator satisfies the migration matrix; no physical device is required. A crash-looping
   emulator misreports as an app bug (`am start` says the launcher activity does not exist even
   though `adb install` succeeded) — confirm against a system app before blaming the APK.

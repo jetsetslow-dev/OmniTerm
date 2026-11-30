@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm
 
-import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -25,7 +24,6 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
-import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.Screen
@@ -40,7 +38,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
-import java.io.File
 
 /**
  * The file editor's Markdown preview on a device, on a Markdown file in the lab host's home: edit it
@@ -117,7 +114,7 @@ class E2eMarkdownPreviewTest {
             assertTrue("the text is out of reach under the preview", composeRule.onAllNodesWithTag(INPUT).fetchSemanticsNodes().isEmpty())
             composeRule.onNode(hasText("Unsaved line from the device test")).assertIsDisplayed()
             composeRule.onNode(hasText("OmniTerm preview check") and isHeading()).assertIsDisplayed()
-            save(composeRule.onRoot().captureToImage().asAndroidBitmap(), "markdown-preview")
+            saveE2eScreenshot(composeRule.onRoot().captureToImage().asAndroidBitmap(), "markdown-preview")
             scrollTo(hasText("The project logo image not loaded"))
             scrollTo(hasText("443"))
             scrollTo(hasText("image: nginx", substring = true))
@@ -128,7 +125,7 @@ class E2eMarkdownPreviewTest {
             composeRule.onNodeWithText("the project page").performClick()
             composeRule.waitUntil(5_000) { questionShown() }
             composeRule.onNodeWithTag(ADDRESS).assert(hasText(LINK))
-            save(composeRule.onNodeWithTag(QUESTION).captureToImage().asAndroidBitmap(), "markdown-link-question")
+            saveE2eScreenshot(composeRule.onNodeWithTag(QUESTION).captureToImage().asAndroidBitmap(), "markdown-link-question")
             composeRule.onNodeWithText("Cancel").performClick()
             composeRule.waitForIdle()
             assertFalse(questionShown())
@@ -191,11 +188,6 @@ class E2eMarkdownPreviewTest {
             !shown()
         }
         composeRule.waitForIdle()
-    }
-
-    private fun save(bitmap: Bitmap, name: String) {
-        val dir = requireNotNull(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null))
-        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     private companion object {

@@ -33,11 +33,6 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: com.github.mwiede:jsch
         update-types: ["version-update:semver-major"]
-      # CodeQL's Kotlin extractor rejects 2.4.10 ("kotlin-version-too-new"), which fails the
-      # Analyze Java/Kotlin job that gates auto-prereleases. Unignore once the CodeQL bundle
-      # supports the newer Kotlin patch line.
-      - dependency-name: org.jetbrains.kotlin.plugin.compose
-        versions: [">= 2.4.10, < 2.5.0"]
   - package-ecosystem: github-actions
     # The composite setup action pins Actions too, and a bare "/" covers only the workflows.
     directories: ["/", "/.github/actions/*"]
@@ -51,14 +46,6 @@ updates:
       github-actions:
         patterns: ["*"]
         update-types: ["major", "minor", "patch"]
-    # v2.4.4 makes the Scorecard workflow fail to START on pull_request runs
-    # (startup_failure), so the required "Supply-chain security analysis" check is never
-    # reported and no PR carrying the bump can merge. Bisected with throwaway PRs: this bump
-    # alone reproduces it. Without this hold Dependabot re-proposes it every week and every
-    # such PR is unmergeable. Drop the hold once v2.4.5 ships and starts cleanly.
-    ignore:
-      - dependency-name: ossf/scorecard-action
-        versions: ["2.4.4"]
   - package-ecosystem: gomod
     # The VPN tunnel library (wireguard-go, gVisor, gomobile); the Go toolchain itself is pinned in
     # scripts/go-toolchain.sh with its checksums.
@@ -69,6 +56,25 @@ updates:
       time: "05:00"
       timezone: Asia/Kolkata
     open-pull-requests-limit: 1
+    ignore:
+      # Held 2026-11-30: with 1.106.1 the phone sent nothing to the repository's subnet router
+      # (E2eTailscaleTunnelTest failed 4 of 4; 1.104.7 passed). Only the 1.106 releases are held,
+      # so 1.107 and later are still proposed; lifted by a release whose tailnet device suites
+      # pass (E2eTailscaleTunnelTest, E2eShareTunnelTest's tailnet case).
+      - dependency-name: tailscale.com
+        versions: [">= 1.106.0, < 1.107.0"]
     groups:
       go-tunnel:
+        patterns: ["*"]
+  - package-ecosystem: gomod
+    # govulncheck (golang.org/x/vuln), which the CI vulnerability scan builds; a tool, never shipped.
+    directory: "/tunnel/tools"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+      timezone: Asia/Kolkata
+    open-pull-requests-limit: 1
+    groups:
+      go-tools:
         patterns: ["*"]

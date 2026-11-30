@@ -82,6 +82,34 @@ class FleetScheduleRobolectricTest {
     }
 
     @Test
+    fun aHostWithAutoRefreshOffIsSkippedAndSaysSoWithoutFailingTheRun() = withLab { hosts ->
+        hosts.replies[NAS] = "up 3 days\n"
+        hosts.replies[PI] = "up 1 day\n"
+        val piId = repository.getAllServers().single { it.name == "pi" }.id
+        repository.updateAutoRefresh(piId, false)
+        val id = schedule(script("uptime"), FleetTargets(FleetTargetMode.Tags, tags = listOf("storage")))
+
+        val result = FleetScheduleRunner(application, repository, hosts).run(id)!!
+
+        assertTrue("pi is not contacted", hosts.commands.none { it.first.host == PI })
+        assertTrue("nas still is", hosts.commands.any { it.first.host == NAS })
+        val pi = result.hosts.single { it.name == "pi" }
+        assertEquals("pi did not run", null to "skipped: auto refresh off", pi.exit to pi.note)
+        val run = repository.fleetRunsFlow.first().single()
+        val rows = repository.fleetRunHosts(run.run.id).associateBy { it.serverName }
+        assertEquals("its history says so", "NotRun" to "skipped: auto refresh off", rows.getValue("pi").let { it.status to it.note })
+        assertEquals("a skipped host does not fail the run", UseOutcome.OK, repository.fleetSchedule(id)!!.lastOutcome)
+
+        // Every host it names has auto refresh off: nothing runs, and it was skipped, not failed.
+        val only = schedule(script("uptime", "Only pi"), FleetTargets(FleetTargetMode.Servers, serverIds = setOf(piId)), name = "Only pi")
+        val before = hosts.commands.size
+        val skipped = FleetScheduleRunner(application, repository, hosts).run(only)!!
+        assertEquals("nothing was contacted", before, hosts.commands.size)
+        assertTrue(skipped.allSkipped)
+        assertEquals(UseOutcome.SKIPPED, repository.fleetSchedule(only)!!.lastOutcome)
+    }
+
+    @Test
     fun itRefusesWhatAutomationRefusesAndSaysSo() = withLab { hosts ->
         val destructive = schedule(script("rm -rf /srv/data"), FleetTargets(FleetTargetMode.Servers, serverIds = setOf(nasId)))
         val refused = FleetScheduleRunner(application, repository, hosts).run(destructive)!!

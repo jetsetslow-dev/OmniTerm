@@ -34,6 +34,8 @@ data class TunnelStatus(
     val addresses: String = "",
     /** What the user should know about the tunnel now, or "". */
     val problem: String = "",
+    /** The name the user gave the tunnel. */
+    val name: String = "",
 )
 
 /** What a connection through a tunnel carries. Every caller of [TunnelManager.dial] says which. */
@@ -43,6 +45,26 @@ enum class TunnelUse {
 
     /** Anything else: a port or certificate check, a web API, a test of a port. */
     OTHER,
+}
+
+/**
+ * Whose connection goes through a tunnel: a host's ([HOST]) or a network share's ([share]). A
+ * tunnel that no longer exists is named as that one's, with where to pick another.
+ */
+class TunnelOwner private constructor(internal val gone: String) {
+    override fun equals(other: Any?) = other is TunnelOwner && other.gone == gone
+    override fun hashCode() = gone.hashCode()
+    override fun toString() = gone
+
+    companion object {
+        val HOST = TunnelOwner("This host's tunnel no longer exists. Pick another in the host's settings.")
+
+        fun share(name: String) =
+            TunnelOwner("The VPN tunnel picked for share \"$name\" no longer exists. Pick another in the share's settings, or None.")
+
+        /** Either message above, so a share or host behind a deleted tunnel is down because of it. */
+        internal val GONE = Regex("""This host's tunnel no longer exists\.|The VPN tunnel picked for share ".*" no longer exists\.""")
+    }
 }
 
 /** A tunnel that cannot carry a connection said so, in the user's words; nothing was dialled. */
@@ -69,6 +91,8 @@ object TunnelManager {
         val node: String,
     ) {
         @Volatile var lastUsed: Long = 0
+        /** When it started ([clock]). */
+        @Volatile var startedAt: Long = 0
     }
 
     private val running = ConcurrentHashMap<Int, Running>()
@@ -144,10 +168,11 @@ object TunnelManager {
     /**
      * Connects to [host]:[port] through tunnel [tunnelId] for [use], starting it first if it is not
      * up. Blocks; call it from the thread that dials. Throws [TunnelCannotCarry] for a use the
-     * tunnel cannot carry, decided here for every caller.
+     * tunnel cannot carry, decided here for every caller. A tunnel that no longer exists is named
+     * as [owner]'s.
      */
-    fun dial(tunnelId: Int, host: String, port: Int, timeoutMs: Int, use: TunnelUse): TunnelLink {
-        val run = runningFor(tunnelId)
+    fun dial(tunnelId: Int, host: String, port: Int, timeoutMs: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST): TunnelLink {
+        val run = runningFor(tunnelId, owner)
         // Cloudflare Access opens a WebSocket to the one SSH service its hostname publishes, whatever
         // port is asked for: a port check through it would find "open" because the WebSocket opened.
         if (use != TunnelUse.SSH && run.kind in SSH_ONLY) {
@@ -157,7 +182,11 @@ object TunnelManager {
         try {
             // A tunnel that is up but not signed in fails closed here, whatever its kind.
             notRunning(run)?.let { throw IOException(it) }
-            return run.tunnel.dial(host, port, timeoutMs)
+            return try {
+                dialUntilFirstHandshake(run, host, port, timeoutMs)
+            } catch (e: IOException) {
+                throw silentPeer(run, e) ?: e
+            }
         } finally {
             run.lastUsed = clock()
             refresh()
@@ -208,6 +237,51 @@ object TunnelManager {
         if (node.isNotEmpty()) holders.computeIfPresent(node) { _, current -> current.takeIf { it.id != id } }
     }
 
+    /**
+     * Dials [host]:[port] through [run], letting a tunnel that just started finish its first
+     * handshake. WireGuard sends nothing until a connection is dialled, so the first one starts the
+     * handshake, and the peer can answer it late: a tailnet's subnet router answers once its control
+     * server has told it about this new node (10 to 20 s against the repository's Headscale), past a
+     * share check's or an SSH connect's 15 s. So, through a kind that reports its handshakes, a dial
+     * that timed out before the tunnel's first handshake, within [FIRST_HANDSHAKE_WINDOW_MS] of its
+     * start, is made again, at most [FIRST_HANDSHAKE_REDIALS] times. After a handshake, or later, a
+     * timeout is the answer, so a peer that never answers costs one timeout per dial again. Nebula
+     * and Cloudflare Access report no handshakes and dial once.
+     */
+    private fun dialUntilFirstHandshake(run: Running, host: String, port: Int, timeoutMs: Int): TunnelLink {
+        var redials = if (run.kind in REPORTS_HANDSHAKES) FIRST_HANDSHAKE_REDIALS else 0
+        while (true) {
+            val beforeFirstHandshake = run.tunnel.lastHandshake <= 0
+            try {
+                return run.tunnel.dial(host, port, timeoutMs)
+            } catch (e: IOException) {
+                val justStarted = clock() - run.startedAt < FIRST_HANDSHAKE_WINDOW_MS
+                if (!beforeFirstHandshake || !justStarted || !timedOut(e) || redials-- <= 0) throw e
+            }
+        }
+    }
+
+    /** Whether [failure] is a dial that nothing answered in time, as the Go library and Java report it. */
+    private fun timedOut(failure: IOException): Boolean = failure.message?.contains("timeout", ignoreCase = true) == true
+
+    /**
+     * A WireGuard tunnel starts without its peer (WireGuard has no connection to fail), so a peer
+     * that does not answer showed as each host behind it timing out. A dial that timed out while
+     * the peer has sent no handshake for [PEER_SILENT_AFTER_S] is the tunnel down, in its name;
+     * with a recent handshake it is the host that did not answer. Null when it is not that.
+     */
+    private fun silentPeer(run: Running, failure: IOException): IOException? {
+        if (run.kind != TunnelKinds.WIREGUARD || !timedOut(failure)) return null
+        val last = run.tunnel.lastHandshake
+        val silentFor = clock() / 1000 - last
+        if (last > 0 && silentFor <= PEER_SILENT_AFTER_S) return null
+        val since = if (last <= 0) "has not replied since the tunnel started" else "last replied ${silentFor / 60} min ago"
+        return IOException(
+            "Tunnel \"${run.name}\" is not answering: its WireGuard peer $since. Check the peer's Endpoint and that WireGuard runs there.",
+            failure,
+        )
+    }
+
     /** Why [run] carries no connection now, or null when it does. */
     private fun notRunning(run: Running): String? = when (run.tunnel.state) {
         TunnelStates.RUNNING -> null
@@ -216,9 +290,9 @@ object TunnelManager {
         else -> "Tunnel \"${run.name}\" is not connected yet."
     }
 
-    private fun runningFor(id: Int): Running = synchronized(locks.getOrPut(id) { Any() }) {
+    private fun runningFor(id: Int, owner: TunnelOwner = TunnelOwner.HOST): Running = synchronized(locks.getOrPut(id) { Any() }) {
         val entity = runBlocking(Dispatchers.IO) { source(id) }
-            ?: throw IOException("This host's tunnel no longer exists. Pick another in the host's settings.")
+            ?: throw IOException(owner.gone)
         val fingerprint = fingerprint(entity.kind, entity.config)
         running[id]?.let { current ->
             if (current.fingerprint == fingerprint) return current
@@ -251,6 +325,7 @@ object TunnelManager {
         _problems.value = _problems.value - id
         Running(tunnel, fingerprint, entity.name, entity.kind, identity).also {
             it.lastUsed = clock()
+            it.startedAt = it.lastUsed
             running[id] = it
             refresh()
         }
@@ -294,12 +369,33 @@ object TunnelManager {
 
     private fun status(run: Running): TunnelStatus {
         val t = run.tunnel
-        return TunnelStatus(t.connections, t.lastHandshake, t.bytesIn, t.bytesOut, t.state, t.authUrl, t.addresses, t.problem)
+        return TunnelStatus(t.connections, t.lastHandshake, t.bytesIn, t.bytesOut, t.state, t.authUrl, t.addresses, t.problem, run.name)
     }
 
     private fun fingerprint(kind: String, config: String): String =
         MessageDigest.getInstance("SHA-256").digest("$kind\n$config".toByteArray())
             .joinToString("") { "%02x".format(it) }
+
+    /**
+     * Whether [message] is this manager saying a host's tunnel carries nothing now: it could not
+     * start, is not signed in or approved, is not connected yet, its WireGuard peer is not
+     * answering ([silentPeer]), or it no longer exists ([TunnelOwner]). A host or share behind
+     * such a tunnel is offline because of the tunnel, whatever the host itself is doing.
+     */
+    fun isTunnelDown(message: String): Boolean = TUNNEL_DOWN.containsMatchIn(message) || TunnelOwner.GONE.containsMatchIn(message)
+    private val TUNNEL_DOWN = Regex("""Tunnel "[^"]*" (could not start|is not signed in|is waiting for|is not connected yet|is not answering)""")
+
+    /** WireGuard's REJECT_AFTER_TIME: a peer silent this long has no session left. */
+    const val PEER_SILENT_AFTER_S = 180L
+
+    /** How many more times a dial that timed out before a tunnel's first handshake is made ([dialUntilFirstHandshake]). */
+    const val FIRST_HANDSHAKE_REDIALS = 2
+
+    /** How long after a tunnel starts its first handshake is waited for ([dialUntilFirstHandshake]). */
+    const val FIRST_HANDSHAKE_WINDOW_MS = 60_000L
+
+    /** Kinds whose engine reports when a handshake completed; the others report 0 throughout. */
+    private val REPORTS_HANDSHAKES = setOf(TunnelKinds.WIREGUARD, TunnelKinds.TAILSCALE)
 
     /** Kinds that carry only a host's SSH session ([TunnelUse.SSH]). */
     private val SSH_ONLY = setOf(TunnelKinds.CLOUDFLARE_ACCESS)

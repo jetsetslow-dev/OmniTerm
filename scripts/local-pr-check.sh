@@ -58,6 +58,15 @@ if [[ ! -f "$ROOT/debug.keystore" ]]; then
 fi
 
 echo "Preflight host: $OS_NAME/$ARCH_NAME"
+if [[ "$MODE" == "--full" ]]; then
+  # First, what Dependabot's weekly run would open a pull request for: newer Gradle dependencies,
+  # plugins, wrapper, pinned Actions and Go modules, under .github/dependabot.yml's holds. Taken
+  # here, they ship in this change instead of arriving as automated PRs. It reads only the build
+  # files and the module lists, nothing a build makes, so it runs before everything else: a release
+  # that came out since the last run fails the gate in seconds. At the end it failed the release
+  # unit's fourth run after 50 minutes (Roborazzi 1.80.0, 2026-11-30).
+  python3 ./scripts/check-dependency-updates.py
+fi
 git diff --check
 ./scripts/test-secret-scan.sh
 ./scripts/secret-scan.sh
@@ -71,6 +80,11 @@ python3 ./scripts/check-actions-allowlist.py
 ./scripts/test-repeat-changed-tests.sh
 python3 -B ./scripts/test-check-dependency-updates.py
 python3 -I -B ./scripts/test-check-licenses.py
+# The vulnerability checks' rules: unrated advisories fail, low ones warn, govulncheck fails only on
+# code the library can call, and the exceptions file's rules (each shown failing).
+python3 -I -B ./scripts/test-vulnerability-checks.py
+python3 -I -B ./scripts/test-check-dependency-advisories.py
+python3 -I -B ./scripts/test-check-go-vulnerabilities.py
 # Scorecard's Dockerfile rule: base images pinned by digest, one digest per image. Scorecard only
 # annotates the pull request, so an unpinned image was seen after the push.
 python3 -I -B ./scripts/test-check-pinned-images.py
@@ -89,8 +103,10 @@ python3 ./scripts/check-duplicates.py --baseline scripts/duplicate-code-baseline
 python3 -I -B ./scripts/test-check-tunnel-seam.py
 # The check the release workflow runs on its APKs and bundle, refusing a release with one file wrong.
 python3 -I -B ./scripts/test-verify-release-apks.py
-# Dependency review's licence policy on the Go modules, from the same allow-licenses list.
-(eval "$(./scripts/go-toolchain.sh)" && python3 -I ./scripts/check-licenses.py)
+# Dependency review's licence policy on the Go modules, from the same allow-licenses list: the
+# library's and the tools module's (govulncheck), which Dependency review sees too.
+(eval "$(./scripts/go-toolchain.sh)" && python3 -I ./scripts/check-licenses.py &&
+  python3 -I ./scripts/check-licenses.py --module tunnel/tools)
 
 GRADLE_ARGS=(
   --no-daemon
@@ -128,17 +144,22 @@ if [[ "$MODE" == "--full" ]]; then
   else
     ./scripts/refresh-verification-metadata.sh --verify
   fi
-  # Dependabot's view, before the push: the release graphs just resolved and the pinned actions,
-  # against GitHub's advisory database.
-  python3 ./scripts/check-dependency-advisories.py \
-    --cyclonedx build/reports/cyclonedx/playStoreReleaseRuntimeClasspath.bom.json \
-    --cyclonedx build/reports/cyclonedx/openSourceReleaseRuntimeClasspath.bom.json \
-    --go-mod tunnel/go.mod \
-    --actions .github
-  # And what Dependabot's weekly run would open a pull request for: newer Gradle dependencies,
-  # plugins, wrapper and pinned Actions, under .github/dependabot.yml's holds. Taken here, they
-  # ship in this change instead of arriving as automated PRs.
-  python3 ./scripts/check-dependency-updates.py
+  # The CI vulnerability scans, before the push: GitHub's advisory database on the release graphs
+  # just resolved, the Go modules and the packages the tunnel library compiles in, and the pinned
+  # actions (Dependency review's job and PR Check's SBOM job run the same); then govulncheck on the
+  # tunnel library (Dependency review's job). Moderate and above fail, and so do unrated advisories,
+  # as GO-2026-6865 was in the Go database; low ones warn. Only an entry in
+  # .github/vulnerability-exceptions.toml, under its rules, lets a finding pass.
+  (eval "$(./scripts/go-toolchain.sh)" &&
+    python3 -I ./scripts/check-dependency-advisories.py \
+      --cyclonedx build/reports/cyclonedx/playStoreReleaseRuntimeClasspath.bom.json \
+      --cyclonedx build/reports/cyclonedx/openSourceReleaseRuntimeClasspath.bom.json \
+      --go-mod tunnel/go.mod \
+      --go-package tunnel \
+      --actions .github &&
+    python3 -I ./scripts/check-go-vulnerabilities.py)
+  # The update check runs first, at the top: it needs no build. These two stay here, after the
+  # release graphs are resolved, because the advisory check reads those graphs.
 fi
 
 if command -v adb >/dev/null 2>&1 &&

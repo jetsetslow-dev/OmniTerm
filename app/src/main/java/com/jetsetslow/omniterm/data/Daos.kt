@@ -36,6 +36,12 @@ interface ServerDao {
     @Query("UPDATE servers SET healthScore = :health WHERE id = :id")
     suspend fun updateHealthScore(id: Int, health: Int)
 
+    @Query("UPDATE servers SET tmuxControlMode = :controlMode WHERE id = :id")
+    suspend fun updateTmuxControlMode(id: Int, controlMode: Boolean?)
+
+    @Query("UPDATE servers SET autoRefresh = :on WHERE id = :id")
+    suspend fun updateAutoRefresh(id: Int, on: Boolean)
+
     @Query("UPDATE servers SET authStatus = :authStatus, authError = :authError WHERE id = :id")
     suspend fun updateAuthState(id: Int, authStatus: String, authError: String?)
 
@@ -205,7 +211,8 @@ interface ActiveAlertDao {
     @Query("UPDATE active_alerts SET acknowledged = :acknowledged WHERE id = :id")
     suspend fun setAcknowledged(id: Int, acknowledged: Boolean)
 
-    @Query("UPDATE active_alerts SET acknowledged = 1")
+    /** Every open incident but a paused one ([OpenAlerts]), which is not shown as firing. */
+    @Query("UPDATE active_alerts SET acknowledged = 1 WHERE pausedAt <= resumedAt")
     suspend fun acknowledgeAll()
 
     @Query("UPDATE active_alerts SET mutedUntil = :mutedUntil WHERE id = :id")
@@ -216,6 +223,13 @@ interface ActiveAlertDao {
 
     @Query("UPDATE active_alerts SET runbookRunKey = :runKey WHERE id = :id")
     suspend fun setRunbookRunKey(id: Int, runKey: String)
+
+    /** Pauses host [serverId]'s open incidents that are not paused already ([OpenAlerts]). */
+    @Query("UPDATE active_alerts SET pausedAt = :now WHERE serverId = :serverId AND pausedAt <= resumedAt")
+    suspend fun pauseForServer(serverId: Int, now: Long)
+
+    @Query("UPDATE active_alerts SET resumedAt = :now WHERE id = :id")
+    suspend fun resume(id: Int, now: Long)
 
     @Query("DELETE FROM active_alerts WHERE serverId > 0 AND serverId NOT IN (:keepServerIds)")
     suspend fun deleteExceptServers(keepServerIds: List<Int>)
@@ -648,10 +662,14 @@ interface TunnelDao {
     @Query("DELETE FROM tunnels WHERE id = :id")
     suspend fun delete(id: Int)
 
-    /** The hosts, SNMP devices and Proxmox servers that go through tunnel [id]: while there are any, it cannot be deleted. */
+    /**
+     * The hosts, SNMP devices, Proxmox servers and network shares that go through tunnel [id]: while
+     * there are any, it cannot be deleted.
+     */
     @Query(
         "SELECT name FROM servers WHERE tunnelId = :id UNION ALL SELECT name FROM snmp_devices WHERE tunnelId = :id " +
-            "UNION ALL SELECT name FROM proxmox_servers WHERE tunnelId = :id ORDER BY name COLLATE NOCASE"
+            "UNION ALL SELECT name FROM proxmox_servers WHERE tunnelId = :id " +
+            "UNION ALL SELECT name FROM network_shares WHERE tunnelId = :id ORDER BY name COLLATE NOCASE"
     )
     suspend fun hostsUsing(id: Int): List<String>
 }

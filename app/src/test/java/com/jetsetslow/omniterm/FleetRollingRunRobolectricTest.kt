@@ -18,8 +18,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -259,16 +257,6 @@ class FleetRollingRunRobolectricTest {
             rows: Int,
             onPhaseChange: ((String) -> Unit)?,
         ): TerminalSession = IdleShell()
-    }
-
-    private class IdleShell : TerminalSession {
-        override val output = MutableSharedFlow<ByteArray>(replay = 1)
-        override val closed = MutableStateFlow(false)
-        override val exitStatus = MutableStateFlow<Int?>(null)
-        override val remoteExited = MutableStateFlow(false)
-        override suspend fun write(bytes: ByteArray) = Unit
-        override suspend fun resize(cols: Int, rows: Int) = Unit
-        override fun close() { closed.value = true }
     }
 
     private companion object {

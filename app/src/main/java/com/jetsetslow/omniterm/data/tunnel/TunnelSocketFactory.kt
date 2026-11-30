@@ -35,8 +35,8 @@ object HostRoute {
     }
 
     /** JSch's dialer for a host, or null when it has no tunnel and dials as before. */
-    internal fun socketFactory(host: String, tunnelId: Int?, tunnelHost: String): SocketFactory? =
-        tunnelId?.let { TunnelSocketFactory(it, rename(host, tunnelHost)) }
+    internal fun socketFactory(host: String, tunnelId: Int?, tunnelHost: String, owner: TunnelOwner = TunnelOwner.HOST): SocketFactory? =
+        tunnelId?.let { TunnelSocketFactory(it, rename(host, tunnelHost), owner = owner) }
 
     /** Maps the host's own name to its tunnel address; anything else (a proxy, a jump host) keeps its name. */
     internal fun rename(host: String, tunnelHost: String): (String) -> String = { dialled ->
@@ -49,10 +49,11 @@ internal class TunnelSocketFactory(
     private val tunnelId: Int,
     private val rename: (String) -> String = { it },
     private val timeoutMs: Int = TunnelSocket.DEFAULT_TIMEOUT_MS,
+    private val owner: TunnelOwner = TunnelOwner.HOST,
 ) : SocketFactory {
     override fun createSocket(host: String, port: Int): Socket {
         // JSch dials the host's SSH session, and its jump host or proxy, through here.
-        val socket = javaSocket(tunnelId, TunnelUse.SSH)
+        val socket = javaSocket(tunnelId, TunnelUse.SSH, owner)
         try {
             socket.connect(InetSocketAddress.createUnresolved(rename(host), port), timeoutMs)
         } catch (e: IOException) {
@@ -67,24 +68,27 @@ internal class TunnelSocketFactory(
 
     companion object {
         /** An unconnected socket that connects through tunnel [tunnelId] for [use], for clients that connect it themselves. */
-        fun javaSocket(tunnelId: Int, use: TunnelUse): Socket =
-            TunnelSocket { host, port, timeout -> TunnelManager.dial(tunnelId, host, port, timeout, use) }
+        fun javaSocket(tunnelId: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST): Socket =
+            TunnelSocket { host, port, timeout -> TunnelManager.dial(tunnelId, host, port, timeout, use, owner) }
     }
 }
 
 /**
  * An HTTP client's dialer through tunnel [tunnelId] (OkHttp's `socketFactory`), with [rename]
  * mapping the server's own name to its tunnel address. Use it with [TunnelDns], so the phone never
- * looks the name up itself.
+ * looks the name up itself. The share clients take it too (smbj, commons-net). A client that has
+ * the factory connect for it ([createSocket] with a host) waits up to [timeoutMs].
  */
 internal class TunnelHttpSocketFactory(
     private val tunnelId: Int,
     private val rename: (String) -> String = { it },
+    private val timeoutMs: Int = TunnelSocket.DEFAULT_TIMEOUT_MS,
+    private val owner: TunnelOwner = TunnelOwner.HOST,
 ) : javax.net.SocketFactory() {
     override fun createSocket(): Socket =
-        TunnelSocket { host, port, timeout -> TunnelManager.dial(tunnelId, rename(host), port, timeout, TunnelUse.OTHER) }
+        TunnelSocket { host, port, timeout -> TunnelManager.dial(tunnelId, rename(host), port, timeout, TunnelUse.OTHER, owner) }
     override fun createSocket(host: String, port: Int): Socket =
-        createSocket().apply { connect(InetSocketAddress.createUnresolved(host, port), TunnelSocket.DEFAULT_TIMEOUT_MS) }
+        createSocket().apply { connect(InetSocketAddress.createUnresolved(host, port), timeoutMs) }
     override fun createSocket(host: String, port: Int, localHost: java.net.InetAddress?, localPort: Int): Socket = createSocket(host, port)
     override fun createSocket(host: java.net.InetAddress, port: Int): Socket = createSocket(nameOf(host), port)
     override fun createSocket(address: java.net.InetAddress, port: Int, localAddress: java.net.InetAddress?, localPort: Int): Socket =

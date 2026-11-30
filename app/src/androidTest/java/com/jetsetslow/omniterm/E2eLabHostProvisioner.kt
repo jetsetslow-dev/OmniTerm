@@ -35,7 +35,8 @@ import org.junit.Test
  * [E2eLabSeedTest] writes `background_keep_alive=true`, and `AppUi`'s `needsPermissions` is
  * `backgroundKeepAlive && activeSessionCount > 0 && (!hasNotif || !hasBatt)`. A fresh device is
  * never exempt from battery optimisation, so `hasBatt` is false and `FirstRunDialog`
- * ("Keep sessions active in background?") covers the app the moment a session opens. Granting
+ * ("Keep sessions active in background?") covers the app the moment a session opens, until it is
+ * answered once (the answer is kept in `background_keep_alive_prompt`). Granting
  * POST_NOTIFICATIONS alone is not enough. The dialog is modal, so
  * `uiAutomation.rootInActiveWindow` then exposes only its own five nodes and every
  * `hasDescription`/`hasText` lookup for the screen underneath fails with no hint as to why.

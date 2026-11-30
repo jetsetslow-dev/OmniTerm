@@ -5,8 +5,11 @@ import com.google.common.truth.Truth.assertWithMessage
 import com.jcraft.jsch.JSchException
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.PingEngine
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
+import com.jetsetslow.omniterm.data.shares.ShareRoute
+import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.socketFactoryFor
 import org.junit.After
@@ -15,8 +18,6 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -59,15 +60,6 @@ class TunnelRoutingTest {
         override fun close() = server.close()
     }
 
-    private class SocketLink(val socket: Socket) : TunnelLink {
-        override val input: InputStream get() = socket.getInputStream()
-        override val output: OutputStream get() = socket.getOutputStream()
-        override fun setReadTimeout(ms: Int) { socket.soTimeout = ms }
-        override fun shutdownInput() = socket.shutdownInput()
-        override fun shutdownOutput() = socket.shutdownOutput()
-        override fun close() = socket.close()
-    }
-
     /** Dials everything at the echo, and records what it was asked for. */
     private inner class FakeEngine : TunnelEngine {
         val starts = mutableListOf<String>()
@@ -78,6 +70,8 @@ class TunnelRoutingTest {
         var closed = 0
         /** The state a started tunnel reports, as a Tailscale one signing in would. */
         @Volatile var state = TunnelStates.RUNNING
+        /** When the peer last answered, in Unix seconds; 0 before it ever has. */
+        @Volatile var handshake = 1L
         var node: TunnelNode? = null
         override fun check(kind: String, config: String): String? = if (config == "bad") "Line 1: nope." else null
         /** Every Nebula configuration here is one node, as one Nebula address under other settings. */
@@ -93,10 +87,18 @@ class TunnelRoutingTest {
                 override fun dial(host: String, port: Int, timeoutMs: Int): TunnelLink {
                     dials += "$host:$port/$timeoutMs"
                     if (host == "refused.inside") throw IOException("Connection refused through the tunnel")
+                    // What the Go library says when nothing answered within the timeout.
+                    if (host == "silent.inside") throw IOException("timeout: socket is not established")
+                    // A peer that answers the tunnel's first handshake late: the dial that started it
+                    // timed out, and by the next one the peer has answered.
+                    if (host == "late.inside" && handshake <= 0L) {
+                        handshake = now / 1000
+                        throw IOException("timeout: socket is not established")
+                    }
                     return SocketLink(Socket("127.0.0.1", inside.port)).also { synchronized(open) { open += it } }
                 }
                 override val connections: Int get() = synchronized(open) { open.count { !it.socket.isClosed } }
-                override val lastHandshake = 1L
+                override val lastHandshake: Long get() = handshake
                 override val bytesIn = 2L
                 override val bytesOut = 3L
                 override fun close() { closed++ }
@@ -169,6 +171,97 @@ class TunnelRoutingTest {
         }
     }
 
+    /**
+     * A WireGuard tunnel whose peer never answers starts without complaint (WireGuard has no
+     * connection to fail), so each dial through it timed out like a host that is down. With no
+     * handshake from the peer for longer than WireGuard keeps a session (180 s), it is the tunnel
+     * that is down, in its name; the host is "Offline (tunnel down)" with that reason.
+     */
+    @Test
+    fun aWireGuardPeerThatDoesNotAnswerIsTheTunnelDownNotTheHost() {
+        val silent = SshCredentials("silent.inside", 22, "u", tunnelId = 1)
+        fun dialFailure(): String = assertThrows(JSchException::class.java) {
+            socketFactoryFor(silent).createSocket(silent.host, silent.port)
+        }.message.orEmpty()
+
+        engine.handshake = 0
+        val never = dialFailure()
+        assertThat(never).isEqualTo(
+            "Tunnel \"Home\" is not answering: its WireGuard peer has not replied since the tunnel started. " +
+                "Check the peer's Endpoint and that WireGuard runs there.",
+        )
+        assertThat(TunnelManager.isTunnelDown(never)).isTrue()
+
+        engine.handshake = now / 1000 - 300
+        val stale = dialFailure()
+        assertThat(stale).startsWith("Tunnel \"Home\" is not answering: its WireGuard peer last replied 5 min ago.")
+        assertThat(TunnelManager.isTunnelDown(stale)).isTrue()
+
+        // The peer answered a minute ago: the tunnel is up, the host behind it is not answering.
+        engine.handshake = now / 1000 - 60
+        val host = dialFailure()
+        assertThat(host).contains("timeout")
+        assertThat(TunnelManager.isTunnelDown(host)).isFalse()
+
+        // Other kinds have no handshake to go by.
+        tunnels[1] = tunnels.getValue(1).copy(kind = TunnelKinds.NEBULA)
+        engine.handshake = 0
+        assertThat(TunnelManager.isTunnelDown(dialFailure())).isFalse()
+    }
+
+    /**
+     * The first dial through a new tunnel starts its first handshake, and the peer can answer late (a
+     * tailnet's subnet router answers once its control server has told it about the new node). That
+     * dial timed out, so a share's first check said "unreachable" and a host's first connect failed,
+     * and the next was fine. A dial that timed out before any handshake, in the tunnel's first
+     * minute, is now made again, at most twice; after a handshake, or later, a timeout is the answer.
+     */
+    @Test
+    fun theFirstDialThroughATunnelWaitsForItsFirstHandshake() {
+        val check = ShareRoute.TUNNEL_CHECK_MS
+        for (kind in listOf(TunnelKinds.WIREGUARD, TunnelKinds.TAILSCALE)) {
+            TunnelManager.stopAll()
+            tunnels[1] = tunnels.getValue(1).copy(kind = kind)
+            engine.handshake = 0
+            engine.dials.clear()
+            val answer = ShareTunnelSockets.reach(ShareRoute(1), "SMB", "late.inside", 445, check)
+            assertWithMessage("$kind: a share's first check").that(answer).isNull()
+            assertThat(engine.dials).containsExactly("late.inside:445/$check", "late.inside:445/$check").inOrder()
+
+            engine.handshake = 0
+            val host = SshCredentials("late.inside", 22, "u", tunnelId = 1)
+            socketFactoryFor(host).createSocket(host.host, host.port).close()
+        }
+
+        // After a handshake, a timeout is the host's: one dial.
+        TunnelManager.stopAll()
+        tunnels[1] = tunnels.getValue(1).copy(kind = TunnelKinds.WIREGUARD)
+        val silent = SshCredentials("silent.inside", 22, "u", tunnelId = 1)
+        engine.handshake = now / 1000 - 60
+        engine.dials.clear()
+        assertThrows(JSchException::class.java) { socketFactoryFor(silent).createSocket(silent.host, silent.port) }
+        assertThat(engine.dials).hasSize(1)
+
+        // A peer that never answers: the first dial and two more, then the tunnel is down.
+        engine.handshake = 0
+        engine.dials.clear()
+        val never = assertThrows(JSchException::class.java) { socketFactoryFor(silent).createSocket(silent.host, silent.port) }
+        assertThat(engine.dials).hasSize(1 + TunnelManager.FIRST_HANDSHAKE_REDIALS)
+        assertThat(TunnelManager.isTunnelDown(never.message.orEmpty())).isTrue()
+        // A minute after the tunnel started, it is no longer waited for: one timeout per dial.
+        now += TunnelManager.FIRST_HANDSHAKE_WINDOW_MS
+        engine.dials.clear()
+        assertThrows(JSchException::class.java) { socketFactoryFor(silent).createSocket(silent.host, silent.port) }
+        assertThat(engine.dials).hasSize(1)
+
+        // Nebula reports no handshakes, so nothing tells a slow first one from a host that is down.
+        TunnelManager.stopAll()
+        tunnels[1] = tunnels.getValue(1).copy(kind = TunnelKinds.NEBULA)
+        engine.dials.clear()
+        assertThrows(JSchException::class.java) { socketFactoryFor(silent).createSocket(silent.host, silent.port) }
+        assertThat(engine.dials).hasSize(1)
+    }
+
     @Test
     fun aHostWithoutATunnelDialsDirectlyAsBefore() {
         Echo().use { direct ->
@@ -239,10 +332,19 @@ class TunnelRoutingTest {
             assertWithMessage(own.summary).that(own.value!!).isAtLeast(0f)
             assertThat(asked).containsExactly("10.9.0.7:22")
 
-            // Ping cannot go through it yet, so the host is not pinged directly instead.
-            val ping = EndpointChecks.run(rule(EndpointChecks.PING, ""), "nas.lan", tunnel = tunnel, tunnelHost = "10.9.0.7")
+            // Ping cannot go through it yet, so the host is not pinged directly instead, and the
+            // reason names the tunnel. Nothing is pinged: the engine would fail the test.
+            val ping = EndpointChecks.run(
+                rule(EndpointChecks.PING, ""), "nas.lan", tunnel = tunnel, tunnelHost = "10.9.0.7", tunnelName = "home-wg",
+                pings = object : PingEngine {
+                    override fun echo(target: String, count: Int, timeoutMs: Int, ttl: Int?) = error("pinged $target directly")
+                    override suspend fun reachable(target: String, timeoutMs: Int) = error("probed $target directly")
+                },
+            )
             assertThat(ping.value).isNull()
-            assertThat(ping.summary).isEqualTo(EndpointChecks.NOT_THROUGH_TUNNEL)
+            assertThat(ping.summary).isEqualTo(
+                "Not checked: ping through home-wg isn't available yet. TCP port and certificate checks go through it.",
+            )
 
             // Another address the rule names is checked as before, directly.
             val other = EndpointChecks.run(rule(EndpointChecks.TCP_PORT, "127.0.0.1:${direct.port}"), "nas.lan", tunnel = tunnel, tunnelHost = "10.9.0.7")
@@ -298,13 +400,18 @@ class TunnelRoutingTest {
             "ui/AppViewModel.kt: javaSocket(id, com.jetsetslow.omniterm.data.tunnel.TunnelUse.OTHER) } },",
             // Proxmox VE's API.
             "data/ProxmoxOkHttp.kt: TunnelHttpSocketFactory(tunnelId, HostRoute.rename(server.host.trim(), server.tunnelHost)))",
+            // Network shares: smbj, commons-net (control and passive data) and OkHttp for WebDAV, as
+            // plain TCP, which Cloudflare Access refuses; and the share list's check, which says per
+            // protocol (an SFTP share's is SSH). SFTP itself is the SSH session's, below.
+            "data/shares/ShareTunnelSockets.kt: TunnelHttpSocketFactory(tunnelId, rename, route.connectTimeoutMs, route.owner)",
+            "data/shares/ShareTunnelSockets.kt: javaSocket(tunnelId, use, route.owner) }",
             // The SSH session, SFTP, jump hosts and proxies, through JSch.
-            "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(it, rename(host, tunnelHost)) }",
+            "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(it, rename(host, tunnelHost), owner = owner) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelSocketFactory(",
-            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId, TunnelUse.SSH)",
-            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId: Int, use: TunnelUse): Socket =",
-            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, host, port, timeout, use) }",
-            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, rename(host), port, timeout, TunnelUse.OTHER) }",
+            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId, TunnelUse.SSH, owner)",
+            "data/tunnel/TunnelSocketFactory.kt: javaSocket(tunnelId: Int, use: TunnelUse, owner: TunnelOwner = TunnelOwner.HOST): Socket =",
+            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, host, port, timeout, use, owner) }",
+            "data/tunnel/TunnelSocketFactory.kt: TunnelManager.dial(tunnelId, rename(host), port, timeout, TunnelUse.OTHER, owner) }",
             "data/tunnel/TunnelSocketFactory.kt: TunnelHttpSocketFactory(",
             // A Nebula configuration's Test, through the tunnel already running it.
             "data/tunnel/TunnelProbe.kt: TunnelManager.dial(id, host.trim(), port, TIMEOUT_MS, TunnelUse.OTHER).close()",

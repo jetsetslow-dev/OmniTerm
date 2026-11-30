@@ -4,13 +4,19 @@
 # and putting the pinned go in front of that wrapper afterwards left CodeQL seeing no Go at all
 # ("CodeQL could not process any code written in Go", PR #147). The release job must build one APK
 # per architecture and check what it built (scripts/verify-release-apks.py) before any of it is
-# hashed, attested or uploaded. Each rule is also shown failing on a copy of the workflow broken the
-# way it guards against.
+# hashed, attested or uploaded. The vulnerability scans must stay in required jobs and run on every
+# pull request: govulncheck and the advisory check in Dependency review's job, after the pinned Go
+# toolchain, and the advisory check on both release graphs in PR Check's SBOM job, after they are
+# built. In the release workflow, both scans run on every trigger in a job with no environment,
+# secret or write permission that every publishing step waits for. Each rule is also shown failing
+# on a copy of the workflow broken the way it guards against.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORKFLOW="$ROOT/.github/workflows/codeql.yml"
 RELEASE="$ROOT/.github/workflows/android-release.yml"
+REVIEW="$ROOT/.github/workflows/dependency-review.yml"
+PR_CHECK="$ROOT/.github/workflows/android-pr-check.yml"
 
 check() {
   python3 -I - "$1" <<'PY'
@@ -76,22 +82,186 @@ sys.exit(1 if problems else 0)
 PY
 }
 
+# check_release_scan <android-release.yml>: nothing is published before both scans have passed on
+# every trigger, from a job with no environment, secrets or write permission.
+check_release_scan() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+jobs, current = {}, None
+for l in lines[lines.index("jobs:") + 1:]:
+    m = re.match(r"^  ([\w-]+):\s*$", l)
+    if m:
+        current = m.group(1)
+        jobs[current] = []
+    elif l.strip() and not l.startswith(" "):
+        current = None
+    elif current:
+        jobs[current].append(l)
+def key(job, name):
+    """The job-level [name], a folded block included, whitespace normalised; None when absent."""
+    body = jobs[job]
+    for i, l in enumerate(body):
+        m = re.match(rf"^    {name}:\s*(.*)$", l)
+        if m:
+            value = [] if m.group(1) in (">-", ">", "|", "|-") else [m.group(1)]
+            for f in body[i + 1:]:
+                if f.strip() and len(f) - len(f.lstrip()) <= 4:
+                    break
+                if not f.lstrip().startswith("#"):
+                    value.append(f.strip())
+            return " ".join(" ".join(value).split())
+    return None
+def needs(job):
+    return {n.strip() for n in (key(job, "needs") or "").strip("[]").split(",") if n.strip()}
+def upstream(job, seen=()):
+    """Every job [job] waits for, directly or not."""
+    found = set()
+    for n in needs(job) - set(seen):
+        if n in jobs:
+            found |= {n} | upstream(n, (*seen, job))
+    return found
+def steps(job):
+    found = []
+    for l in jobs[job]:
+        m = re.match(r"^      - name: (.+)$", l)
+        if m:
+            found.append([m.group(1), None, []])
+        elif found and not l.lstrip().startswith("#"):
+            c = re.match(r"^        if: (.+)$", l)
+            if c:
+                found[-1][1] = c.group(1)
+            found[-1][2].append(l)
+    return found
+PUBLISH = re.compile(r"uses: (actions/(upload-artifact|attest-[\w-]+)|r0adkll/upload-google-play)@|gh release (create|upload|edit)")
+CHECKS = {
+    "govulncheck": ["scripts/check-go-vulnerabilities.py"],
+    "the advisory check": ["scripts/check-dependency-advisories.py", "playStoreReleaseRuntimeClasspath.bom.json",
+                           "openSourceReleaseRuntimeClasspath.bom.json", "--go-mod tunnel/go.mod",
+                           "--go-package tunnel", "--actions .github"],
+}
+def where(needles):
+    return next(((j, i) for j in jobs for i, (_, _, body) in enumerate(steps(j))
+                 if all(any(n in l for l in body) for n in needles)), None)
+problems = []
+found = {}
+for name, needles in CHECKS.items():
+    at = where(needles)
+    if at is None:
+        problems.append(f"no job runs {name} (with {', '.join(needles[1:]) or 'its defaults'})")
+    else:
+        found[name] = at
+        job, i = at
+        if steps(job)[i][1]:
+            problems.append(f"'{steps(job)[i][0]}' has a condition, so a trigger can skip {name}")
+sbom = where(["scripts/generate-release-sboms.sh"])
+if "the advisory check" in found and (sbom is None or sbom[0] != found["the advisory check"][0]
+                                      or sbom[1] > found["the advisory check"][1]):
+    problems.append("the advisory check does not follow scripts/generate-release-sboms.sh in its job")
+for job in jobs:
+    for p, (name, _, body) in enumerate(steps(job)):
+        if not any(PUBLISH.search(l) for l in body):
+            continue
+        for check, (scan_job, i) in found.items():
+            if not (scan_job in upstream(job) or (scan_job == job and i < p)):
+                problems.append(f"'{name}' in {job} can run before {check}")
+for scan_job in {j for j, _ in found.values()}:
+    for job in jobs:
+        if scan_job in needs(job) and key(scan_job, "if") not in (None, key(job, "if")):
+            problems.append(f"{scan_job}'s condition is not {job}'s, so a trigger that runs {job} can skip the scan")
+    # The scan has to finish before an environment (production's approval) is asked for.
+    body = "\n".join(jobs[scan_job])
+    if key(scan_job, "environment") or "secrets." in body or not re.search(
+            r"^    permissions:\n      contents: read\n(?!      )", body + "\n", re.M):
+        problems.append(f"{scan_job}, which scans, must hold no environment or secret and only contents: read")
+for p in problems:
+    print(f"android-release.yml: {p}")
+sys.exit(1 if problems else 0)
+PY
+}
+
+# check_scans <dependency-review.yml> <android-pr-check.yml>
+check_scans() {
+  python3 -I - "$1" "$2" <<'PY'
+import re, sys
+def steps(path, job):
+    """[name, condition, lines] for each step of [job] in the workflow at [path], comments left out."""
+    lines = open(path).read().splitlines()
+    start = next((i for i, l in enumerate(lines) if l == f"  {job}:"), None)
+    if start is None:
+        sys.exit(f"{path}: no {job} job")
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [\w-]+:\s*$", lines[i])), len(lines))
+    found = []
+    for l in lines[start:end]:
+        m = re.match(r"^      - name: (.+)$", l)
+        if m:
+            found.append([m.group(1), None, []])
+        elif found and not l.lstrip().startswith("#"):
+            c = re.match(r"^        if: (.+)$", l)
+            if c:
+                found[-1][1] = c.group(1)
+            found[-1][2].append(l)
+    return found
+def first(found, *needles):
+    return next((i for i, (_, _, body) in enumerate(found) if all(any(n in l for l in body) for n in needles)), None)
+problems = []
+review = steps(sys.argv[1], "review")
+setup = first(review, "./scripts/go-toolchain.sh --github")
+govuln = first(review, "scripts/check-go-vulnerabilities.py")
+advisories = first(review, "scripts/check-dependency-advisories.py", "--go-mod tunnel/go.mod", "--go-package tunnel",
+                   "--actions .github")
+if govuln is None:
+    problems.append("dependency-review.yml review: no step runs scripts/check-go-vulnerabilities.py")
+elif setup is None or setup > govuln:
+    problems.append("dependency-review.yml review: govulncheck runs before the pinned Go toolchain is set up")
+if advisories is None:
+    problems.append("dependency-review.yml review: no step checks tunnel/go.mod, its packages and the Actions for advisories")
+elif setup is None or setup > advisories:
+    problems.append("dependency-review.yml review: the Go advisory check runs before the pinned Go toolchain is set up")
+for i in (setup, govuln, advisories):
+    if i is not None and review[i][1]:
+        problems.append(f"dependency-review.yml review: '{review[i][0]}' has a condition, so a pull request can skip it")
+if not re.search(r"^  pull_request:", open(sys.argv[1]).read(), re.M):
+    problems.append("dependency-review.yml: not run on pull requests")
+sbom = steps(sys.argv[2], "sbom-check")
+maven = first(sbom, "scripts/check-dependency-advisories.py",
+              "playStoreReleaseRuntimeClasspath.bom.json", "openSourceReleaseRuntimeClasspath.bom.json")
+built = first(sbom, "scripts/generate-release-sboms.sh")
+if maven is None or built is None or maven < built or sbom[maven][1]:
+    problems.append("android-pr-check.yml sbom-check: the release graphs are not checked for advisories after they are built")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+}
+
 check "$WORKFLOW"
 check_release "$RELEASE"
+check_release_scan "$RELEASE"
+check_scans "$REVIEW" "$PR_CHECK"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 # expect_failure [--release] <name> <Python writing argv[1], the workflow, broken that way to argv[2]>
+# --review and --pr-check break dependency-review.yml or android-pr-check.yml, for check_scans.
 expect_failure() {
   local checker=check source="$WORKFLOW"
-  if [[ "$1" == "--release" ]]; then checker=check_release source="$RELEASE"; shift; fi
+  case "$1" in
+    --release) checker=check_release source="$RELEASE"; shift ;;
+    --release-scan) checker=check_release_scan source="$RELEASE"; shift ;;
+    --review) checker=check_scans source="$REVIEW"; shift ;;
+    --pr-check) checker=check_scans source="$PR_CHECK"; shift ;;
+  esac
   local name="$1" broken="$work/$1.yml"
   python3 -I -c "$2" "$source" "$broken"
   if cmp -s "$source" "$broken"; then
     echo "test-workflow-guards: the '$name' copy is unchanged; the rule is not exercised" >&2
     exit 1
   fi
-  if "$checker" "$broken" >/dev/null; then
+  local args=("$broken")
+  if [[ "$source" == "$REVIEW" ]]; then args=("$broken" "$PR_CHECK"); fi
+  if [[ "$source" == "$PR_CHECK" ]]; then args=("$REVIEW" "$broken"); fi
+  if "$checker" "${args[@]}" >/dev/null; then
     echo "test-workflow-guards: '$name' passed the check" >&2
     exit 1
   fi
@@ -140,5 +310,73 @@ s = open(sys.argv[1]).read()
 step = $VERIFY_STEP
 s = s.replace(step, '').replace('\n      - name: Collect GitHub Release outputs (APK)\n', step + '\n\n      - name: Collect GitHub Release outputs (APK)\n')
 open(sys.argv[2], 'w').write(s)"
+# The vulnerability scans: dropped, run before the toolchain, skipped on pull requests, or the
+# release graphs left unchecked.
+DROP_STEP='import re, sys
+s = open(sys.argv[1]).read()
+broken = re.sub(r"\n      - name: " + re.escape(STEP) + r"\n.*?(?=\n\n|\Z)", "", s, flags=re.S)
+open(sys.argv[2], "w").write(broken)'
+expect_failure --review no-govulncheck "STEP = 'Scan the Go tunnel library with govulncheck'
+$DROP_STEP"
+expect_failure --review no-go-advisories "STEP = \"Check Go modules and Actions against GitHub's advisories\"
+$DROP_STEP"
+expect_failure --review scan-before-toolchain '
+import sys
+s = open(sys.argv[1]).read()
+setup = "      - name: Set up the pinned Go toolchain\n        run: ./scripts/go-toolchain.sh --github\n\n"
+assert setup in s, "the setup step changed; update this test"
+open(sys.argv[2], "w").write(s.replace(setup, "") + "\n" + setup.rstrip() + "\n")'
+expect_failure --review advisories-skipped-on-prs "
+import sys
+s = open(sys.argv[1]).read()
+step = \"      - name: Check Go modules and Actions against GitHub's advisories\n\"
+assert step in s, 'the advisory step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(step, step + \"        if: github.event_name != 'pull_request'\n\"))"
+expect_failure --pr-check release-graphs-unchecked "STEP = \"Check release dependencies against GitHub's advisories\"
+$DROP_STEP"
+# The release workflow's scans: missing, not waited for, after an upload, skipped by a trigger, in a
+# job holding an environment, or without the release graphs.
+SCAN_JOB='re.search(r"\n  vulnerability-scan:\n.*?(?=\n  release:\n)", s, re.S).group(0)'
+expect_failure --release-scan scan-missing "
+import re, sys
+s = open(sys.argv[1]).read()
+s = s.replace($SCAN_JOB, '').replace('    needs: vulnerability-scan\n', '')
+open(sys.argv[2], 'w').write(s)"
+expect_failure --release-scan publish-without-scan "
+import sys
+s = open(sys.argv[1]).read()
+assert '    needs: vulnerability-scan\n' in s, 'the needs line changed; update this test'
+open(sys.argv[2], 'w').write(s.replace('    needs: vulnerability-scan\n', ''))"
+expect_failure --release-scan scan-after-upload "
+import re, sys
+s = open(sys.argv[1]).read()
+job = $SCAN_JOB
+scan = job[job.index('\n      - name: Scan the Go tunnel library'):]
+s = s.replace(job, '').replace('    needs: vulnerability-scan\n', '')
+anchor = '          if-no-files-found: error\n'
+assert s.count(anchor) == 1, 'the upload step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(anchor, anchor + scan.rstrip('\n') + '\n'))"
+expect_failure --release-scan tag-push-skips-scan "
+import re, sys
+s = open(sys.argv[1]).read()
+job = $SCAN_JOB
+open(sys.argv[2], 'w').write(s.replace(job, job.replace(\"      github.event_name == 'push' ||\n\", '')))"
+expect_failure --release-scan dry-run-skips-govulncheck "
+import sys
+s = open(sys.argv[1]).read()
+step = '      - name: Scan the Go tunnel library with govulncheck\n'
+assert s.count(step) == 1, 'the govulncheck step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(step, step + '        if: env.PUBLISH_EXTERNAL == \'true\'\n'))"
+expect_failure --release-scan scan-with-environment "
+import re, sys
+s = open(sys.argv[1]).read()
+job = $SCAN_JOB
+open(sys.argv[2], 'w').write(s.replace(job, job.replace('    runs-on: ubuntu-latest\n', '    environment: production\n    runs-on: ubuntu-latest\n', 1)))"
+expect_failure --release-scan no-release-graphs "
+import re, sys
+s = open(sys.argv[1]).read()
+job = $SCAN_JOB
+broken = job.replace('          --cyclonedx build/reports/cyclonedx/playStoreReleaseRuntimeClasspath.bom.json\n', '')
+open(sys.argv[2], 'w').write(s.replace(job, broken))"
 
 echo "test-workflow-guards: workflow wiring checks passed"

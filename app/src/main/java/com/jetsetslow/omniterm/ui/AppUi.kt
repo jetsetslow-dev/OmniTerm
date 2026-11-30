@@ -5,6 +5,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.annotation.StringRes
 import android.content.res.Resources
 import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
+import com.jetsetslow.omniterm.ui.theme.OmniMotion
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -52,7 +54,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,6 +71,7 @@ import com.jetsetslow.omniterm.data.BiometricCryptoGate
 import com.jetsetslow.omniterm.data.DeviceCredentialGate
 import com.jetsetslow.omniterm.data.HostDependentCounts
 import com.jetsetslow.omniterm.data.HostTags
+import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
@@ -79,6 +81,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.ui.theme.OmniBlackPane
 
 fun Context.getActivity(): AppCompatActivity? = when (this) {
     is AppCompatActivity -> this
@@ -144,6 +147,8 @@ fun ServerSelectorBar(
     secondRowContent: (@Composable RowScope.() -> Unit)? = null,
     // Replaces the "user@host · latency" line, for a terminal session that is no saved host.
     subtitle: String? = null,
+    // The connection whose tunnel the badge names (a terminal's own, on Term); null: any of the host's.
+    routeUse: String? = null,
     modifier: Modifier = Modifier
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
@@ -166,10 +171,13 @@ fun ServerSelectorBar(
     }
     val accent = getServerColor(srv)
     // A host being re-checked shows "…", as on the Hosts list, rather than a moment of "offline".
+    // Not checked by itself: says so rather than "offline", which no check of its own found.
+    val pausedUnchecked = !srv.autoRefresh && srv.status != "online" && !viewModel.probedServerIds.containsKey(srv.id)
     val latency = when {
         srv.status == "online" -> "${srv.lastLatency}ms"
         viewModel.isPickableHost(srv) -> "…"
-        else -> "offline"
+        pausedUnchecked -> stringResource(R.string.auto_refresh_off).lowercase()
+        else -> viewModel.offlineLabel(srv.id).lowercase()
     }
     // Anchor width, so the dropdown spans the full bar instead of wrapping its widest row.
     val density = LocalDensity.current
@@ -212,8 +220,19 @@ fun ServerSelectorBar(
                 if (leadingContent != null) {
                     leadingContent()
                 }
-                StatusDot(online = viewModel.isPickableHost(srv), color = accent, size = 8.dp)
+                HostStatusMark(
+                    identity = accent,
+                    state = when {
+                        viewModel.isPickableHost(srv) -> DotState.Online
+                        pausedUnchecked -> DotState.Unknown
+                        else -> DotState.Offline
+                    },
+                )
                 Text(srv.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
+                TunnelRouteBadge(srv.id, use = routeUse)
+                // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
+                if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
                 Text(
                     subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
                     fontSize = 12.sp,
@@ -249,7 +268,7 @@ fun ServerSelectorBar(
                 val checkedForSplit = s.id in splitSelection
                 DropdownMenuItem(
                     text = { Text("${HostDisplay.name(s)} — ${HostDisplay.userAtHost(s)}", fontFamily = OmniFonts.mono) },
-                    leadingIcon = { StatusDot(online = s.status == "online", color = getServerColor(s), size = 8.dp) },
+                    leadingIcon = { HostStatusMark(identity = getServerColor(s), state = if (s.status == "online") DotState.Online else DotState.Offline) },
                     trailingIcon = if (!allowSplitSelection && !viewModel.isPickableHost(s)) {
                         { Text("offline", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     } else if (allowSplitSelection) {
@@ -385,15 +404,15 @@ fun HealthBreakdownDialog(viewModel: AppViewModel, server: ServerEntity, onDismi
                 when {
                     breakdown.score < 0 -> Text(stringResource(R.string.waiting_for_verified_cpu_memory_and))
                     breakdown.offline ->
-                        Text(stringResource(R.string.host_is_offline_or_unreachable_score), color = Color.Red, fontSize = 14.sp)
+                        Text(stringResource(R.string.host_is_offline_or_unreachable_score), color = OmniTheme.status.error, fontSize = 14.sp)
                     breakdown.healthy ->
-                        Text(stringResource(R.string.all_metrics_within_healthy_thresholds_no), color = OmniColors.green, fontSize = 14.sp)
+                        Text(stringResource(R.string.all_metrics_within_healthy_thresholds_no), color = OmniTheme.status.ok, fontSize = 14.sp)
                     else -> {
                         Text(stringResource(R.string.starting_from_100_the_following_deductions), fontSize = 14.sp)
                         breakdown.factors.forEach { f ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(f.label, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                Text("-${f.penalty}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = OmniColors.red)
+                                Text("-${f.penalty}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
                             }
                         }
                     }
@@ -522,7 +541,7 @@ fun ConfirmHost(controller: ConfirmController) {
             TextButton(onClick = {
                 controller.confirm()
             }, modifier = Modifier.testTag("confirm.ok")) {
-                Text(req.confirmLabel, color = if (req.destructive) OmniColors.red else MaterialTheme.colorScheme.primary)
+                Text(req.confirmLabel, color = if (req.destructive) OmniTheme.status.error else MaterialTheme.colorScheme.primary)
             }
         },
         dismissButton = { TextButton(onClick = { controller.dismiss() }, modifier = Modifier.testTag("confirm.cancel")) { Text(stringResource(R.string.cancel)) } },
@@ -578,16 +597,14 @@ internal fun BiometricPromptOnShow(
 /** The app PIN field of a confirmation dialog, with why the last PIN was refused beneath it. */
 @Composable
 internal fun AppPinField(pin: String, onPinChange: (String) -> Unit, error: String?) {
-    OutlinedTextField(
+    OmniSecretField(
         value = pin,
         onValueChange = onPinChange,
         label = { Text(stringResource(R.string.pin)) },
-        singleLine = true,
-        visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+        keyboardType = KeyboardType.NumberPassword,
         modifier = Modifier.fillMaxWidth(),
     )
-    error?.let { Text(it, color = OmniColors.red, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
+    error?.let { Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
 }
 
 /**
@@ -731,6 +748,12 @@ fun MainAppScreen(viewModel: AppViewModel) {
     var backPressDisabledTime by remember { mutableStateOf(0L) }
     var showExitDialog by remember { mutableStateOf(false) }
     val fullScreenEditorHost = remember { FullScreenEditorHost() }
+    // Back twice closes OmniTerm: App Lock asks again on the next open, even inside its window.
+    // MainActivity says so again when it finishes; saying it first covers a late destroy.
+    fun exitApp() {
+        AppLockGrace.noteUserExit(context)
+        context.getActivity()?.finish()
+    }
 
     BackHandler(
         enabled = fullScreenEditorHost.content == null &&
@@ -743,7 +766,7 @@ fun MainAppScreen(viewModel: AppViewModel) {
                 if (viewModel.activeSessions.any { it.isConnected }) {
                     showExitDialog = true
                 } else {
-                    context.getActivity()?.finish()
+                    exitApp()
                 }
             } else {
                 backPressDisabledTime = currentTime
@@ -762,10 +785,10 @@ fun MainAppScreen(viewModel: AppViewModel) {
                     onClick = {
                         viewModel.closeAllSessions()
                         showExitDialog = false
-                        context.getActivity()?.finish()
+                        exitApp()
                     }
                 ) {
-                    Text(stringResource(R.string.terminate_exit), color = Color.Red)
+                    Text(stringResource(R.string.terminate_exit), color = OmniTheme.status.error)
                 }
             },
             dismissButton = {
@@ -959,6 +982,8 @@ fun HostCheckDialog(viewModel: AppViewModel) {
             line
         }
     }
+    // Its ping or trace runs while the pop-up is open, and stops when the pop-up or the app goes.
+    StopPingWhenLeft { why -> viewModel.stopHostCheck(why) }
     AlertDialog(
         onDismissRequest = { viewModel.closeHostCheck() },
         title = {
@@ -979,6 +1004,11 @@ fun HostCheckDialog(viewModel: AppViewModel) {
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (request.kind == HostCheck.Ping) {
+                    // The pop-up's own count, remembered; Run again uses what is typed.
+                    PingCountField(viewModel.hostPingCount, { viewModel.hostPingCount = it })
+                    PingProgressLine(viewModel.hostPing)
+                }
                 StreamOutputBox(
                     failureHighlighted(
                         lines,
@@ -993,7 +1023,12 @@ fun HostCheckDialog(viewModel: AppViewModel) {
             if (running) {
                 TextButton(onClick = { viewModel.stopHostCheck() }) { Text(stringResource(R.string.stop)) }
             } else {
-                TextButton(onClick = { viewModel.runHostCheck(srv, request.kind) }) { Text(stringResource(R.string.run_again)) }
+                val count = viewModel.hostPingCount.trim().toIntOrNull()
+                TextButton(
+                    onClick = { viewModel.runHostCheck(srv, request.kind, count.takeIf { request.kind == HostCheck.Ping }) },
+                    enabled = request.kind != HostCheck.Ping || pingCountError(viewModel.hostPingCount) == null,
+                    modifier = Modifier.testTag("hostCheck.again"),
+                ) { Text(stringResource(R.string.run_again)) }
             }
         },
         dismissButton = {
@@ -1089,28 +1124,23 @@ fun PinLockGateway(viewModel: AppViewModel) {
             )
             Text(
                 text = viewModel.lockScreenError ?: "Enter PIN to unlock",
-                color = if (viewModel.lockScreenError != null) Color.Red else Color.Gray,
+                color = if (viewModel.lockScreenError != null) OmniBlackPane.status.error else OmniBlackPane.muted,
                 fontSize = 16.sp,
                 modifier = Modifier.padding(bottom = 28.dp)
             )
 
             // System keyboard PIN entry (no custom keypad).
-            OutlinedTextField(
+            OmniSecretField(
                 value = viewModel.currentPinInput,
                 onValueChange = { input ->
                     viewModel.lockScreenError = null
-                    viewModel.currentPinInput = input.filter { it.isDigit() }.take(8)
+                    viewModel.currentPinInput = input
                 },
+                filter = { input -> input.filter { it.isDigit() }.take(8) },
                 label = { Text(stringResource(R.string.pin)) },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.NumberPassword,
-                    imeAction = androidx.compose.ui.text.input.ImeAction.Done,
-                ),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-                    onDone = { viewModel.submitPinCode() }
-                ),
+                keyboardType = KeyboardType.NumberPassword,
+                imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                onImeAction = { viewModel.submitPinCode() },
                 colors = omniTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(0.75f),
             )
@@ -1136,13 +1166,13 @@ fun BiometricUnlockButton(onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
         modifier = Modifier.heightIn(min = 48.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, OmniColors.cyan),
+        border = androidx.compose.foundation.BorderStroke(1.dp, OmniTheme.status.info),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
     ) {
         Icon(
             Icons.Filled.Fingerprint,
             contentDescription = stringResource(R.string.use_fingerprint_to_unlock),
-            tint = OmniColors.cyan,
+            tint = OmniTheme.status.info,
             modifier = Modifier.size(28.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
@@ -1178,24 +1208,24 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
 
     val navItems = remember {
         listOf(
-            OmniNavItem(Screen.Servers, "Servers", Icons.Filled.Dns, OmniColors.cyan),
-            OmniNavItem(Screen.Fleet, "Fleet", Icons.Filled.Hub, OmniColors.green),
-            OmniNavItem(Screen.Monitor, "Monitor", Icons.Filled.Speed, OmniColors.amber),
-            OmniNavItem(Screen.Shell, "Term", Icons.Filled.Terminal, OmniColors.cyan),
+            OmniNavItem(Screen.Servers, "Servers", Icons.Filled.Dns),
+            OmniNavItem(Screen.Fleet, "Fleet", Icons.Filled.Hub),
+            OmniNavItem(Screen.Monitor, "Monitor", Icons.Filled.Speed),
+            OmniNavItem(Screen.Shell, "Term", Icons.Filled.Terminal),
             // The screen is more than SFTP now (transfers, cross-endpoint bookmarks, SMB/FTP/
             // WebDAV shares) — "Files" names what it does; SFTP is its first subtab.
-            OmniNavItem(Screen.SFTP, "Files", Icons.Filled.FolderZip, OmniColors.orange),
-            OmniNavItem(Screen.Infra, "Containers", Icons.Filled.Layers, OmniColors.purple),
-            OmniNavItem(Screen.Tools, "Tools", Icons.Filled.Build, OmniColors.red),
+            OmniNavItem(Screen.SFTP, "Files", Icons.Filled.FolderZip),
+            OmniNavItem(Screen.Infra, "Containers", Icons.Filled.Layers),
+            OmniNavItem(Screen.Tools, "Tools", Icons.Filled.Build),
         )
     }
     val current = viewModel.currentScreen
     val configuredServers by viewModel.servers.collectAsStateWithLifecycle()
     fun activeFor(key: Any) = key == current || (key == Screen.Tools && isToolSubScreen(current))
-    val activeColor = navItems.firstOrNull { activeFor(it.key) }?.color ?: OmniColors.cyan
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val visibleAlertCount = if (viewModel.alertsEnabled) {
-        alerts.count { !it.acknowledged && it.mutedUntil < System.currentTimeMillis() }
+        val now = System.currentTimeMillis()
+        alerts.count { OpenAlerts.isFiring(it, now) }
     } else {
         0
     }
@@ -1222,7 +1252,6 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
         topBar = {
             if (!compactTerminalIme && !landscapeRail) Column {
                 OmniAppBar(
-                    activeColor = activeColor,
                     alertCount = visibleAlertCount,
                     keepScreenOn = viewModel.isKeepScreenOnEnabled,
                     onHome = { viewModel.navigateTo(Screen.Servers) },
@@ -1252,6 +1281,9 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
         },
     ) { innerPadding ->
         val allowGlobalGestures = viewModel.currentScreen != Screen.Shell
+        val swipeMotion = rememberSwipeMotion()
+        swipeMotion.screenTarget = { forward -> viewModel.swipeScreenTarget(forward) }
+        swipeMotion.leaveScreen = { forward -> viewModel.swipeToScreen(forward) }
         // The rail and the ad come and go beside the screen, never around it: the screen keeps its
         // place in the tree, so rotating or opening the keyboard keeps its fields and focus.
         Row(
@@ -1270,7 +1302,6 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                     items = navItems,
                     isActive = { activeFor(it) },
                     onNavigate = { viewModel.navigateTo(it as Screen) },
-                    activeColor = activeColor,
                     alertCount = visibleAlertCount,
                     keepScreenOn = viewModel.isKeepScreenOnEnabled,
                     showFreePlan = showFreePlan,
@@ -1290,9 +1321,11 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         .weight(1f)
                         .then(if (allowGlobalGestures) Modifier.pullRefresh(pullRefreshState) else Modifier)
                         // Swipe horizontally to page between subtabs and, at the edges, adjacent top tabs.
-                        .then(if (allowGlobalGestures) Modifier.swipeTabs { forward -> viewModel.swipeNavigate(forward) } else Modifier)
+                        .then(if (allowGlobalGestures) Modifier.swipeTabs(swipeMotion) else Modifier)
                 ) {
-                    when (viewModel.currentScreen) {
+                    CompositionLocalProvider(LocalSwipeMotion provides swipeMotion) {
+                    ScreenSwipeHost(viewModel.currentScreen, swipeMotion) { screen ->
+                    when (screen) {
                         Screen.Servers -> ServersMainView(viewModel)
                         Screen.Fleet -> FleetScreen(viewModel)
                         Screen.Monitor -> MonitorScreen(viewModel)
@@ -1314,6 +1347,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         Screen.VpnTunnels -> VpnTunnelsToolView(viewModel)
                         Screen.Proxmox -> ProxmoxToolView(viewModel)
                         Screen.Snmp -> SnmpToolView(viewModel)
+                    }
+                    }
                     }
 
                     // In a landscape terminal the IME intentionally hides both global bars to preserve
@@ -1337,7 +1372,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                 Icon(
                                     Icons.Filled.Notifications,
                                     contentDescription = stringResource(R.string.open_alerts_popup),
-                                    tint = if (visibleAlertCount > 0) OmniColors.red else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (visibleAlertCount > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -1496,7 +1531,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                             count > 1 -> "Disconnect all"
                                             else -> "Disconnect"
                                         },
-                                        color = Color.Red,
+                                        color = OmniTheme.status.error,
                                     )
                                 }
                             },
@@ -1547,7 +1582,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                         viewModel.cancelPendingDisconnect()
                                     }
                                 ) {
-                                    Text(if (session?.persistent == true) stringResource(R.string.terminate) else stringResource(R.string.disconnect), color = Color.Red)
+                                    Text(if (session?.persistent == true) stringResource(R.string.terminate) else stringResource(R.string.disconnect), color = OmniTheme.status.error)
                                 }
                             },
                             dismissButton = {
@@ -1568,7 +1603,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                                         viewModel.cancelPendingDisconnect()
                                     }
                                 ) {
-                                    Text(stringResource(R.string.disconnect_all), color = Color.Red)
+                                    Text(stringResource(R.string.disconnect_all), color = OmniTheme.status.error)
                                 }
                             },
                             dismissButton = {
@@ -1615,18 +1650,16 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             )
 
                     // Background-session permissions are separate and only become relevant for an active
-                    // keep-alive session.
+                    // keep-alive session. They are asked about once; the answer is kept in settings.
                     var needsPermissions by remember { mutableStateOf(false) }
-                    var permissionPromptDismissed by rememberSaveable { mutableStateOf(false) }
+                    // Registered here, not in the dialog: answering closes the dialog, and Android's
+                    // answer to the request must still reach a screen that is listening.
+                    val requestKeepAlivePermissions = rememberKeepAlivePermissionRequest(viewModel)
                     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
                     val backgroundKeepAlive = viewModel.isBackgroundKeepAlive
                     val activeSessionCount = viewModel.activeSessions.size
                     fun refreshPermissionNeed() {
-                        val hasNotif = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
-                            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                        val pm = context.getSystemService(android.os.PowerManager::class.java)
-                        val hasBatt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-                        needsPermissions = backgroundKeepAlive && activeSessionCount > 0 && (!hasNotif || !hasBatt)
+                        needsPermissions = backgroundKeepAlive && activeSessionCount > 0 && keepAlivePermissionsMissing(context)
                     }
                     // The lifecycle observer is installed after the Activity's initial ON_RESUME. React to
                     // in-app state changes too, otherwise enabling keep-alive for an already-connected
@@ -1662,8 +1695,14 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             },
                             onNotNow = { localNetworkPromptDismissed = true },
                         )
-                    } else if (needsPermissions && !permissionPromptDismissed) {
-                        FirstRunDialog(viewModel) { permissionPromptDismissed = true }
+                    } else if (needsPermissions && !viewModel.keepAlivePromptAnswered) {
+                        FirstRunDialog(
+                            onGrant = {
+                                viewModel.answerKeepAlivePrompt(grant = true)
+                                requestKeepAlivePermissions()
+                            },
+                            onNotNow = { viewModel.answerKeepAlivePrompt(grant = false) },
+                        )
                     }
                 }
                 // A landscape keyboard leaves no height to spare: the ad steps aside while the user
@@ -1721,7 +1760,7 @@ private fun SavedSessionRemovalDialog(viewModel: AppViewModel, saved: Persistent
                     ),
                 )
                 viewModel.savedSessionRemovalError?.let { error ->
-                    Text(error, color = OmniColors.red, fontSize = 13.sp)
+                    Text(error, color = OmniTheme.status.error, fontSize = 13.sp)
                 }
                 if (ending) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
@@ -1732,7 +1771,7 @@ private fun SavedSessionRemovalDialog(viewModel: AppViewModel, saved: Persistent
                     Text(stringResource(R.string.forget))
                 }
                 TextButton(enabled = !ending, onClick = { viewModel.endSavedSession(saved.serverId, saved.tmuxName) }) {
-                    Text(stringResource(R.string.end_session), color = if (ending) Color.Unspecified else OmniColors.red)
+                    Text(stringResource(R.string.end_session), color = if (ending) Color.Unspecified else OmniTheme.status.error)
                 }
             }
         },
@@ -1829,13 +1868,13 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(OmniColors.cyan.copy(alpha = 0.12f))
-            .border(1.dp, OmniColors.cyan.copy(alpha = 0.28f))
+            .background(OmniTheme.status.info.copy(alpha = 0.12f))
+            .border(1.dp, OmniTheme.status.info.copy(alpha = 0.28f))
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = OmniColors.cyan, modifier = Modifier.size(18.dp))
+                Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = OmniTheme.status.info, modifier = Modifier.size(18.dp))
                 Text(
                     // Reflect what the free build actually is: ad-supported and limited to 1 host until
                     // ads are removed; once ads are gone it's just the host/credential limit.
@@ -1883,7 +1922,7 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
                             else -> "Remove ads"
                         },
                         fontSize = 11.sp,
-                        color = OmniColors.green,
+                        color = OmniTheme.status.ok,
                     )
                 }
             }
@@ -1909,7 +1948,7 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
             Text(
                 msg,
                 fontSize = 11.sp,
-                color = OmniColors.amber,
+                color = OmniTheme.status.warn,
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
@@ -1918,7 +1957,7 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
 
 @Composable
 private fun AdBanner() {
-    Column(modifier = Modifier.fillMaxWidth().background(OmniColors.bg1)) {
+    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         // Just the ad — a single anchored adaptive banner (Play Store build only; nothing in the
         // source-available build). The "Remove ads" purchase lives in the top FreePlanBanner alongside
         // "Unlock unlimited", so the bottom is only the ad + nav with no empty upsell strip.
@@ -1926,8 +1965,25 @@ private fun AdBanner() {
     }
 }
 
+/**
+ * Whether what keeps background sessions reliable is missing: notification access (Android 13 and
+ * later) or the battery-optimization exemption.
+ */
+fun keepAlivePermissionsMissing(context: android.content.Context): Boolean {
+    val hasNotif = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    val pm = context.getSystemService(android.os.PowerManager::class.java)
+    val hasBatt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    return !hasNotif || !hasBatt
+}
+
+/**
+ * Asks for notification access, then opens Android's battery-optimization list; returns the action
+ * that starts it. Remember it in a composable that stays on screen until Android answers: the
+ * keep-alive question's dialog closes as soon as it is answered.
+ */
 @Composable
-fun FirstRunDialog(viewModel: AppViewModel, onNotNow: () -> Unit = {}) {
+fun rememberKeepAlivePermissionRequest(viewModel: AppViewModel): () -> Unit {
     val context = androidx.compose.ui.platform.LocalContext.current
     fun launchBatteryOptimizationSettings() {
         // Open Android's neutral settings list. Requesting a direct package exemption requires a
@@ -1959,7 +2015,48 @@ fun FirstRunDialog(viewModel: AppViewModel, onNotNow: () -> Unit = {}) {
             }
         }
     }
+    return {
+        val needsNotificationPermission = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (needsNotificationPermission) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            launchBatteryOptimizationSettings()
+        }
+    }
+}
 
+/**
+ * Settings' way to change the answer to "Keep sessions active in background?": what is missing,
+ * and Grant Permissions, re-read each time Settings is shown again (after Android's own screens).
+ */
+@Composable
+fun KeepAlivePermissionsRow(viewModel: AppViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val request = rememberKeepAlivePermissionRequest(viewModel)
+    var missing by remember { mutableStateOf(keepAlivePermissionsMissing(context)) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        missing = keepAlivePermissionsMissing(context)
+        onPauseOrDispose { }
+    }
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Text(
+            stringResource(if (missing) R.string.keep_alive_permissions_missing else R.string.keep_alive_permissions_granted),
+            fontSize = 10.sp,
+            color = if (missing) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (missing) {
+            TextButton(onClick = {
+                viewModel.answerKeepAlivePrompt(grant = true)
+                request()
+            }) { Text(stringResource(R.string.grant_permissions)) }
+        }
+    }
+}
+
+/** "Keep sessions active in background?": asked once, when a kept-alive session lacks permissions. */
+@Composable
+fun FirstRunDialog(onGrant: () -> Unit, onNotNow: () -> Unit) {
     AlertDialog(
         onDismissRequest = onNotNow,
         title = { Text(stringResource(R.string.keep_sessions_active_in_background)) },
@@ -1971,17 +2068,7 @@ fun FirstRunDialog(viewModel: AppViewModel, onNotNow: () -> Unit = {}) {
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val needsNotificationPermission = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                    if (needsNotificationPermission) {
-                        notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        launchBatteryOptimizationSettings()
-                    }
-                }
-            ) {
+            Button(onClick = onGrant) {
                 Text(stringResource(R.string.grant_permissions))
             }
         },
@@ -2016,6 +2103,8 @@ fun ServersMainView(viewModel: AppViewModel) {
     // Source host for a "Duplicate": opens the add-sheet pre-filled from it (see AddServerSheet).
     var duplicatingFrom by remember { mutableStateOf<ServerEntity?>(null) }
     var selectedForActionSheet by remember { mutableStateOf<ServerEntity?>(null) }
+    // A host's stored history, which needs no connection, so it opens for an offline host too.
+    var historyFor by remember { mutableStateOf<ServerEntity?>(null) }
     var showBulkGroupDialog by remember { mutableStateOf(false) }
     var bulkGroupName by remember { mutableStateOf("") }
     var scoreDialogServer by remember { mutableStateOf<ServerEntity?>(null) }
@@ -2056,7 +2145,8 @@ fun ServersMainView(viewModel: AppViewModel) {
             ) {
                 val total = srvList.size
                 val online = srvList.count { it.status == "online" }
-                val offline = srvList.count { it.status == "offline" }
+                // A host with auto refresh off is offline only when a check the user asked for found it so.
+                val offline = srvList.count { it.status == "offline" && (it.autoRefresh || viewModel.probedServerIds.containsKey(it.id)) }
                 val groups = srvList.mapNotNull { it.groupName }.distinct().size
 
                 Row(
@@ -2064,9 +2154,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     OmniStatBox(value = "$total", label = stringResource(R.string.total_2), modifier = Modifier.weight(1f))
-                    OmniStatBox(value = "$online", label = stringResource(R.string.online_3), modifier = Modifier.weight(1f), color = OmniColors.green)
-                    OmniStatBox(value = "$offline", label = stringResource(R.string.offline), modifier = Modifier.weight(1f), color = if (offline > 0) OmniColors.red else MaterialTheme.colorScheme.onSurfaceVariant)
-                    OmniStatBox(value = "$groups", label = stringResource(R.string.groups), modifier = Modifier.weight(1f), color = OmniColors.cyan)
+                    OmniStatBox(value = "$online", label = stringResource(R.string.online_3), modifier = Modifier.weight(1f), color = OmniTheme.status.ok)
+                    OmniStatBox(value = "$offline", label = stringResource(R.string.offline), modifier = Modifier.weight(1f), color = if (offline > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    OmniStatBox(value = "$groups", label = stringResource(R.string.groups), modifier = Modifier.weight(1f), color = OmniTheme.status.info)
                 }
             }
 
@@ -2103,7 +2193,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         Icon(
                             Icons.AutoMirrored.Filled.Sort,
                             contentDescription = stringResource(R.string.sort_hosts),
-                            tint = if (viewModel.hostSort != HostSort.Name) MaterialTheme.colorScheme.primary else Color.Gray,
+                            tint = if (viewModel.hostSort != HostSort.Name) MaterialTheme.colorScheme.primary else OmniTheme.status.muted,
                         )
                     }
                     DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
@@ -2117,6 +2207,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 HostSort.Status -> R.string.sort_by_status
                                                 HostSort.Health -> R.string.sort_by_health
                                                 HostSort.Latency -> R.string.sort_by_latency
+                                                HostSort.Cpu -> R.string.sort_by_cpu
+                                                HostSort.Memory -> R.string.sort_by_memory
                                             }
                                         )
                                     )
@@ -2141,7 +2233,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                     Icon(
                         if (viewModel.isMultiSelectMode) Icons.Filled.Checklist else Icons.Outlined.Checklist,
                         contentDescription = stringResource(R.string.multi_select),
-                        tint = if (viewModel.isMultiSelectMode) MaterialTheme.colorScheme.primary else Color.Gray
+                        tint = if (viewModel.isMultiSelectMode) MaterialTheme.colorScheme.primary else OmniTheme.status.muted
                     )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
@@ -2221,7 +2313,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 Icon(
                                     Icons.Filled.Delete,
                                     contentDescription = stringResource(R.string.delete_selected),
-                                    tint = if (viewModel.selectedServerIdsForBulk.isNotEmpty()) Color.Red else Color.Gray,
+                                    tint = if (viewModel.selectedServerIdsForBulk.isNotEmpty()) OmniTheme.status.error else OmniTheme.status.muted,
                                 )
                             }
                             IconButton(onClick = { viewModel.clearBulkSelect() }) { Icon(Icons.Filled.Close, "Cancel") }
@@ -2238,7 +2330,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                     matchesSearch && matchesGroup
                 },
                 viewModel.hostSort,
-            ) { viewModel.currentHealthScore(it) }
+                health = { viewModel.currentHealthScore(it) },
+                live = { viewModel.currentMetricsForServer(it.id) },
+            )
 
             if (filteredList.isEmpty()) {
                 Box(
@@ -2248,7 +2342,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Filled.Dns, contentDescription = null, modifier = Modifier.size(64.dp), tint = Color.LightGray)
+                        Icon(Icons.Filled.Dns, contentDescription = null, modifier = Modifier.size(64.dp), tint = OmniTheme.status.muted)
                         Spacer(modifier = Modifier.height(8.dp))
                         if (srvList.isEmpty()) {
                             // True first run (no hosts at all): a short checklist instead of a
@@ -2313,6 +2407,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                         val liveMetrics = viewModel.currentMetricsForServer(server.id)
                         Box(
                             modifier = Modifier
+                                // A re-sort (or a host coming or going) moves the cards to their new places.
+                                .animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects())
                                 .fillMaxWidth()
                                 .combinedClickable(
                                     onClick = {
@@ -2345,12 +2441,15 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
                                             }
+                                            // The card's stripe carries the host's colour; the dot only its state.
+                                            val pausedUnchecked = !server.autoRefresh && !viewModel.probedServerIds.containsKey(server.id)
                                             StatusDot(
-                                                online = server.status == "online" || server.status == "connecting",
-                                                color = when {
-                                                    server.status == "connecting" -> OmniColors.amber
-                                                    liveMetrics == null -> OmniColors.textMuted
-                                                    else -> identityColor
+                                                state = when {
+                                                    server.status == "connecting" -> DotState.Warning
+                                                    server.status != "online" && pausedUnchecked -> DotState.Unknown
+                                                    server.status != "online" -> DotState.Offline
+                                                    liveMetrics == null -> DotState.Unknown
+                                                    else -> DotState.Online
                                                 },
                                                 size = 8.dp,
                                             )
@@ -2369,11 +2468,16 @@ fun ServersMainView(viewModel: AppViewModel) {
 
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             val probed = viewModel.probedServerIds.containsKey(server.id)
+                                            AutoRefreshMark(server.autoRefresh, Modifier.testTag("server.autoRefresh.${server.id}"))
+                                            Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = when {
                                                     server.status == "online" -> "${server.lastLatency}ms"
-                                                    server.status == "connecting" || !probed -> "…"
-                                                    else -> "Offline"
+                                                    server.status == "connecting" -> "…"
+                                                    // Not checked by itself: nothing is being waited for.
+                                                    !server.autoRefresh && !probed -> ""
+                                                    !probed -> "…"
+                                                    else -> viewModel.offlineLabel(server.id)
                                                 },
                                                 fontSize = 12.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2403,6 +2507,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
+                                        TunnelRouteBadge(server.id, modifier = Modifier.padding(start = 8.dp))
                                         server.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
                                             Spacer(modifier = Modifier.width(8.dp))
                                             OmniTag(groupName, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2427,6 +2532,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         )
                                     }
 
+                                    if (!server.autoRefresh) AutoRefreshOffLine(viewModel, server)
+
                                     // Online + auth OK → show real gauges (hardcoded values removed).
                                     // Online + auth FAILED → show the actual error, no fake metrics.
                                     if (server.status == "online" && server.authStatus == "failed") {
@@ -2434,17 +2541,17 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         // (login vs trust vs network), raw error underneath.
                                         Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(Icons.Filled.Warning, contentDescription = null, tint = OmniColors.red, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Filled.Warning, contentDescription = null, tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(
                                                     stringResource(R.string.online, sshFailureSummary(server.authError)),
-                                                    color = OmniColors.red, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                                    color = OmniTheme.status.error, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                                 )
                                                 Spacer(Modifier.weight(1f))
                                                 OmniButton(
                                                     label = stringResource(R.string.retry),
                                                     onClick = { viewModel.refreshServer(server.id) },
-                                                    color = OmniColors.red,
+                                                    color = OmniTheme.status.error,
                                                     small = true
                                                 )
                                             }
@@ -2458,7 +2565,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             }
                                         }
                                     } else if (server.status == "online" && liveMetrics == null) {
-                                        Text(viewModel.metricsErrorsById[server.id] ?: "Waiting for verified metrics…", color = OmniColors.textMuted, fontSize = 12.sp)
+                                        Text(viewModel.metricsErrorsById[server.id] ?: "Waiting for verified metrics…", color = OmniTheme.status.muted, fontSize = 12.sp)
                                         OmniButton(label = stringResource(R.string.retry), onClick = { viewModel.refreshServer(server.id) }, small = true)
                                     } else if (server.status == "online") {
                                         Row(
@@ -2488,10 +2595,10 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            StatusDot(online = true, color = identityColor, size = 5.dp)
+                                            StatusDot(if (server.authStatus == "ok") DotState.Online else DotState.Warning, size = 5.dp, contentDescription = "")
                                             Text(
                                                 if (server.authStatus == "ok") stringResource(R.string.authenticated) else stringResource(R.string.online_ssh_not_verified_yet),
-                                                color = if (server.authStatus == "ok") OmniColors.green else OmniColors.amber,
+                                                color = if (server.authStatus == "ok") OmniTheme.status.ok else OmniTheme.status.warn,
                                                 fontFamily = OmniFonts.mono, fontSize = 11.sp,
                                             )
                                             Spacer(Modifier.weight(1f))
@@ -2539,6 +2646,49 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 small = true
                                             )
                                         }
+                                    } else if (server.status != "connecting" && !server.autoRefresh) {
+                                        // Auto refresh off: no error from checks the user turned off,
+                                        // just the ways to reach it now.
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().testTag("server.paused.${server.id}"),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                        ) {
+                                            wolTargetFor(server, wolTargets)?.let { target ->
+                                                OmniButton(
+                                                    label = stringResource(R.string.wake_2),
+                                                    onClick = { confirmAndWake(confirm, viewModel, target, context) },
+                                                    color = OmniTheme.status.ok,
+                                                    small = true,
+                                                )
+                                            }
+                                            OmniButton(
+                                                label = stringResource(R.string.ssh),
+                                                onClick = {
+                                                    viewModel.selectedServerId = server.id
+                                                    viewModel.connectTerminal()
+                                                    if (viewModel.offlineConnectPromptServer == null) viewModel.navigateTo(Screen.Shell)
+                                                },
+                                                color = identityColor,
+                                                small = true,
+                                                modifier = Modifier.testTag("server.paused.ssh.${server.id}"),
+                                            )
+                                            OmniButton(
+                                                label = stringResource(R.string.ping_2),
+                                                onClick = {
+                                                    dismissKeyboard()
+                                                    viewModel.runHostCheck(server, HostCheck.Ping)
+                                                },
+                                                color = identityColor,
+                                                small = true,
+                                            )
+                                            OmniButton(
+                                                label = stringResource(R.string.refresh),
+                                                onClick = { viewModel.refreshServer(server.id) },
+                                                color = identityColor,
+                                                small = true,
+                                                modifier = Modifier.testTag("server.paused.refresh.${server.id}"),
+                                            )
+                                        }
                                     } else if (server.status == "connecting" || !viewModel.probedServerIds.containsKey(server.id)) {
                                         // Covers an explicit "connecting" state AND the window
                                         // after app start before the first probe has finished —
@@ -2556,7 +2706,12 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(stringResource(R.string.automatic_ssh_check_failed), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.Red)
+                                                val tunnelDown = viewModel.tunnelDownReasons[server.id]
+                                                if (tunnelDown != null) {
+                                                    // The host was not tried: its tunnel carries nothing. Say why, and where to fix it.
+                                                    TunnelDownNotice(tunnelDown, "server.tunnelDown.${server.id}") { viewModel.navigateTo(Screen.VpnTunnels) }
+                                                } else {
+                                                Text(stringResource(R.string.automatic_ssh_check_failed), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
                                                 Text(
                                                     stringResource(
                                                         R.string.automatic_ssh_check_failed_detail,
@@ -2566,6 +2721,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                     fontSize = 10.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
+                                                }
                                                 viewModel.lastSeenAt[server.id]?.let { seenAt ->
                                                     Text(
                                                         ageText(R.string.last_seen_ago, R.string.last_seen_just_now, seenAt),
@@ -2579,7 +2735,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                     OmniButton(
                                                         label = stringResource(R.string.wake_2),
                                                         onClick = { confirmAndWake(confirm, viewModel, target, context) },
-                                                        color = OmniColors.green,
+                                                        color = OmniTheme.status.ok,
                                                         small = true,
                                                     )
                                                 }
@@ -2604,7 +2760,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 OmniButton(
                                                     label = stringResource(R.string.retry),
                                                     onClick = { viewModel.refreshServer(server.id) },
-                                                    color = OmniColors.red,
+                                                    color = OmniTheme.status.error,
                                                     small = true,
                                                 )
                                             }
@@ -2655,6 +2811,7 @@ fun ServersMainView(viewModel: AppViewModel) {
             AddServerSheet(viewModel = viewModel, serverToEdit = null, prefillFrom = s) { duplicatingFrom = null }
         }
 
+        historyFor?.let { srv -> MetricHistoryDialog(viewModel, srv, getServerColor(srv)) { historyFor = null } }
         // Host ellipsis parameters selector actions drawer drawer
         selectedForActionSheet?.let { srv ->
             AlertDialog(
@@ -2671,6 +2828,19 @@ fun ServersMainView(viewModel: AppViewModel) {
                             Icon(Icons.Filled.Edit, null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.edit_server_configuration))
+                        }
+                        // Off: OmniTerm leaves this host alone (no polling, alert checks, schedules or
+                        // reconnects) until the user reaches it; for a host known to be off.
+                        TextButton(
+                            onClick = {
+                                selectedForActionSheet = null
+                                viewModel.setAutoRefresh(srv.id, !srv.autoRefresh)
+                            },
+                            modifier = Modifier.testTag("hosts.auto_refresh"),
+                        ) {
+                            Icon(if (srv.autoRefresh) Icons.Filled.SyncDisabled else Icons.Filled.Sync, null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(if (srv.autoRefresh) R.string.auto_refresh_turn_off else R.string.auto_refresh_turn_on))
                         }
                         TextButton(
                             onClick = {
@@ -2798,6 +2968,17 @@ fun ServersMainView(viewModel: AppViewModel) {
                         TextButton(
                             onClick = {
                                 selectedForActionSheet = null
+                                historyFor = srv
+                            },
+                            modifier = Modifier.testTag("hosts.history"),
+                        ) {
+                            Icon(Icons.Filled.Timeline, null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.history))
+                        }
+                        TextButton(
+                            onClick = {
+                                selectedForActionSheet = null
                                 viewModel.selectedServerId = srv.id
                                 viewModel.navigateTo(Screen.Infra)
                             }
@@ -2818,9 +2999,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 ) { endTmux -> viewModel.deleteServer(srv, endTmuxSessions = endTmux) }
                             }
                         ) {
-                            Icon(Icons.Filled.Delete, null, tint = Color.Red)
+                            Icon(Icons.Filled.Delete, null, tint = OmniTheme.status.error)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.delete_server_host_connection), color = Color.Red)
+                            Text(stringResource(R.string.delete_server_host_connection), color = OmniTheme.status.error)
                         }
                     }
                 },
@@ -2922,7 +3103,7 @@ private fun StoredSecretField(
                     if (forgetStored) stringResource(R.string.saved_password_will_be_removed_when)
                     else stringResource(R.string.a_password_is_saved_never_shown),
                     fontSize = 11.sp,
-                    color = if (forgetStored) Color.Red else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (forgetStored) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = { onForgetStoredChange(!forgetStored) }) {
@@ -3035,6 +3216,8 @@ fun AddServerSheet(
 
     val savedKeys by viewModel.keys.collectAsStateWithLifecycle()
     val savedProfiles by viewModel.profiles.collectAsStateWithLifecycle()
+    // Collected here, outside the dialog: the dialog's window has a lifecycle of its own.
+    val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
 
     // Resolve what each secret should be on save: typed text wins, otherwise the stored value is
     // kept unless the user asked to forget it. Also used by Test Connection so a blank field
@@ -3068,6 +3251,67 @@ fun AddServerSheet(
         mutableStateOf(if (serverToEdit != null) connectionSignature() else null)
     }
 
+    // Every problem in the draft, by tab: Save, Next and the tabs run this one check. A tab's problems
+    // show once the user has left it, and every tab's once Save was pressed.
+    val problems = hostDraftProblems(name, host, port, user, authType, selectedProfileId, selectedKey, proxyType, proxyPort)
+    var checkedTabs by remember { mutableStateOf(emptySet<Int>()) }
+    // Why Test could not run; it goes once the problem is fixed.
+    var testRefusal by remember { mutableStateOf<String?>(null) }
+    val shownTestResult = testRefusal?.takeIf { refusal -> problems.any { it.message == refusal } } ?: testResultText
+    val hasChanges = rememberEditorChanges {
+        listOf(
+            name, host, port, user, group, tags, serverColor, authType, password, forgetPassword, selectedKey,
+            selectedProfileId, saveProfile, notes, keepAlive, compression, persistentSession, agentForwarding,
+            sudoPassword, forgetSudoPassword, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword,
+            forgetProxyPassword, proxyKeyAlias, tunnelId, tunnelHost,
+        )
+    }
+
+    fun goToTab(tab: Int) {
+        checkedTabs = checkedTabs + activeTab
+        errorText = null
+        activeTab = tab
+    }
+
+    // Next, for a new host: on to the next tab once this one has no problem left.
+    fun next() {
+        checkedTabs = checkedTabs + activeTab
+        errorText = null
+        if (problems.none { it.tab.ordinal == activeTab }) activeTab += 1
+    }
+
+    // A REAL SSH connection and credential test (not just a TCP ping) of the draft as it stands, from any tab.
+    fun testDraft() {
+        problems.firstOrNull { it.stopsTest }?.let { problem ->
+            checkedTabs = checkedTabs + problem.tab.ordinal
+            testRefusal = problem.message
+            return
+        }
+        testRefusal = null
+        testingConnection = true
+        testResultText = null
+        // Bind the eventual OK to the fields as they were when the test
+        // started — edits made while it runs still require a retest.
+        val signatureAtStart = connectionSignature()
+        dismissKeyboard()
+        viewModel.testConnectionDraft(
+            host = host, port = checkedPort(port), username = user,
+            displayName = name.trim(),
+            authType = authType, password = effectivePassword(),
+            keyAlias = selectedKey, profileId = selectedProfileId,
+            proxyType = proxyType, proxyHost = proxyHost,
+            proxyPort = checkedProxyPort(proxyPort),
+            proxyUser = proxyUser, proxyPassword = effectiveProxyPassword(),
+            proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
+            tunnelId = tunnelId,
+            tunnelHost = tunnelHost.takeIf { tunnelId != null }.orEmpty(),
+        ) { err ->
+            testingConnection = false
+            testResultText = err?.let { "Connection failed: $it" } ?: "Connection OK"
+            if (err == null) testedOkSignature = signatureAtStart
+        }
+    }
+
     fun saveServerDraft() {
         if (savingServer) return
         savingServer = true
@@ -3076,7 +3320,7 @@ fun AddServerSheet(
                 serverToEdit.copy(
                     name = name,
                     host = host,
-                    port = port.toIntOrNull() ?: 22,
+                    port = checkedPort(port),
                     username = user,
                     groupName = group,
                     tags = HostTags.format(HostTags.parse(tags)),
@@ -3094,7 +3338,7 @@ fun AddServerSheet(
                     sudoPassword = effectiveSudoPassword(),
                     proxyType = proxyType,
                     proxyHost = proxyHost,
-                    proxyPort = proxyPort.toIntOrNull() ?: 0,
+                    proxyPort = checkedProxyPort(proxyPort),
                     proxyUser = proxyUser,
                     proxyPassword = effectiveProxyPassword(),
                     proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
@@ -3114,7 +3358,7 @@ fun AddServerSheet(
             viewModel.addServer(
                 name = name,
                 host = host,
-                port = port.toIntOrNull() ?: 22,
+                port = checkedPort(port),
                 username = user,
                 group = group,
                 authType = authType,
@@ -3132,7 +3376,7 @@ fun AddServerSheet(
                 sudoPassword = sudoPassword,
                 proxyType = proxyType,
                 proxyHost = proxyHost,
-                proxyPort = proxyPort.toIntOrNull() ?: 0,
+                proxyPort = checkedProxyPort(proxyPort),
                 proxyUser = proxyUser,
                 proxyPassword = proxyPassword,
                 proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
@@ -3158,10 +3402,65 @@ fun AddServerSheet(
         if (serverToEdit == null && duplicate != null) confirmDuplicateHost = duplicate else saveServerDraft()
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!savingServer) onDismiss() },
-        title = { Text(if (isDuplicate) stringResource(R.string.duplicate_host) else if (serverToEdit == null) stringResource(R.string.add_linux_remote_host) else stringResource(R.string.edit_linux_remote_host)) },
-        text = {
+    // Save checks every tab, from any tab, and opens the first one with a problem.
+    fun trySave() {
+        checkedTabs = HostEditorTab.entries.map { it.ordinal }.toSet()
+        problems.firstOrNull()?.let { problem ->
+            errorText = null
+            activeTab = problem.tab.ordinal
+            return
+        }
+        val candidate = ServerEntity(
+            id = serverToEdit?.id ?: 0, name = name, host = host,
+            port = checkedPort(port), username = user,
+            authType = authType, authProfileId = selectedProfileId,
+            tunnelId = tunnelId, tunnelHost = tunnelHost.trim().takeIf { tunnelId != null }.orEmpty(),
+        )
+        val identity = com.jetsetslow.omniterm.data.serverIdentity(candidate, savedProfiles)
+        val sameLogin = if (identity == null) null else allServers.firstOrNull {
+            it.id != candidate.id && com.jetsetslow.omniterm.data.serverIdentity(it, savedProfiles) == identity
+        }
+        if (sameLogin != null) {
+            errorText = com.jetsetslow.omniterm.data.duplicateServerMessage(sameLogin.name)
+            return
+        }
+        errorText = null
+        // An untested configuration can still be saved, but only deliberately: a host
+        // may be reachable through a route this phone's check cannot reproduce. The
+        // real SSH handshake still asks to trust the host key on first connect.
+        if (connectionSignature() != testedOkSignature) {
+            confirmUnverifiedSave = true
+            return
+        }
+        saveAfterVerification()
+    }
+
+    EditorDialog(
+        title = if (isDuplicate) stringResource(R.string.duplicate_host) else if (serverToEdit == null) stringResource(R.string.add_linux_remote_host) else stringResource(R.string.edit_linux_remote_host),
+        hasChanges = hasChanges,
+        saving = savingServer,
+        onClose = onDismiss,
+        actions = {
+            EditorActionBar(
+                onCancel = onDismiss,
+                onSave = { trySave() },
+                saveLabel = stringResource(if (serverToEdit != null) R.string.update_server else R.string.save_server),
+                saving = savingServer,
+                savingLabel = stringResource(R.string.saving_server),
+                test = EditorTest(
+                    onTest = { testDraft() },
+                    running = testingConnection,
+                    result = shownTestResult,
+                    passed = shownTestResult == "Connection OK",
+                ),
+                onNext = if (serverToEdit == null && activeTab < HostEditorTab.entries.lastIndex) {
+                    { next() }
+                } else {
+                    null
+                },
+            )
+        },
+        content = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3175,16 +3474,20 @@ fun AddServerSheet(
                         Text(stringResource(R.string.import_from_ssh_config_file))
                     }
                 }
-                PrimaryTabRow(selectedTabIndex = activeTab) {
-                    Tab(selected = activeTab == 0, onClick = { activeTab = 0 }) { Text(stringResource(R.string.connection), fontSize = 12.sp, modifier = Modifier.padding(8.dp)) }
-                    Tab(selected = activeTab == 1, onClick = { activeTab = 1 }) { Text(stringResource(R.string.credentials), fontSize = 12.sp, modifier = Modifier.padding(8.dp)) }
-                    Tab(selected = activeTab == 2, onClick = { activeTab = 2 }) { Text(stringResource(R.string.advanced), fontSize = 12.sp, modifier = Modifier.padding(8.dp)) }
-                }
+                EditorTabRow(
+                    labels = HostEditorTab.entries.map { stringResource(it.label) },
+                    selected = activeTab,
+                    // A tab the user left with a problem on it is marked.
+                    flagged = HostEditorTab.entries.filter { tab -> tab.ordinal in checkedTabs && problems.any { it.tab == tab } }
+                        .map { it.ordinal }.toSet(),
+                    onSelect = { goToTab(it) },
+                    tags = HostEditorTab.entries.map { "serverForm.tab.${it.name.lowercase()}" },
+                )
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                errorText?.let {
-                    Text(it, color = Color.Red, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                (errorText ?: problems.firstOrNull { it.tab.ordinal == activeTab && activeTab in checkedTabs }?.message)?.let {
+                    Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp).testTag("serverForm.problem"))
                 }
 
                 if (activeTab == 0) {
@@ -3298,7 +3601,7 @@ fun AddServerSheet(
                                 Text(stringResource(R.string.save_securely_to_credential_store), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (saveProfile) {
-                                Text(stringResource(R.string.a_new_credentials_profile_will_be), fontSize = 11.sp, color = Color(0xFF10B981), modifier = Modifier.padding(start = 12.dp))
+                                Text(stringResource(R.string.a_new_credentials_profile_will_be), fontSize = 11.sp, color = OmniTheme.status.ok, modifier = Modifier.padding(start = 12.dp))
                             } else {
                                 Text(stringResource(R.string.either_way_the_password_is_stored),
                                     fontSize = 11.sp,
@@ -3345,45 +3648,6 @@ fun AddServerSheet(
                                         }
                                     }
                                 }
-                            }
-                        }
-
-                        // REAL SSH connection + credential test (not just a TCP ping).
-                        testResultText?.let {
-                            Text(it, color = if (it == "Connection OK") Color(0xFF10B981) else Color.Red, fontSize = 12.sp)
-                        }
-                        Button(
-                            onClick = {
-                                testingConnection = true
-                                testResultText = null
-                                // Bind the eventual OK to the fields as they were when the test
-                                // started — edits made while it runs still require a retest.
-                                val signatureAtStart = connectionSignature()
-                                dismissKeyboard()
-                                viewModel.testConnectionDraft(
-                                    host = host, port = port.toIntOrNull() ?: 22, username = user,
-                                    displayName = name.trim(),
-                                    authType = authType, password = effectivePassword(),
-                                    keyAlias = selectedKey, profileId = selectedProfileId,
-                                    proxyType = proxyType, proxyHost = proxyHost,
-                                    proxyPort = proxyPort.toIntOrNull() ?: 0,
-                                    proxyUser = proxyUser, proxyPassword = effectiveProxyPassword(),
-                                    proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
-                                    tunnelId = tunnelId,
-                                    tunnelHost = tunnelHost.takeIf { tunnelId != null }.orEmpty(),
-                                ) { err ->
-                                    testingConnection = false
-                                    testResultText = err?.let { "Connection failed: $it" } ?: "Connection OK"
-                                    if (err == null) testedOkSignature = signatureAtStart
-                                }
-                            },
-                            modifier = Modifier.align(Alignment.End),
-                            enabled = !testingConnection
-                        ) {
-                            if (testingConnection) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text(stringResource(R.string.test_connection))
                             }
                         }
                     }
@@ -3442,8 +3706,8 @@ fun AddServerSheet(
                         )
 
                         Spacer(Modifier.height(12.dp))
-                        HostVpnTunnelPicker(
-                            tunnels = viewModel.tunnels.collectAsStateWithLifecycle().value,
+                        VpnTunnelPicker(
+                            tunnels = savedTunnels,
                             selected = tunnelId,
                             onSelect = { tunnelId = it },
                             tunnelHost = tunnelHost,
@@ -3514,69 +3778,6 @@ fun AddServerSheet(
                 }
             }
         },
-        confirmButton = {
-            if (activeTab < 2) {
-                // Tabs 1 & 2 are mandatory steps → advance with Next (with light validation).
-                Button(onClick = {
-                    errorText = null
-                    if (activeTab == 0) {
-                        if (name.isBlank() || host.isBlank()) { errorText = "Name and host are required."; return@Button }
-                        activeTab = 1
-                    } else {
-                        // Ports and keep-alive silently fell back to defaults when unparseable,
-                        // which saved a host that connects somewhere the user never typed.
-                        portError(port)?.let { errorText = "SSH port: $it"; return@Button }
-                        if (proxyType != "none" && proxyPort.isNotBlank()) {
-                            portError(proxyPort)?.let { errorText = "Proxy port: $it"; return@Button }
-                        }
-                        if (authType != "profile" && user.isBlank()) { errorText = "SSH username is required."; return@Button }
-                        if (authType == "profile" && selectedProfileId == null) { errorText = "Select a credential profile."; return@Button }
-                        if (authType == "key" && selectedKey.isBlank()) { errorText = "Select a key."; return@Button }
-                        activeTab = 2
-                    }
-                }) { Text(stringResource(R.string.next)) }
-            } else {
-                Button(
-                    enabled = !savingServer,
-                    onClick = {
-                        val candidate = ServerEntity(
-                            id = serverToEdit?.id ?: 0, name = name, host = host,
-                            port = port.toIntOrNull() ?: 22, username = user,
-                            authType = authType, authProfileId = selectedProfileId,
-                            tunnelId = tunnelId, tunnelHost = tunnelHost.trim().takeIf { tunnelId != null }.orEmpty(),
-                        )
-                        val identity = com.jetsetslow.omniterm.data.serverIdentity(candidate, savedProfiles)
-                        val sameLogin = if (identity == null) null else allServers.firstOrNull {
-                            it.id != candidate.id && com.jetsetslow.omniterm.data.serverIdentity(it, savedProfiles) == identity
-                        }
-                        if (sameLogin != null) {
-                            errorText = com.jetsetslow.omniterm.data.duplicateServerMessage(sameLogin.name)
-                            return@Button
-                        }
-                        errorText = null
-                        // An untested configuration can still be saved, but only deliberately: a host
-                        // may be reachable through a route this phone's check cannot reproduce. The
-                        // real SSH handshake still asks to trust the host key on first connect.
-                        if (connectionSignature() != testedOkSignature) {
-                            confirmUnverifiedSave = true
-                            return@Button
-                        }
-                        saveAfterVerification()
-                    }
-                ) {
-                    if (savingServer) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.saving_server))
-                    } else Text(if (serverToEdit != null) stringResource(R.string.update_server) else stringResource(R.string.save_server))
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(enabled = !savingServer, onClick = { if (activeTab > 0) activeTab -= 1 else onDismiss() }) {
-                Text(if (activeTab > 0) stringResource(R.string.back) else stringResource(R.string.cancel))
-            }
-        }
     )
 
     if (confirmUnverifiedSave) {
@@ -3642,13 +3843,13 @@ internal fun ManualRefreshErrorBanner(viewModel: AppViewModel, modifier: Modifie
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(OmniColors.red.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+            .background(OmniTheme.status.error.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
             .padding(start = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(message, color = OmniColors.red, fontSize = OmniTextSize.Meta, modifier = Modifier.weight(1f))
+        Text(message, color = OmniTheme.status.error, fontSize = OmniTextSize.Meta, modifier = Modifier.weight(1f))
         IconButton(onClick = viewModel::dismissManualRefreshError) {
-            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.dismiss_refresh_error), tint = OmniColors.red)
+            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.dismiss_refresh_error), tint = OmniTheme.status.error)
         }
     }
 }
@@ -3676,4 +3877,29 @@ internal fun screenHost(
         onHostChange(srv)
     }
     return srv
+}
+
+/**
+ * A host with auto refresh off says so on its row, with what was last known of it and when: the
+ * last check the user asked for, else when it was last seen, else that it has not been checked.
+ */
+@Composable
+private fun AutoRefreshOffLine(viewModel: AppViewModel, server: ServerEntity) {
+    val checkedAt = viewModel.lastCheckedAt[server.id]
+    val seenAt = viewModel.lastSeenAt[server.id]
+    val checked = checkedAt != null && viewModel.probedServerIds.containsKey(server.id)
+    val known = when {
+        checked && server.status == "online" ->
+            ageText(R.string.auto_refresh_last_checked_ago, R.string.auto_refresh_last_checked_just_now, checkedAt!!)
+        checked && server.status == "offline" ->
+            ageText(R.string.auto_refresh_offline_checked_ago, R.string.auto_refresh_offline_checked_just_now, checkedAt!!)
+        seenAt != null -> ageText(R.string.last_seen_ago, R.string.last_seen_just_now, seenAt)
+        else -> stringResource(R.string.endpoint_not_checked_yet)
+    }
+    Text(
+        stringResource(R.string.auto_refresh_off) + " · " + known,
+        fontSize = 11.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).testTag("server.autoRefreshOff.${server.id}"),
+    )
 }

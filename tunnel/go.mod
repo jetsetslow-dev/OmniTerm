@@ -3,12 +3,12 @@ module github.com/jetsetslow-dev/omniterm/tunnel
 go 1.27.4
 
 require (
-	github.com/DefinedNet/dnsconfig v0.0.0-20261028201825-617c971e7a6a
+	github.com/DefinedNet/dnsconfig v0.0.0-20261119194303-d9705e440e9c
 	github.com/coder/websocket v1.8.15
 	github.com/slackhq/nebula v1.12.0
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.62.0
+	golang.org/x/net v0.63.0
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee
 	tailscale.com v1.104.7
 )
@@ -44,7 +44,7 @@ require (
 	github.com/huin/goupnp v1.3.0 // indirect
 	github.com/jsimonetti/rtnetlink v1.4.2 // indirect
 	github.com/kamstrup/intmap v0.5.2 // indirect
-	github.com/klauspost/compress v1.20.1 // indirect
+	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/mdlayher/netlink v1.11.2 // indirect
 	github.com/mdlayher/socket v0.7.0 // indirect
 	github.com/miekg/dns v1.1.73 // indirect

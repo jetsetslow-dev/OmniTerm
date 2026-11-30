@@ -46,18 +46,20 @@ object OmniColors {
         fun on(background: Color): Color = if (background.luminance() > 0.5f) light else dark
     }
 
-    // Muted identity hues span the colour wheel; adjacent automatic choices deliberately differ
-    // in hue. Each has a lighter dark-theme tone and a deeper light-theme tone. Status tokens
-    // above remain separate: a host's identity is not its connection or health state.
+    // Identity hues avoid every status hue (owner, 2026-11-01): blues, violets, purples and pinks,
+    // each 30 degrees or more from green, amber, red, cyan and orange, plus a slate and a lilac (a
+    // second, greyer slate sat on High Contrast's grey for "unknown"). Each has a
+    // lighter tone for dark surfaces and a deeper one for light surfaces, 4.5:1 or more on all of
+    // them. The order keeps a host on "Default" in the colour its old default maps to (below).
     private val hostColors = listOf(
-        HostColor("Blue", Color(0xFF6FA7EE), Color(0xFF2B61A3)),
-        HostColor("Copper", Color(0xFFE68677), Color(0xFF994135)),
-        HostColor("Teal", Color(0xFF4DBC92), Color(0xFF007252)),
-        HostColor("Rose", Color(0xFFDA85B6), Color(0xFF8E4170)),
-        HostColor("Gold", Color(0xFFD09945), Color(0xFF825601)),
-        HostColor("Plum", Color(0xFFB093E5), Color(0xFF6B4E9A)),
-        HostColor("Olive", Color(0xFF9BB054), Color(0xFF586901)),
-        HostColor("Ocean", Color(0xFF6BAFB9), Color(0xFF246371)),
+        HostColor("Blue", Color(0xFF5A8CFF), Color(0xFF1D4FB5)),
+        HostColor("Magenta", Color(0xFFF0A6F2), Color(0xFFA21DB0)),
+        HostColor("Indigo", Color(0xFF9AAEFF), Color(0xFF2B2D96)),
+        HostColor("Pink", Color(0xFFF060CA), Color(0xFF8E1C78)),
+        HostColor("Violet", Color(0xFF9A80E8), Color(0xFF6C3FD1)),
+        HostColor("Purple", Color(0xFFC96CF6), Color(0xFF532472)),
+        HostColor("Lilac", Color(0xFFC293D0), Color(0xFF715193)),
+        HostColor("Slate", Color(0xFFB6C2DE), Color(0xFF273357)),
     )
 
     /** Default dark-surface tones, also usable without composition in identity-policy tests. */
@@ -67,11 +69,14 @@ object OmniColors {
     fun namedHostColors(background: Color): List<Pair<String, Color>> =
         hostColors.map { it.name to it.on(background) }
 
-    // Read old names without rewriting stored hosts or backups. The six previous explicit
-    // choices still map to six distinct identities; original status-name aliases also work.
+    // Read old names without rewriting stored hosts or backups, so a saved host keeps a stable colour.
+    // The status names from before 2026-11-01 map as that day's rule did (cyan to Blue, green to
+    // Indigo, amber to Violet, orange to Magenta, red to Pink); #137's names map back to the colour
+    // they had replaced, and its two new ones to Lilac and Slate.
     private val legacyColorNames = mapOf(
-        "cyan" to "Blue", "green" to "Teal", "amber" to "Gold", "orange" to "Copper", "red" to "Rose",
-        "indigo" to "Teal", "violet" to "Gold", "purple" to "Plum", "magenta" to "Copper", "pink" to "Rose",
+        "cyan" to "Blue", "green" to "Indigo", "amber" to "Violet", "orange" to "Magenta", "red" to "Pink",
+        "teal" to "Indigo", "gold" to "Violet", "copper" to "Magenta", "rose" to "Pink", "plum" to "Purple",
+        "olive" to "Lilac", "ocean" to "Slate",
     )
 
     /** [saved] as one of [namedColors]' names, or "Default" when it names none of them. */

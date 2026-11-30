@@ -34,7 +34,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import java.util.UUID
 import androidx.compose.ui.res.stringResource
@@ -1744,14 +1744,14 @@ fun ComposeBuilder(viewModel: AppViewModel) {
         result?.let { (ok, msg) ->
             Row(
                 modifier = Modifier.fillMaxWidth()
-                    .background(if (ok) OmniColors.green.copy(alpha = 0.15f) else OmniColors.red.copy(alpha = 0.18f))
+                    .background(if (ok) OmniTheme.status.ok.copy(alpha = 0.15f) else OmniTheme.status.error.copy(alpha = 0.18f))
                     .padding(12.dp),
                 verticalAlignment = Alignment.Top,
             ) {
                 Icon(
                     if (ok) Icons.Filled.CheckCircle else Icons.Filled.Error,
                     contentDescription = null,
-                    tint = if (ok) OmniColors.green else OmniColors.red,
+                    tint = if (ok) OmniTheme.status.ok else OmniTheme.status.error,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
@@ -1759,12 +1759,12 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     Text(
                         if (ok) stringResource(R.string.stack_deployed) else stringResource(R.string.deploy_failed_stack_left_unchanged),
                         fontWeight = FontWeight.Bold,
-                        color = if (ok) OmniColors.green else OmniColors.red,
+                        color = if (ok) OmniTheme.status.ok else OmniTheme.status.error,
                     )
                     if (msg.isNotBlank()) {
                         Box(Modifier.heightIn(max = 140.dp).verticalScrollWithIndicators(rememberScrollState())) {
                             androidx.compose.foundation.text.selection.SelectionContainer {
-                                Text(msg, fontFamily = OmniFonts.mono, fontSize = 11.sp, color = OmniColors.textPrimary)
+                                Text(msg, fontFamily = OmniFonts.mono, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
                             }
                         }
                     }
@@ -1784,8 +1784,8 @@ fun ComposeBuilder(viewModel: AppViewModel) {
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
-                    Text(stringResource(R.string.compose_builder), fontWeight = FontWeight.Bold, fontSize = 20.sp, color = OmniColors.cyan)
-                    Text(if (isExisting) stringResource(R.string.editing_existing_stack) else stringResource(R.string.new_stack), fontSize = 11.sp, color = OmniColors.textMuted)
+                    Text(stringResource(R.string.compose_builder), fontWeight = FontWeight.Bold, fontSize = 20.sp, color = OmniTheme.status.info)
+                    Text(if (isExisting) stringResource(R.string.editing_existing_stack) else stringResource(R.string.new_stack), fontSize = 11.sp, color = OmniTheme.status.muted)
                 }
                 if (active != null) {
                     TextButton(onClick = { attemptClearOrExit(exitBuilder = false) }) { Text(stringResource(R.string.new_clear)) }
@@ -1797,16 +1797,16 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                 Column(
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(OmniColors.bg1)
-                        .border(1.dp, OmniColors.bg2, RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
-                    Text(stringResource(R.string.compose_file), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = OmniColors.textMuted)
+                    Text(stringResource(R.string.compose_file), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = OmniTheme.status.muted)
                     Text(
                         draft.composeFilePath,
                         fontFamily = OmniFonts.mono,
                         fontSize = 12.sp,
-                        color = OmniColors.cyan,
+                        color = OmniTheme.status.info,
                     )
                 }
             }
@@ -1849,7 +1849,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (isExisting) {
                         Text(stringResource(R.string.editing_the_file_directly_nothing_is),
-                            fontSize = 11.sp, color = OmniColors.textMuted,
+                            fontSize = 11.sp, color = OmniTheme.status.muted,
                             modifier = Modifier.weight(1f),
                         )
                     } else {
@@ -1880,7 +1880,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                             )
                         }
                     }) {
-                        Icon(Icons.Filled.Fullscreen, contentDescription = stringResource(R.string.edit_full_screen), tint = OmniColors.cyan)
+                        Icon(Icons.Filled.Fullscreen, contentDescription = stringResource(R.string.edit_full_screen), tint = OmniTheme.status.info)
                     }
                 }
                 CodeEditor(
@@ -1907,14 +1907,14 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                         Column(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(OmniColors.red.copy(alpha = 0.12f))
-                                .border(1.dp, OmniColors.red.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                .background(OmniTheme.status.error.copy(alpha = 0.12f))
+                                .border(1.dp, OmniTheme.status.error.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(stringResource(R.string.issue_s_before_deploy, validationIssues.size), fontWeight = FontWeight.Bold, color = OmniColors.red)
+                            Text(stringResource(R.string.issue_s_before_deploy, validationIssues.size), fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
                             validationIssues.take(5).forEach {
-                                Text("• $it", fontSize = 11.sp, color = OmniColors.textPrimary)
+                                Text("• $it", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
                             }
                         }
                     }
@@ -1927,21 +1927,21 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     Icon(
                         if (previewExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                         contentDescription = if (previewExpanded) stringResource(R.string.collapse_preview) else stringResource(R.string.expand_preview),
-                        tint = OmniColors.cyan,
+                        tint = OmniTheme.status.info,
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.preview), fontWeight = FontWeight.Bold, color = OmniColors.cyan)
+                    Text(stringResource(R.string.preview), fontWeight = FontWeight.Bold, color = OmniTheme.status.info)
                 }
                 if (previewExpanded) {
                     Box(
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(OmniColors.bg1)
-                            .border(1.dp, OmniColors.bg2, RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                             .padding(10.dp)
                             .horizontalScrollWithIndicators(rememberScrollState()),
                     ) {
-                        Text(yamlToDeploy(), fontFamily = OmniFonts.mono, fontSize = 12.sp, color = OmniColors.textPrimary)
+                        Text(yamlToDeploy(), fontFamily = OmniFonts.mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
             }
@@ -1970,7 +1970,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(stringResource(R.string.runtime), fontSize = 12.sp, color = OmniColors.textMuted)
+                    Text(stringResource(R.string.runtime), fontSize = 12.sp, color = OmniTheme.status.muted)
                     // Blank runtime deploys via the auto-resolver, which prefers Docker — so
                     // Docker renders as the default selection until the user picks explicitly.
                     FilterChip(
@@ -1998,7 +1998,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
             } else if (isExisting && bothRuntimes && draft.runtime.isNotBlank()) {
                 Text(
                     stringResource(R.string.runtime_owned_by_this_runtime_redeploys, draft.runtime),
-                    fontSize = 11.sp, color = OmniColors.textMuted,
+                    fontSize = 11.sp, color = OmniTheme.status.muted,
                 )
             }
 
@@ -2011,13 +2011,13 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                 Text(
                     stringResource(R.string.compose_host_offline_draft_kept, host.name),
                     fontSize = 11.sp,
-                    color = OmniColors.amber,
+                    color = OmniTheme.status.warn,
                     modifier = Modifier.testTag("compose.builder.offline"),
                 )
             }
             OmniButton(
                 label = if (deploying) "Deploying…" else if (isExisting) "Validate & Deploy" else "Deploy Stack",
-                color = OmniColors.amber,
+                color = OmniTheme.status.warn,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !deploying && hostOnline,
                     onClick = {
@@ -2183,7 +2183,7 @@ fun VisualEditor(draft: ComposeStackDraft, onChange: (ComposeStackDraft) -> Unit
             Text(
                 stringResource(R.string.services_list_is_virtualized_for_responsive, draft.services.size),
                 fontSize = 11.sp,
-                color = OmniColors.textMuted,
+                color = OmniTheme.status.muted,
             )
             OverflowLazyColumn(
                 modifier = Modifier.fillMaxWidth().height(560.dp),
@@ -2200,7 +2200,7 @@ fun VisualEditor(draft: ComposeStackDraft, onChange: (ComposeStackDraft) -> Unit
                 item(key = "add-service") {
                     OmniButton(
                         label = stringResource(R.string.add_service),
-                        color = OmniColors.green,
+                        color = OmniTheme.status.ok,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = ::addSvc,
                     )
@@ -2217,7 +2217,7 @@ fun VisualEditor(draft: ComposeStackDraft, onChange: (ComposeStackDraft) -> Unit
             }
             OmniButton(
                 label = stringResource(R.string.add_service),
-                color = OmniColors.green,
+                color = OmniTheme.status.ok,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = ::addSvc,
             )
@@ -2241,7 +2241,7 @@ fun PodmanModifiersEditor(
 
     OmniCard(
         modifier = Modifier.fillMaxWidth().testTag("podman-modifiers"),
-        leftAccent = OmniColors.purple,
+        leftAccent = OmniTheme.status.accent,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -2250,7 +2250,7 @@ fun PodmanModifiersEditor(
             Text(stringResource(R.string.podman_modifiers), fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
             Text(stringResource(R.string.podman_runs_as_the_ssh_user),
                 fontSize = 11.sp,
-                color = OmniColors.textMuted,
+                color = OmniTheme.status.muted,
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2284,7 +2284,7 @@ fun PodmanModifiersEditor(
                     Text(stringResource(R.string.group_services_in_a_pod), fontSize = 12.sp)
                     Text(stringResource(R.string.services_share_podman_pod_namespaces_using),
                         fontSize = 10.sp,
-                        color = OmniColors.textMuted,
+                        color = OmniTheme.status.muted,
                     )
                 }
                 Switch(
@@ -2328,7 +2328,7 @@ private fun ComposeServiceEditorCard(
 ) {
     OmniCard(
         modifier = modifier.fillMaxWidth(),
-        leftAccent = if (svc.isCommentedOut) OmniColors.textMuted else OmniColors.purple,
+        leftAccent = if (svc.isCommentedOut) OmniTheme.status.muted else OmniTheme.status.accent,
     ) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -2339,29 +2339,29 @@ private fun ComposeServiceEditorCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         if (svc.isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                        contentDescription = null, tint = OmniColors.cyan,
+                        contentDescription = null, tint = OmniTheme.status.info,
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         svc.serviceName.ifBlank { "Service ${index + 1}" },
                         fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono,
-                        color = if (svc.isCommentedOut) OmniColors.textMuted else OmniColors.textPrimary,
+                        color = if (svc.isCommentedOut) OmniTheme.status.muted else MaterialTheme.colorScheme.onSurface,
                     )
                 }
                 when {
-                    svc.image.isNotBlank() -> OmniTag(svc.image, color = OmniColors.cyan)
-                    svc.containerName.isNotBlank() -> OmniTag(svc.containerName, color = OmniColors.textMuted)
+                    svc.image.isNotBlank() -> OmniTag(svc.image, color = OmniTheme.status.info)
+                    svc.containerName.isNotBlank() -> OmniTag(svc.containerName, color = OmniTheme.status.muted)
                 }
             }
 
             if (svc.isExpanded) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.comment_out), fontSize = 12.sp, color = OmniColors.textMuted)
+                        Text(stringResource(R.string.comment_out), fontSize = 12.sp, color = OmniTheme.status.muted)
                         Switch(checked = svc.isCommentedOut, onCheckedChange = { v -> onUpdate { it.copy(isCommentedOut = v) } })
                     }
                     IconButton(onClick = onRemove) {
-                        Icon(Icons.Filled.Delete, "Delete service", tint = OmniColors.red)
+                        Icon(Icons.Filled.Delete, "Delete service", tint = OmniTheme.status.error)
                     }
                 }
                 Field("Service name", svc.serviceName, "web, db, api") { v -> onUpdate { it.copy(serviceName = v) } }
@@ -2389,7 +2389,7 @@ private fun TopLevelSectionsEditor(draft: ComposeStackDraft, onChange: (ComposeS
         onChange(draft.copy(topNetworks = draft.topNetworks.toMutableList().apply(change)))
 
     TopLevelSectionCard(
-        accent = OmniColors.amber,
+        accent = OmniTheme.status.warn,
         title = stringResource(R.string.top_level_volumes),
         count = draft.topVolumes.size,
         hint = stringResource(R.string.named_volumes_referenced_by_services_must),
@@ -2412,7 +2412,7 @@ private fun TopLevelSectionsEditor(draft: ComposeStackDraft, onChange: (ComposeS
     }
 
     TopLevelSectionCard(
-        accent = OmniColors.cyan,
+        accent = OmniTheme.status.info,
         title = stringResource(R.string.top_level_networks),
         count = draft.topNetworks.size,
         hint = stringResource(R.string.custom_networks_referenced_by_services_must),
@@ -2478,7 +2478,7 @@ private fun TopLevelSectionCard(
                 }
             }
             if (expanded) {
-                Text(hint, fontSize = 11.sp, color = OmniColors.textMuted)
+                Text(hint, fontSize = 11.sp, color = OmniTheme.status.muted)
                 entries()
                 TextButton(onClick = onAdd) {
                     Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
@@ -2514,13 +2514,13 @@ private fun TopLevelEntryRow(
             modifier = Modifier.weight(1f).then(if (commentedOut) Modifier.alpha(0.45f) else Modifier),
         )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(stringResource(R.string.ext), fontSize = 10.sp, color = OmniColors.textMuted)
+            Text(stringResource(R.string.ext), fontSize = 10.sp, color = OmniTheme.status.muted)
             Switch(checked = external, onCheckedChange = onExternal)
         }
         if (commentedOut) {
-            Text(stringResource(R.string.commented), fontSize = 9.sp, color = OmniColors.textMuted, fontFamily = OmniFonts.mono)
+            Text(stringResource(R.string.commented), fontSize = 9.sp, color = OmniTheme.status.muted, fontFamily = OmniFonts.mono)
         }
-        IconButton(onClick = onRemove) { Icon(Icons.Filled.Delete, removeDescription, tint = OmniColors.red, modifier = Modifier.size(20.dp)) }
+        IconButton(onClick = onRemove) { Icon(Icons.Filled.Delete, removeDescription, tint = OmniTheme.status.error, modifier = Modifier.size(20.dp)) }
     }
 }
 
@@ -2540,13 +2540,13 @@ private fun Field(label: String, value: String, placeholder: String, modifier: M
 @Composable
 fun ListEditor(title: String, items: List<String>, placeholderText: String, modifier: Modifier = Modifier, onChange: (MutableList<String>) -> Unit) {
     Column(modifier.fillMaxWidth().padding(top = 12.dp).testTag("compose-list-$title")) {
-        Text(title, fontSize = 13.sp, color = OmniColors.cyan, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 6.dp))
+        Text(title, fontSize = 13.sp, color = OmniTheme.status.info, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 6.dp))
         Column(
             Modifier
                 .fillMaxWidth()
                 .padding(start = 12.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .border(1.dp, OmniColors.bg2, RoundedCornerShape(8.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                 .padding(12.dp)
         ) {
             items.forEachIndexed { i, item ->
@@ -2563,7 +2563,7 @@ fun ListEditor(title: String, items: List<String>, placeholderText: String, modi
                     )
                     IconButton(onClick = {
                         val n = items.toMutableList(); n.removeAt(i); onChange(n)
-                    }) { Icon(Icons.Filled.Delete, "Remove", tint = OmniColors.red, modifier = Modifier.size(20.dp)) }
+                    }) { Icon(Icons.Filled.Delete, "Remove", tint = OmniTheme.status.error, modifier = Modifier.size(20.dp)) }
                 }
             }
             TextButton(

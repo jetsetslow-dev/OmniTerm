@@ -33,7 +33,10 @@
 <li><strong>Not needed on your own Wi-Fi</strong>: edit the tunnel and list your home Wi-Fi under <strong>Not needed on these Wi-Fi networks</strong>. On a listed Wi-Fi its hosts connect directly; on any other network, on mobile data, and whenever OmniTerm cannot tell which Wi-Fi the phone is on, they go through the tunnel. So one saved host works at home and away.</li>
 <li>Android gives an app the Wi-Fi's name only with the <strong>Location</strong> permission, which OmniTerm asks for when you list a Wi-Fi. It reads the name and nothing else; your location is never read, and the name stays on the phone.</li>
 <li>The tunnel runs only inside the app; the rest of the phone and other VPN apps are unaffected. It starts when needed and stops after five minutes unused.</li>
-<li>TCP port and certificate checks of a tunnelled host use the tunnel; ping, DNS and web checks of its own address do not run yet and say so.</li>
+<li>TCP port and certificate checks of a tunnelled host use the tunnel; ping, DNS and web checks of its own address do not run yet and say so, and Ping and Traceroute from the phone say "Ping through <em>tunnel</em> isn't available yet" (or "Traceroute through &hellip;"), with the tunnel's name, for a host reached only through its tunnel.</li>
+<li><strong>See which way it went</strong>: while a host's connection really goes through its tunnel, a small badge with the tunnel's name sits next to it on every tab that shows the host (Servers, Monitor, Files, Containers, Term, Fleet and others). There is none on a Wi-Fi where the tunnel is not needed.</li>
+<li><strong>When the tunnel is down</strong>: a host whose tunnel cannot start (not signed in, waiting for approval, a configuration it cannot use, or a WireGuard peer that does not answer) reads Offline (tunnel down), with the tunnel's own reason and a button to open VPN tunnels.</li>
+<li>Hosts are checked again at once when the phone joins or leaves a Wi-Fi the tunnel is not needed on, or moves between Wi-Fi and mobile data, and when you save a tunnel's Wi-Fi list.</li>
 <li>A tunnel a host still uses cannot be deleted.</li>
 <li>The configuration, including its private key, is stored encrypted on the device and travels with the hosts in an encrypted backup.</li>
 </ul>

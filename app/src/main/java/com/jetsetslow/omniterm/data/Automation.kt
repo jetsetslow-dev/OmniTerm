@@ -100,6 +100,8 @@ object Automation {
         val exit: Int?,
         val output: String,
         val note: String? = null,
+        /** Left out on purpose rather than failed: its auto refresh is off (a schedule's host). */
+        val skipped: Boolean = false,
     )
 
     /**
@@ -111,6 +113,8 @@ object Automation {
         val failed: List<HostResult> get() = ran.filter { it.exit != 0 }
         /** It ran somewhere and every host that ran succeeded. */
         val succeeded: Boolean get() = error == null && ran.isNotEmpty() && failed.isEmpty()
+        /** Nothing ran because every host it names was left out on purpose: nothing failed either. */
+        val allSkipped: Boolean get() = error == null && hosts.isNotEmpty() && hosts.all { it.skipped }
         /** 0 on success; else the first failed host's status, or 1 when nothing ran. */
         val exit: Int get() = when {
             succeeded -> 0

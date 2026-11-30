@@ -38,7 +38,12 @@ class ProxmoxActionsStayOnScreenTest {
         assertWithMessage("files that start a guest action").that(callers).containsExactly("ProxmoxScreen.kt", "AppViewModel.kt")
         val model = files.getValue("AppViewModel.kt")
         assertWithMessage("the model only defines it").that(Regex("""proxmoxAction\(""").findAll(model).count()).isEqualTo(1)
-        val used = Regex("""proxmoxApi\(\w+\)\.(\w+)""").findAll(model).map { it.groupValues[1] }.toSet()
-        assertWithMessage("what the model itself does with the client").that(used).containsExactly("overview", "snapshots", "action")
+        val used = Regex("""proxmoxApi\([\w, ]+\)\.(\w+)""").findAll(model).map { it.groupValues[1] }.toList()
+        assertWithMessage("what the model itself does with the client").that(used.toSet()).containsExactly("overview", "snapshots", "action")
+        // A client kept in a variable would be used where the line above cannot see it
+        // (2026-11-23: the tunnel badge's overview read went that way). The one-argument form
+        // hands its client straight back, to the tests.
+        val made = Regex("""(?<!fun )proxmoxApi\(""").findAll(model).count()
+        assertWithMessage("every client the model makes is used where it is made").that(made).isEqualTo(used.size + 1)
     }
 }

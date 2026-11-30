@@ -30,9 +30,26 @@ import com.jetsetslow.omniterm.data.*
 import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.HostRoute
+import com.jetsetslow.omniterm.data.AndroidLanLinks
+import com.jetsetslow.omniterm.data.LanNetwork
+import com.jetsetslow.omniterm.data.LanScan
+import com.jetsetslow.omniterm.data.EndpointPortProbe
+import com.jetsetslow.omniterm.data.PingEngine
+import com.jetsetslow.omniterm.data.PortProbe
+import com.jetsetslow.omniterm.data.SnmpDiscovery
+import com.jetsetslow.omniterm.data.SnmpDiscoveryEngine
+import com.jetsetslow.omniterm.data.SnmpFinding
+import com.jetsetslow.omniterm.data.PingEvent
+import com.jetsetslow.omniterm.data.phonePingEngine
+import com.jetsetslow.omniterm.data.tracerouteHop
+import kotlinx.coroutines.flow.toList
+import com.jetsetslow.omniterm.data.tunnel.LiveRoute
+import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.data.tunnel.TailscaleNetwork
+import com.jetsetslow.omniterm.data.tunnel.RouteChanges
 import com.jetsetslow.omniterm.data.tunnel.CloudflareAccessSettings
 import com.jetsetslow.omniterm.data.tunnel.TailscaleSettings
+import com.jetsetslow.omniterm.data.tunnel.TunnelCannotCarry
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
 import com.jetsetslow.omniterm.data.tunnel.TunnelNetworks
 import com.jetsetslow.omniterm.mcp.McpApprovals
@@ -49,6 +66,8 @@ import com.jetsetslow.omniterm.data.telnet.TelnetSession
 import com.jetsetslow.omniterm.data.term.ByteStreamTerminalSession
 import com.jetsetslow.omniterm.data.shares.RemoteFsClient
 import com.jetsetslow.omniterm.data.shares.ShareClients
+import com.jetsetslow.omniterm.data.shares.ShareRoute
+import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
 import com.jetsetslow.omniterm.data.shares.removeStagedFile
 import com.jetsetslow.omniterm.data.ssh.INTERACTIVE_AUTH_CANCELLED
 import com.jetsetslow.omniterm.data.ssh.InteractiveAuth
@@ -82,7 +101,6 @@ import com.jetsetslow.omniterm.ui.theme.OmniColors
 import androidx.compose.runtime.mutableStateMapOf
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
-import java.net.NetworkInterface
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.trySendBlocking
@@ -152,6 +170,9 @@ private const val PANE_ALT_CACHE_MS = 2_500L
 
 /** Cap per host for Fleet Broadcast output; long-running commands keep the latest tail only. */
 internal const val BROADCAST_OUTPUT_MAX_CHARS = 120_000
+
+/** [AppViewModel.terminalConnectError]'s key for a failed connect that is no saved host's. */
+private const val APP_WIDE_ERROR = Int.MIN_VALUE
 
 /** Hosts a broadcast talks to at once, whatever the batch size. */
 private const val BROADCAST_PARALLEL = 6
@@ -377,7 +398,17 @@ private const val NETWORK_SHARE_PROBE_INTERVAL_MS = 60_000L
 // Slow Wi-Fi -> mobile handoffs can take well over a minute before the OS has a usable route again.
 private const val RECONNECT_BASE_DELAY_MS = 1_000L
 /** Tries a host's ping pop-up sends, as Tools → Ping does by default. */
-private const val HOST_PING_COUNT = 4
+/** A ping's count until the user picks one: today's 4 tries. */
+internal const val DEFAULT_PING_COUNT = 4
+
+/** The most tries a ping the user runs takes; 0 pings until stopped. */
+internal const val MAX_INTERACTIVE_PING_COUNT = 9_999
+
+private const val TOOL_PING_COUNT_KEY = "ping_count_tools"
+private const val HOST_PING_COUNT_KEY = "ping_count_host"
+private const val HOST_SCAN_PINGS_KEY = "host_scan_pings"
+private const val HOST_SCAN_SNMP_KEY = "host_scan_snmp"
+private const val HOST_SCAN_PORTS_KEY = "host_scan_ports"
 
 /** Orders for Monitor → Processes. Disk and GPU apply only when the host reports them. */
 enum class ProcessSort { Cpu, Mem, Disk, Gpu }
@@ -398,7 +429,9 @@ enum class HostSort(val settingValue: String) {
     Name("name"),
     Status("status"),
     Health("health"),
-    Latency("latency");
+    Latency("latency"),
+    Cpu("cpu"),
+    Memory("memory");
 
     companion object {
         fun fromSetting(value: String?): HostSort = entries.firstOrNull { it.settingValue == value } ?: Name
@@ -412,8 +445,15 @@ internal fun alertNotificationId(ruleId: Int, serverId: Int) = "alert_${ruleId}_
  * [hosts] (loaded by name) in [sort] order. Status puts online hosts first, then those being
  * checked, then offline ones. Health puts the lowest scores first, so hosts needing attention lead,
  * and hosts without a score last. Latency is fastest first, with hosts that are not online last.
+ * CPU and memory use are highest first, from the reading each host's card shows ([live]); a host
+ * without one (offline, not checked yet, or behind a tunnel that is down) comes last.
  */
-internal fun sortHosts(hosts: List<ServerEntity>, sort: HostSort, health: (ServerEntity) -> Int): List<ServerEntity> =
+internal fun sortHosts(
+    hosts: List<ServerEntity>,
+    sort: HostSort,
+    health: (ServerEntity) -> Int,
+    live: (ServerEntity) -> HostMetrics?,
+): List<ServerEntity> =
     when (sort) {
         HostSort.Name -> hosts
         HostSort.Status -> hosts.sortedBy {
@@ -425,7 +465,13 @@ internal fun sortHosts(hosts: List<ServerEntity>, sort: HostSort, health: (Serve
         }
         HostSort.Health -> hosts.sortedBy { health(it).let { score -> if (score < 0) Int.MAX_VALUE else score } }
         HostSort.Latency -> hosts.sortedBy { if (it.status == "online") it.lastLatency else Int.MAX_VALUE }
+        HostSort.Cpu -> hosts.highestFirst { live(it)?.cpuPercent }
+        HostSort.Memory -> hosts.highestFirst { metrics -> live(metrics)?.takeIf { it.memTotalBytes > 0 }?.memPercent }
     }
+
+/** Highest [reading] first; hosts without one last. Stable, so ties and the unread keep the loaded order. */
+private fun List<ServerEntity>.highestFirst(reading: (ServerEntity) -> Float?): List<ServerEntity> =
+    sortedBy { host -> reading(host)?.takeIf { !it.isNaN() }?.let { -it } ?: Float.MAX_VALUE }
 
 /**
  * An OpenSSH command line reaching [srv] as [username], through its jump host or proxy when it has
@@ -683,6 +729,12 @@ sealed interface SshConnectionFailure {
     data object HostKeyVerification : SshConnectionFailure {
         override val userMessage = "Host key verification failed."
     }
+    /**
+     * The host's tunnel carries nothing now (it could not start, is not signed in, or is gone), so
+     * the host was not tried at all: it is offline because of the tunnel. [userMessage] is the
+     * tunnel's own reason, which names it and says what to fix.
+     */
+    data class TunnelDown(override val userMessage: String) : SshConnectionFailure
     data class Unknown(override val userMessage: String) : SshConnectionFailure
 }
 
@@ -697,6 +749,8 @@ internal fun classifySshConnectionFailure(raw: String): SshConnectionFailure {
     val msg = raw.removePrefix("SSH Error:").trim()
     fun has(vararg needles: String) = needles.any { msg.contains(it, ignoreCase = true) }
     return when {
+        // First: a tunnel's reason can itself say "timed out" or "refused", about the tunnel.
+        TunnelManager.isTunnelDown(msg) -> SshConnectionFailure.TunnelDown(msg)
         has("Auth fail", "auth cancel", "USERAUTH fail") -> SshConnectionFailure.Authentication
         has("Connection refused") -> SshConnectionFailure.Refused
         has("timed out", "timeout", "socket is not established", "connection timed") -> SshConnectionFailure.Timeout
@@ -720,7 +774,8 @@ internal fun sshFailureProvesEndpointUnreachable(failure: SshConnectionFailure):
     SshConnectionFailure.Refused,
     SshConnectionFailure.Timeout,
     SshConnectionFailure.HostNotFound,
-    SshConnectionFailure.NetworkUnreachable -> true
+    SshConnectionFailure.NetworkUnreachable,
+    is SshConnectionFailure.TunnelDown -> true
     SshConnectionFailure.Authentication,
     SshConnectionFailure.Dropped,
     SshConnectionFailure.HostKeyVerification,
@@ -1319,10 +1374,20 @@ internal val fleetPresetWindowsScripts: Map<String, String> = mapOf(
  * off, so it never lets other apps or AI assistants run scripts the user did not allow on this
  * phone. App Lock travels with the settings but comes back only to turn a lock on.
  */
+/** The answer to "Keep sessions active in background?": "grant" or "not_now"; absent until asked. */
+internal const val KEEP_ALIVE_PROMPT_SETTING = "background_keep_alive_prompt"
+
 internal val DEVICE_LOCAL_SETTINGS = setOf(
     "biometrics_enabled", "pin_failed_attempts", "pin_locked_until",
     Automation.SETTING_ENABLED,
 ) + McpSettings.ALL
+
+/**
+ * Whether setting [key] goes into a backup and comes back from one: every setting but this
+ * phone's own ([DEVICE_LOCAL_SETTINGS]) and the Files tab's last folder on each host, which names
+ * this phone's ids. App Lock's go in but come back only to turn a lock on ([BackupAccess]).
+ */
+internal fun settingGoesInBackups(key: String): Boolean = key !in DEVICE_LOCAL_SETTINGS && !key.startsWith("sftp_last_path_")
 
 /** The built-in Fleet presets, for tests that keep [fleetPresetWindowsScripts] in step with them. */
 internal val builtInFleetPresetCommands: Map<String, String> get() =
@@ -1492,6 +1557,21 @@ class AppViewModel @JvmOverloads constructor(
     private var initialKeepScreenOnLoaded = false
     var isKeepScreenOnEnabled by mutableStateOf(false)
     var isBackgroundKeepAlive by mutableStateOf(false)
+
+    /**
+     * Whether "Keep sessions active in background?" was answered (Grant Permissions or Not now). It
+     * is asked once (owner, 2026-11-22), so the answer is kept with the keep-alive setting and comes
+     * back with a backup; Settings offers the permissions again.
+     */
+    var keepAlivePromptAnswered by mutableStateOf(false)
+        private set
+
+    fun answerKeepAlivePrompt(grant: Boolean) {
+        keepAlivePromptAnswered = true
+        viewModelScope.launch {
+            repository.insertSetting(KEEP_ALIVE_PROMPT_SETTING, if (grant) "grant" else "not_now")
+        }
+    }
     var isDarkModeEnabled by mutableStateOf<Boolean?>(null)
     // AMOLED dark variant: pure-black surfaces. Only takes effect while dark mode is active.
     var isAmoledEnabled by mutableStateOf(false)
@@ -1621,8 +1701,9 @@ class AppViewModel @JvmOverloads constructor(
                 removedSessions.forEach { cleanupSession(it) }
             }
             if (unconfirmedTmuxEnds > 0) {
-                terminalConnectError =
-                    "Hosts removed locally, but at least one remote tmux session could not be confirmed stopped."
+                setConnectError(null,
+                    "Hosts removed locally, but at least one remote tmux session could not be confirmed stopped.",
+                )
             }
             repository.keepOnlyServers(setOf(keep.id))
             restorablePersistentSessions = restorablePersistentSessions.filter { it.serverId == keep.id }
@@ -1935,6 +2016,8 @@ class AppViewModel @JvmOverloads constructor(
     /** Connection for the active browsing session; owned here, closed on exit/switch/clear. */
     private var shareClient: RemoteFsClient? = null
     private var shareClientShareId: Int? = null
+    /** The route [shareClient] was opened over. */
+    private var shareClientRoute: ShareRoute = ShareRoute.DIRECT
     private val shareClientDialLock = Mutex()
     /** Invalidates a client that finishes dialing after its browser was closed or switched. */
     private var shareBrowserGeneration = 0L
@@ -2133,7 +2216,6 @@ class AppViewModel @JvmOverloads constructor(
 
     var hostMetrics by mutableStateOf(HostMetrics.EMPTY); private set
     var metricsLoading by mutableStateOf(false); private set
-    var metricsHistory by mutableStateOf<List<MetricHistoryEntity>>(emptyList()); private set
 
     /** User-tunable health-scoring thresholds/weights (Settings). Drives the score and breakdown. */
     var healthConfig by mutableStateOf(HealthScoringConfig.DEFAULT); private set
@@ -2149,12 +2231,20 @@ class AppViewModel @JvmOverloads constructor(
         hostMetricsById[serverId]?.let { hostMetrics = it }
     }
 
-    fun loadMetricsHistory(serverId: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val since = System.currentTimeMillis() - 7 * 24 * 60 * 60 * 1000L
-            val rows = repository.getMetricsSince(serverId, since)
-            withContext(Dispatchers.Main) { metricsHistory = rows }
-        }
+    /** Bumped for a host each time a sample of its history is stored, so open history charts reload. */
+    private val metricHistoryRevisions = mutableStateMapOf<Int, Int>()
+
+    fun metricHistoryRevision(serverId: Int): Int = metricHistoryRevisions[serverId] ?: 0
+
+    internal fun noteMetricHistoryChanged(serverId: Int) {
+        metricHistoryRevisions[serverId] = metricHistoryRevision(serverId) + 1
+    }
+
+    /** [serverId]'s stored history for the last [days] days, up to now. */
+    suspend fun loadMetricHistory(serverId: Int, days: Int): MetricHistoryWindow = withContext(Dispatchers.IO) {
+        val end = System.currentTimeMillis()
+        val start = end - days * DAY_MS
+        MetricHistoryWindow(start, end, repository.getMetricsSince(serverId, start))
     }
 
     var sftpPath by mutableStateOf(""); private set
@@ -2324,8 +2414,9 @@ class AppViewModel @JvmOverloads constructor(
     // Single session-cached LAN sweep, shared by EVERYTHING that scans the local network: the Host
     // Scan tab and every host picker (Ping / Traceroute / Port Scan / Wake-on-LAN). All surfaces read
     // the rich ScannedHost directly. Whichever screen scans first fills the cache for all the others,
-    // so we never run the same /24 sweep twice. In-memory only (per app session); an explicit rescan
-    // or a stale cache refreshes it.
+    // so we never run the same sweep twice. In-memory only (per app session); an explicit rescan
+    // or a stale cache refreshes it. It covers the phone's own Wi-Fi or Ethernet network at its
+    // real prefix ([LanNetwork]), and runs only when someone starts it.
     var hostScanResults by mutableStateOf<List<ScannedHost>>(emptyList())
         private set
     var isLanScanInProgress by mutableStateOf(false)
@@ -2337,6 +2428,53 @@ class AppViewModel @JvmOverloads constructor(
         private set
     private val lanScanFreshnessMs = 5 * 60 * 1000L // 5 minutes
 
+    /** The running scan: its subnet and how many of its addresses are done. Null while none runs. */
+    data class LanScanProgress(val cidr: String, val done: Int, val total: Int)
+
+    var lanScanProgress by mutableStateOf<LanScanProgress?>(null)
+        private set
+
+    /** How the last scan ended, for its result line: what it found, where it stopped, or why it did not run. */
+    sealed interface LanScanOutcome {
+        data class Found(val count: Int, val cidr: String) : LanScanOutcome
+        data class Cancelled(val done: Int, val total: Int, val count: Int, val cidr: String) : LanScanOutcome
+        data class Refused(val reason: String) : LanScanOutcome
+    }
+
+    var lanScanOutcome by mutableStateOf<LanScanOutcome?>(null)
+        private set
+
+    /** Pings per address, as typed: [LanScan.MIN_PINGS] to [LanScan.MAX_PINGS], kept from the last scan. */
+    var hostScanPings by mutableStateOf(LanScan.DEFAULT_PINGS.toString())
+
+    /** Whether a scan looks for SNMP devices ([SnmpDiscovery]); kept from the last scan. */
+    var hostScanSnmp by mutableStateOf(true)
+
+    /** The ports a scan's SNMP, SSH and Proxmox VE checks use, as typed (Host Scan's advanced options). */
+    var hostScanSnmpPort by mutableStateOf(SnmpDevices.DEFAULT_PORT.toString())
+    var hostScanSshPort by mutableStateOf(LanScan.SSH_PORT.toString())
+    var hostScanProxmoxPort by mutableStateOf(LanScan.PROXMOX_PORT.toString())
+
+    /** Why the scan's options as typed cannot be used, or null: the first problem, in the fields' order. */
+    fun hostScanProblem(): String? =
+        LanScan.pingsProblem(hostScanPings.trim().toIntOrNull())
+            ?: (if (hostScanSnmp) LanScan.portProblem("SNMP", hostScanSnmpPort) else null)
+            ?: LanScan.portProblem("SSH", hostScanSshPort)
+            ?: LanScan.portProblem("Proxmox VE", hostScanProxmoxPort)
+
+    /** The TCP checks of the sweeps, and SNMP discovery ([Snmp4jEngine]); replaced by tests. */
+    internal var portProbe: PortProbe = EndpointPortProbe
+    internal var snmpDiscovery: SnmpDiscoveryEngine = Snmp4jEngine
+
+    // Each address's probes block while they wait (SNMP, TCP), several at once per address, so the
+    // sweep has threads of its own rather than queueing behind the shared IO pool's 64.
+    private val lanScanDispatcher = Dispatchers.IO.limitedParallelism(LanScan.CONCURRENCY * 4)
+
+    private var lanScanJob: Job? = null
+
+    /** The phone's networks, read as a scan starts ([AndroidLanLinks]); replaced by tests. */
+    internal var lanLinks: suspend () -> List<LanNetwork.Link> = { AndroidLanLinks.read(getApplication()) }
+
     /** True when the shared LAN cache holds results recent enough to reuse without re-scanning. */
     fun isLanScanFresh(): Boolean =
         hostScanResults.isNotEmpty() && System.currentTimeMillis() - lastLanScanTime < lanScanFreshnessMs
@@ -2344,30 +2482,116 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * Run the shared LAN sweep and cache it for every screen, unless a usable cached sweep already
      * exists and [force] is false — in which case the cache is reused without re-scanning. Pass
-     * [force] = true when the user explicitly taps Scan/Rescan. A scan already in flight is a no-op,
+     * [force] = true when the user explicitly taps Scan/Rescan. A scan already in flight is joined,
      * so concurrent callers from different tabs coalesce onto the one sweep.
      */
     suspend fun refreshLanScan(force: Boolean = false) {
-        if (isLanScanInProgress) return
-        // Reuse the cache only when it's still fresh. A non-forced call with stale results falls
-        // through and re-sweeps, so pickers that reuse the cache never present an outdated network.
         if (!force && isLanScanFresh()) return
-        val operationId = "lan-scan-${UUID.randomUUID()}"
-        LongOperationNotifications.start(
-            getApplication(),
-            operationId,
-            "Scanning local network",
-            destination = "network",
+        startLanScan()?.join()
+    }
+
+    /**
+     * Starts the sweep, or returns the one running. Null, with the reason in [lanScanOutcome], when
+     * the pings per address cannot be used. It runs on the view model, so moving between the
+     * network tools does not stop it; [cancelLanScan] does.
+     */
+    fun startLanScan(): Job? {
+        lanScanJob?.takeIf { it.isActive }?.let { return it }
+        hostScanProblem()?.let {
+            lanScanOutcome = LanScanOutcome.Refused(it)
+            return null
+        }
+        val options = LanScan.Options(
+            pings = hostScanPings.trim().toInt(),
+            // SNMP4J needs Android 8.0, as the SNMP screen does.
+            snmp = hostScanSnmp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
+            snmpPort = hostScanSnmpPort.trim().toInt(),
+            sshPort = hostScanSshPort.trim().toInt(),
+            proxmoxPort = hostScanProxmoxPort.trim().toInt(),
         )
+        rememberHostScanOptions(options)
         isLanScanInProgress = true
+        lanScanOutcome = null
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) { runLanScan(options) }
+        lanScanJob = job
+        job.start()
+        return job
+    }
+
+    /**
+     * Stops the running sweep at once: the screen says where it stopped, and keeps what it had
+     * found. A probe already waiting for its answer is left to time out, unseen.
+     */
+    fun cancelLanScan() {
+        val job = lanScanJob?.takeIf { it.isActive } ?: return
+        lanScanJob = null
+        job.cancel()
+        val progress = lanScanProgress
+        val found = lanScanFound.values.sortedWith(scannedOrder)
+        hostScanResults = found
+        lastLanScanTime = 0L
+        lanScanOutcome = progress?.let { LanScanOutcome.Cancelled(it.done, it.total, found.size, it.cidr) }
+        lanScanProgress = null
+        isLanScanInProgress = false
+    }
+
+    // What the running sweep has found so far, by address, for its live list and a cancel.
+    private val lanScanFound = java.util.concurrent.ConcurrentHashMap<String, ScannedHost>()
+    private val scannedOrder = compareBy<ScannedHost> { host ->
+        host.ip.split('.').fold(0L) { acc, part -> acc * 256 + (part.toLongOrNull() ?: 0L) }
+    }
+
+    private fun rememberHostScanOptions(options: LanScan.Options) = viewModelScope.launch {
+        repository.insertSetting(HOST_SCAN_PINGS_KEY, options.pings.toString())
+        repository.insertSetting(HOST_SCAN_SNMP_KEY, hostScanSnmp.toString())
+        repository.insertSetting(HOST_SCAN_PORTS_KEY, listOf(options.snmpPort, options.sshPort, options.proxmoxPort).joinToString(","))
+    }
+
+    private suspend fun runLanScan(options: LanScan.Options) {
+        val me = currentCoroutineContext()[Job]
+        fun current() = lanScanJob === me
+        val operationId = "lan-scan-${UUID.randomUUID()}"
+        var notified = false
         var succeeded = false
         try {
-            hostScanResults = scanHosts()
+            val scope = LanNetwork.scope(lanLinks())
+            if (scope !is LanNetwork.Scope.Subnet) {
+                if (current()) lanScanOutcome = LanScanOutcome.Refused((scope as LanNetwork.Scope.Refused).reason)
+                return
+            }
+            LongOperationNotifications.start(getApplication(), operationId, "Scanning local network", destination = "network")
+            notified = true
+            lanScanFound.clear()
+            val done = java.util.concurrent.atomic.AtomicInteger()
+            lanScanProgress = LanScanProgress(scope.cidr, 0, scope.hosts.size)
+            // The live count and list, a few times a second, on the main thread.
+            val ticker = viewModelScope.launch {
+                while (isActive) {
+                    delay(200)
+                    if (!current()) break
+                    lanScanProgress = LanScanProgress(scope.cidr, done.get(), scope.hosts.size)
+                    hostScanResults = lanScanFound.values.sortedWith(scannedOrder)
+                }
+            }
+            val found = try {
+                scanHosts(scope, options) { finished, _ -> done.set(finished) }
+            } finally {
+                ticker.cancel()
+            }
+            if (!current()) return
+            hostScanResults = found
             lastLanScanTime = System.currentTimeMillis()
+            lanScanOutcome = LanScanOutcome.Found(found.size, scope.cidr)
             succeeded = true
         } finally {
-            isLanScanInProgress = false
-            LongOperationNotifications.finish(getApplication(), operationId, succeeded)
+            withContext(NonCancellable) {
+                if (current()) {
+                    lanScanJob = null
+                    lanScanProgress = null
+                    isLanScanInProgress = false
+                }
+                if (notified) LongOperationNotifications.finish(getApplication(), operationId, succeeded)
+            }
         }
     }
 
@@ -2583,9 +2807,33 @@ class AppViewModel @JvmOverloads constructor(
 
     val isTerminalConnected: Boolean get() = terminalNavigationSession != null
     var isTerminalConnecting by mutableStateOf(false)
-    // Error from an initial connect that never produced a session (bad creds, host down, …). Unlike
-    // [terminalDisconnectError] this isn't tied to a session, so it can surface on the connect prompt.
-    var terminalConnectError by mutableStateOf<String?>(null)
+    // Errors from connects that never produced a session (bad creds, host down, …), each kept for
+    // the host it was for. Unlike [terminalDisconnectError] they are not tied to a session, so they
+    // can surface on the connect prompt.
+    private val connectErrors = mutableStateMapOf<Int, String>()
+
+    /**
+     * The failed connect the Term screen shows: the selected host's own, else one that belongs to
+     * no saved host (Quick connect, Telnet, serial, a deleted host). Another host's never shows
+     * here (owner, 2026-11-23), and a host's own shows again on return until it is dismissed,
+     * retried or the host is deleted. Setting it sets the selected host's.
+     */
+    var terminalConnectError: String?
+        get() = connectErrors[selectedServerId ?: APP_WIDE_ERROR] ?: connectErrors[APP_WIDE_ERROR]
+        set(value) = setConnectError(selectedServerId, value)
+
+    /** Keeps [message] as host [serverId]'s failed connect; null clears it. A null or unsaved id is no saved host's. */
+    internal fun setConnectError(serverId: Int?, message: String?) {
+        val key = serverId?.takeIf { it > 0 } ?: APP_WIDE_ERROR
+        if (message == null) connectErrors.remove(key) else connectErrors[key] = message
+    }
+
+    /** Whether host [serverId] has its own failed connect kept. */
+    fun hasOwnConnectError(serverId: Int): Boolean = serverId in connectErrors
+
+    /** Which kept error [terminalConnectError] shows now. */
+    private fun shownConnectErrorKey(): Int =
+        selectedServerId?.takeIf { it in connectErrors } ?: APP_WIDE_ERROR
     private var terminalTmuxRetry: HostTmuxSession? = null
     var terminalConnectionFailure by mutableStateOf<SshConnectionFailure?>(null)
         private set
@@ -2705,7 +2953,10 @@ class AppViewModel @JvmOverloads constructor(
         telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
             repository.updateAuthState(srv.id, "ok", null)
             repository.updateReachability(srv.id, "online", srv.lastLatency.coerceAtLeast(0))
-            withContext(Dispatchers.Main) { probedServerIds[srv.id] = true }
+            withContext(Dispatchers.Main) {
+                probedServerIds[srv.id] = true
+                lastCheckedAt[srv.id] = System.currentTimeMillis()
+            }
         }
     }
 
@@ -2739,6 +2990,8 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             invalidateCurrentHealth(srv.id, "The host could not be reached. Retry when it is available.")
             repository.updateReachability(srv.id, "offline", 0)
+            // Its shared session proves nothing now: no badge says it goes through a tunnel.
+            LiveRoutes.drop(LiveRoutes.host(srv.id), LiveRoutes.COMMANDS)
         }
     }
 
@@ -2788,21 +3041,28 @@ class AppViewModel @JvmOverloads constructor(
 
     fun saveTmuxControlMode(enabled: Boolean) {
         tmuxControlMode = enabled
-        attachInControlModeOverride = null
         viewModelScope.launch { repository.insertSetting("tmux_control_mode", enabled.toString()) }
     }
 
     /**
-     * The connect card's "Attach in control mode" checkbox: a choice for the next persistent session
-     * opened here, not a saved setting. It starts at the Settings default and drops back to it when
-     * that default changes.
+     * Each host's "Attach in control mode" choice as just made, ahead of the hosts list catching up
+     * with the database. Keyed by host id; a host not here has its saved choice or none.
      */
-    private var attachInControlModeOverride by mutableStateOf<Boolean?>(null)
-    var attachInControlMode: Boolean
-        get() = attachInControlModeOverride ?: tmuxControlMode
-        set(value) {
-            attachInControlModeOverride = value.takeIf { it != tmuxControlMode }
-        }
+    private val hostTmuxControlModes = mutableStateMapOf<Int, Boolean>()
+
+    /**
+     * Whether a new tmux session on [server] starts in control mode: the choice last made for that
+     * host (owner, 2026-11-22: remembered per host), else Settings' default.
+     */
+    fun tmuxControlModeFor(server: ServerEntity): Boolean =
+        hostTmuxControlModes[server.id] ?: server.tmuxControlMode ?: tmuxControlMode
+
+    /** The control-mode choice on [server]'s connect card or session list: kept for that host. */
+    fun rememberTmuxControlMode(server: ServerEntity, enabled: Boolean) {
+        hostTmuxControlModes[server.id] = enabled
+        // A Quick connect host has no row to keep it in; it lasts as long as this screen.
+        if (server.id > 0) viewModelScope.launch { repository.updateTmuxControlMode(server.id, enabled) }
+    }
 
     // How tapped links open: true = in-app Chrome Custom Tab (page slides over the terminal, back
     // returns straight to it); false = hand off to the external browser app. Custom Tabs fall back
@@ -2999,8 +3259,23 @@ class AppViewModel @JvmOverloads constructor(
     var broadcastSudo by mutableStateOf(false)
         private set
 
+    // Above init, which loads the counts: the pings from the phone (see "PING" below).
+    /** How the phone pings: Android's own `ping`. Tests put in their own. */
+    internal var pingEngine: PingEngine = phonePingEngine()
+
+    /** Tools' Ping tab. */
+    val toolPing = PingRun(viewModelScope) { pingEngine }
+
+    /** The Hosts tab's Ping pop-up, apart from the Ping tab's: one never stops the other. */
+    val hostPing = PingRun(viewModelScope) { pingEngine }
+
+    /** The Ping tab's count as typed, and the host pop-up's: each remembers the last one used. */
+    var toolPingCount by mutableStateOf(DEFAULT_PING_COUNT.toString())
+    var hostPingCount by mutableStateOf(DEFAULT_PING_COUNT.toString())
+
     init {
         resumeMcpServer()
+        loadPingCounts()
         TunnelManager.attach(repository)
         TunnelManager.follow(application)
         // A tunnel may not be needed on some Wi-Fi (TunnelNetworks): as the phone joins or leaves
@@ -3013,6 +3288,8 @@ class AppViewModel @JvmOverloads constructor(
                 if (was != now) followNetwork(was, now)
             }
         }
+        // The shares of a tunnel whose hosts just moved route move with them (RouteChanges).
+        viewModelScope.launch { RouteChanges.moves.collect { sharesMoved(it) } }
         // A new Activity/ViewModel must never revive an interactive broadcast from kept-alive shells.
         TerminalSessionManager.terminalTyping.stop()
         TerminalSessionManager.init(application)
@@ -3203,7 +3480,6 @@ class AppViewModel @JvmOverloads constructor(
                     linkOpenInApp = it == "true"
                 }
                 list.find { it.key == "tmux_control_mode" }?.value?.let {
-                    if (tmuxControlMode != (it == "true")) attachInControlModeOverride = null
                     tmuxControlMode = it == "true"
                 }
                 alertHistoryLimit = list.find { it.key == "alert_history_limit" }?.value
@@ -3297,6 +3573,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 isBackgroundKeepAlive = backgroundKeepAlive
                 TerminalSessionManager.isBackgroundKeepAlive = backgroundKeepAlive
+                keepAlivePromptAnswered = list.any { it.key == KEEP_ALIVE_PROMPT_SETTING }
                 isDarkModeEnabled = darkModePref?.toBooleanStrictOrNull()
 
                 // Lock the screen on the first REAL settings emission (cold start). The settings
@@ -3489,6 +3766,12 @@ class AppViewModel @JvmOverloads constructor(
                 // Probe all hosts concurrently so a slow/unreachable host doesn't block others.
                 // We use independent jobs so a slow probe doesn't block the global interval tick.
                 for (srv in currentServers) {
+                    // Auto refresh off: never checked by itself, so it keeps its last known state
+                    // instead of an error the user chose not to see. Its checks say they were skipped.
+                    if (!srv.autoRefresh) {
+                        markHostChecksSkipped(srv)
+                        continue
+                    }
                     if (activeProbes[srv.id]?.isActive != true) {
                         // Deliberately owned by viewModelScope rather than launched as a child of
                         // pollingJob: `pollingJob.cancel()` above would otherwise cancel every probe
@@ -3542,6 +3825,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 telemetryProbeLimiter.withPermit {
                     if (directRtt >= 0) {
+                        noteTunnelDown(srv.id, null)
                         probeServerInner(srv, directRtt)
                     } else {
                         // A direct probe can be invalid (proxy/jump host) or simply produce a false
@@ -3554,6 +3838,8 @@ class AppViewModel @JvmOverloads constructor(
                         val sshRtt = (System.currentTimeMillis() - startedAt).toInt().coerceAtLeast(0)
                         if (!ranOnHost(osProbe)) {
                             val failure = classifySshConnectionFailure(osProbe)
+                            // Offline because of its tunnel, said so, with the tunnel's reason.
+                            noteTunnelDown(srv.id, (failure as? SshConnectionFailure.TunnelDown)?.userMessage)
                             val hasLiveSession = sshRevision(srv.id) != revisionAtStart
                             if (hasLiveSession) {
                                 // Do not replace a live terminal's successful authentication with
@@ -3567,6 +3853,7 @@ class AppViewModel @JvmOverloads constructor(
                                 repository.updateReachability(srv.id, "online", sshRtt)
                             }
                         } else {
+                            noteTunnelDown(srv.id, null)
                             probeServerInner(srv, sshRtt, osProbe)
                         }
                     }
@@ -3594,7 +3881,10 @@ class AppViewModel @JvmOverloads constructor(
                 // cancellation branch above for why this is NonCancellable.
                 if (completed) {
                     withContext(NonCancellable) {
-                        withContext(Dispatchers.Main) { probedServerIds[srv.id] = true }
+                        withContext(Dispatchers.Main) {
+                            probedServerIds[srv.id] = true
+                            lastCheckedAt[srv.id] = System.currentTimeMillis()
+                        }
                     }
                 }
             }
@@ -3602,6 +3892,27 @@ class AppViewModel @JvmOverloads constructor(
             if (completed) evaluateHostOffline(srv)
         }
     }
+
+    /**
+     * Why each host whose tunnel carries nothing is offline, in the tunnel's words ("Tunnel "Lab"
+     * could not start: …"), until a probe reaches it or fails for another reason. Such a host shows
+     * "Offline (tunnel down)", never "Online": it was not tried at all.
+     */
+    val tunnelDownReasons = mutableStateMapOf<Int, String>()
+
+    private suspend fun noteTunnelDown(serverId: Int, reason: String?) = withContext(Dispatchers.Main) {
+        if (reason == null) tunnelDownReasons.remove(serverId) else tunnelDownReasons[serverId] = reason
+    }
+
+    /**
+     * [tunnelDownReasons] for network shares, by share id: a share whose last check found its
+     * tunnel carrying nothing shows "Offline (tunnel down)" and the reason, as a host does.
+     */
+    val shareTunnelDownReasons = mutableStateMapOf<Int, String>()
+
+    /** The word for [serverId] while it is offline: "Offline", or "Offline (tunnel down)" while [tunnelDownReasons] has it. */
+    fun offlineLabel(serverId: Int): String =
+        if (serverId in tunnelDownReasons) getApplication<Application>().getString(R.string.offline_tunnel_down) else "Offline"
 
     private suspend fun probeServerInner(srv: ServerEntity, rtt: Int, preloadedOsProbe: String? = null) {
         // Capture the selected host once: the live `selectedServerId` can change on the main thread
@@ -3746,6 +4057,7 @@ class AppViewModel @JvmOverloads constructor(
                 cpuTemperatureC = metrics.cpuTempC,
             )
         )
+        withContext(Dispatchers.Main) { noteMetricHistoryChanged(srv.id) }
         evaluateAlertRules(
             srv,
             metrics.cpuPercent,
@@ -3840,6 +4152,92 @@ class AppViewModel @JvmOverloads constructor(
     fun isPickableHost(server: ServerEntity): Boolean =
         server.status == "online" || (server.status == "connecting" && server.id in recheckingOnlineIds)
 
+    /**
+     * Whether Fleet lets the user pick [server] by name: online, or with auto refresh off, whose
+     * state OmniTerm does not check, so only the user decides to run on it.
+     */
+    fun isFleetPickable(server: ServerEntity): Boolean = isPickableHost(server) || !server.autoRefresh
+
+    /**
+     * The hosts a Fleet run on [targets] reaches out of [hosts]: online ones, and hosts with auto
+     * refresh off only when picked by name. A group, a tag or All online leaves those out.
+     */
+    internal fun fleetRunHosts(targets: FleetTargets, hosts: List<ServerEntity>): List<ServerEntity> =
+        hosts.filter { host ->
+            targets.matches(host) && if (host.autoRefresh) isPickableHost(host) else targets.mode == FleetTargetMode.Servers
+        }
+
+    /** Fleet's All online: the online hosts that are checked by themselves. */
+    fun allOnlineHosts(hosts: List<ServerEntity>): List<ServerEntity> = hosts.filter { it.autoRefresh && isPickableHost(it) }
+
+    /** Whether host [serverId] is checked, and its terminals reconnected, by OmniTerm itself. */
+    private fun autoRefreshOn(serverId: Int): Boolean = servers.value.firstOrNull { it.id == serverId }?.autoRefresh != false
+
+    /** When each host was last checked, by the poll or by hand, for the state a host with auto refresh off shows. */
+    val lastCheckedAt = mutableStateMapOf<Int, Long>()
+
+    /**
+     * Turns host [serverId]'s auto refresh on or off. Off, nothing automatic reaches it: no polling,
+     * no alert checks, schedules and pulls skip it, a dropped terminal waits for Reconnect, and its
+     * open alerts pause ([pauseAlertsOf]). On again, it is checked at once and then with the
+     * others, and that first check opens each paused alert again or resolves it ([applyAlertSample]).
+     */
+    fun setAutoRefresh(serverId: Int, on: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateAutoRefresh(serverId, on)
+            if (!on) {
+                pauseAlertsOf(serverId)
+                // A check under way stops, and what the automatic checks found stops showing:
+                // the row shows the last known state instead, until the user checks it.
+                activeProbes.remove(serverId)?.cancel()
+                val wasOnline = withContext(Dispatchers.Main) { serverId in recheckingOnlineIds }
+                if (repository.getServerById(serverId)?.status == "connecting") {
+                    repository.updateReachability(serverId, if (wasOnline) "online" else "offline", 0)
+                }
+                withContext(Dispatchers.Main) {
+                    probedServerIds.remove(serverId)
+                    recheckingOnlineIds.remove(serverId)
+                    tunnelDownReasons.remove(serverId)
+                }
+                repository.getServerById(serverId)?.let { markHostChecksSkipped(it) }
+                startEndpointChecks()
+                return@launch
+            }
+            val srv = repository.getServerById(serverId) ?: return@launch
+            if (activeProbes[srv.id]?.isActive != true) {
+                activeProbes[srv.id] = viewModelScope.launch(Dispatchers.IO) { probeServer(srv) }
+            }
+            startEndpointChecks()
+        }
+    }
+
+    /**
+     * Host [serverId]'s open alerts pause (owner, 2026-11-30): they stay listed, marked paused, but
+     * notify nothing and count nowhere ([OpenAlerts]), and the history notes when.
+     */
+    private suspend fun pauseAlertsOf(serverId: Int) = alertStateMutex.withLock {
+        val now = System.currentTimeMillis()
+        repository.pauseAlertsOf(serverId, now)
+        repository.getActiveAlerts().filter { it.serverId == serverId && it.pausedAt == now }.forEach { alert ->
+            recordAlertHistory(alert, "paused")
+            clearAlertNotification(alert.ruleId, alert.serverId)
+        }
+    }
+
+    /** What one of a host's checks shows while its auto refresh is off: skipped, not failed. */
+    private fun skippedCheck(target: String = "") =
+        EndpointChecks.Result(null, getApplication<Application>().getString(R.string.check_skipped_auto_refresh_off), target)
+
+    /** Host [srv]'s host checks (Host offline and the ones run on it) say they were skipped: its auto refresh is off. */
+    private suspend fun markHostChecksSkipped(srv: ServerEntity) {
+        if (!alertsEnabled) return
+        val rules = (repository.getRulesForServer(srv.id) + repository.getRulesForServer(0))
+            .filter { it.enabled && HostChecks.isHostCheck(it.metricName) }
+        if (rules.isEmpty()) return
+        val skipped = skippedCheck()
+        withContext(Dispatchers.Main) { rules.forEach { hostCheckResults[it.id to srv.id] = skipped } }
+    }
+
     /** Shows [list] as being checked, remembering which of them were online. */
     private suspend fun markChecking(list: List<ServerEntity>) {
         withContext(Dispatchers.Main) {
@@ -3901,7 +4299,8 @@ class AppViewModel @JvmOverloads constructor(
         mounts: List<DiskUsage> = emptyList(),
         cpuTempC: Float? = null,
     ) = alertStateMutex.withLock {
-        if (!alertsEnabled) return@withLock
+        // A host with auto refresh off raises no alert, even from a refresh the user asked for.
+        if (!alertsEnabled || !srv.autoRefresh) return@withLock
         // TLS and URL checks and host checks are not metrics: they run on their own pace
         // (runEndpointChecks, runHostChecks, evaluateHostOffline), and here they would read as
         // "not breaching" and close their incidents every poll.
@@ -3946,6 +4345,11 @@ class AppViewModel @JvmOverloads constructor(
         notificationTarget: String = subject.host,
         notificationText: String? = null,
     ) {
+        // A check under way when its host's auto refresh was turned off (a probe, a URL or TLS
+        // check, a host check) ends after that host's alerts paused: it opens, reopens and resolves
+        // nothing. Read here, under the alert lock, as setAutoRefresh saves the choice before it
+        // pauses the host's alerts under the same lock; the caller's copy of the host can be older.
+        if (AlertSubjects.kind(subject.id) == AlertSubjects.Kind.HOST && repository.getServerById(subject.id)?.autoRefresh == false) return
         val breachKey = r.id to subject.id
         val triggered = alertBreachTracker.onSample(
             breachKey, overThreshold, now,
@@ -3963,6 +4367,24 @@ class AppViewModel @JvmOverloads constructor(
             } else {
                 alert
             }
+        }
+
+        if (currentAlert != null && OpenAlerts.isPaused(currentAlert)) {
+            // Paused while the host's auto refresh was off; it is back on, and this is the first
+            // check since. Still failing, the incident opens again, notifying once as a new one
+            // does; passing, it is resolved. Either way the history notes when it resumed.
+            val resumed = currentAlert.copy(resumedAt = now)
+            if (overThreshold) {
+                repository.resumeAlert(currentAlert.id, now)
+                recordAlertHistory(resumed, "reopened", subject.name)
+                if (OpenAlerts.isFiring(resumed, now)) {
+                    postAlertNotification(subject, r, currentValue ?: 0f, notificationTarget, notificationText)
+                    forwardAlertOpened(r, subject, currentValue ?: 0f, now, notificationTarget, notificationText)
+                }
+            } else {
+                resolveIncident(r, subject, resumed, currentValue, now)
+            }
+            return
         }
 
         if (triggered) {
@@ -3985,33 +4407,41 @@ class AppViewModel @JvmOverloads constructor(
                 postAlertNotification(subject, r, currentValue ?: 0f, notificationTarget, notificationText)
                 // Opt-in per rule: its runbook runs on this host, in the background, once.
                 if (r.runbookAuto && r.runbookScriptId != null && subject.id > 0) AlertRunbooks.start(getApplication(), r.id, subject.id, now)
-                forwardAlert(
-                    AlertForwarding.Event(
-                        resolved = false, severity = r.severity, host = subject.name, rule = r.metricName,
-                        title = alertNotificationTitle(r, subject),
-                        text = alertNotificationText(subject, r, currentValue ?: 0f, notificationTarget, notificationText),
-                        value = currentValue ?: 0f, threshold = r.thresholdValue, timeMs = now,
-                    ),
-                )
+                forwardAlertOpened(r, subject, currentValue ?: 0f, now, notificationTarget, notificationText)
             }
         } else if (!overThreshold && alertBreachTracker.clearedFor(breachKey)) {
             // Recovered — but only after enough consecutive clean samples (hysteresis),
             // so one jittery dip doesn't flap an incident closed and re-open.
-            if (currentAlert != null) {
-                recordAlertHistory(currentAlert, "resolved", subject.name)
-                repository.deleteAlert(currentAlert.id)
-                clearAlertNotification(r.id, subject.id)
-                // A muted incident stays quiet everywhere, its recovery included.
-                if (currentAlert.mutedUntil <= now) {
-                    forwardAlert(
-                        AlertForwarding.Event(
-                            resolved = true, severity = r.severity, host = subject.name, rule = r.metricName,
-                            title = "Resolved: ${subject.name}", text = "${r.metricName} on ${subject.name} is back to normal",
-                            value = currentValue ?: currentAlert.currentValue, threshold = r.thresholdValue, timeMs = now,
-                        ),
-                    )
-                }
-            }
+            if (currentAlert != null) resolveIncident(r, subject, currentAlert, currentValue, now)
+        }
+    }
+
+    /** Sends an incident of [r] on [subject] that just opened to the alert forwarding target, if one is set. */
+    private suspend fun forwardAlertOpened(r: AlertRuleEntity, subject: AlertSubject, value: Float, now: Long, target: String, detail: String?) {
+        forwardAlert(
+            AlertForwarding.Event(
+                resolved = false, severity = r.severity, host = subject.name, rule = r.metricName,
+                title = alertNotificationTitle(r, subject),
+                text = alertNotificationText(subject, r, value, target, detail),
+                value = value, threshold = r.thresholdValue, timeMs = now,
+            ),
+        )
+    }
+
+    /** Closes [alert]: the history says resolved, its notification goes, and forwarding is told unless it was muted. */
+    private suspend fun resolveIncident(r: AlertRuleEntity, subject: AlertSubject, alert: ActiveAlertEntity, value: Float?, now: Long) {
+        recordAlertHistory(alert, "resolved", subject.name)
+        repository.deleteAlert(alert.id)
+        clearAlertNotification(r.id, subject.id)
+        // A muted incident stays quiet everywhere, its recovery included.
+        if (alert.mutedUntil <= now) {
+            forwardAlert(
+                AlertForwarding.Event(
+                    resolved = true, severity = r.severity, host = subject.name, rule = r.metricName,
+                    title = "Resolved: ${subject.name}", text = "${r.metricName} on ${subject.name} is back to normal",
+                    value = value ?: alert.currentValue, threshold = r.thresholdValue, timeMs = now,
+                ),
+            )
         }
     }
 
@@ -4043,6 +4473,12 @@ class AppViewModel @JvmOverloads constructor(
             for (rule in rules) {
                 for (srv in servers.filter { rule.serverId == 0 || it.id == rule.serverId }) {
                     val key = rule.id to srv.id
+                    if (!srv.autoRefresh) {
+                        // Not checked, so no alert either: the rule says why rather than failing.
+                        endpointChecksDueAt.remove(key)
+                        withContext(Dispatchers.Main) { endpointCheckResults[key] = skippedCheck(rule.target) }
+                        continue
+                    }
                     if (System.currentTimeMillis() < (endpointChecksDueAt[key] ?: 0L)) continue
                     launch {
                         limit.withPermit {
@@ -4051,6 +4487,8 @@ class AppViewModel @JvmOverloads constructor(
                                 rule, srv.host,
                                 tunnel = tunnelNow?.let { id -> { com.jetsetslow.omniterm.data.tunnel.TunnelSocketFactory.javaSocket(id, com.jetsetslow.omniterm.data.tunnel.TunnelUse.OTHER) } },
                                 tunnelHost = srv.tunnelHost.takeIf { tunnelNow != null }.orEmpty(),
+                                tunnelName = tunnelNow?.let { repository.getTunnel(it)?.name }.orEmpty(),
+                                pings = pingEngine,
                             )
                             val now = System.currentTimeMillis()
                             val breached = result.value?.let { EndpointChecks.breached(rule, it) } == true
@@ -4130,7 +4568,7 @@ class AppViewModel @JvmOverloads constructor(
      * Asked during a run (a rule just added), it runs again right after, if that is due.
      */
     private fun startHostChecks(srv: ServerEntity, disks: List<DiskUsage>) {
-        if (!alertsEnabled) return
+        if (!alertsEnabled || !srv.autoRefresh) return
         hostCheckRuns.computeIfAbsent(srv.id) { LatestRun(viewModelScope, Dispatchers.IO) }.request {
             if (System.currentTimeMillis() >= (hostChecksDueAt[srv.id] ?: 0L)) runHostChecks(srv, disks)
         }
@@ -4412,7 +4850,7 @@ class AppViewModel @JvmOverloads constructor(
      * that left the host still being checked.
      */
     private suspend fun evaluateHostOffline(srv: ServerEntity) {
-        if (!alertsEnabled) return
+        if (!alertsEnabled || !srv.autoRefresh) return
         val rules = (repository.getRulesForServer(srv.id) + repository.getRulesForServer(0))
             .filter { it.enabled && it.metricName == HostChecks.HOST_OFFLINE }
         if (rules.isEmpty()) return
@@ -4905,7 +5343,7 @@ class AppViewModel @JvmOverloads constructor(
     private fun subtabCount(screen: Screen): Int = when (screen) {
         Screen.Monitor -> if (servers.value.any { it.status == "online" }) MonitorTab.entries.size else 0
         Screen.Infra -> if (servers.value.any { it.id == selectedServerId || it.status == "online" }) INFRA_TAB_COUNT else 0
-        Screen.Fleet -> FLEET_TAB_COUNT
+        Screen.Fleet -> FleetTab.entries.size
         Screen.SFTP -> 4
         Screen.Network -> 9
         Screen.Alerts -> 3
@@ -4955,13 +5393,23 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
         // At a subtab edge (or no subtabs): move to the adjacent top-level tab.
-        val idx = swipeNavOrder.indexOf(screen)
-        if (idx == -1) return
-        val nextIdx = if (forward) idx + 1 else idx - 1
-        if (nextIdx !in swipeNavOrder.indices) return
-        val target = swipeNavOrder[nextIdx]
-        // Always land on the new tab's first subtab, regardless of swipe direction.
-        if (subtabCount(target) > 1) setSubtab(target, 0)
+        swipeToScreen(forward)
+    }
+
+    /** The top-level tab a swipe past the current screen's last ([forward]) or first subtab goes to; null at the ends. */
+    fun swipeScreenTarget(forward: Boolean): Screen? {
+        val idx = swipeNavOrder.indexOf(currentScreen)
+        if (idx == -1) return null
+        return swipeNavOrder.getOrNull(if (forward) idx + 1 else idx - 1)
+    }
+
+    /** Moves to [swipeScreenTarget]. */
+    fun swipeToScreen(forward: Boolean) {
+        val target = swipeScreenTarget(forward) ?: return
+        // Land on the subtab next to where the swipe came from: the first going forward, the last
+        // going back, so a swipe back then forward returns to the same place.
+        val targetCount = subtabCount(target)
+        if (targetCount > 1) setSubtab(target, if (forward) 0 else targetCount - 1)
         navigateTo(target)
     }
 
@@ -5019,7 +5467,8 @@ class AppViewModel @JvmOverloads constructor(
                 manualRefreshError = null
             }
             try {
-                val list = repository.getAllServers()
+                // Hosts with auto refresh off are left as they are: a pull refreshes the others.
+                val list = repository.getAllServers().filter { it.autoRefresh }
                 markChecking(list)
                 startTelemetryPolling() // Restart polling immediately
                 // Wait for this pull's probes to actually reach a verdict. The old code span a
@@ -5157,7 +5606,7 @@ class AppViewModel @JvmOverloads constructor(
                     isRefreshing = false
                 }
             }
-            2 -> if (!pingRunning && portScannerTarget.isNotBlank()) startPing(portScannerTarget, 4)
+            2 -> if (!pingRunning && portScannerTarget.isNotBlank()) toolPingCountOrNull()?.let { startPing(portScannerTarget, it) }
             3 -> if (!tracerouteRunning && portScannerTarget.isNotBlank()) startTraceroute(portScannerTarget)
             4 -> if (!isPortScannerScanning && portScannerTarget.isNotBlank()) runPortScanner()
             5 -> if (!isDnsLookupRunning && dnsLookupTarget.isNotBlank()) runDnsLookup()
@@ -5300,7 +5749,7 @@ class AppViewModel @JvmOverloads constructor(
                 ExternalLaunchRequest.OpenNetworkTools -> navigateTo(Screen.Network)
                 ExternalLaunchRequest.OpenFleet -> navigateTo(Screen.Fleet)
                 ExternalLaunchRequest.OpenFleetSchedules -> {
-                    fleetTabIndex = 2
+                    fleetTabIndex = FleetTab.Schedules.ordinal
                     navigateTo(Screen.Fleet)
                 }
                 ExternalLaunchRequest.OpenAlerts -> openAlertsPopup()
@@ -5490,7 +5939,7 @@ class AppViewModel @JvmOverloads constructor(
             val rule = repository.getAllRules().find { it.id == ruleId } ?: return@launch
             val script = rule.runbookScriptId?.let { id -> repository.getAllScripts().find { it.id == id } } ?: return@launch
             if (repository.getServerById(serverId) == null) return@launch
-            fleetTabIndex = 1
+            fleetTabIndex = FleetTab.Broadcast.ordinal
             if (isBroadcastExecuting) {
                 navigateTo(Screen.Fleet)
                 return@launch
@@ -5717,13 +6166,18 @@ class AppViewModel @JvmOverloads constructor(
                 // Health, metrics and sparklines describe the old address. Measure the new one.
                 forgetTelemetryFor(server.id)
                 invalidateCurrentHealth(server.id, "Host address changed. Waiting for current metrics.")
-                repository.updateReachability(server.id, "connecting", 0)
-                repository.getServerById(server.id)?.let { updated ->
-                    activeProbes[server.id] = viewModelScope.launch(Dispatchers.IO) { probeServer(updated) }
+                // With auto refresh off it is not checked: it shows as not checked until the user asks.
+                if (server.autoRefresh) {
+                    repository.updateReachability(server.id, "connecting", 0)
+                    repository.getServerById(server.id)?.let { updated ->
+                        activeProbes[server.id] = viewModelScope.launch(Dispatchers.IO) { probeServer(updated) }
+                    }
                 }
             }
             val rerouted = previous != null && (previous.tunnelId != server.tunnelId || previous.tunnelHost != server.tunnelHost)
             if (rerouted) {
+                // Its shared session was dropped above; the next one says which way it went.
+                LiveRoutes.drop(LiveRoutes.host(server.id), LiveRoutes.COMMANDS)
                 // Nothing may keep using the previous route: a host whose tunnel was just selected
                 // must never stay connected directly, and one whose tunnel was taken away must not
                 // keep using it. Its forwards stop; its terminals reconnect over the new route.
@@ -5807,8 +6261,9 @@ class AppViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             val remaining = repository.getAllServers().filter { it.id != server.id }
             if (removeServer(server, endTmuxSessions, remaining)) {
-                terminalConnectError =
-                    "Host deleted locally, but at least one remote tmux session could not be confirmed stopped."
+                setConnectError(null,
+                    "Host deleted locally, but at least one remote tmux session could not be confirmed stopped.",
+                )
             }
         }
     }
@@ -5825,8 +6280,9 @@ class AppViewModel @JvmOverloads constructor(
                 if (removeServer(server, endTmuxSessions, remaining)) unconfirmed = true
             }
             if (unconfirmed) {
-                terminalConnectError =
-                    "Hosts deleted locally, but at least one remote tmux session could not be confirmed stopped."
+                setConnectError(null,
+                    "Hosts deleted locally, but at least one remote tmux session could not be confirmed stopped.",
+                )
             }
         }
     }
@@ -5854,6 +6310,9 @@ class AppViewModel @JvmOverloads constructor(
             JschSftp.forgetCredentials(it)
         }
         repository.deleteServerAndDependents(server.id)
+        LiveRoutes.forget(LiveRoutes.host(server.id))
+        // Its failed connect goes with it: a host added later may be given the same id.
+        withContext(Dispatchers.Main) { setConnectError(server.id, null) }
         // Dead launcher entries must not survive the host they point at.
         runCatching { ShortcutHelper.removeShortcutsForServer(getApplication(), server.id) }
         refreshHomeWidgets()
@@ -5940,10 +6399,21 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * "Remove & reconnect" on the changed-key warning: forgets [server]'s pinned key and tries again
+     * what failed on it, a saved session's resume or a new session, which then asks to trust the
+     * new key with its fingerprint. Always [server], not whichever host is selected by then.
+     */
     fun removeTrustedKeyAndRetry(server: com.jetsetslow.omniterm.data.ServerEntity) {
         SshHostKeyTrust.removeHost(server.host, server.port)
         hostKeyChangedServer = null
-        connectTerminal()
+        val resume = terminalTmuxRetry?.takeIf { it.serverId == server.id }
+        if (resume != null) {
+            resumePersistentSession(resume.serverId, resume.tmuxName)
+        } else {
+            selectedServerId = server.id
+            connectTerminal()
+        }
     }
 
     // CRUDS FOR TOOLS SETUP
@@ -6266,10 +6736,12 @@ class AppViewModel @JvmOverloads constructor(
         runbookAuto: Boolean = false,
         runbookNotify: String = RunNotify.FAILURES,
         secret: String = "",
+        pingCount: Int = 1,
     ) {
         viewModelScope.launch {
             val rule = AlertRuleEntity(
                 secret = secret,
+                pingCount = pingCount.takeIf { metricName == EndpointChecks.PING && EndpointChecks.pingCountProblem(it) == null } ?: 1,
                 serverId = serverId,
                 metricName = metricName,
                 mountPoint = mountPoint,
@@ -6302,6 +6774,11 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun evaluateCachedAlertTargets(serverId: Int) {
         val targets = repository.getAllServers().filter { serverId == 0 || it.id == serverId }
         for (server in targets) {
+            // A host with auto refresh off is not judged: its new rules say they were skipped.
+            if (!server.autoRefresh) {
+                markHostChecksSkipped(server)
+                continue
+            }
             if (probedServerIds[server.id] == true) evaluateHostOffline(server)
             val metrics = hostMetricsById[server.id] ?: continue
             startHostChecks(server, metrics.disks)
@@ -6522,11 +6999,8 @@ class AppViewModel @JvmOverloads constructor(
     suspend fun pingWolHost(ip: String): Boolean = withContext(Dispatchers.IO) {
         val target = ip.trim()
         if (target.isBlank()) return@withContext false
-        try {
-            if (java.net.InetAddress.getByName(target).isReachable(800)) return@withContext true
-        } catch (_: Exception) {
-            // fall through to ARP-cache check
-        }
+        if (pingEngine.reachable(target, 800)) return@withContext true
+        // Not answering: fall through to the ARP-cache check.
         try {
             java.io.File("/proc/net/arp").useLines { lines ->
                 lines.drop(1).any { line ->
@@ -6684,7 +7158,7 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun proxmoxOverview(server: ProxmoxServerEntity, maxAgeMs: Long): Proxmox.Overview {
         val kept = withContext(Dispatchers.Main) { proxmoxViews[server.id]?.takeIf { it.error == null && it.untrusted == null }?.overview }
         if (kept != null && System.currentTimeMillis() - (proxmoxReadAt[server.id] ?: 0L) < maxAgeMs) return kept
-        val overview = proxmoxApi(server).overview()
+        val overview = readProxmoxOverview(server)
         proxmoxReadAt[server.id] = System.currentTimeMillis()
         withContext(Dispatchers.Main) {
             if (proxmoxViews[server.id]?.loading != true) proxmoxViews[server.id] = ProxmoxView(overview = overview)
@@ -6702,10 +7176,31 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** The client for [server] now: through its tunnel when one applies, never directly instead. */
-    internal suspend fun proxmoxApi(server: ProxmoxServerEntity): ProxmoxApi {
-        val tunnelNow = HostRoute.tunnelNow(repository, server.tunnelId)
+    internal suspend fun proxmoxApi(server: ProxmoxServerEntity): ProxmoxApi =
+        proxmoxApi(server, HostRoute.tunnelNow(repository, server.tunnelId))
+
+    /**
+     * The client for [server] along [tunnelNow], the route already decided for it (null: direct).
+     * Each one is used where it is made, so `ProxmoxActionsStayOnScreenTest` sees what it does.
+     */
+    private suspend fun proxmoxApi(server: ProxmoxServerEntity, tunnelNow: Int?): ProxmoxApi {
         if (tunnelNow != null) TunnelManager.attach(repository)
         return ProxmoxApi(OkHttpProxmoxTransport(server, tunnelNow))
+    }
+
+    /**
+     * [server]'s overview, read now. Its answer proves the way the client went (through its tunnel,
+     * or direct on a home Wi-Fi), and a failure that nothing answered drops it, for the tunnel badge.
+     */
+    private suspend fun readProxmoxOverview(server: ProxmoxServerEntity): Proxmox.Overview {
+        val tunnelNow = HostRoute.tunnelNow(repository, server.tunnelId)
+        val subject = LiveRoutes.proxmox(server.id)
+        return try {
+            proxmoxApi(server, tunnelNow).overview().also { LiveRoutes.record(subject, LiveRoutes.COMMANDS, tunnelNow) }
+        } catch (e: Exception) {
+            if (e !is kotlinx.coroutines.CancellationException) LiveRoutes.drop(subject, LiveRoutes.COMMANDS)
+            throw e
+        }
     }
 
     /** Reads [server]'s nodes, guests and backup tasks again. */
@@ -6714,7 +7209,7 @@ class AppViewModel @JvmOverloads constructor(
         proxmoxViews[server.id] = (proxmoxViews[server.id] ?: ProxmoxView()).copy(loading = true)
         viewModelScope.launch {
             proxmoxViews[server.id] = try {
-                ProxmoxView(overview = proxmoxApi(server).overview()).also { proxmoxReadAt[server.id] = System.currentTimeMillis() }
+                ProxmoxView(overview = readProxmoxOverview(server)).also { proxmoxReadAt[server.id] = System.currentTimeMillis() }
             } catch (e: ProxmoxUntrusted) {
                 ProxmoxView(untrusted = e)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -6771,6 +7266,11 @@ class AppViewModel @JvmOverloads constructor(
         val mac: String = "",
         val vendor: String = "",
         val openPorts: List<Int> = emptyList(),
+        /** What its SNMP agent answered to the scan's discovery, or null. */
+        val snmp: SnmpFinding? = null,
+        /** The SSH and Proxmox VE ports the scan found open, or null. */
+        val sshPort: Int? = null,
+        val proxmoxPort: Int? = null,
     ) {
         /** Prefers the reverse-DNS name for anything that resolves names; falls back to the IP. */
         val displayName: String get() = hostname.ifBlank { ip }
@@ -6792,13 +7292,19 @@ class AppViewModel @JvmOverloads constructor(
         if (currentScreen != Screen.Network) navigateTo(Screen.Network)
     }
 
-    /** Ping [ip] from the phone (4 tries), on the Ping tab. */
+    /** Ping [ip] from the phone on the Ping tab, with its count. */
     fun pingTargetFromScan(ip: String) {
         portScannerTarget = ip
         openNetworkTab(NetworkTab.PING)
-        stopPing()
-        startPing(ip, 4)
+        viewModelScope.launch {
+            toolPing.stop()
+            toolPing.join()
+            toolPingCountOrNull()?.let { startPing(ip, it) }
+        }
     }
+
+    /** The Ping tab's count, or null while what is typed is not one. */
+    fun toolPingCountOrNull(): Int? = toolPingCount.trim().toIntOrNull()?.takeIf { it in 0..MAX_INTERACTIVE_PING_COUNT }
 
     /** Traceroute to [ip] from the phone, on the Traceroute tab. */
     fun tracerouteTargetFromScan(ip: String) {
@@ -6868,13 +7374,48 @@ class AppViewModel @JvmOverloads constructor(
     var pendingNewServerPrefill by mutableStateOf<NewServerPrefill?>(null)
         private set
 
-    /** Open the Add-server sheet for a discovered host, addressed by IP on the standard SSH port. */
+    /** Open the Add-server sheet for a discovered host, addressed by IP on the SSH port the scan found open (22 otherwise). */
     fun addServerFromScan(host: ScannedHost) {
         pendingNewServerPrefill = NewServerPrefill(
             host = host.ip,
             suggestedName = host.displayName,
+            port = host.sshPort ?: LanScan.SSH_PORT,
         )
         requestAddServerFromShortcut()
+    }
+
+    /**
+     * One-shot prefills for the SNMP and Proxmox VE screens' Add dialogs, from a scan result: the
+     * dialog opens filled in, and nothing is saved until the user saves it there.
+     */
+    var pendingSnmpPrefill by mutableStateOf<SnmpDeviceEntity?>(null)
+    var pendingProxmoxPrefill by mutableStateOf<ProxmoxServerEntity?>(null)
+
+    /** Opens Tools › SNMP devices with a device found by the scan in its Add dialog: "public" over v2c when that answered, else v3 for its user. */
+    fun addSnmpDeviceFromScan(host: ScannedHost) {
+        val snmp = host.snmp ?: return
+        val port = hostScanSnmpPort.trim().toIntOrNull() ?: SnmpDevices.DEFAULT_PORT
+        pendingSnmpPrefill = SnmpDeviceEntity(
+            name = snmp.system?.name?.takeIf { it.isNotBlank() } ?: host.displayName,
+            host = host.ip,
+            port = port,
+            version = if (snmp.v2c) 2 else 3,
+            community = if (snmp.v2c) SnmpDiscovery.COMMUNITY else "",
+        )
+        navigateTo(Screen.Snmp)
+    }
+
+    /** Opens Tools › Proxmox VE with a server found by the scan in its Add dialog, for its API token. */
+    fun addProxmoxFromScan(host: ScannedHost) {
+        val port = host.proxmoxPort ?: return
+        pendingProxmoxPrefill = ProxmoxServerEntity(name = host.displayName, host = host.ip, port = port)
+        navigateTo(Screen.Proxmox)
+    }
+
+    /** Tools › SNMP devices' "Find devices": Host Scan, where a scan the user starts looks for them. */
+    fun openHostScan() {
+        hostScanSnmp = true
+        openNetworkTab(NetworkTab.HOST_SCAN)
     }
 
     fun consumeNewServerPrefill() {
@@ -6949,78 +7490,58 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Active subnet sweep returning richly-detailed [ScannedHost]s: ping every host on the local /24
-     * concurrently, then best-effort enrich each reachable IP with a reverse-DNS hostname, a MAC from
-     * the kernel ARP table (+ guessed vendor), and a quick probe of [hostScanPorts]. Modern Android
-     * blocks `ip neigh` / `/proc/net/arp` reads in many cases, so MAC may be blank; the active probe
-     * still surfaces live hosts regardless.
+     * Active subnet sweep returning richly-detailed [ScannedHost]s: ping every address of [scope]
+     * ([pings] tries each, [LanScan.CONCURRENCY] at a time), then best-effort enrich each reachable
+     * IP with a reverse-DNS hostname, a MAC from the kernel ARP table (+ guessed vendor), and a quick
+     * probe of [hostScanPorts]. Modern Android blocks `ip neigh` / `/proc/net/arp` reads in many
+     * cases, so MAC may be blank; the active probe still surfaces live hosts regardless.
      */
     // Private so all callers go through refreshLanScan()'s shared cache — there's no second path that
-    // could kick off a duplicate /24 sweep.
-    private suspend fun scanHosts(): List<ScannedHost> = withContext(Dispatchers.IO) {
-        val online = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-        val macs = java.util.concurrent.ConcurrentHashMap<String, String>()
+    // could kick off a duplicate sweep.
+    private suspend fun scanHosts(
+        scope: LanNetwork.Scope.Subnet,
+        options: LanScan.Options,
+        onProgress: (Int, Int) -> Unit,
+    ): List<ScannedHost> = withContext(lanScanDispatcher) {
+        val snmp = if (options.snmp) runCatching { snmpDiscovery.openDiscovery(SnmpDiscovery.TIMEOUT_MS) }.getOrNull() else null
         try {
-            // Find this device's IPv4 + prefix to derive the /24 base (e.g. 192.168.11.x).
-            val local = java.net.NetworkInterface.getNetworkInterfaces().toList()
-                .filter { it.isUp && !it.isLoopback }
-                .flatMap { it.interfaceAddresses }
-                .firstOrNull { it.address is java.net.Inet4Address && !it.address.isLoopbackAddress }
-                ?: return@withContext emptyList()
-            val ip = local.address.hostAddress ?: return@withContext emptyList()
-            val base = ip.substringBeforeLast('.')
-
-            // Ping all 254 hosts with bounded concurrency (isReachable issues ICMP/echo where permitted).
-            val limiter = Semaphore(64)
-            (1..254).map { i ->
-                async {
-                    limiter.withPermit {
-                        val target = "$base.$i"
-                        try {
-                            if (java.net.InetAddress.getByName(target).isReachable(400)) online.add(target)
-                        } catch (_: Exception) {}
-                    }
-                }
-            }.awaitAll()
-
-            // Best-effort MAC enrichment from the ARP table (silently empty if unreadable).
-            try {
-                java.io.File("/proc/net/arp").takeIf { it.exists() }?.bufferedReader()?.useLines { lines ->
-                    lines.drop(1).forEach { line ->
-                        val parts = line.split("\\s+".toRegex())
-                        if (parts.size >= 4) {
-                            val pIp = parts[0]; val mac = parts[3]
-                            if (mac.length == 17 && mac != "00:00:00:00:00:00") {
-                                macs[pIp] = mac
-                                online.add(pIp) // in the ARP cache ⇒ reachable, even if ping was filtered
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-
-            // Enrich each live host with a hostname + open common ports (bounded concurrency).
-            online.map { host ->
-                async {
-                    limiter.withPermit {
-                        val hostname = resolveLanHostname(host)
-                        val open = hostScanPorts.filter { port -> canConnect(host, port, 250) }
-                        host to (hostname to open)
-                    }
-                }
-            }.awaitAll().associate { it }.let { enriched ->
-                return@withContext online.map { host ->
-                    val (hostname, open) = enriched[host] ?: ("" to emptyList())
-                    val mac = macs[host] ?: ""
-                    ScannedHost(
-                        ip = host, isOnline = true, hostname = hostname,
-                        mac = mac, vendor = vendorForMac(mac), openPorts = open,
-                    )
-                }.sortedBy { it.ip.substringAfterLast('.').toIntOrNull() ?: 0 }
+            LanScan.sweep(scope.hosts, onProgress = onProgress) { ip ->
+                val answer = LanScan.probe(ip, options, pingEngine, portProbe, snmp)
+                if (!answer.answered) return@sweep null
+                val host = enrichScanned(ip).copy(snmp = answer.snmp, sshPort = answer.sshPort, proxmoxPort = answer.proxmoxPort)
+                // Cancelled while its blocking port checks ran: a scan started since must not see it.
+                currentCoroutineContext().ensureActive()
+                host.also { lanScanFound[ip] = it }
             }
-        } catch (_: Exception) {}
-        emptyList()
+        } finally {
+            snmp?.close()
+        }
+        // Best-effort MAC enrichment from the ARP table (silently empty if unreadable). A host in the
+        // ARP cache answered something even when it filtered the ping.
+        val inScope = scope.hosts.toHashSet()
+        readArpTable().filterKeys { it in inScope }.forEach { (ip, mac) ->
+            val known = lanScanFound[ip]
+            lanScanFound[ip] = known?.copy(mac = mac, vendor = vendorForMac(mac)) ?: enrichScanned(ip, mac)
+        }
+        lanScanFound.values.sortedWith(scannedOrder)
     }
+
+    /** A host that answered: its name, MAC and vendor when known, and which common ports are open. */
+    private suspend fun enrichScanned(ip: String, mac: String = ""): ScannedHost {
+        val hostname = resolveLanHostname(ip)
+        val open = hostScanPorts.filter { port -> canConnect(ip, port, 250) }
+        return ScannedHost(ip = ip, isOnline = true, hostname = hostname, mac = mac, vendor = vendorForMac(mac), openPorts = open)
+    }
+
+    private fun readArpTable(): Map<String, String> = runCatching {
+        java.io.File("/proc/net/arp").takeIf { it.exists() }?.bufferedReader()?.useLines { lines ->
+            lines.drop(1).mapNotNull { line ->
+                val parts = line.split("\\s+".toRegex())
+                val mac = parts.getOrNull(3) ?: return@mapNotNull null
+                if (mac.length == 17 && mac != "00:00:00:00:00:00") parts[0] to mac else null
+            }.toMap()
+        }.orEmpty()
+    }.getOrDefault(emptyMap())
 
     // [onResult] is invoked on the main thread with whether the magic packet actually went out, so the
     // caller can show honest user feedback (a Toast) — never claim "sent" when validation or the socket
@@ -7147,6 +7668,7 @@ class AppViewModel @JvmOverloads constructor(
                     delay(2_000)
                     if (!com.jetsetslow.omniterm.data.ssh.SshTunnelManager.isActive(id)) {
                         activeTunnelIds.remove(id)
+                        LiveRoutes.end(LiveRoutes.forward(id))
                         tunnelErrors.putIfAbsent(id, "Tunnel disconnected; check the network and start it again.")
                         break
                     }
@@ -7203,6 +7725,9 @@ class AppViewModel @JvmOverloads constructor(
                 if (com.jetsetslow.omniterm.data.ssh.SshTunnelManager.isActive(pf.id) && pf.id !in activeTunnelIds) {
                     activeTunnelIds.add(pf.id)
                 }
+                if (com.jetsetslow.omniterm.data.ssh.SshTunnelManager.isActive(pf.id)) {
+                    LiveRoutes.record(LiveRoutes.host(srv.id), LiveRoutes.forward(pf.id), creds.tunnelId)
+                }
                 if (com.jetsetslow.omniterm.data.ssh.SshTunnelManager.isActive(pf.id)) watchTunnel(pf.id)
             } catch (e: CancellationException) {
                 throw e
@@ -7217,6 +7742,7 @@ class AppViewModel @JvmOverloads constructor(
     fun stopTunnel(id: Int) {
         tunnelWatchJobs.remove(id)?.cancel()
         com.jetsetslow.omniterm.data.ssh.SshTunnelManager.stop(id)
+        LiveRoutes.end(LiveRoutes.forward(id))
         activeTunnelIds.remove(id)
         tunnelBusyIds.remove(id)
     }
@@ -7282,19 +7808,24 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun dismissTerminalConnectError() {
-        terminalConnectError = null
-        terminalTmuxRetry = null
-        terminalStreamRetry = null
+        val key = shownConnectErrorKey()
+        connectErrors.remove(key)
+        // Only the dismissed error's retry goes: another host's stays for its own Retry.
+        if (key == APP_WIDE_ERROR) terminalStreamRetry = null
+        if (terminalTmuxRetry?.serverId == key) terminalTmuxRetry = null
         terminalConnectionFailure = null
         _terminalConnectionState.value = TerminalConnectionState.Idle
     }
 
     fun retryTerminalConnectError() {
-        val streamRetry = terminalStreamRetry
-        val retry = terminalTmuxRetry
+        val key = shownConnectErrorKey()
+        // Retry repeats what failed for the error on screen: a Telnet or serial open for one that
+        // is no saved host's, else the selected host's tmux resume, else a new session to it.
+        val streamRetry = terminalStreamRetry?.takeIf { key == APP_WIDE_ERROR }
+        val retry = terminalTmuxRetry?.takeIf { key == APP_WIDE_ERROR || it.serverId == key }
         if (streamRetry != null) {
             terminalStreamRetry = null
-            terminalConnectError = null
+            setConnectError(null, null)
             streamRetry()
         } else if (retry != null) resumePersistentSession(retry.serverId, retry.tmuxName)
         else if (currentSessionId != null) attachSession(currentSessionId!!)
@@ -7620,7 +8151,7 @@ class AppViewModel @JvmOverloads constructor(
         if (activeSshTab == 1) exitMultiSsh()
         navigateTo(Screen.Shell)
         isTerminalConnecting = true
-        terminalConnectError = null
+        setConnectError(null, null)
         terminalConnectionFailure = null
         terminalConnectionPhase = "Connecting…"
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
@@ -7653,7 +8184,7 @@ class AppViewModel @JvmOverloads constructor(
                     val failure = SshConnectionFailure.Unknown("$failurePrefix: ${e.message ?: e.javaClass.simpleName}")
                     terminalStreamRetry = retry
                     terminalConnectionFailure = failure
-                    terminalConnectError = failure.userMessage
+                    setConnectError(null, failure.userMessage)
                     _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                 }
             } finally {
@@ -7718,7 +8249,7 @@ class AppViewModel @JvmOverloads constructor(
         // session into the wrong pane.
         val targetMultiSshPane = multiSshFocusedPane.takeIf { activeSshTab == 1 }
         isTerminalConnecting = true
-        terminalConnectError = null
+        setConnectError(srv.id, null)
         terminalConnectionFailure = null
         terminalConnectionPhase = "Connecting…"
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
@@ -7773,7 +8304,7 @@ class AppViewModel @JvmOverloads constructor(
                 // re-attaches the SAME session (and any running command keeps going server-side),
                 // and multiple persistent shells to one host don't collide on a shared name.
                 if (usePersistence) {
-                    shellSession.controlMode = attachInControlMode
+                    shellSession.controlMode = tmuxControlModeFor(srv)
                     // A regular tmux attach is itself an alternate-screen TUI, so capture its
                     // repaint history. Control mode feeds the pane application's raw bytes and
                     // must retain normal terminal semantics (vim/htop alt frames are not history).
@@ -7798,6 +8329,8 @@ class AppViewModel @JvmOverloads constructor(
                 if (shellSession.controlMode) initControlModeSession(shellSession, creds)
                 if (usePersistence) rememberRestorablePersistentSession(shellSession)
                 setupComplete = true
+                // The way this connection went, for the tunnel badge while it stays connected.
+                shellSession.routeTunnelId = creds.tunnelId
                 markServerReachableAfterSsh(srv)
                 noteSuccessfulSshSession()
                 TerminalSessionManager.updateKeepaliveCount()
@@ -7822,7 +8355,7 @@ class AppViewModel @JvmOverloads constructor(
                         msg.contains("HostKey has been changed", ignoreCase = true)) {
                         val failure = SshConnectionFailure.HostKeyVerification
                         terminalConnectionFailure = failure
-                        terminalConnectError = failure.userMessage
+                        setConnectError(srv.id, failure.userMessage)
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                         // Only a pinned key that no longer matches has changed; "reject HostKey" is
                         // a first key the user turned down, which "Remove & reconnect" would misname.
@@ -7830,7 +8363,7 @@ class AppViewModel @JvmOverloads constructor(
                     } else {
                         val failure = classifySshConnectionFailure(msg)
                         terminalConnectionFailure = failure
-                        terminalConnectError = failure.userMessage
+                        setConnectError(srv.id, failure.userMessage)
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                     }
                 }
@@ -8307,22 +8840,26 @@ class AppViewModel @JvmOverloads constructor(
         }
         val sessionEntity = restorablePersistentSessions.find { it.serverId == serverId && it.tmuxName == tmuxName }
         if (sessionEntity == null) {
-            terminalConnectError = "This tmux recovery entry is no longer available. Select another session or connect to the host."
+            setConnectError(serverId, "This tmux recovery entry is no longer available. Select another session or connect to the host.")
             return
         }
         val srv = servers.value.find { it.id == sessionEntity.serverId }
         if (srv == null) {
-            terminalConnectError =
-                "The saved host for this tmux session is unavailable. The recovery entry was kept."
+            setConnectError(null,
+                "The saved host for this tmux session is unavailable. The recovery entry was kept.",
+            )
             terminalConnectionFailure = SshConnectionFailure.HostNotFound
             _terminalConnectionState.value = TerminalConnectionState.Failed(SshConnectionFailure.HostNotFound)
             return
         }
 
         if (isTerminalConnecting) return
+        // The user is resuming it: a host key they turned down earlier is asked about again, with
+        // its fingerprint, as a new connection asks (security fix, 2026-11-22).
+        allowHostKeyPromptAgain(srv)
         val targetMultiSshPane = multiSshFocusedPane.takeIf { activeSshTab == 1 }
         isTerminalConnecting = true
-        terminalConnectError = null
+        setConnectError(srv.id, null)
         terminalConnectionFailure = null
         terminalConnectionPhase = "Connecting…"
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
@@ -8346,9 +8883,10 @@ class AppViewModel @JvmOverloads constructor(
                         isTerminalConnecting = false
                         val failure = SshConnectionFailure.Dropped
                         terminalConnectionFailure = failure
-                        terminalConnectError =
+                        setConnectError(srv.id,
                             "Connected to ${srv.name}, but tmux confirmed that \"$tmuxName\" no longer exists. " +
-                                "Its recovery entry was removed; no empty replacement was created."
+                                "Its recovery entry was removed; no empty replacement was created.",
+                        )
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                         return@launch
                     }
@@ -8357,9 +8895,10 @@ class AppViewModel @JvmOverloads constructor(
                         isTerminalConnecting = false
                         val failure = SshConnectionFailure.NetworkUnreachable
                         terminalConnectionFailure = failure
-                        terminalConnectError =
+                        setConnectError(srv.id,
                             "The saved tmux session could not be verified because the server is unavailable. " +
-                                "Its recovery entry was kept; retry when the connection is available."
+                                "Its recovery entry was kept; retry when the connection is available.",
+                        )
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                         return@launch
                     }
@@ -8372,7 +8911,8 @@ class AppViewModel @JvmOverloads constructor(
                 shellSession.persistent = true
                 shellSession.tmuxName = tmuxName
                 shellSession.adopted = sessionEntity.adopted
-                shellSession.controlMode = tmuxControlMode
+                // The mode it was started in; one saved before that was recorded takes its host's.
+                shellSession.controlMode = sessionEntity.controlMode ?: tmuxControlModeFor(srv)
                 // Age the resumed shell from when the tmux session was first created, not from
                 // this re-attach — the remote session (and whatever runs in it) is that old.
                 shellSession.startedAtMs = sessionEntity.createdAt
@@ -8403,6 +8943,8 @@ class AppViewModel @JvmOverloads constructor(
                     hydrateTmuxHistory(shellSession, allowAlternateScreen = true)
                 }
                 setupComplete = true
+                // The way this connection went, for the tunnel badge while it stays connected.
+                shellSession.routeTunnelId = creds.tunnelId
                 markServerReachableAfterSsh(srv)
                 noteSuccessfulSshSession()
                 TerminalSessionManager.updateKeepaliveCount()
@@ -8420,8 +8962,9 @@ class AppViewModel @JvmOverloads constructor(
                         msg.contains("HostKey has been changed", ignoreCase = true)) {
                         val failure = SshConnectionFailure.HostKeyVerification
                         terminalConnectionFailure = failure
-                        terminalConnectError =
-                            failure.userMessage + " The saved tmux recovery entry was kept."
+                        setConnectError(srv.id,
+                            failure.userMessage + " The saved tmux recovery entry was kept.",
+                        )
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                         // Only a pinned key that no longer matches has changed; "reject HostKey" is
                         // a first key the user turned down, which "Remove & reconnect" would misname.
@@ -8429,8 +8972,9 @@ class AppViewModel @JvmOverloads constructor(
                     } else {
                         val failure = classifySshConnectionFailure(msg)
                         terminalConnectionFailure = failure
-                        terminalConnectError =
-                            failure.userMessage + " The saved tmux recovery entry was kept."
+                        setConnectError(srv.id,
+                            failure.userMessage + " The saved tmux recovery entry was kept.",
+                        )
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                     }
                 }
@@ -8645,7 +9189,11 @@ class AppViewModel @JvmOverloads constructor(
                 shellSession.isConnected = false
                 TerminalSessionManager.updateKeepaliveCount()
                 if (shellSession.tmuxSessionMissing) return@withContext
-                if (shouldReconnect) {
+                if (shouldReconnect && !autoRefreshOn(shellSession.serverId)) {
+                    // Auto refresh off: the terminal stays as it is, with Reconnect, until the user taps it.
+                    rememberRestorablePersistentSession(shellSession)
+                    shellSession.disconnectError = getApplication<Application>().getString(R.string.connection_lost_auto_refresh_off)
+                } else if (shouldReconnect) {
                     invalidateCurrentHealth(shellSession.serverId, "Connection lost. Waiting for current metrics.")
                     rememberRestorablePersistentSession(shellSession)
                     reconnectSession(shellSession)
@@ -8699,6 +9247,7 @@ class AppViewModel @JvmOverloads constructor(
                             ?: shellSession.startedAtMs,
                         backgroundedAt = System.currentTimeMillis(),
                         adopted = shellSession.adopted,
+                        controlMode = shellSession.controlMode,
                     ))
                 }
                 repository.getPersistentSessions()
@@ -8976,9 +9525,10 @@ class AppViewModel @JvmOverloads constructor(
                                         "Connected to the server, but tmux confirmed that this session no longer exists."
                                     forgetPersistentSession(shellSession.serverId, shellSession.tmuxName)
                                     cleanupSession(shellSession)
-                                    terminalConnectError =
+                                    setConnectError(shellSession.serverId,
                                         "Connected to the server, but tmux confirmed that this session no longer exists. " +
-                                            "Its recovery entry was removed; no empty replacement was created."
+                                            "Its recovery entry was removed; no empty replacement was created.",
+                                    )
                                 }
                                 return@launch
                             }
@@ -9007,6 +9557,8 @@ class AppViewModel @JvmOverloads constructor(
                         check(!shellSession.userClosed) { "Session closed while reconnecting" }
                         shellSession.session = newSession
                         shellSession.creds = creds
+                        // A reconnect may go another way than the first connection (another network).
+                        shellSession.routeTunnelId = creds.tunnelId
                         adopted = true
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -9739,13 +10291,13 @@ class AppViewModel @JvmOverloads constructor(
         terminalTmuxRetry = HostTmuxSession(session.serverId, session.tmuxName)
         val srv = servers.value.firstOrNull { it.id == session.serverId }
         if (srv == null) {
-            terminalConnectError = "The saved host is unavailable. The tmux recovery entry was kept."
+            setConnectError(null, "The saved host is unavailable. The tmux recovery entry was kept.")
             return
         }
         val revisionAtStart = sshRevision(srv.id)
         isTerminalConnecting = true
         terminalConnectionPhase = "Checking tmux session…"
-        terminalConnectError = null
+        setConnectError(srv.id, null)
         val generation = ++terminalConnectGeneration
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         terminalConnectJob = viewModelScope.launch {
@@ -9764,7 +10316,7 @@ class AppViewModel @JvmOverloads constructor(
                         session.disconnectError = "tmux confirmed that this session no longer exists. No replacement was created."
                         session.reconnectJob?.cancel()
                         session.session.close()
-                        terminalConnectError = session.disconnectError
+                        setConnectError(srv.id, session.disconnectError)
                     }
                     true -> {
                         session.tmuxSessionMissing = false
@@ -9782,9 +10334,10 @@ class AppViewModel @JvmOverloads constructor(
                 if (generation == terminalConnectGeneration) {
                     val failure = classifySshConnectionFailure(error.message.orEmpty())
                     terminalConnectionFailure = failure
-                    terminalConnectError = failure.userMessage + " The tmux recovery entry was kept; retry when the host is available."
+                    val message = failure.userMessage + " The tmux recovery entry was kept; retry when the host is available."
+                    setConnectError(srv.id, message)
                     _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
-                    invalidateCurrentHealth(srv.id, terminalConnectError!!)
+                    invalidateCurrentHealth(srv.id, message)
                     if (sshFailureProvesEndpointUnreachable(failure)) {
                         markServerOfflineAfterProbe(srv, revisionAtStart)
                         if (sshRevision(srv.id) == revisionAtStart) {
@@ -9852,8 +10405,9 @@ class AppViewModel @JvmOverloads constructor(
                 if (confirmedGone) {
                     forgetPersistentSession(s.serverId, s.tmuxName)
                 } else {
-                    terminalConnectError =
-                        "Disconnected locally, but the remote tmux session could not be confirmed stopped. It remains available for recovery."
+                    setConnectError(s.serverId,
+                        "Disconnected locally, but the remote tmux session could not be confirmed stopped. It remains available for recovery.",
+                    )
                 }
             }
         }
@@ -9950,8 +10504,18 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** One-shot remote command (used by Fleet broadcast). [stdin] feeds e.g. `sudo -S`. */
-    suspend fun executeSshCommand(srv: ServerEntity, command: String, stdin: String? = null): String =
-        sshTransport.exec(buildCredentials(srv), command, stdin)
+    suspend fun executeSshCommand(srv: ServerEntity, command: String, stdin: String? = null): String {
+        val creds = buildCredentials(srv)
+        return sshTransport.exec(creds, command, stdin).also { noteCommandsRoute(srv, creds, it) }
+    }
+
+    /**
+     * A command's [output] that came from [srv] proves the way its shared session went: through the
+     * tunnel in [creds], or direct (a home Wi-Fi). The badge on every host screen reads it.
+     */
+    private fun noteCommandsRoute(srv: ServerEntity, creds: SshCredentials, output: String) {
+        if (ranOnHost(output)) LiveRoutes.record(LiveRoutes.host(srv.id), LiveRoutes.COMMANDS, creds.tunnelId)
+    }
 
     // ── CONTAINERS (Docker or Podman over SSH) ──
     fun loadDocker() {
@@ -11110,72 +11674,62 @@ class AppViewModel @JvmOverloads constructor(
         saveCron(next, onResult)
     }
 
-    // ── PING (device-side ICMP via the system ping binary) ──
+    // ── PING (from the phone, through [pingEngine]) ──
 
-    var pingRunning by mutableStateOf(false); private set
-    var pingLines by mutableStateOf<List<String>>(emptyList()); private set
-    private var pingJob: Job? = null
-    // @Volatile because the IO coroutine publishes the handle and stopPing() reads it from Main.
-    // Without it Main can read a stale null, skip destroy(), and leave the reader coroutine parked
-    // in a blocking readLine() that cancellation alone cannot interrupt — which is the very thing
-    // holding this handle is for.
-    @Volatile private var pingProcess: Process? = null
+    val pingRunning: Boolean get() = toolPing.running
+    val pingLines: List<String> get() = toolPing.lines
 
-    /**
-     * Ping [host] from the phone itself ([count] tries, 0 = until stopped). Runs the platform
-     * `ping` binary so results are real ICMP, streamed line by line. The process handle is kept
-     * so [stopPing] can destroy it — cancellation alone can't interrupt a blocked readLine().
-     */
-    fun startPing(host: String, count: Int) {
-        if (pingRunning) return
-        val target = EndpointChecks.pingHost(host)
-        if (target == null) {
-            pingLines = listOf("Enter a valid hostname or IP address.")
-            return
-        }
-        pingRunning = true
-        pingLines = emptyList()
-        pingJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val cmd = buildList {
-                    add(ANDROID_PING_BINARY)
-                    if (count > 0) { add("-c"); add(count.toString()) }
-                    add("-W"); add("3")
-                    add(target)
-                }
-                val process = ProcessBuilder(cmd).redirectErrorStream(true).start()
-                pingProcess = process
-                // stopPing() may have run between start() and the assignment above, in which case it
-                // saw a null handle and destroyed nothing. Re-check now that the handle is published.
-                if (!isActive) {
-                    process.destroy()
-                    return@launch
-                }
-                val reader = process.inputStream.bufferedReader()
-                while (isActive) {
-                    val line = reader.readLine() ?: break
-                    if (line.isBlank()) continue
-                    withContext(Dispatchers.Main) { pingLines = (pingLines + line).takeLast(200) }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                withContext(NonCancellable + Dispatchers.Main) {
-                    pingLines = pingLines + "ping failed: ${e.message}"
-                }
-            } finally {
-                pingProcess?.destroy()
-                pingProcess = null
-                withContext(NonCancellable + Dispatchers.Main) { pingRunning = false }
-            }
+    private fun loadPingCounts() = viewModelScope.launch {
+        repository.getSetting(TOOL_PING_COUNT_KEY)?.let { toolPingCount = it }
+        repository.getSetting(HOST_PING_COUNT_KEY)?.let { hostPingCount = it }
+        repository.getSetting(HOST_SCAN_PINGS_KEY)?.let { hostScanPings = it }
+        repository.getSetting(HOST_SCAN_SNMP_KEY)?.let { hostScanSnmp = it != "false" }
+        repository.getSetting(HOST_SCAN_PORTS_KEY)?.split(',')?.takeIf { it.size == 3 }?.let { (snmp, ssh, proxmox) ->
+            hostScanSnmpPort = snmp
+            hostScanSshPort = ssh
+            hostScanProxmoxPort = proxmox
         }
     }
 
-    fun stopPing() {
-        // Destroy first: it unblocks the reader thread stuck in readLine(), letting the
-        // cancelled coroutine actually finish.
-        pingProcess?.destroy()
-        pingJob?.cancel()
+    /**
+     * Pings [host] from the phone on the Ping tab ([count] tries, 0 = until stopped), and keeps
+     * [count] for next time. Refused for a host that goes only through its VPN tunnel now.
+     */
+    fun startPing(host: String, count: Int) {
+        toolPing.start(host, count) { pingRefusal(it, HostCheck.Ping) }
+        if (toolPing.running) rememberPingCount(TOOL_PING_COUNT_KEY, count)
+    }
+
+    fun stopPing(why: PingStop = PingStop.User) = toolPing.stop(why)
+
+    private fun rememberPingCount(key: String, count: Int) {
+        viewModelScope.launch { repository.insertSetting(key, count.toString()) }
+    }
+
+    /**
+     * Why [target] must not get [check] from the phone now: pings and traces do not go through
+     * tunnels yet, and one from the phone goes to the address directly. A host's own Ping asks
+     * about that [host]: refused while it is reached only through its tunnel here. An address
+     * typed on the Ping tab is refused when every saved host at it is: one saved without a tunnel
+     * (a machine saved both ways) is a host the user reaches directly. On a Wi-Fi the tunnel is
+     * not needed on, the host is direct, and null lets it run.
+     */
+    private suspend fun pingRefusal(target: String, check: HostCheck, host: ServerEntity? = null): String? {
+        val address = target.trim().removeSurrounding("[", "]")
+        val saved = host?.let(::listOf) ?: repository.getAllServers()
+            .filter { it.host.trim().removeSurrounding("[", "]").equals(address, ignoreCase = true) }
+        if (saved.isEmpty()) return null
+        var through: Int? = null
+        for (srv in saved) {
+            val tunnel = srv.tunnelId?.let { HostRoute.tunnelNow(repository, it) } ?: return null
+            if (through == null) through = tunnel
+        }
+        val name = through?.let { repository.getTunnel(it)?.name } ?: "its VPN tunnel"
+        val app = getApplication<Application>()
+        return when (check) {
+            HostCheck.Ping -> app.getString(R.string.ping_through_tunnel_unavailable, name)
+            HostCheck.Traceroute -> app.getString(R.string.traceroute_through_tunnel_unavailable, name)
+        }
     }
 
     private fun noteSeen(serverId: Int, at: Long) {
@@ -11205,56 +11759,59 @@ class AppViewModel @JvmOverloads constructor(
 
     val hostCheckRunning: Boolean
         get() = when (hostCheck?.kind) {
-            HostCheck.Ping -> pingRunning
+            HostCheck.Ping -> hostPing.running
             HostCheck.Traceroute -> tracerouteRunning
             null -> false
         }
 
     val hostCheckLines: List<String>
         get() = when (hostCheck?.kind) {
-            HostCheck.Ping -> pingLines
+            HostCheck.Ping -> hostPing.lines
             HostCheck.Traceroute -> tracerouteLines
             null -> emptyList()
         }
 
     /**
-     * Pings or traces [server]'s address from this device, whatever its status: an offline host is
-     * exactly when this helps. Uses the Tools tab's ping and traceroute, replacing a run of the
-     * same tool still going there.
+     * Opens the pop-up that pings or traces [server]'s address from this device, whatever its
+     * status: an offline host is exactly when this helps. A ping starts at once with the pop-up's
+     * remembered count ([count] when given); a trace uses the Tools tab's, replacing a run of it
+     * still going there. Neither goes direct to a host reached only through its tunnel.
      */
-    fun runHostCheck(server: ServerEntity, kind: HostCheck) {
+    fun runHostCheck(server: ServerEntity, kind: HostCheck, count: Int? = null) {
         val request = HostCheckRequest(server, kind)
         hostCheck = request
         viewModelScope.launch {
             when (kind) {
                 HostCheck.Ping -> {
-                    if (pingRunning) {
-                        stopPing()
-                        pingJob?.join()
+                    hostPing.stop()
+                    hostPing.join()
+                    val tries = count ?: hostPingCount.trim().toIntOrNull()?.takeIf { it in 0..MAX_INTERACTIVE_PING_COUNT } ?: DEFAULT_PING_COUNT
+                    if (hostCheck == request) {
+                        hostPing.start(server.host, tries) { pingRefusal(it, HostCheck.Ping, server) }
+                        if (hostPing.running) rememberPingCount(HOST_PING_COUNT_KEY, tries)
                     }
-                    if (hostCheck == request) startPing(server.host, HOST_PING_COUNT)
                 }
                 HostCheck.Traceroute -> {
                     if (tracerouteRunning) {
                         stopTraceroute()
                         tracerouteJob?.join()
                     }
-                    if (hostCheck == request) startTraceroute(server.host)
+                    if (hostCheck == request) startTraceroute(server.host, server)
                 }
             }
         }
     }
 
-    fun stopHostCheck() {
+    fun stopHostCheck(why: PingStop = PingStop.User) {
         when (hostCheck?.kind) {
-            HostCheck.Ping -> stopPing()
+            HostCheck.Ping -> hostPing.stop(why)
             HostCheck.Traceroute -> stopTraceroute()
             null -> Unit
         }
     }
 
-    fun closeHostCheck() {
-        stopHostCheck()
+    fun closeHostCheck(why: PingStop = PingStop.User) {
+        stopHostCheck(why)
         hostCheck = null
     }
 
@@ -11262,16 +11819,19 @@ class AppViewModel @JvmOverloads constructor(
     var tracerouteRunning by mutableStateOf(false); private set
     var tracerouteLines by mutableStateOf<List<String>>(emptyList()); private set
     private var tracerouteJob: Job? = null
-    /** @Volatile for the same cross-thread publication reason as [pingProcess]. */
+    // @Volatile because the IO coroutine publishes the handle and stopTraceroute() reads it from
+    // Main. Without it Main can read a stale null, skip destroy(), and leave the reader coroutine
+    // parked in a blocking readLine() that cancellation alone cannot interrupt.
     @Volatile private var tracerouteProcess: Process? = null
 
     /**
      * Trace the route to [host] from the phone, streaming each hop. Runs the platform `traceroute`
      * binary if present; many Android builds ship it (toybox), but not all. If it can't be launched
-     * we surface a clear message rather than failing silently. Same process/cancel handling as
-     * [startPing] — the handle lets [stopTraceroute] interrupt a blocked readLine().
+     * we surface a clear message rather than failing silently. The process handle lets
+     * [stopTraceroute] interrupt a blocked readLine(). [saved] is the host it was asked from, whose
+     * route alone decides whether it may run ([pingRefusal]).
      */
-    fun startTraceroute(host: String) {
+    fun startTraceroute(host: String, saved: ServerEntity? = null) {
         if (tracerouteRunning) return
         // The same rule as ping: one name or address, never an option.
         val target = EndpointChecks.pingHost(host)
@@ -11283,6 +11843,11 @@ class AppViewModel @JvmOverloads constructor(
         tracerouteLines = emptyList()
         tracerouteJob = viewModelScope.launch(Dispatchers.IO) {
             try {
+                // A trace from the phone goes direct, so a host reached only through its tunnel gets none.
+                pingRefusal(target, HostCheck.Traceroute, saved)?.let { refused ->
+                    withContext(Dispatchers.Main) { tracerouteLines = listOf(refused) }
+                    return@launch
+                }
                 // Prefer numeric, capped hops, then a bare invocation when flags are unsupported.
                 // Every candidate is an absolute trusted system path; never search an inherited PATH.
                 var process: Process? = null
@@ -11307,8 +11872,8 @@ class AppViewModel @JvmOverloads constructor(
                     return@launch
                 }
                 tracerouteProcess = process
-                // Same publication window as startPing: a stop that landed before this assignment
-                // destroyed nothing, so re-check before entering the uninterruptible read loop.
+                // A stop that landed before this assignment destroyed nothing, so re-check before
+                // entering the uninterruptible read loop.
                 if (!isActive) {
                     process.destroy()
                     return@launch
@@ -11343,10 +11908,10 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Rootless traceroute: one `ping -c 1 -t <ttl>` per hop. Routers that drop the probe reply with
-     * "From <ip> ... Time to live exceeded", which ping prints — that IP is the hop. The destination
-     * answers with a normal echo reply. Intermediate-hop RTT is approximated by process wall time
-     * (ping doesn't print a time for TTL-exceeded replies); the final hop uses ping's own time.
+     * Rootless traceroute: one ping per hop with its time to live set to the hop's number. A router
+     * that drops it says so ([PingEvent.Expired]): that address is the hop. The destination answers
+     * with a normal reply. A dropped ping has no time of its own, so an intermediate hop's time is
+     * the ping's wall time; the last hop uses the reply's own.
      */
     private suspend fun pingSteppedTraceroute(target: String) {
         withContext(Dispatchers.Main) {
@@ -11356,32 +11921,21 @@ class AppViewModel @JvmOverloads constructor(
         for (ttl in 1..30) {
             if (!currentCoroutineContext().isActive) return
             val startedNs = System.nanoTime()
-            val output = try {
-                val p = ProcessBuilder(ANDROID_PING_BINARY, "-c", "1", "-W", "2", "-t", ttl.toString(), target)
-                    .redirectErrorStream(true).start()
-                tracerouteProcess = p
-                val text = p.inputStream.bufferedReader().readText()
-                p.waitFor()
-                text
-            } catch (e: java.io.IOException) {
+            val events = pingEngine.echo(target, count = 1, timeoutMs = 2_000, ttl = ttl).toList()
+            val failed = events.filterIsInstance<PingEvent.Failed>().firstOrNull()
+            if (failed != null && ttl == 1) {
+                val why = failed.reason
                 withContext(NonCancellable + Dispatchers.Main) {
-                    tracerouteLines = tracerouteLines + "ping is not available on this device — cannot trace."
+                    tracerouteLines = tracerouteLines + when {
+                        why.contains("unknown host", ignoreCase = true) || why.contains("Name or service not known", ignoreCase = true) ->
+                            "Cannot resolve $target."
+                        else -> "Cannot trace: $why"
+                    }
                 }
-                return
-            } finally {
-                // Destroy, don't just drop the handle. On the cancellation path readText() unblocks
-                // only because stopTraceroute() destroyed the process; on every other early exit
-                // (unresolvable host, loop abandoned) nulling the field alone would strand a live
-                // `ping` child with nobody holding a reference to it.
-                tracerouteProcess?.destroy()
-                tracerouteProcess = null
-            }
-            if (ttl == 1 && (output.contains("unknown host", ignoreCase = true) || output.contains("Name or service not known", ignoreCase = true))) {
-                withContext(NonCancellable + Dispatchers.Main) { tracerouteLines = tracerouteLines + "Cannot resolve $target." }
                 return
             }
             val elapsedMs = (System.nanoTime() - startedNs) / 1e6
-            val hop = parseTracerouteHop(ttl, output, elapsedMs)
+            val hop = tracerouteHop(ttl, events, elapsedMs)
             reached = hop.reachedDestination
             withContext(Dispatchers.Main) { tracerouteLines = (tracerouteLines + hop.line).takeLast(200) }
             if (reached) break
@@ -11415,10 +11969,18 @@ class AppViewModel @JvmOverloads constructor(
             password = if (share.anonymous || share.authProfileId != null) "" else share.password,
             authProfileId = if (share.anonymous) null else share.authProfileId,
             notes = share.notes.trim(),
+            tunnelHost = if (share.tunnelId != null) share.tunnelHost.trim() else "",
         )
         if (normalized.address.isBlank()) {
             onInvalid("Address is required.")
             return null
+        }
+        normalized.tunnelId?.let { id ->
+            val tunnel = repository.getTunnel(id)
+            ShareRoute.cannotCarry(normalized.protocol, tunnel?.kind, tunnel?.name.orEmpty())?.let {
+                onInvalid(it)
+                return null
+            }
         }
         if (normalized.protocol != "CUSTOM" && normalized.port !in 1..65535) {
             onInvalid("Port must be between 1 and 65535.")
@@ -11456,8 +12018,18 @@ class AppViewModel @JvmOverloads constructor(
     fun saveNetworkShare(share: NetworkShareEntity) {
         viewModelScope.launch {
             try {
-                persistNetworkShare(share) { showNetworkShareMessage(it, isError = true) }
-                    ?.let { showNetworkShareMessage("Saved ${it.name}.") }
+                val previous = share.id.takeIf { it != 0 }?.let { id -> repository.getAllNetworkShares().firstOrNull { it.id == id } }
+                val saved = persistNetworkShare(share) { showNetworkShareMessage(it, isError = true) } ?: return@launch
+                showNetworkShareMessage("Saved ${saved.name}.")
+                if (previous != null && sharesRouteChanged(previous, saved)) {
+                    // Nothing may keep using the previous route: a share whose tunnel was just picked
+                    // must never stay connected directly, nor one whose tunnel was taken away keep it.
+                    val stopped = leaveShareRoute(previous, ShareRoute.now(repository, previous))
+                    if (stopped > 0) {
+                        showNetworkShareMessage("Saved ${saved.name}. Its route changed: $stopped transfer(s) stopped. Start them again to use the new route.")
+                    }
+                    viewModelScope.launch(Dispatchers.IO) { recheckShares(listOf(saved)) }
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 showNetworkShareMessage("Save failed: ${e.message ?: "unknown error"}", isError = true)
@@ -11478,6 +12050,8 @@ class AppViewModel @JvmOverloads constructor(
             repository.deleteSetting("share_bookmarks_${share.id}")
             allBookmarks.removeAll { it.shareId == share.id }
             if (browsingShare?.id == share.id) closeShareBrowser()
+            LiveRoutes.forget(LiveRoutes.share(share.id))
+            shareTunnelDownReasons.remove(share.id)
             showNetworkShareMessage("Deleted ${share.name}.")
         }
     }
@@ -11487,9 +12061,14 @@ class AppViewModel @JvmOverloads constructor(
             repository.getAllNetworkShares().firstOrNull { it.id == share.id }?.let {
                 repository.updateNetworkShare(it.copy(lastStatus = "checking"))
             }
-            val status = updateNetworkShareAvailability(share)
+            val check = updateNetworkShareAvailability(share)
             withContext(Dispatchers.Main) {
-                showNetworkShareMessage("${share.name}: $status on ${share.address}:${share.port}.")
+                showNetworkShareMessage(
+                    if (check.tunnelName == null) "${share.name}: ${check.status} on ${share.address}:${share.port}."
+                    else "${share.name}: ${check.status} through tunnel \"${check.tunnelName}\" on ${check.dialled}:${share.port}." +
+                        check.why?.let { " $it" }.orEmpty(),
+                    isError = check.why != null && check.tunnelName != null,
+                )
             }
         }
     }
@@ -11552,17 +12131,108 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    private suspend fun updateNetworkShareAvailability(share: NetworkShareEntity): String {
-        val ok = canConnect(share.address, share.port, timeoutMs = 1200)
+    /** What one availability check of a share found: [why] it failed, and the tunnel it went through, if any. */
+    private data class ShareCheck(val status: String, val why: String?, val tunnelName: String?, val dialled: String)
+
+    /**
+     * Checks [share] the way its connections go ([ShareRoute.now]): directly, or through its tunnel
+     * only, never directly, at its tunnel address. A tunnel that carries nothing is said to be down,
+     * as a host's is ([shareTunnelDownReasons]), and a check through a tunnel that reached the
+     * share is the share list's tunnel badge ([LiveRoutes.CHECK]).
+     */
+    private suspend fun updateNetworkShareAvailability(share: NetworkShareEntity): ShareCheck {
+        val route = ShareRoute.now(repository, share)
+        val tunnelId = route.tunnelId
+        val dialled = route.dialHost(share.address)
+        val why: String? = if (tunnelId == null) {
+            if (canConnect(share.address, share.port, timeoutMs = 1200)) null else "no answer"
+        } else {
+            try {
+                withContext(Dispatchers.IO) { ShareTunnelSockets.reach(route, share.protocol, dialled, share.port, ShareRoute.TUNNEL_CHECK_MS) }
+            } catch (e: TunnelCannotCarry) {
+                e.message ?: "This tunnel cannot carry this share."
+            }
+        }
         val now = System.currentTimeMillis()
-        val status = if (ok) "online" else "unreachable"
+        val status = if (why == null) "online" else "unreachable"
+        if (why == null) LiveRoutes.record(LiveRoutes.share(share.id), LiveRoutes.CHECK, tunnelId)
+        else LiveRoutes.drop(LiveRoutes.share(share.id), LiveRoutes.CHECK)
+        val down = why?.takeIf { tunnelId != null && TunnelManager.isTunnelDown(it) }
+        withContext(Dispatchers.Main) {
+            if (down == null) shareTunnelDownReasons.remove(share.id) else shareTunnelDownReasons[share.id] = down
+        }
         // Re-read before writing: the user may have edited (or deleted) this share while the probe
         // was in flight, and a blind copy(share) would resurrect stale row fields.
         val current = repository.getAllNetworkShares().firstOrNull { it.id == share.id }
         if (current != null) {
             repository.updateNetworkShare(current.copy(lastChecked = now, lastStatus = status))
         }
-        return status
+        val tunnelName = tunnelId?.let { repository.getTunnel(it)?.name ?: "#$it" }
+        return ShareCheck(status, why, tunnelName, dialled)
+    }
+
+    /** Checks [shares] again now, each shown as being checked until it answers. */
+    private suspend fun recheckShares(shares: List<NetworkShareEntity>) {
+        coroutineScope {
+            for (share in shares) {
+                launch {
+                    val current = repository.getAllNetworkShares().firstOrNull { it.id == share.id } ?: return@launch
+                    repository.updateNetworkShare(current.copy(lastStatus = "checking"))
+                    updateNetworkShareAvailability(current)
+                }
+            }
+        }
+    }
+
+    /** Whether [after] reaches the share another way than [before] did: its address, port, protocol or route. */
+    private fun sharesRouteChanged(before: NetworkShareEntity, after: NetworkShareEntity): Boolean =
+        before.tunnelId != after.tunnelId || before.tunnelHost != after.tunnelHost ||
+            before.address != after.address || before.port != after.port || before.protocol != after.protocol
+
+    /**
+     * The shares of the tunnels in [moved] changed route with their hosts ([routesMoved]): what
+     * they had open over the old route goes ([leaveShareRoute]) and each is checked again over the
+     * new one, so none keeps what its old route said.
+     */
+    private suspend fun sharesMoved(moved: RouteChanges.Moved) {
+        val shares = repository.getAllNetworkShares().filter { it.tunnelId in moved.tunnels }
+        if (shares.isEmpty()) return
+        for (share in shares) {
+            // Into the tunnel: it was direct. Out of it: it went through the tunnel.
+            val old = if (share.tunnelId in moved.tunnelled) ShareRoute.DIRECT else ShareRoute(share.tunnelId, share.tunnelHost)
+            leaveShareRoute(share, old)
+        }
+        viewModelScope.launch(Dispatchers.IO) { recheckShares(shares) }
+    }
+
+    /**
+     * Ends what [share] has open over [old], a route it no longer takes, as [leaveOldRoute] does for
+     * a host: the tunnel badge's record of it, its running transfers, an SFTP share's kept SSH
+     * session over that route, and the Files browser's connection, which reopens over the new
+     * route where it was. Returns how many transfers stopped.
+     */
+    private suspend fun leaveShareRoute(share: NetworkShareEntity, old: ShareRoute): Int {
+        LiveRoutes.forget(LiveRoutes.share(share.id))
+        if (share.protocol.uppercase(Locale.ROOT) == "SFTP") {
+            runCatching { shareSshCredentials(share) }.getOrNull()?.let { JschSftp.forgetCredentials(old.ssh(it)) }
+        }
+        return withContext(Dispatchers.Main) {
+            val running = sftpTransfers.filter { it.serverId == -share.id && it.status == SftpTransferStatus.InProgress }
+            running.forEach { cancelSftpTransfer(it.id) }
+            if (browsingShare?.id == share.id) {
+                val path = sharePath
+                val updated = repository.getAllNetworkShares().firstOrNull { it.id == share.id }
+                shareJob?.cancel()
+                closeShareBrowserClient()
+                if (updated == null) {
+                    closeShareBrowser()
+                } else {
+                    browsingShare = updated
+                    loadShareDir(path.ifBlank { null })
+                }
+            }
+            running.size
+        }
     }
 
     fun addNetworkShareFromScan(hit: NetworkShareScanHit) {
@@ -11623,14 +12293,15 @@ class AppViewModel @JvmOverloads constructor(
             val found = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
             try {
                 if (input.isBlank()) withContext(Dispatchers.Main) { refreshLanScan(force = false) }
+                val typed = LanNetwork.targets(input, if (input.isBlank()) lanLinks() else emptyList())
                 val targets = if (input.isBlank() && hostScanResults.isNotEmpty()) {
                     withContext(Dispatchers.Main) { hostScanResults.filter { it.isOnline }.map { it.ip } }
                 } else {
-                    expandScanTargets(input)
+                    (typed as? LanNetwork.Scope.Subnet)?.hosts.orEmpty()
                 }
                 if (targets.isEmpty()) {
                     withContext(Dispatchers.Main) {
-                        networkShareScanStatus = "Enter a /24 subnet like 192.168.1.0/24, or leave it blank on Wi-Fi/LAN."
+                        networkShareScanStatus = (typed as? LanNetwork.Scope.Refused)?.reason ?: "No host on this network answered."
                     }
                     return@launch
                 }
@@ -11739,37 +12410,7 @@ class AppViewModel @JvmOverloads constructor(
         shares
     }
 
-    private fun canConnect(host: String, port: Int, timeoutMs: Int): Boolean =
-        EndpointChecks.connect(host, port, timeoutMs).first >= 0f
-
-    private fun expandScanTargets(input: String): List<String> {
-        val trimmed = input.trim()
-        if (trimmed.isBlank()) return localIpv4Prefixes().firstOrNull()?.let { prefix ->
-            (1..254).map { "$prefix.$it" }
-        } ?: emptyList()
-        if (!trimmed.contains("/")) return listOf(trimmed)
-        val base = trimmed.substringBefore("/")
-        val cidr = trimmed.substringAfter("/").toIntOrNull() ?: return emptyList()
-        val octets = base.split(".").mapNotNull { it.toIntOrNull()?.takeIf { n -> n in 0..255 } }
-        if (octets.size != 4 || cidr != 24) return emptyList()
-        val prefix = octets.take(3).joinToString(".")
-        return (1..254).map { "$prefix.$it" }
-    }
-
-    private fun localIpv4Prefixes(): List<String> =
-        runCatching {
-            NetworkInterface.getNetworkInterfaces().toList()
-                .filter { it.isUp && !it.isLoopback }
-                .flatMap { it.inetAddresses.toList() }
-                .mapNotNull { addr ->
-                    val host = addr.hostAddress ?: return@mapNotNull null
-                    val parts = host.split(".")
-                    if (parts.size == 4 && parts.none { it.isBlank() } && !host.startsWith("127.")) {
-                        parts.take(3).joinToString(".")
-                    } else null
-                }
-                .distinct()
-        }.getOrDefault(emptyList())
+    private fun canConnect(host: String, port: Int, timeoutMs: Int): Boolean = portProbe.open(host, port, timeoutMs)
 
     // ── Network share browser (real SMB/FTP/SFTP/WebDAV file operations) ──
 
@@ -11784,19 +12425,33 @@ class AppViewModel @JvmOverloads constructor(
         return share.username to share.password
     }
 
-    /** Build a protocol client for [share]. SFTP shares honor key-based credential profiles. */
-    private suspend fun shareFsClient(share: NetworkShareEntity): RemoteFsClient {
-        if (share.protocol.uppercase(Locale.ROOT) == "SFTP" && !share.anonymous && share.authProfileId != null) {
+    /** An SFTP share's SSH login without its route: a key profile's key, else the user and password. */
+    private suspend fun shareSshCredentials(share: NetworkShareEntity): SshCredentials {
+        if (!share.anonymous && share.authProfileId != null) {
             val profile = repository.getAllProfiles().firstOrNull { it.id == share.authProfileId }
             if (profile != null && profile.authType == "key") {
                 val key = repository.getAllKeys().find { it.alias == profile.keyAlias }
                     ?: throw java.io.IOException("Key \"${profile.keyAlias}\" for profile \"${profile.profileName}\" no longer exists.")
-                return JschSftp(SshCredentials(share.address, share.port, profile.username, privateKeyPem = key.privateKey, certificate = key.certificate))
+                return SshCredentials(share.address, share.port, profile.username, privateKeyPem = key.privateKey, certificate = key.certificate)
             }
         }
         val (user, pass) = shareCredentials(share)
-        return ShareClients.forShare(share, user, pass)
+        return ShareClients.sftpCredentials(share, user, pass)
     }
+
+    /**
+     * Build a protocol client for [share], over the route it takes now ([ShareRoute.now]), and say
+     * which. SFTP shares honor key-based credential profiles.
+     */
+    private suspend fun routedShareClient(share: NetworkShareEntity): Pair<RemoteFsClient, ShareRoute> {
+        val route = ShareRoute.now(repository, share)
+        if (share.protocol.uppercase(Locale.ROOT) == "SFTP") return JschSftp(route.ssh(shareSshCredentials(share))) to route
+        val (user, pass) = shareCredentials(share)
+        return ShareClients.forShare(share, user, pass, route) to route
+    }
+
+    /** [routedShareClient]'s client alone, for a transfer's own connection. */
+    private suspend fun shareFsClient(share: NetworkShareEntity): RemoteFsClient = routedShareClient(share).first
 
     /**
      * The cached browsing connection, dialing it on first use. [shareClientDialLock] serializes
@@ -11820,13 +12475,14 @@ class AppViewModel @JvmOverloads constructor(
             // skip the close and leak the connection.
             withContext(NonCancellable + Dispatchers.IO) { runCatching { stale?.close() } }
 
-            val client = shareFsClient(share)
+            val (client, route) = routedShareClient(share)
             if (requestedGeneration != shareBrowserGeneration || browsingShare?.id != share.id) {
                 withContext(NonCancellable + Dispatchers.IO) { runCatching { client.close() } }
                 throw CancellationException("Share browser switched")
             }
             shareClient = client
             shareClientShareId = share.id
+            shareClientRoute = route
             client
         }
     }
@@ -11838,6 +12494,9 @@ class AppViewModel @JvmOverloads constructor(
         val client = shareClient
         shareClient = null
         shareClientShareId = null
+        shareClientRoute = ShareRoute.DIRECT
+        // Its connection has ended, so the Files header's tunnel badge goes with it.
+        LiveRoutes.end(LiveRoutes.BROWSER)
         if (client == null) return
         // Teardown can block on socket close, so it must leave the main thread — and it can't use
         // viewModelScope because that is already cancelled when onCleared calls this. Reuse the
@@ -11900,6 +12559,8 @@ class AppViewModel @JvmOverloads constructor(
                 val target = (path ?: sharePath.ifBlank { ShareClients.startPath(share, client) }).ifBlank { "/" }
                 val listing = client.list(target)
                 if (browsingShare?.id != share.id) return@launch  // browser switched; discard.
+                // The listing came over this route: the Files header's badge says so while it lasts.
+                LiveRoutes.record(LiveRoutes.share(share.id), LiveRoutes.BROWSER, shareClientRoute.tunnelId)
                 shareEntries = sortEntriesBy(listing, shareSortOption)
                 sharePath = target
                 // A directory change ends any active selection — the names no longer apply here.
@@ -11907,7 +12568,10 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (browsingShare?.id == share.id) shareError = e.message ?: "Share error"
+                if (browsingShare?.id == share.id) {
+                    shareError = e.message ?: "Share error"
+                    LiveRoutes.drop(LiveRoutes.share(share.id), LiveRoutes.BROWSER)
+                }
             } finally {
                 if (shareJob == coroutineContext[Job]) shareLoading = false
             }
@@ -14562,7 +15226,7 @@ class AppViewModel @JvmOverloads constructor(
     fun openFleetRun(runKey: String) {
         openFleetRunKey = runKey
         // The history is on Fleet's Broadcast tab.
-        fleetTabIndex = 1
+        fleetTabIndex = FleetTab.Broadcast.ordinal
         navigateTo(Screen.Fleet)
     }
 
@@ -14838,7 +15502,8 @@ class AppViewModel @JvmOverloads constructor(
                 // the real SSH result for that row.
                 // In the confirmed order, which a rolling run's batches follow.
                 resolvedIds != null -> allServers.associateBy { it.id }.let { byId -> resolvedIds.distinct().mapNotNull(byId::get) }
-                else -> allServers.filter { it.status == "online" && targets.matches(it) }
+                // Online hosts, and hosts with auto refresh off only when picked by name.
+                else -> fleetRunHosts(targets, allServers)
             }
             if (selected.isEmpty()) {
                 isBroadcastExecuting = false
@@ -14958,8 +15623,10 @@ class AppViewModel @JvmOverloads constructor(
      * in `sh`, with the host's saved sudo password on the command's input, never in the command.
      */
     private suspend fun broadcastHostPlain(srv: ServerEntity, template: String, sudo: Boolean = false) {
+        var used: SshCredentials? = null
         val result = try {
             val (creds, command) = savedScriptRun(srv, broadcastCommandFor(srv, template))
+            used = creds
             when {
                 !sudo -> sshTransport.execStream(creds, command) { chunk -> appendBroadcastChunk(srv.id, chunk) }
                 !RemoteCommands.hasSudo(hostOs(srv)) -> "SSH Error: " + getApplication<Application>().getString(R.string.broadcast_sudo_windows)
@@ -14971,6 +15638,7 @@ class AppViewModel @JvmOverloads constructor(
             if (e is CancellationException) throw e
             "SSH Error: ${e.message ?: "unknown error"}"
         }
+        used?.let { noteCommandsRoute(srv, it, result) }
         finishBroadcastResult(srv.id, result, sudo)
     }
 
@@ -15928,7 +16596,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (!config.isNullOrBlank()) withContext(Dispatchers.IO) { TunnelManager.stop(id) }
                 if (newNode) TailscaleNetwork.forget(id)
                 // Naming, or no longer naming, the Wi-Fi the phone is on moves its hosts now.
-                if (TunnelNetworks.goesDirect(before, wifi) != TunnelNetworks.goesDirect(direct, wifi)) leaveRouteOf(setOf(id), nowDirect = TunnelNetworks.goesDirect(direct, wifi))
+                routesMoved(RouteChanges.onListSaved(id, before, direct, wifi))
             }
         }
         return result.exceptionOrNull()?.let { it.message ?: "The tunnel could not be saved." }
@@ -15950,14 +16618,40 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * The phone joined or left a Wi-Fi ([was], [now]; null is none, or not known): the hosts of
-     * each tunnel that is not needed on one of the two leave the route they were on.
+     * each tunnel that is not needed on one of the two change route.
      */
     private suspend fun followNetwork(was: String?, now: String?) {
-        val moved = repository.tunnelsFlow.first()
-            .filter { TunnelNetworks.goesDirect(it.directWifi, was) != TunnelNetworks.goesDirect(it.directWifi, now) }
-        val (direct, tunnelled) = moved.partition { TunnelNetworks.goesDirect(it.directWifi, now) }
-        if (direct.isNotEmpty()) leaveRouteOf(direct.mapTo(HashSet()) { it.id }, nowDirect = true)
-        if (tunnelled.isNotEmpty()) leaveRouteOf(tunnelled.mapTo(HashSet()) { it.id }, nowDirect = false)
+        routesMoved(RouteChanges.onNetwork(repository.tunnelsFlow.first(), was, now))
+    }
+
+    /**
+     * The hosts of the tunnels in [moved] changed route: what they kept open over the old one goes
+     * ([leaveRouteOf]), the change is announced ([RouteChanges.moves]), and each is checked again
+     * over its new route at once, so none keeps showing what its old route said ("Offline (tunnel
+     * down)" on the Wi-Fi it now goes direct on, or "Online" from a direct check once it is behind
+     * a tunnel that is down).
+     */
+    private suspend fun routesMoved(moved: RouteChanges.Moved) {
+        if (moved.isEmpty()) return
+        if (moved.direct.isNotEmpty()) leaveRouteOf(moved.direct, nowDirect = true)
+        if (moved.tunnelled.isNotEmpty()) leaveRouteOf(moved.tunnelled, nowDirect = false)
+        RouteChanges.announce(moved)
+        viewModelScope.launch(Dispatchers.IO) { recheckHostsOf(moved.tunnels) }
+    }
+
+    /** Checks the hosts of [tunnelIds] again now, shown as being checked until each answers. */
+    private suspend fun recheckHostsOf(tunnelIds: Set<Int>) {
+        val hosts = repository.getAllServers().filter { it.tunnelId in tunnelIds && it.autoRefresh }
+        if (hosts.isEmpty()) return
+        markChecking(hosts)
+        coroutineScope {
+            for (host in hosts) {
+                launch {
+                    repository.getServerById(host.id)?.let { probeServer(it) }
+                    doneRechecking(listOf(host.id))
+                }
+            }
+        }
     }
 
     /**
@@ -15989,11 +16683,17 @@ class AppViewModel @JvmOverloads constructor(
         val forwards = repository.getAllPortForwards().filter { it.serverId == serverId && isTunnelActive(it.id) }
         forwards.forEach { stopTunnel(it.id) }
         val shells = activeSessions.filter { it.serverId == serverId && !it.userClosed }
+        val reconnect = autoRefreshOn(serverId)
         shells.forEach { shell ->
             runCatching { shell.session.close() }
-            reconnectSession(shell)
+            if (reconnect) {
+                reconnectSession(shell)
+            } else {
+                // Auto refresh off: closed on the old route, reconnected when the user asks.
+                shell.disconnectError = getApplication<Application>().getString(R.string.connection_lost_auto_refresh_off)
+            }
         }
-        return shells.size to forwards.size
+        return (if (reconnect) shells.size else 0) to forwards.size
     }
 
     /** Takes tunnel [id] down now; it starts again when a host next needs it. */
@@ -16019,7 +16719,7 @@ class AppViewModel @JvmOverloads constructor(
                 } else {
                     val now = System.currentTimeMillis()
                     val rules = repository.getAllRules().associateBy { it.id }
-                    active.filter { !it.acknowledged && it.mutedUntil < now }.forEach { alert ->
+                    active.filter { OpenAlerts.isFiring(it, now) }.forEach { alert ->
                         val rule = rules[alert.ruleId]
                         val subject = alertSubject(alert.serverId)
                         if (rule != null && subject != null) postAlertNotification(subject, rule, alert.currentValue)
@@ -16327,8 +17027,9 @@ class AppViewModel @JvmOverloads constructor(
     fun acknowledgeAllAlerts() {
         viewModelScope.launch {
             alertStateMutex.withLock {
+                val now = System.currentTimeMillis()
                 repository.getActiveAlerts()
-                    .filter { !it.acknowledged && it.mutedUntil < System.currentTimeMillis() }
+                    .filter { OpenAlerts.isFiring(it, now) }
                     .forEach {
                         recordAlertHistory(it, "acknowledged")
                         clearAlertNotification(it.ruleId, it.serverId)
@@ -16357,7 +17058,8 @@ class AppViewModel @JvmOverloads constructor(
                 val alert = repository.getActiveAlerts().find { it.id == alertId } ?: return@withLock
                 repository.muteAlert(alertId, 0L)
                 recordAlertHistory(alert.copy(mutedUntil = 0L), "unmuted")
-                if (alertsEnabled && !alert.acknowledged) {
+                // A paused alert stays quiet until a check after auto refresh is back on.
+                if (alertsEnabled && OpenAlerts.isFiring(alert.copy(mutedUntil = 0L), System.currentTimeMillis())) {
                     val rule = repository.getAllRules().find { it.id == alert.ruleId }
                     val subject = alertSubject(alert.serverId)
                     if (rule != null && subject != null) postAlertNotification(subject, rule, alert.currentValue)
@@ -16380,6 +17082,8 @@ class AppViewModel @JvmOverloads constructor(
                 triggeredTime = alert.triggeredTime,
                 historyTime = System.currentTimeMillis(),
                 status = status,
+                pausedAt = alert.pausedAt,
+                resumedAt = alert.resumedAt,
             )
         )
         repository.pruneAlertHistoryForServer(alert.serverId, alertHistoryLimit)
@@ -16501,6 +17205,8 @@ class AppViewModel @JvmOverloads constructor(
                 s.tunnelId?.let { put("tunnelId", it) }
                 put("tunnelHost", s.tunnelHost)
                 put("tags", s.tags)
+                s.tmuxControlMode?.let { put("tmuxControlMode", it) }
+                put("autoRefresh", s.autoRefresh)
             })
         }
         val keyArr = org.json.JSONArray()
@@ -16590,6 +17296,8 @@ class AppViewModel @JvmOverloads constructor(
                 put("runbookNotify", RunNotify.of(r.runbookNotify))
                 // A backup check's repository password; the backup file itself is encrypted.
                 if (r.secret.isNotEmpty()) put("secret", r.secret)
+                // A ping check's pings per round; one, the default, is left out.
+                if (r.pingCount != 1) put("pingCount", r.pingCount)
             })
         }
         val historyArr = org.json.JSONArray()
@@ -16608,6 +17316,7 @@ class AppViewModel @JvmOverloads constructor(
                 put("triggeredTime", h.triggeredTime)
                 put("historyTime", h.historyTime)
                 put("status", h.status)
+                put("pausedAt", h.pausedAt); put("resumedAt", h.resumedAt)
             })
         }
         val wolArr = org.json.JSONArray()
@@ -16653,12 +17362,14 @@ class AppViewModel @JvmOverloads constructor(
                 put("tunnelId", p.tunnelId ?: 0); put("tunnelHost", p.tunnelHost); put("notes", p.notes)
             })
         }
-        // VPN tunnels travel with the hosts that go through them; their configurations hold private
-        // keys and auth keys, which is one more reason a backup with hosts is encrypted. A Tailscale
-        // tunnel's node state is not here (getAllTunnels never returns it): a restored one signs in
-        // again as a new device instead of cloning this phone's.
+        // VPN tunnels travel with the hosts that go through them, and with the network shares that do
+        // when the hosts stay behind; their configurations hold private keys and auth keys, which is
+        // one more reason a backup with hosts or shares is encrypted. A Tailscale tunnel's node state
+        // is not here (getAllTunnels never returns it): a restored one signs in again as a new device
+        // instead of cloning this phone's.
         val tunnelArr = org.json.JSONArray()
-        for (tunnel in if (closedSelection.servers) tunnels else emptyList()) {
+        val shareTunnelIds = if (closedSelection.networkShares) networkShares.mapNotNullTo(HashSet()) { it.tunnelId } else emptySet()
+        for (tunnel in tunnels.filter { closedSelection.servers || it.id in shareTunnelIds }) {
             tunnelArr.put(org.json.JSONObject().apply {
                 put("id", tunnel.id); put("name", tunnel.name); put("kind", tunnel.kind); put("config", tunnel.config)
                 // The Wi-Fi networks its hosts dial directly on, each name as it is spelled.
@@ -16685,6 +17396,9 @@ class AppViewModel @JvmOverloads constructor(
                 put("notes", share.notes)
                 put("lastChecked", share.lastChecked)
                 put("lastStatus", share.lastStatus)
+                // Its VPN tunnel (0: none) and its address through it, as a host's.
+                put("tunnelId", share.tunnelId ?: 0)
+                put("tunnelHost", share.tunnelHost)
             })
         }
         val activeAlertArr = org.json.JSONArray()
@@ -16700,6 +17414,7 @@ class AppViewModel @JvmOverloads constructor(
                 put("currentValue", a.currentValue.toDouble()); put("thresholdValue", a.thresholdValue.toDouble())
                 put("severity", a.severity); put("triggeredTime", a.triggeredTime)
                 put("acknowledged", a.acknowledged); put("mutedUntil", a.mutedUntil)
+                put("pausedAt", a.pausedAt); put("resumedAt", a.resumedAt)
             })
         }
         val portForwardArr = org.json.JSONArray()
@@ -16723,7 +17438,7 @@ class AppViewModel @JvmOverloads constructor(
         // Everything else (theme, retention, scoring, interval, …) is kept.
         if (closedSelection.settings) {
             for (st in settings) {
-                if (st.key in DEVICE_LOCAL_SETTINGS || st.key.startsWith("sftp_last_path_")) continue
+                if (!settingGoesInBackups(st.key)) continue
                 settingsObj.put(st.key, st.value)
             }
         }
@@ -17448,12 +18163,18 @@ class AppViewModel @JvmOverloads constructor(
                             availableCredSlots--
                         }
 
-                        // VPN tunnels first, so restored hosts point at them. One already here with the
-                        // same name and configuration is reused; any other is added.
+                        // VPN tunnels first, so restored hosts and shares point at them. One already here
+                        // with the same name and configuration is reused; any other is added. Shares
+                        // restored without their hosts bring only the tunnels they go through.
                         val tunnelIdMap = mutableMapOf<Int, Int>()
-                        if (closedSelection.servers) {
+                        val backupShareArr = root.optJSONArray("networkShares") ?: org.json.JSONArray()
+                        val shareTunnelIds = if (closedSelection.networkShares) {
+                            (0 until backupShareArr.length()).mapNotNullTo(HashSet()) { backupShareArr.getJSONObject(it).optInt("tunnelId", 0).takeIf { id -> id != 0 } }
+                        } else emptySet()
+                        if (closedSelection.servers || shareTunnelIds.isNotEmpty()) {
                             val takenNames = localTunnelsAtStart.map { it.name.lowercase() }.toMutableSet()
                             for ((oldTunnelId, o) in backupTunnels) {
+                                if (!closedSelection.servers && oldTunnelId !in shareTunnelIds) continue
                                 val tunnelName = o.optString("name").trim()
                                 val tunnelConfig = o.optString("config")
                                 val kind = o.optString("kind", TunnelKinds.WIREGUARD)
@@ -17538,6 +18259,9 @@ class AppViewModel @JvmOverloads constructor(
                                     tunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { tunnelIdMap[it] ?: MISSING_TUNNEL_ID },
                                     tunnelHost = o.optString("tunnelHost", ""),
                                     tags = HostTags.format(HostTags.parse(o.optString("tags", ""))),
+                                    tmuxControlMode = jsonNullableBoolean(o, "tmuxControlMode"),
+                                    // Backups from before it was a choice: checked by itself, as then.
+                                    autoRefresh = o.optBoolean("autoRefresh", true),
                                 )
                             ).toInt()
                             if (oldId != 0) serverIdMap[oldId] = newId
@@ -17653,6 +18377,8 @@ class AppViewModel @JvmOverloads constructor(
                                     target = target,
                                     runbookScriptId = restoredScriptId(o.optJSONObject("runbookScript")),
                                     runbookNotify = RunNotify.of(o.optString("runbookNotify")),
+                                    // A count a check cannot use (0, more than ten) comes back as one ping.
+                                    pingCount = o.optInt("pingCount", 1).takeIf { EndpointChecks.pingCountProblem(it) == null } ?: 1,
                                 )
                             )
                             repository.getAllRules().find { sameRule(it, mappedServerId, metric, threshold, window, target) }?.let { restoredRule ->
@@ -17680,6 +18406,11 @@ class AppViewModel @JvmOverloads constructor(
                                 if (oldActiveAlertId > 0) activeAlertIdMap[oldActiveAlertId] = existingAlert.id
                                 continue
                             }
+                            // Paused in the backup, it waits for a check here too. Not paused there, it
+                            // pauses now when its host's auto refresh is off here, as if turned off here.
+                            val pausedAt = o.optLong("pausedAt", 0L)
+                            val resumedAt = o.optLong("resumedAt", 0L)
+                            val hostPaused = mappedServerId > 0 && repository.getServerById(mappedServerId)?.autoRefresh == false
                             val restoredAlert = ActiveAlertEntity(
                                     ruleId = mappedRuleId, serverId = mappedServerId, metricName = metric,
                                     currentValue = o.optDouble("currentValue", 0.0).toFloat(),
@@ -17688,6 +18419,8 @@ class AppViewModel @JvmOverloads constructor(
                                     triggeredTime = o.optLong("triggeredTime", System.currentTimeMillis()),
                                     acknowledged = o.optBoolean("acknowledged", false),
                                     mutedUntil = o.optLong("mutedUntil", 0L),
+                                    pausedAt = if (hostPaused && pausedAt <= resumedAt) System.currentTimeMillis() else pausedAt,
+                                    resumedAt = resumedAt,
                                 )
                             val newAlertId = repository.insertAlert(restoredAlert).toInt()
                             if (oldActiveAlertId > 0) activeAlertIdMap[oldActiveAlertId] = newAlertId
@@ -17734,6 +18467,8 @@ class AppViewModel @JvmOverloads constructor(
                                     triggeredTime = triggeredTime,
                                     historyTime = historyTime,
                                     status = status,
+                                    pausedAt = o.optLong("pausedAt", 0L),
+                                    resumedAt = o.optLong("resumedAt", 0L),
                                 )
                             )
                             existingHistoryKeys.add(historyKey)
@@ -17804,8 +18539,10 @@ class AppViewModel @JvmOverloads constructor(
                         // Network shares (dedup by endpoint + path; auth profile ids are re-pointed).
                         // shareIdMap tracks old id → restored/existing id so per-share settings
                         // (share_bookmarks_{id}) can follow their share, mirroring serverIdMap.
+                        // The route is part of the key, as a host's is: a share saved here directly is not
+                        // the backup's copy that goes through a tunnel, or the reverse.
                         val existingSharesByKey = repository.getAllNetworkShares()
-                            .associateBy { "${it.protocol.uppercase(Locale.ROOT)}|${it.address.lowercase(Locale.ROOT)}|${it.port}|${it.sharePath.trim('/')}" }
+                            .associateBy { "${it.protocol.uppercase(Locale.ROOT)}|${it.address.lowercase(Locale.ROOT)}|${it.port}|${it.sharePath.trim('/')}|${serverRoute(it.tunnelId, it.tunnelHost)}" }
                             .toMutableMap()
                         val existingShareKeys = existingSharesByKey.keys.toMutableSet()
                         val shareIdMap = mutableMapOf<Int, Int>()
@@ -17819,7 +18556,10 @@ class AppViewModel @JvmOverloads constructor(
                             val sharePath = o.optString("sharePath", "").trim('/')
                             if (address.isBlank()) continue
                             val oldShareId = o.optInt("id", 0)
-                            val key = "$protocol|${address.lowercase(Locale.ROOT)}|$port|$sharePath"
+                            val key = "$protocol|${address.lowercase(Locale.ROOT)}|$port|$sharePath|${backupRoute(o)}"
+                            // A tunnel the backup has but this phone could not restore stays named, so the
+                            // share fails closed ("no longer exists") instead of going direct.
+                            val shareTunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { tunnelIdMap[it] ?: MISSING_TUNNEL_ID }
                             if (key in existingShareKeys) {
                                 // Duplicate of a share we already have — its bookmarks re-point there.
                                 existingSharesByKey[key]?.let { if (oldShareId != 0) shareIdMap[oldShareId] = it.id }
@@ -17844,6 +18584,8 @@ class AppViewModel @JvmOverloads constructor(
                                     notes = o.optString("notes", ""),
                                     lastChecked = o.optLong("lastChecked", 0L),
                                     lastStatus = o.optString("lastStatus", "unknown"),
+                                    tunnelId = shareTunnelId,
+                                    tunnelHost = if (shareTunnelId != null) o.optString("tunnelHost", "").trim() else "",
                                 )
                             )
                             if (oldShareId != 0) shareIdMap[oldShareId] = newShareId.toInt()
@@ -17903,7 +18645,7 @@ class AppViewModel @JvmOverloads constructor(
                             val perSharePrefixes = listOf("share_bookmarks_")
                             while (it.hasNext()) {
                                 val originalKey = it.next()
-                                if (originalKey in DEVICE_LOCAL_SETTINGS || originalKey in BackupAccess.APP_LOCK_SETTINGS) continue
+                                if (!settingGoesInBackups(originalKey) || originalKey in BackupAccess.APP_LOCK_SETTINGS) continue
                                 var newKey = originalKey
                                 val prefix = perServerPrefixes.firstOrNull { p -> originalKey.startsWith(p) }
                                 if (prefix != null) {
@@ -18073,6 +18815,9 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 reconcileHostLimit("Restored data exceeds the free Play Store host limit. Choose the one host to keep.")
+                // The ping counts and Host Scan's choices are read when the app starts: read the restored
+                // ones now that they are saved, so they show and the next ping does not save the old ones back.
+                if (result.first) loadPingCounts()
                 // Restored tmux sessions are offered to attach again, as after a restart.
                 if (result.first) restorablePersistentSessions = withContext(Dispatchers.IO) { repository.getPersistentSessions() }
                 // A restore that brought the assistant's settings left it off; stop a server still running.
@@ -18090,6 +18835,8 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun jsonNullableString(obj: org.json.JSONObject, key: String): String? =
         if (!obj.has(key) || obj.isNull(key)) null else obj.optString(key)
+
+    private fun jsonNullableBoolean(obj: org.json.JSONObject, key: String): Boolean? = BackupHistory.nullableBoolean(obj, key)
 }
 
 internal fun activeHttpProbe(target: String, port: Int): String {
@@ -18208,26 +18955,6 @@ internal fun extractReferralServer(response: String): String? {
     return null
 }
 
-/** One parsed hop of the TTL-stepped ping traceroute (see AppViewModel.pingSteppedTraceroute). */
-internal data class TracerouteHop(val line: String, val reachedDestination: Boolean)
-
-// IP captures must end on an alphanumeric so IPv6's own colons stay in the capture while the
-// delimiter (":" after an IPv4, or the space in "From 10.0.0.1 icmp_seq=…") stays out.
-private val TRACE_HOP_IP = Regex("""[Ff]rom ([0-9a-fA-F.:]*[0-9a-fA-F])[:\s]""")
-private val TRACE_ECHO_REPLY = Regex("""bytes from ([0-9a-fA-F.:]*[0-9a-fA-F])[:\s].*time=([\d.]+)""")
-
-internal fun parseTracerouteHop(ttl: Int, pingOutput: String, elapsedMs: Double): TracerouteHop {
-    val reply = TRACE_ECHO_REPLY.find(pingOutput)
-    if (reply != null) {
-        return TracerouteHop("%2d  %s  %s ms".format(ttl, reply.groupValues[1], reply.groupValues[2]), true)
-    }
-    val hop = TRACE_HOP_IP.find(pingOutput)?.groupValues?.get(1)
-    return if (hop != null) {
-        TracerouteHop("%2d  %s  ~%.0f ms".format(ttl, hop, elapsedMs), false)
-    } else {
-        TracerouteHop("%2d  *".format(ttl), false)
-    }
-}
 
 internal fun readName(data: ByteArray, startOffset: Int, packetLength: Int = data.size): Pair<String, Int> {
     val labels = mutableListOf<String>()

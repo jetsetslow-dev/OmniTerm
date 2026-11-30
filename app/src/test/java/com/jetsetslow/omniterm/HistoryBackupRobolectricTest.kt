@@ -4,14 +4,18 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.ActiveAlertEntity
+import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
+import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.FleetRunEntity
 import com.jetsetslow.omniterm.data.FleetRunHistory
 import com.jetsetslow.omniterm.data.McpCallEntity
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
+import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.ServerEntity
@@ -22,6 +26,8 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BackupContents
 import com.jetsetslow.omniterm.ui.BackupHistory
 import com.jetsetslow.omniterm.ui.BackupSelection
+import com.jetsetslow.omniterm.ui.HostSort
+import com.jetsetslow.omniterm.ui.KEEP_ALIVE_PROMPT_SETTING
 import com.jetsetslow.omniterm.ui.backupTooLargeToRestore
 import com.jetsetslow.omniterm.ui.hashPinForStorage
 import kotlinx.coroutines.CompletableDeferred
@@ -29,6 +35,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -66,7 +73,9 @@ class HistoryBackupRobolectricTest {
     @Test
     fun historyFollowsItsHostsToAnotherPhoneAndIsNotAddedTwice() = withModel { model, main, repo, db ->
         val minute = System.currentTimeMillis() / 60_000 * 60_000 - 3 * 60 * 60_000L
-        val web = repo.insertServer(host("web")).toInt()
+        // web's new tmux sessions start in control mode, as last chosen there, and its auto refresh
+        // is off: OmniTerm leaves it alone on the other phone too.
+        val web = repo.insertServer(host("web").copy(tmuxControlMode = true, autoRefresh = false)).toInt()
         val dbHost = repo.insertServer(host("db")).toInt()
         repo.recordFleetRun(
             // A push, written with sudo: the file by name, where it went as the command.
@@ -79,7 +88,7 @@ class HistoryBackupRobolectricTest {
             ),
         )
         repo.recordFleetRun(FleetRunEntity(runKey = "run-2", startedAt = minute + 60_000, finishedAt = minute + 61_000, command = "df -h"), emptyList())
-        repo.upsertPersistentSession(PersistentSessionEntity(tmuxName = "omniterm-abc", serverId = web, serverName = "web", createdAt = minute))
+        repo.upsertPersistentSession(PersistentSessionEntity(tmuxName = "omniterm-abc", serverId = web, serverName = "web", createdAt = minute, controlMode = true))
         repo.upsertStacks(listOf(StackRegistryEntity(serverId = dbHost, runtime = "docker", project = "media", workingDir = "/srv/media", configFiles = "/srv/media/compose.yml", lastSeenAt = minute)))
         // Two samples in one minute become their average; the next minute is a point of its own.
         repo.insertMetric(sample(web, minute, cpu = 10f))
@@ -123,7 +132,17 @@ class HistoryBackupRobolectricTest {
         assertTrue("a host not on this phone matches none of its hosts", hosts.getValue("retired").serverId < 0)
         assertEquals("up 3 days", hosts.getValue("web").output)
 
-        assertEquals(listOf(webHere to "omniterm-abc"), repo.getPersistentSessions().map { it.serverId to it.tmuxName })
+        assertEquals(
+            "a saved session comes back with the mode it started in",
+            listOf(Triple(webHere, "omniterm-abc", true)),
+            repo.getPersistentSessions().map { Triple(it.serverId, it.tmuxName, it.controlMode) },
+        )
+        assertEquals("and its host with its tmux choice", true, repo.getAllServers().single { it.name == "web" }.tmuxControlMode)
+        assertEquals(
+            "a restored host keeps whether it is checked by itself; the phone's own db keeps its own",
+            mapOf("web" to false, "db" to true),
+            repo.getAllServers().associate { it.name to it.autoRefresh },
+        )
         waitWhileOnMain(main) { model.restorablePersistentSessions.isEmpty() }
         assertEquals("media", repo.getAllStacks().single { it.serverId == dbHere }.project)
 
@@ -219,6 +238,89 @@ class HistoryBackupRobolectricTest {
         restore(model, main, backup, BackupSelection(automation = false))
         assertEquals(emptyList<Any>(), repo.getAutomationGrants())
         assertNull(repo.getSetting(McpSettings.TOKEN_HASH))
+    }
+
+    /** The answer to "Keep sessions active in background?" comes back with the settings. */
+    @Test
+    fun theKeepAliveAnswerComesBackWithTheSettings() = withModel { model, main, repo, db ->
+        repo.insertSetting("background_keep_alive", "true")
+        withContext(main) { model.answerKeepAlivePrompt(grant = false) }
+        waitWhileOnMain(main) { !model.keepAlivePromptAnswered }
+        withTimeout(5_000) { while (repo.getSetting(KEEP_ALIVE_PROMPT_SETTING) == null) delay(10) }
+        val backup = export(model, main, BackupSelection())
+
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        waitWhileOnMain(main) { model.keepAlivePromptAnswered }
+        restore(model, main, backup, BackupSelection())
+        assertEquals("not_now", repo.getSetting(KEEP_ALIVE_PROMPT_SETTING))
+        assertEquals("true", repo.getSetting("background_keep_alive"))
+        waitWhileOnMain(main) { !model.keepAlivePromptAnswered }
+    }
+
+    /**
+     * The fix round's remembered choices come back with the settings, and show at once: each
+     * ping count, Host Scan's pings, SNMP and ports, the host sort, and a Ping rule's count. The
+     * ping counts and Host Scan's are read when the app starts, so a restore reads them again.
+     */
+    @Test
+    fun theRememberedPingAndScanChoicesComeBackAndShowAtOnce() = withModel { model, main, repo, db ->
+        val restored = mapOf(
+            "ping_count_tools" to "0", "ping_count_host" to "9", "host_scan_pings" to "3",
+            "host_scan_snmp" to "false", "host_scan_ports" to "1161,2222,8007", "host_sort" to "memory",
+        )
+        restored.forEach { (key, value) -> repo.insertSetting(key, value) }
+        repo.insertRule(
+            AlertRuleEntity(serverId = 0, metricName = EndpointChecks.PING, thresholdValue = 200f, severity = "WARNING", target = "192.0.2.1", pingCount = 5),
+        )
+        val backup = export(model, main, BackupSelection())
+
+        // A phone as it starts: nothing saved, each choice at its default.
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        val fresh = withContext(main) { AppViewModel(application) }
+        val freshStore = ViewModelStore().also { it.put("fresh", fresh) }
+        try {
+            waitWhileOnMain(main) { fresh.hostSort != HostSort.Name }
+            fun shown() = listOf(fresh.toolPingCount, fresh.hostPingCount, fresh.hostScanPings, fresh.hostScanSnmp.toString(),
+                listOf(fresh.hostScanSnmpPort, fresh.hostScanSshPort, fresh.hostScanProxmoxPort).joinToString(","), fresh.hostSort.settingValue)
+            val defaults = withContext(main) { shown() }
+            assertTrue("the fresh phone starts at its defaults: $defaults", restored.values.toList() != defaults)
+
+            restore(fresh, main, backup, BackupSelection())
+            restored.forEach { (key, value) -> assertEquals("$key is saved", value, repo.getSetting(key)) }
+            clearsOnMainWithin(main, 5_000) { shown() != restored.values.toList() }
+            assertEquals("and shows at once", restored.values.toList(), withContext(main) { shown() })
+            assertEquals("the Ping rule keeps its count", listOf(5), repo.getAllRules().filter { it.metricName == EndpointChecks.PING }.map { it.pingCount })
+        } finally {
+            clearViewModelsAndAwaitTerminalJobs(freshStore, main)
+        }
+    }
+
+    /**
+     * An open alert comes back as it was: a paused one paused, with when; one on a host whose auto
+     * refresh is off pauses, as it would have had auto refresh been turned off on this phone.
+     */
+    @Test
+    fun aPausedAlertComesBackPausedAndOneOnAPausedHostPauses() = withModel { model, main, repo, db ->
+        val paused = repo.insertServer(host("nas").copy(autoRefresh = false)).toInt()
+        val checked = repo.insertServer(host("web")).toInt()
+        for (server in listOf(paused, checked)) {
+            repo.insertRule(AlertRuleEntity(serverId = server, metricName = "CPU Usage", thresholdValue = 90f, severity = "WARNING", notes = "cpu $server"))
+        }
+        val rules = repo.getAllRules().associate { it.serverId to it.id }
+        // Paused on the phone the backup came from, and not paused although its host is off.
+        repo.insertAlert(ActiveAlertEntity(ruleId = rules.getValue(checked), serverId = checked, metricName = "CPU Usage",
+            currentValue = 97f, thresholdValue = 90f, severity = "WARNING", triggeredTime = 1_000L, pausedAt = 5_000L))
+        repo.insertAlert(ActiveAlertEntity(ruleId = rules.getValue(paused), serverId = paused, metricName = "CPU Usage",
+            currentValue = 95f, thresholdValue = 90f, severity = "WARNING", triggeredTime = 1_000L))
+        val backup = export(model, main, BackupSelection())
+
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        restore(model, main, backup, BackupSelection())
+        val byHost = repo.getActiveAlerts().associateBy { repo.getServerById(it.serverId)!!.name }
+        assertEquals("both come back", setOf("nas", "web"), byHost.keys)
+        assertEquals("a paused alert comes back paused, with when", 5_000L, byHost.getValue("web").pausedAt)
+        assertTrue(OpenAlerts.isPaused(byHost.getValue("web")))
+        assertTrue("one on a host with auto refresh off pauses", OpenAlerts.isPaused(byHost.getValue("nas")))
     }
 
     @Test

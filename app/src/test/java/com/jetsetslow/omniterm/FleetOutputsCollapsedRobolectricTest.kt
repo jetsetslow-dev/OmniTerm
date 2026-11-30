@@ -2,13 +2,10 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
@@ -21,11 +18,10 @@ import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.FleetScreen
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -66,6 +62,9 @@ class FleetOutputsCollapsedRobolectricTest {
                 id = repo.insertServer(
                     ServerEntity(name = "Collapsed fixture", host = "fixture.invalid", username = "fixture", status = "online"),
                 ).toInt()
+                // Before the model reads its settings: a run in tmux never shows "complete" here, and
+                // an earlier class's broadcast_in_tmux=true, read after the switch below, ran one.
+                repo.insertSetting("broadcast_in_tmux", "false")
                 val model = withContext(main) { AppViewModel(application, AnsweringHost()) }
                 store.put("test", model)
                 waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
@@ -82,16 +81,16 @@ class FleetOutputsCollapsedRobolectricTest {
                 }
             }
             runBlocking { withContext(main) { model.runFleetBroadcast("uptime", listOf(id)) } }
-            awaitText("complete")
+            awaitText("complete", model, main)
             assertNoText(HOST_OUTPUT)
 
             composeTestRule.onNodeWithText("Collapsed fixture").performClick()
-            awaitText(HOST_OUTPUT)
+            awaitText(HOST_OUTPUT, model, main)
 
             runBlocking { withContext(main) { model.fleetTabIndex = 0 } }
             composeTestRule.waitForIdle()
             runBlocking { withContext(main) { model.fleetTabIndex = 1 } }
-            awaitText("complete")
+            awaitText("complete", model, main)
             assertNoText(HOST_OUTPUT)
         } finally {
             runBlocking {
@@ -106,9 +105,17 @@ class FleetOutputsCollapsedRobolectricTest {
         }
     }
 
-    private fun awaitText(text: String) {
-        composeTestRule.waitUntil(10_000) {
-            composeTestRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+    /** Waits for [text]; when it does not show, says whether the run itself had ended (2026-11-23: twice in one evening's gates, never since). */
+    private fun awaitText(text: String, model: AppViewModel, main: CoroutineDispatcher) {
+        try {
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (e: ComposeTimeoutException) {
+            val run = runBlocking {
+                withContext(main) { "running: ${model.isBroadcastExecuting}, in tmux: ${model.broadcastInTmux}, cards: ${model.broadcastResults.map { it.status }}" }
+            }
+            throw AssertionError("\"$text\" did not show within 10 s; the run: $run", e)
         }
     }
 
@@ -122,11 +129,6 @@ class FleetOutputsCollapsedRobolectricTest {
     private fun isLinuxAarch64(): Boolean =
         System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
             System.getProperty("os.arch").equals("aarch64", ignoreCase = true)
-
-    /** A resumed lifecycle that may be observed from the test's own main thread. */
-    private object AnyThreadLifecycle : LifecycleOwner {
-        override val lifecycle: Lifecycle = LifecycleRegistry.createUnsafe(this).apply { currentState = Lifecycle.State.RESUMED }
-    }
 
     /** A host whose broadcast command prints [HOST_OUTPUT]; everything else gets nothing. */
     private class AnsweringHost : SshTransport {
@@ -151,16 +153,6 @@ class FleetOutputsCollapsedRobolectricTest {
             rows: Int,
             onPhaseChange: ((String) -> Unit)?,
         ): TerminalSession = IdleShell()
-    }
-
-    private class IdleShell : TerminalSession {
-        override val output = MutableSharedFlow<ByteArray>(replay = 1)
-        override val closed = MutableStateFlow(false)
-        override val exitStatus = MutableStateFlow<Int?>(null)
-        override val remoteExited = MutableStateFlow(false)
-        override suspend fun write(bytes: ByteArray) = Unit
-        override suspend fun resize(cols: Int, rows: Int) = Unit
-        override fun close() { closed.value = true }
     }
 
     private companion object {

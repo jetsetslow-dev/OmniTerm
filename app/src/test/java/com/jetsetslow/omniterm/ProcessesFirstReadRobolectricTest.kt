@@ -1,7 +1,6 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
-import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.ViewModelStore
@@ -20,8 +19,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -137,15 +134,5 @@ class ProcessesFirstReadRobolectricTest {
             rows: Int,
             onPhaseChange: ((String) -> Unit)?,
         ): TerminalSession = IdleShell()
-    }
-
-    private class IdleShell : TerminalSession {
-        override val output = MutableSharedFlow<ByteArray>(replay = 1)
-        override val closed = MutableStateFlow(false)
-        override val exitStatus = MutableStateFlow<Int?>(null)
-        override val remoteExited = MutableStateFlow(false)
-        override suspend fun write(bytes: ByteArray) = Unit
-        override suspend fun resize(cols: Int, rows: Int) = Unit
-        override fun close() { closed.value = true }
     }
 }

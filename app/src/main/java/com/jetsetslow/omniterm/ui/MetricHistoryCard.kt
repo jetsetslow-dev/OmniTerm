@@ -1,0 +1,173 @@
+package com.jetsetslow.omniterm.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.data.ServerEntity
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+
+/**
+ * A host's stored CPU, RAM and temperature history, an hour a point, over a range picked from
+ * 1, 7 and 30 days (no longer than History keeps). It reloads while open as samples arrive, at most
+ * once every [refreshThrottleMs]; it loaded once, so a screen left open went stale. Every series is
+ * drawn in the host's [accent]: amber and red would read as a warning. It needs no connection, so an
+ * offline host's history opens from its Servers card ([MetricHistoryDialog]) as well as in Monitor.
+ */
+@Composable
+fun MetricHistoryCard(
+    viewModel: AppViewModel,
+    srv: ServerEntity,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    refreshThrottleMs: Long = 60_000,
+) {
+    val retention = viewModel.metricsRetentionDays
+    val ranges = remember(retention) { historyRanges(retention) }
+    var picked by rememberSaveable(srv.id) { mutableIntStateOf(defaultHistoryDays(retention)) }
+    // A range Settings no longer keeps falls back to the default.
+    val days = if (ranges.any { it.days == picked && it.enabled }) picked else defaultHistoryDays(retention)
+    var loaded by remember(srv.id) { mutableStateOf<MetricHistoryWindow?>(null) }
+    LaunchedEffect(srv.id, days) {
+        if (loaded?.let { it.end - it.start != days * DAY_MS } == true) loaded = null
+        while (true) {
+            val revision = viewModel.metricHistoryRevision(srv.id)
+            loaded = viewModel.loadMetricHistory(srv.id, days)
+            snapshotFlow { viewModel.metricHistoryRevision(srv.id) }.first { it != revision }
+            delay(refreshThrottleMs)
+        }
+    }
+
+    OmniCard(modifier = modifier.fillMaxWidth()) {
+        Text(
+            stringResource(R.string.history_title_days, days),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ranges.forEach { range ->
+                FilterChip(
+                    selected = range.days == days,
+                    enabled = range.enabled,
+                    onClick = { picked = range.days },
+                    label = { Text(stringResource(R.string.history_range_days, range.days), fontSize = 11.sp) },
+                    modifier = Modifier.testTag("history.range.${range.days}"),
+                )
+            }
+        }
+        if (ranges.any { !it.enabled }) {
+            Text(
+                pluralStringResource(R.plurals.history_range_limited, retention, retention),
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        val window = loaded
+        when {
+            window == null -> Text(stringResource(R.string.history_loading), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            window.rows.isEmpty() -> Text(
+                stringResource(R.string.history_none),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("history.none"),
+            )
+            else -> HistoryCharts(window, accent, viewModel.measurementSystem)
+        }
+    }
+}
+
+@Composable
+private fun HistoryCharts(window: MetricHistoryWindow, accent: Color, measurementSystem: MeasurementSystem) {
+    val series = remember(window) { buildHourlyMetricSeries(window.rows) }
+    val range = window.start to window.end
+    @Composable
+    fun hours(n: Int) = pluralStringResource(R.plurals.history_hours, n, n)
+    MetricLineChart(
+        points = series.cpu.map { it.value },
+        timestamps = series.cpu.map { it.timestamp },
+        color = accent,
+        label = stringResource(R.string.cpu_hourly_avg),
+        unit = "%",
+        window = range,
+        countText = hours(series.cpu.size),
+    )
+    Spacer(Modifier.height(12.dp))
+    MetricLineChart(
+        points = series.ram.map { it.value },
+        timestamps = series.ram.map { it.timestamp },
+        color = accent,
+        label = stringResource(R.string.ram_hourly_avg),
+        unit = "%",
+        window = range,
+        countText = hours(series.ram.size),
+    )
+    if (series.temperature.isNotEmpty()) {
+        val displayed = series.temperature.map { celsiusToDisplay(it.value, measurementSystem) }
+        Spacer(Modifier.height(12.dp))
+        MetricLineChart(
+            points = displayed,
+            timestamps = series.temperature.map { it.timestamp },
+            color = accent,
+            label = stringResource(R.string.temperature_hourly_avg),
+            unit = temperatureUnit(measurementSystem),
+            maxY = maxOf(celsiusToDisplay(100f, measurementSystem), displayed.max()),
+            window = range,
+            countText = hours(series.temperature.size),
+        )
+    }
+    Spacer(Modifier.height(4.dp))
+    Text(
+        stringResource(
+            R.string.history_footer,
+            hours(series.cpu.size),
+            pluralStringResource(R.plurals.history_samples, window.rows.size, window.rows.size),
+        ),
+        fontSize = 10.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("history.footer"),
+    )
+}
+
+/** [srv]'s history from its Servers card, offline or not. */
+@Composable
+fun MetricHistoryDialog(viewModel: AppViewModel, srv: ServerEntity, accent: Color, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.host_history_title, srv.name)) },
+        text = {
+            Column(Modifier.verticalScrollWithIndicators(rememberScrollState())) {
+                MetricHistoryCard(viewModel, srv, accent)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
+    )
+}

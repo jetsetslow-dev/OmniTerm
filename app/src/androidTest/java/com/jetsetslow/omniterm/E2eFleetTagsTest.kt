@@ -57,8 +57,7 @@ class E2eFleetTagsTest {
             composeRule.onNodeWithText("Edit Server Configuration").performClick()
             composeRule.onNodeWithTag("server.tags").performScrollTo().performTextClearance()
             composeRule.onNodeWithTag("server.tags").performTextInput("$TAG, $OTHER_TAG, ${TAG.uppercase()}")
-            composeRule.onNodeWithText("Next").performClick()
-            composeRule.onNodeWithText("Next").performClick()
+            // Save is on every tab of the editor.
             composeRule.onNodeWithText("Update Server").performClick()
             composeRule.waitForIdle()
             if (composeRule.onAllNodesWithText("Save anyway").fetchSemanticsNodes().isNotEmpty()) {

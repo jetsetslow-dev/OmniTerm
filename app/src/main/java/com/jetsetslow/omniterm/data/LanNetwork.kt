@@ -1,0 +1,104 @@
+package com.jetsetslow.omniterm.data
+
+import java.util.Locale
+
+/**
+ * The local network a LAN sweep covers: the IPv4 subnet of the Wi-Fi or Ethernet network the phone
+ * is on, at its real prefix length. Host Scan (with its SNMP discovery) and the network-share scan
+ * both sweep it. Plain Kotlin over what [AndroidLanLinks] reads from Android, so the choice of
+ * network and the address arithmetic are tested on the JVM.
+ *
+ * Host Scan used to take the first IPv4 interface Android listed and assume a /24: on a phone with
+ * mobile data or a VPN up that could be the wrong network, and on a /23 it missed half the LAN.
+ */
+object LanNetwork {
+    enum class Kind { WIFI, ETHERNET, VPN, CELLULAR, OTHER }
+
+    /** One IPv4 address the phone has, on a network of [kind]; [active] is the network Android routes over. */
+    data class Link(val kind: Kind, val address: String, val prefixLength: Int, val active: Boolean = false)
+
+    /** What a sweep covers, or why it cannot run. */
+    sealed interface Scope {
+        /** The phone's [address] on [network]/[prefixLength], and the [hosts] to probe there. */
+        data class Subnet(val address: String, val network: String, val prefixLength: Int, val hosts: List<String>) : Scope {
+            val cidr: String get() = "$network/$prefixLength"
+        }
+
+        data class Refused(val reason: String) : Scope
+    }
+
+    /** The widest subnet a sweep takes: a /22, 1,022 addresses. */
+    const val WIDEST_PREFIX = 22
+
+    /** The narrowest that still has an address other than its own network and broadcast. */
+    private const val NARROWEST_PREFIX = 30
+
+    const val NO_LAN = "Join a Wi-Fi or Ethernet network to scan it: a scan never covers mobile data or a VPN."
+
+    /**
+     * The subnet of the network the phone is on: the active Wi-Fi or Ethernet network, or else
+     * the first Wi-Fi or Ethernet one. VPN and mobile-data addresses are never swept.
+     */
+    fun scope(links: List<Link>): Scope {
+        val lan = links.filter { (it.kind == Kind.WIFI || it.kind == Kind.ETHERNET) && parse(it.address) != null }
+        val pick = lan.firstOrNull { it.active } ?: lan.firstOrNull() ?: return Scope.Refused(NO_LAN)
+        return subnet(pick.address, pick.prefixLength)
+    }
+
+    /**
+     * The addresses of [address]'s subnet at [prefixLength], from its first host to its last
+     * (network and broadcast left out); refused, with the reason, for one wider than a /22 or
+     * without a host address.
+     */
+    fun subnet(address: String, prefixLength: Int): Scope {
+        val ip = parse(address) ?: return Scope.Refused("$address is not an IPv4 address.")
+        if (prefixLength !in 0..32) return Scope.Refused("/$prefixLength is not a prefix length.")
+        if (prefixLength < WIDEST_PREFIX) {
+            val size = 1L shl (32 - prefixLength)
+            return Scope.Refused(
+                "This network is a /$prefixLength (${"%,d".format(Locale.ROOT, size)} addresses), wider than the " +
+                    "/$WIDEST_PREFIX (${"%,d".format(Locale.ROOT, (1L shl (32 - WIDEST_PREFIX)) - 2)} addresses) a scan covers, " +
+                    "so it was not scanned.",
+            )
+        }
+        if (prefixLength > NARROWEST_PREFIX) return Scope.Refused("A /$prefixLength has no other address to scan.")
+        val mask = (0xFFFFFFFFL shl (32 - prefixLength)) and 0xFFFFFFFFL
+        val network = ip and mask
+        val broadcast = network or (mask.inv() and 0xFFFFFFFFL)
+        val hosts = (network + 1 until broadcast).map(::format)
+        return Scope.Subnet(format(ip), format(network), prefixLength, hosts)
+    }
+
+    /**
+     * What a typed share-scan target covers: one address, or a subnet as `a.b.c.d/n` (a /22 to a
+     * /30); blank is the phone's own network ([scope]).
+     */
+    fun targets(input: String, links: List<Link>): Scope {
+        val typed = input.trim()
+        if (typed.isEmpty()) return scope(links)
+        if ('/' !in typed) {
+            return if (parse(typed) != null) Scope.Subnet(typed, typed, 32, listOf(typed)) else Scope.Refused(TYPED)
+        }
+        val prefix = typed.substringAfter('/').toIntOrNull() ?: return Scope.Refused(TYPED)
+        if (parse(typed.substringBefore('/')) == null) return Scope.Refused(TYPED)
+        return subnet(typed.substringBefore('/'), prefix)
+    }
+
+    private const val TYPED = "Enter an address, or a subnet like 192.168.1.0/24 (a /22 to a /30), or leave it blank on Wi-Fi or Ethernet."
+
+    private fun parse(address: String): Long? {
+        val parts = address.trim().split('.')
+        if (parts.size != 4) return null
+        var value = 0L
+        for (part in parts) {
+            if (part.isEmpty() || part.length > 3 || part.any { !it.isDigit() }) return null
+            val octet = part.toInt()
+            if (octet > 255) return null
+            value = (value shl 8) or octet.toLong()
+        }
+        return value
+    }
+
+    private fun format(value: Long): String =
+        listOf(24, 16, 8, 0).joinToString(".") { ((value shr it) and 0xFF).toString() }
+}

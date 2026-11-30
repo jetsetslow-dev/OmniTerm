@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm
 
-import android.Manifest
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
@@ -40,7 +39,14 @@ import org.junit.Test
  *   a pooled session from before, and not when its tunnel cannot connect;
  * - on a Wi-Fi a tunnel is listed as not needed on, its host is reached directly, and off that
  *   list it is behind the tunnel again;
- * - a tunnel a host still uses cannot be deleted.
+ * - a bookmark on a host reached through the tunnel shows its badge in Files' Bookmarks;
+ * - a tunnel whose peer never answers is named as the reason its host is offline ("is not
+ *   answering"), and a host whose route changes (its tunnel's Wi-Fi list saved, the phone leaving
+ *   or rejoining that Wi-Fi) is checked again over its new route without a refresh;
+ * - a tunnel a host still uses cannot be deleted;
+ * - the host list's badge names the tunnel only while a host's connection goes through it, and a
+ *   host's own Ping is refused while the host is reached only through its tunnel, but runs on the
+ *   Wi-Fi the tunnel is not needed on (screenshots `vpn-*` in the app's files folder).
  * Run with `./scripts/test-hosts.sh suite E2eVpnTunnelTest omniterm_e2e_vpn=yes wg_client_key
  * wg_server_pub user pass`. Everything it adds is removed again.
  */
@@ -61,7 +67,7 @@ class E2eVpnTunnelTest {
         fun has(tag: String) = composeRule.showsNode(hasTestTag(tag))
         val stamp = System.currentTimeMillis().toString().takeLast(6)
         val tunnelName = "E2E WireGuard $stamp"
-        val conf = wireGuardConf(clientKey, serverPub, endpoint = "10.0.2.2:51820", dns = "10.77.0.1")
+        val conf = wireGuardTestConf(clientKey, serverPub, endpoint = "10.0.2.2:51820", dns = "10.77.0.1")
         val added = mutableListOf<Int>()
 
         fun broadcast(serverId: Int, command: String) = composeRule.tunnelBroadcast(vm, serverId, command)
@@ -81,6 +87,7 @@ class E2eVpnTunnelTest {
             return vm.servers.value.single { it.name == name }.id.also { added += it }
         }
 
+        val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
         try {
             // Added on the screen: a broken configuration says why and cannot be saved.
             composeRule.runOnUiThread { vm.navigateTo(Screen.VpnTunnels) }
@@ -110,6 +117,11 @@ class E2eVpnTunnelTest {
             assertTrue("a handshake happened", TunnelManager.statuses.value.getValue(tunnel.id).lastHandshake > 0)
             composeRule.waitUntil(10_000) { has("vpn.status.${tunnel.id}") }
             composeRule.onNodeWithTag("vpn.status.${tunnel.id}").assert(hasText("Connected", substring = true))
+            // Its badge names the tunnel while its connection goes through it, and its own Ping,
+            // which would go directly, is refused.
+            composeRule.assertTunnelBadge(vm, inside, tunnel.id, tunnelName, shot = "vpn-badge-through-tunnel")
+            composeRule.assertBookmarkBadge(vm, inside, tunnelName, shot = "vpn-bookmark-badge")
+            composeRule.assertHostPing(vm, vm.servers.value.single { it.id == inside }, tunnelName, refused = true, shot = "vpn-ping-refused")
 
             // A host that answers directly...
             val direct = addHost("E2E VPN direct $stamp", "127.0.0.1", 2201, null)
@@ -130,28 +142,31 @@ class E2eVpnTunnelTest {
             // A tunnel that cannot connect fails closed too.
             var brokenSaved: String? = "pending"
             composeRule.runOnUiThread {
-                vm.saveTunnel(null, "E2E broken $stamp", wireGuardConf(clientKey, serverPub, endpoint = "10.0.2.2:51829", dns = null)) { brokenSaved = it }
+                vm.saveTunnel(null, "E2E broken $stamp", wireGuardTestConf(clientKey, serverPub, endpoint = "10.0.2.2:51829", dns = null)) { brokenSaved = it }
             }
             composeRule.waitUntil(15_000) { brokenSaved != "pending" }
             assertEquals(null, brokenSaved)
             composeRule.waitUntil(15_000) { vm.tunnels.value.any { it.name == "E2E broken $stamp" } }
             val broken = vm.tunnels.value.single { it.name == "E2E broken $stamp" }
-            val stranded = addHost("E2E VPN stranded $stamp", "127.0.0.1", 2201, broken.id)
+            // Its address through the tunnel is inside the tunnel's AllowedIPs, so a dial waits on
+            // the peer: 127.0.0.1 through it would be refused at once as outside them.
+            val stranded = addHost("E2E VPN stranded $stamp", "127.0.0.1", 2201, broken.id, tunnelHost = "10.77.0.1")
             val (strandedStatus, strandedOut) = broadcast(stranded, "echo vpn-$stamp-stranded")
             assertFalse("never reached directly: $strandedOut", strandedOut.contains("vpn-$stamp-stranded"))
             assertTrue(strandedOut, strandedStatus != BroadcastStatus.Success)
+            // Nothing answers at its peer's Endpoint: the host is offline because of its tunnel, in
+            // the tunnel's name, rather than timing out like a host that is down.
+            fun downReason(): String? { var reason: String? = null; composeRule.runOnUiThread { reason = vm.tunnelDownReasons[stranded] }; return reason }
+            composeRule.runOnUiThread { vm.refreshServer(stranded) }
+            composeRule.waitUntil(90_000) { downReason()?.contains("is not answering") == true }
+            val silent = downReason().orEmpty()
+            assertTrue(silent, silent.contains("Tunnel \"${broken.name}\" is not answering: its WireGuard peer has not replied since the tunnel started."))
+            composeRule.assertTunnelDown(vm, stranded, shot = "vpn-silent-peer")
 
             // On a Wi-Fi its tunnel is not needed on, the stranded host is reached directly: the
             // tunnel cannot connect, so an answer can only have come the direct way. Android gives
             // the Wi-Fi's name with the location permission, which a user allows in the editor.
-            val instrumentation = InstrumentationRegistry.getInstrumentation()
-            listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).forEach {
-                instrumentation.uiAutomation.grantRuntimePermission(context.packageName, it)
-            }
-            instrumentation.uiAutomation.executeShellCommand("cmd location set-location-enabled true").close()
-            CurrentWifi.refresh()
-            composeRule.waitUntil(30_000) { CurrentWifi.state.value.name != null }
-            val wifi = CurrentWifi.state.value.name!!
+            val wifi = composeRule.currentWifiName()
             composeRule.onNodeWithTag("vpn.edit.${broken.id}").performScrollTo().performClick()
             composeRule.waitUntil(10_000) { has("vpn.wifi.current") }
             composeRule.onNodeWithTag("vpn.wifi.current").performScrollTo().performClick()
@@ -160,9 +175,25 @@ class E2eVpnTunnelTest {
             composeRule.waitUntil(15_000) { vm.tunnels.value.single { it.id == broken.id }.directWifi == wifi }
             composeRule.waitUntil(10_000) { has("vpn.direct.${broken.id}") }
             composeRule.onNodeWithTag("vpn.direct.${broken.id}").assert(hasText("On “$wifi” now: its hosts connect directly."))
+            // Saving the list checked the host again, directly: no longer down because of its tunnel.
+            composeRule.waitUntil(60_000) { downReason() == null }
+            // Leaving that Wi-Fi (Wi-Fi off: the phone goes on over mobile data, which no list
+            // names) puts it behind the tunnel and checks it again there; rejoining checks it
+            // directly again. No refresh asked for. A made-up Wi-Fi name does not last on a phone:
+            // Android's next report of the real network puts the real name back within seconds.
+            WifiOff().use {
+                composeRule.waitUntil(60_000) { CurrentWifi.state.value.name == null }
+                composeRule.waitUntil(90_000) { downReason()?.contains("is not answering") == true }
+                composeRule.assertTunnelDown(vm, stranded, shot = "vpn-recheck-elsewhere")
+            }
+            composeRule.waitUntil(90_000) { CurrentWifi.state.value.name == wifi }
+            composeRule.waitUntil(60_000) { downReason() == null }
             val (homeStatus, homeOut) = broadcast(stranded, "echo vpn-$stamp-home")
             assertEquals(homeOut, BroadcastStatus.Success, homeStatus)
             assertTrue(homeOut, homeOut.contains("vpn-$stamp-home"))
+            // Direct there: no badge, and its own Ping runs.
+            composeRule.assertNoTunnelBadge(vm, stranded, broken.name, shot = "vpn-home-wifi-no-badge")
+            composeRule.assertHostPing(vm, vm.servers.value.single { it.id == stranded }, broken.name, refused = false, shot = "vpn-home-wifi-ping")
 
             // Off the list again, it is back behind its tunnel: the direct session from a moment
             // ago is not reused, and it fails instead of going direct.
@@ -173,6 +204,8 @@ class E2eVpnTunnelTest {
             val (awayStatus, awayOut) = broadcast(stranded, "echo vpn-$stamp-away")
             assertFalse("never reached directly once the Wi-Fi is off the list: $awayOut", awayOut.contains("vpn-$stamp-away"))
             assertTrue(awayOut, awayStatus != BroadcastStatus.Success)
+            composeRule.assertNoTunnelBadge(vm, stranded, broken.name)
+            composeRule.assertHostPing(vm, vm.servers.value.single { it.id == stranded }, broken.name, refused = true, shot = "vpn-away-ping-refused")
 
             // A tunnel hosts still use cannot be deleted.
             var refusal: String? = "pending"
@@ -182,6 +215,9 @@ class E2eVpnTunnelTest {
             assertTrue(refusal!!, refusal!!.contains("E2E VPN inside $stamp"))
             assertTrue(vm.tunnels.value.any { it.id == tunnel.id })
         } finally {
+            // What Android reports, after the location permission this suite gave.
+            CurrentWifi.refresh()
+            runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
             composeRule.runOnUiThread {
                 added.forEach { id -> vm.servers.value.find { it.id == id }?.let { vm.deleteServer(it) } }
             }
@@ -193,11 +229,5 @@ class E2eVpnTunnelTest {
             }
             TunnelManager.stopAll()
         }
-    }
-
-    private fun wireGuardConf(clientKey: String, serverPub: String, endpoint: String, dns: String?) = buildString {
-        append("[Interface]\nPrivateKey = $clientKey\nAddress = 10.77.0.2/32\n")
-        if (dns != null) append("DNS = $dns\n")
-        append("\n[Peer]\nPublicKey = $serverPub\nEndpoint = $endpoint\nAllowedIPs = 10.77.0.0/24\nPersistentKeepalive = 15\n")
     }
 }

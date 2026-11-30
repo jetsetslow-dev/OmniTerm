@@ -55,7 +55,13 @@
     <string name="disk_mounts">"Disk Mounts"</string>
     <string name="network">"Network"</string>
     <string name="per_interface_rates_appear_after_the">"Per-interface rates appear after the next refresh."</string>
-    <string name="str_7_day_history">"7-DAY HISTORY"</string>
+    <string name="history_title_days">"%1$d-DAY HISTORY"</string>
+    <string name="history_range_days">"%1$dd"</string>
+    <string name="history_none">"No history for this host in this range yet. OmniTerm records it while it checks the host."</string>
+    <string name="history_loading">"Loading history…"</string>
+    <string name="history_footer">"%1$s with data · %2$s"</string>
+    <string name="history_chart_description">"%1$s: %2$s with data, %3$s"</string>
+    <string name="host_history_title">"%1$s history"</string>
     <string name="cpu">"↓ CPU"</string>
     <string name="mem">"↓ MEM"</string>
     <string name="cpu_2">"CPU"</string>
@@ -235,7 +241,6 @@
     <string name="select_keypair_alias">"Select Keypair Alias:"</string>
     <string name="no_credentials_profiles_found_go_to">"No credentials profiles found. Go to Tools → Auth &amp; keys to create one or enter a raw password."</string>
     <string name="select_credentials_profile">"Select Credentials Profile:"</string>
-    <string name="test_connection">"Test Connection"</string>
     <string name="server_notes">"Server Notes"</string>
     <string name="keep_alive_interval">"Keep alive interval:"</string>
     <string name="use_ssh_payload_compression">"Use SSH Payload compression"</string>
@@ -310,6 +315,12 @@
     <string name="ack_all">"Ack All"</string>
     <string name="mute_1h">"MUTE 1H"</string>
     <string name="muted">"MUTED"</string>
+    <string name="alert_paused">"PAUSED"</string>
+    <string name="paused_incidents">"Paused incidents"</string>
+    <string name="alert_paused_auto_refresh_off">"Paused: auto refresh off · since %1$s"</string>
+    <string name="alert_paused_until_checked">"Paused until this host's next check · since %1$s"</string>
+    <string name="alert_history_paused">"Paused %1$s"</string>
+    <string name="alert_history_paused_resumed">"Paused %1$s · resumed %2$s"</string>
     <string name="unmute">"UNMUTE"</string>
     <string name="default_alert_rules">"Default alert rules"</string>
     <string name="no_alert_history_yet">"No alert history yet."</string>
@@ -327,6 +338,34 @@
     <string name="sweep_your_local_network_and_gather">"Sweep your local network and gather as much detail as possible per host: hostname, MAC + vendor, and which common ports answer. Tap a host for actions — save it, ping, port scan, and more."</string>
     <string name="scanning_network">"Scanning network…"</string>
     <string name="no_hosts_yet_run_a_scan">"No hosts yet — run a scan."</string>
+    <string name="host_scan_pings">"Pings per address (1 to 5)"</string>
+    <string name="host_scan_cancel">"Cancel scan"</string>
+    <string name="host_scan_advanced">"Advanced options"</string>
+    <string name="host_scan_snmp">"Look for SNMP devices"</string>
+    <string name="host_scan_snmp_privacy">"Sends each address on this network one SNMP v2c request with the community “public” and one SNMP v3 discovery request, which carries no user or password. No other community is sent, and nothing leaves your local network."</string>
+    <string name="host_scan_snmp_port">"SNMP port"</string>
+    <string name="host_scan_ssh_port">"SSH port"</string>
+    <string name="host_scan_proxmox_port">"Proxmox VE port"</string>
+    <string name="host_scan_badge_snmp_v2c">"SNMP v2c"</string>
+    <string name="host_scan_badge_snmp_v3">"SNMP v3"</string>
+    <string name="host_scan_badge_ssh">"SSH :%1$d"</string>
+    <string name="host_scan_badge_proxmox">"Proxmox VE :%1$d"</string>
+    <string name="host_scan_engine_id">"Engine ID %1$s · %2$s"</string>
+    <string name="host_scan_ssh_open">"SSH is open on port %1$d"</string>
+    <string name="host_scan_add_snmp">"Add as SNMP device"</string>
+    <string name="host_scan_add_snmp_v2c">"Answers the community “public” over v2c. Opens the Add dialog filled in."</string>
+    <string name="host_scan_add_snmp_v3">"Answers SNMP v3. Opens the Add dialog filled in; enter its user and passwords."</string>
+    <string name="host_scan_add_proxmox">"Add as Proxmox VE server"</string>
+    <string name="host_scan_add_proxmox_detail">"Port %1$d answers. Opens the Add dialog filled in; enter its API token."</string>
+    <string name="host_scan_progress">"Scanning %1$s: %2$d of %3$d addresses"</string>
+    <plurals name="host_scan_found">
+        <item quantity="one">"Found %1$d device on %2$s."</item>
+        <item quantity="other">"Found %1$d devices on %2$s."</item>
+    </plurals>
+    <plurals name="host_scan_cancelled">
+        <item quantity="one">"Cancelled after %1$d of %2$d addresses on %3$s: %4$d device found."</item>
+        <item quantity="other">"Cancelled after %1$d of %2$d addresses on %3$s: %4$d devices found."</item>
+    </plurals>
     <string name="pick_lan_host">"Pick LAN host"</string>
     <string name="pick_a_lan_host">"Pick a LAN host"</string>
     <string name="hostname_or_ip_address">"Hostname or IP address"</string>
@@ -433,6 +472,8 @@
     <string name="scales_text_across_all_screens">"Scales text across all screens."</string>
     <string name="keep_sessions_alive_in_background">"Keep sessions alive in background"</string>
     <string name="maintain_active_ssh_sftp_sessions_when">"Maintain active SSH/SFTP sessions when app is minimized"</string>
+    <string name="keep_alive_permissions_missing">"Notification access or the battery-optimization exemption is off, so Android may stop background sessions."</string>
+    <string name="keep_alive_permissions_granted">"Notification access and the battery-optimization exemption are on."</string>
     <string name="theme">"Theme"</string>
     <string name="applies_to_new_terminal_sessions_existing">"Applies to new terminal sessions. Existing sessions keep their current buffer."</string>
     <string name="smart_swipe_input">"Smart swipe input"</string>
@@ -448,6 +489,10 @@
     <string name="discard_changes">"Discard changes?"</string>
     <string name="you_have_unsaved_settings_changes_leave">"You have unsaved settings changes. Leave without saving them?"</string>
     <string name="keep_editing">"Keep editing"</string>
+    <string name="editor_unsaved_changes">"Your changes here are not saved. Discard them?"</string>
+    <string name="editor_test">"Test"</string>
+    <string name="editor_testing">"Testing…"</string>
+    <string name="editor_tab_problem">"Needs attention"</string>
     <string name="authenticate_to_save">"Authenticate to save"</string>
     <string name="enter_your_app_pin_to_apply">"Enter your app PIN to apply these changes."</string>
     <string name="omniterm_terminal_console">"OmniTerm Terminal Console"</string>
@@ -615,7 +660,6 @@
     <string name="per_core">"PER-CORE (%1$s)"</string>
     <string name="tcp">"TCP: %1$s"</string>
     <string name="total">"total ↓%1$s ↑%2$s"</string>
-    <string name="data_points_over_the_last_7">"%1$s data points over the last 7 days"</string>
     <string name="reading_the_process_list">"Reading the process list…"</string>
     <string name="procs">"%1$s Procs"</string>
     <string name="the_process_list_came_back_empty">"The process list came back empty — this host may not support the command, or its output was not understood."</string>
@@ -691,6 +735,22 @@
     <string name="terminal_input">"Terminal input"</string>
     <string name="use_this_when_an_incognito_keyboard">"Use this when an incognito keyboard does not expose clipboard history."</string>
     <string name="terminal_paste">"Terminal paste"</string>
+    <plurals name="history_hours">
+        <item quantity="one">"%1$d hour"</item>
+        <item quantity="other">"%1$d hours"</item>
+    </plurals>
+    <plurals name="history_samples">
+        <item quantity="one">"%1$d sample"</item>
+        <item quantity="other">"%1$d samples"</item>
+    </plurals>
+    <plurals name="history_runs">
+        <item quantity="one">"in %1$d stretch"</item>
+        <item quantity="other">"in %1$d stretches"</item>
+    </plurals>
+    <plurals name="history_range_limited">
+        <item quantity="one">"History keeps %1$d day (Settings → Retention Window), so longer ranges are off."</item>
+        <item quantity="other">"History keeps %1$d days (Settings → Retention Window), so longer ranges are off."</item>
+    </plurals>
     <plurals name="paste_characters">
         <item quantity="one">"Paste %1$d character?"</item>
         <item quantity="other">"Paste %1$d characters?"</item>
@@ -859,6 +919,7 @@
     <string name="snmp_title">"SNMP devices"</string>
     <string name="snmp_intro">"Switches, routers, UPSes and printers, read over SNMP from this phone every 30 seconds while this screen is open. Read-only: nothing on a device is changed."</string>
     <string name="snmp_add">"Add device"</string>
+    <string name="snmp_find">"Find devices"</string>
     <string name="snmp_none">"No SNMP devices yet."</string>
     <string name="snmp_delete_title">"Delete %1$s?"</string>
     <string name="snmp_delete_text">"Its address, community and passwords are removed from this phone, with its alert rules and their incidents."</string>
@@ -957,7 +1018,7 @@
     <string name="this_may_take_a_little_while">"This may take a little while. Please wait."</string>
     <string name="free_play_store_restore_is_limited">"Free Play Store restore is limited to %1$s host%2$s."</string>
     <string name="lock_when_returning_after">"Lock when returning after"</string>
-    <string name="the_countdown_starts_once_omniterm_is">"The countdown starts once OmniTerm is no longer visible. Rotation doesn't start it, and on Android 11 and later it keeps running if Android closes OmniTerm in the background. Restarting the phone, a force stop, a crash or an update always locks."</string>
+    <string name="the_countdown_starts_once_omniterm_is">"The countdown starts once OmniTerm is no longer visible. Rotation doesn't start it, and on Android 11 and later it keeps running if Android closes OmniTerm in the background. Closing OmniTerm yourself (Back twice, or swiping it away in Recents), restarting the phone, a force stop, a crash or an update always locks."</string>
     <string name="lock_now">"Lock now"</string>
     <string name="lock_now_after_saving">"Save or discard your changes to lock now."</string>
     <string name="custom">"Custom"</string>
@@ -1036,6 +1097,28 @@
     <string name="total_2">"Total"</string>
     <string name="online_3">"Online"</string>
     <string name="offline">"Offline"</string>
+    <string name="offline_tunnel_down">"Offline (tunnel down)"</string>
+    <string name="tunnel_down_title">"Offline: its VPN tunnel is down"</string>
+    <string name="open_vpn_tunnels">"Open VPN tunnels"</string>
+    <string name="ping_through_tunnel_unavailable">"Ping through %1$s isn't available yet. This host is reached only through that VPN tunnel here, and a ping from the phone would go to it directly."</string>
+    <string name="traceroute_through_tunnel_unavailable">"Traceroute through %1$s isn't available yet. This host is reached only through that VPN tunnel here, and a trace from the phone would go to it directly."</string>
+    <string name="ping_progress">"%1$d of %2$d sent · %3$d%% lost"</string>
+    <string name="ping_progress_until_stopped">"%1$d sent · %2$d%% lost · until you stop it"</string>
+    <string name="ping_done">"Done: %1$d sent, %2$d received, %3$d%% lost"</string>
+    <string name="ping_stopped">"Stopped: %1$s. %2$d sent, %3$d received, %4$d%% lost"</string>
+    <string name="ping_average">"average %1$s ms"</string>
+    <string name="ping_stop_user">"you tapped Stop"</string>
+    <string name="ping_stop_left">"you left the screen"</string>
+    <string name="ping_stop_background">"OmniTerm went to the background"</string>
+    <string name="ping_stop_network">"the phone's network changed"</string>
+    <string name="ping_scan_until_stopped">"Echo requests from this device until you stop them"</string>
+    <plurals name="ping_scan_requests">
+        <item quantity="one">"%1$d echo request from this device"</item>
+        <item quantity="other">"%1$d echo requests from this device"</item>
+    </plurals>
+    <string name="ping_count_check_label">"Pings per check (1-10)"</string>
+    <string name="ping_count_check_hint">"Sent one a second each time the check runs. With more than one, the check shows how many were lost; it alerts on their average time, or when none replied."</string>
+    <string name="tunnel_badge_description">"Connected through tunnel %1$s"</string>
     <string name="multi_select">"Multi-select"</string>
     <string name="add_server">"Add server"</string>
     <string name="actions">"Actions"</string>
@@ -1485,8 +1568,20 @@
     <string name="sort_by_status">"Status (online first)"</string>
     <string name="sort_by_health">"Health (lowest first)"</string>
     <string name="sort_by_latency">"Latency (fastest first)"</string>
+    <string name="sort_by_cpu">"CPU use (highest first)"</string>
+    <string name="sort_by_memory">"Memory use (highest first)"</string>
     <string name="last_seen_ago">"Last seen %1$s ago"</string>
     <string name="last_seen_just_now">"Last seen just now"</string>
+    <string name="auto_refresh_on">"Auto refresh on"</string>
+    <string name="auto_refresh_off">"Auto refresh off"</string>
+    <string name="auto_refresh_turn_off">"Turn off auto refresh"</string>
+    <string name="auto_refresh_turn_on">"Turn on auto refresh"</string>
+    <string name="auto_refresh_last_checked_ago">"Last checked %1$s ago"</string>
+    <string name="auto_refresh_last_checked_just_now">"Last checked just now"</string>
+    <string name="auto_refresh_offline_checked_ago">"Offline when checked %1$s ago"</string>
+    <string name="auto_refresh_offline_checked_just_now">"Offline when checked just now"</string>
+    <string name="check_skipped_auto_refresh_off">"skipped: auto refresh off"</string>
+    <string name="connection_lost_auto_refresh_off">"Connection lost. Auto refresh is off for this host, so it does not reconnect by itself: tap Reconnect."</string>
     <string name="wake_2">"WAKE"</string>
     <string name="magic_packet_sent_to">"Magic packet sent to %1$s"</string>
     <string name="failed_to_send_magic_packet_to">"Failed to send magic packet to %1$s"</string>
@@ -1958,6 +2053,7 @@
     <string name="token_use_ok">"Succeeded"</string>
     <string name="token_use_failed">"Failed"</string>
     <string name="token_use_refused">"Refused"</string>
+    <string name="token_use_skipped">"Skipped: auto refresh off"</string>
     <string name="token_use_open_run">"Open the run"</string>
     <string name="run_notify_title">"Notifications"</string>
     <string name="run_notify_off">"Off"</string>
@@ -1991,8 +2087,8 @@
     <string name="mcp_approval_question">"Run %1$s on %2$s?"</string>
     <!-- VPN tunnels (Tools → VPN tunnels, and the host editor) -->
     <string name="vpn_title">"VPN tunnels"</string>
-    <string name="vpn_intro">"Reach hosts through WireGuard or Tailscale without using the phone's VPN. A tunnel runs inside OmniTerm only: just the connections to the hosts you pick go through it, and it starts when one of them needs it."</string>
-    <string name="vpn_never_direct">"A host with a tunnel always goes through it and never connects directly, even when the tunnel is down. The one exception is a Wi-Fi you list on the tunnel as one it is not needed on."</string>
+    <string name="vpn_intro">"Reach hosts and network shares through WireGuard or Tailscale without using the phone's VPN. A tunnel runs inside OmniTerm only: just the connections to the hosts and shares you pick go through it, and it starts when one of them needs it."</string>
+    <string name="vpn_never_direct">"A host or share with a tunnel always goes through it and never connects directly, even when the tunnel is down. The one exception is a Wi-Fi you list on the tunnel as one it is not needed on."</string>
     <string name="vpn_direct_wifi_header">"Not needed on these Wi-Fi networks"</string>
     <string name="vpn_direct_wifi_help">"On a Wi-Fi listed here, such as your home network, hosts that use this tunnel connect directly, at their own address. On any other network, or when OmniTerm cannot tell which Wi-Fi the phone is on, they go through the tunnel."</string>
     <string name="vpn_direct_wifi_name">"Wi-Fi name"</string>
@@ -2043,7 +2139,7 @@
         <item quantity="one">"%d connection"</item>
         <item quantity="other">"%d connections"</item>
     </plurals>
-    <string name="vpn_used_by_none">"No host uses it yet. Pick it in a host's settings."</string>
+    <string name="vpn_used_by_none">"No host or share uses it yet. Pick it in a host's or a share's settings."</string>
     <string name="vpn_used_by">"Used by %1$s"</string>
     <string name="vpn_edit">"Edit"</string>
     <string name="vpn_stop">"Stop"</string>
@@ -2075,8 +2171,6 @@
     <string name="vpn_nebula_config_hint">Paste your Nebula YAML with pki.ca, pki.cert and pki.key inline (| blocks), static_host_map and lighthouse.hosts.</string>
     <string name="vpn_nebula_privacy">Your certificates and key stay encrypted on this phone and in encrypted backups. Only your own lighthouses and nodes are contacted. Use numeric Nebula addresses. A static endpoint may be IP:port or a host name and port, which the phone looks up with its own DNS. Unsafe routes are not supported. OmniTerm replaces tun, listen and firewall: no VPN device, only an automatic UDP transport port, outgoing TCP with replies only. Debug, DNS, metrics, control services and relay hosting are disabled. Paste a configuration to test it; an empty edit keeps the stored one.</string>
     <string name="vpn_nebula_status">Running as %1$s · TCP data: %2$d bytes in, %3$d out · Last handshake unavailable</string>
-    <string name="vpn_nebula_test">Test</string>
-    <string name="vpn_nebula_testing">Testing…</string>
     <string name="vpn_nebula_test_host">Host’s Nebula IP address to test</string>
     <string name="vpn_nebula_test_port">Port to test</string>
     <string name="vpn_nebula_test_ok">Connected through Nebula. The test tunnel is now stopped.</string>
@@ -2091,8 +2185,13 @@
     <string name="vpn_access_keep">Leave either token field empty to keep its saved value. Saved credentials are never shown again.</string>
     <string name="vpn_access_privacy">Opt-in: Test and hosts using this tunnel contact Cloudflare, a third party. Cloudflare receives your service token, the hostname and your public IP, and carries your encrypted SSH traffic. Saving alone makes no connection.</string>
     <string name="vpn_access_host_help">Set the host’s Address through the tunnel to this same Access hostname. Cloudflare selects the SSH destination; the host’s port is used only when connecting directly on a listed Wi-Fi. This tunnel cannot reach other addresses or act as a network VPN.</string>
-    <string name="vpn_access_test">Test hostname</string>
     <string name="vpn_access_test_ok">Connected through Cloudflare Access.</string>
+    <string name="vpn_share_none_set_up">"Connects directly. Add a tunnel under Tools → VPN tunnels to reach this share through one."</string>
+    <string name="vpn_share_direct_help">"Connects directly. To reach the share through a tunnel instead, pick one; switch back to None to connect directly again."</string>
+    <string name="vpn_share_never_direct">"Every connection to this share goes through this tunnel and never directly, even when the tunnel is down."</string>
+    <string name="vpn_share_direct_on_wifi">"Except on %1$s: the tunnel is not needed there, and the share connects directly at its address above."</string>
+    <string name="vpn_share_address_help">"When the share has another address inside the tunnel. Empty uses the share's address above."</string>
+    <string name="vpn_access_share_help">Set the share’s Address through the tunnel to this same Access hostname. Cloudflare Access carries SSH only, so an SFTP share can use this tunnel and SMB, FTP or WebDAV cannot.</string>
     <string name="vpn_access_idle">Starts when a host connects; token checked on each connection.</string>
     <string name="vpn_access_ready">Ready for connections; each connection checks the token.</string>
     <string name="type_to_terminals">Type to several terminals</string>

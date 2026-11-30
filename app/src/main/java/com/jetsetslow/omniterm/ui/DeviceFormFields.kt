@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 
 /*
  * Form pieces shared by the dialogs for things that are not hosts but are reached from the phone:
@@ -50,7 +50,7 @@ internal fun DeviceFormDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 fields()
-                error?.let { Text(it, color = OmniColors.red, fontSize = 12.sp, modifier = Modifier.testTag("$tagPrefix.error")) }
+                error?.let { Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.testTag("$tagPrefix.error")) }
             }
         },
         confirmButton = {
@@ -99,5 +99,5 @@ internal fun TunnelChoice(viewModel: AppViewModel, tunnelId: Int?, onChange: (In
             FilterChip(tunnelId == t.id, { onChange(t.id) }, label = { Text(t.name) }, modifier = Modifier.testTag("$tagPrefix.tunnel.${t.id}"))
         }
     }
-    if (tunnelId != null) Text(note, fontSize = 11.sp, color = OmniColors.amber)
+    if (tunnelId != null) Text(note, fontSize = 11.sp, color = OmniTheme.status.warn)
 }

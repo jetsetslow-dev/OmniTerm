@@ -74,12 +74,13 @@ class AlertRunbookRunner(
 
     /**
      * Runs [ruleId]'s runbook on [serverId]; null when there is nothing to do: the rule no longer
-     * runs it on its own, the incident has closed, or the rule or host is gone.
+     * runs it on its own, the incident has closed, the rule or host is gone, or the host's auto
+     * refresh is off.
      */
     suspend fun run(ruleId: Int, serverId: Int): Automation.RunResult? {
         val rule = repository.getAllRules().find { it.id == ruleId }?.takeIf { it.enabled && it.runbookAuto } ?: return null
         val alert = repository.getActiveAlerts().find { it.ruleId == ruleId && it.serverId == serverId } ?: return null
-        val server = repository.getServerById(serverId) ?: return null
+        val server = repository.getServerById(serverId)?.takeIf { it.autoRefresh } ?: return null
         val script = rule.runbookScriptId?.let { id -> repository.getAllScripts().find { it.id == id } }
         val by = context.getString(R.string.alert_runbook_by, rule.metricName, server.name)
         val runKey = "alert-" + java.util.UUID.randomUUID()

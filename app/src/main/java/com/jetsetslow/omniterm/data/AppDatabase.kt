@@ -42,7 +42,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     // against the exact prior shape. Versions ≤7 predate schema export (several v5 builds shipped
     // with differing schemas), so upgrades from those still fall back to a destructive wipe — but
     // from v8 on, a version bump without a Migration must fail loudly instead of deleting data.
-    version = 30,
+    version = 33,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -383,6 +383,43 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Network shares take a VPN tunnel as hosts do. Every share saved before connects directly,
+         * as it did: no tunnel, and no address through one. Every host keeps being checked by
+         * itself, as before, until the user turns that off, and an open alert, or one in the
+         * history, has never been paused.
+         */
+        private val MIGRATION_32_33 = object : Migration(32, 33) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `network_shares` ADD COLUMN `tunnelId` INTEGER")
+                db.execSQL("ALTER TABLE `network_shares` ADD COLUMN `tunnelHost` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `servers` ADD COLUMN `autoRefresh` INTEGER NOT NULL DEFAULT 1")
+                for (table in listOf("active_alerts", "alert_history")) {
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `pausedAt` INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `resumedAt` INTEGER NOT NULL DEFAULT 0")
+                }
+            }
+        }
+
+        /** How many pings each Ping check sends: one, as before, until the user picks more. */
+        private val MIGRATION_31_32 = object : Migration(31, 32) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `alert_rules` ADD COLUMN `pingCount` INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
+        /**
+         * Each host remembers its tmux control-mode choice, and each saved tmux session the mode it
+         * was started in. Both start unknown (NULL): a host follows Settings' default, and a session
+         * saved before resumes in its host's mode.
+         */
+        private val MIGRATION_30_31 = object : Migration(30, 31) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `servers` ADD COLUMN `tmuxControlMode` INTEGER")
+                db.execSQL("ALTER TABLE `persistent_sessions` ADD COLUMN `controlMode` INTEGER")
+            }
+        }
+
         // Runs other apps and AI assistants start, as they run: each automation token's
         // notification choice and use history, and the run each AI assistant call started. Hosts'
         // tags, Fleet's saved target sets and schedules, the file a Fleet push sent, and whether a
@@ -514,6 +551,9 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_27_28,
             MIGRATION_28_29,
             MIGRATION_29_30,
+            MIGRATION_30_31,
+            MIGRATION_31_32,
+            MIGRATION_32_33,
         )
 
         fun getDatabase(context: Context): AppDatabase {

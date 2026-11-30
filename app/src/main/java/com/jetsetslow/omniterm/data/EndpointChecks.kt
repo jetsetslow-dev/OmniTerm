@@ -13,15 +13,13 @@ import java.net.URI
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 import kotlin.math.abs
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
-
-/** The platform's own `ping`; a process command is never looked up through an inherited PATH. */
-internal const val ANDROID_PING_BINARY = "/system/bin/ping"
 
 /**
  * Alert rules the phone checks itself, over the network, instead of reading a metric from the
@@ -46,6 +44,22 @@ object EndpointChecks {
 
     /** Ping, TCP and DNS checks give up after this long; their thresholds must be under it. */
     const val QUICK_TIMEOUT_MS = 3_000
+
+    /**
+     * The most pings one ping check sends. A check runs by itself about once a minute, so it never
+     * pings until stopped (0), and ten at one a second keep a round short.
+     */
+    const val MAX_PING_COUNT = 10
+
+    /**
+     * Why a ping check's count is not usable, or null: 1 to [MAX_PING_COUNT]. 0 is refused with the
+     * reason, and so is no count at all (null: nothing typed).
+     */
+    fun pingCountProblem(count: Int?): String? = when {
+        count == 0 -> "A check runs by itself, so it cannot ping until stopped: pick 1 to $MAX_PING_COUNT."
+        count == null || count !in 1..MAX_PING_COUNT -> "Pick 1 to $MAX_PING_COUNT pings."
+        else -> null
+    }
 
     const val DNS_PORT = 53
 
@@ -241,7 +255,8 @@ object EndpointChecks {
      * through a VPN tunnel, [tunnel] opens sockets through it and [tunnelHost] is the host's address
      * there: TCP and certificate checks of the host's own address go through the tunnel, and checks
      * the tunnel cannot carry yet (ping, DNS, web) are not run against it at all, because a
-     * tunnelled host is never dialled directly. Checks of any other address run as usual.
+     * tunnelled host is never dialled directly; [tunnelName] names that tunnel in the reason. Checks
+     * of any other address run as usual. A ping check pings through [pings].
      */
     fun run(
         rule: AlertRuleEntity,
@@ -249,6 +264,8 @@ object EndpointChecks {
         now: () -> Long = System::currentTimeMillis,
         tunnel: (() -> Socket)? = null,
         tunnelHost: String = "",
+        tunnelName: String = "",
+        pings: PingEngine = phonePingEngine(),
     ): Result {
         val own = { candidate: String -> tunnel != null && candidate.trim().removeSurrounding("[", "]").equals(hostAddress.trim(), ignoreCase = true) }
         val dialAs = { candidate: String -> if (own(candidate) && tunnelHost.isNotBlank()) tunnelHost.trim() else candidate }
@@ -288,10 +305,12 @@ object EndpointChecks {
             if (host == null) {
                 Result(null, "Not a host or address: ${rule.target}", rule.target)
             } else if (own(host)) {
-                Result(null, NOT_THROUGH_TUNNEL, host)
+                Result(null, pingNotThroughTunnel(tunnelName), host)
+            } else if (pingCountProblem(rule.pingCount) != null) {
+                Result(null, "Not checked: ${pingCountProblem(rule.pingCount)}", host)
             } else {
-                val (value, problem) = ping(host, QUICK_TIMEOUT_MS)
-                Result(value, problem?.let { "${describe(PING, value)}: $it" } ?: describe(PING, value), host)
+                val seen = ping(host, QUICK_TIMEOUT_MS, rule.pingCount, pings)
+                Result(seen.value, pingSummary(seen), host)
             }
         }
         TCP_PORT -> {
@@ -329,6 +348,10 @@ object EndpointChecks {
         }
     }
 
+    /** Why a ping of a host reached only through tunnel [tunnelName] did not run. */
+    fun pingNotThroughTunnel(tunnelName: String): String =
+        "Not checked: ping through ${tunnelName.ifBlank { "its VPN tunnel" }} isn't available yet. TCP port and certificate checks go through it."
+
     /** Why a check of a host that goes through a VPN tunnel did not run. */
     const val NOT_THROUGH_TUNNEL =
         "Not checked: this host is reached only through its VPN tunnel, and ping, DNS and web checks do not go through tunnels yet. TCP port and certificate checks do."
@@ -365,45 +388,49 @@ object EndpointChecks {
     }
 
     /**
-     * One ping from the phone through [binary], the platform's own: the round trip in ms, or
-     * [URL_NO_RESPONSE] with ping's reason when it gave one. [host] must pass [pingHost].
+     * What a ping check saw: its alert [value], the average reply time or [URL_NO_RESPONSE] when
+     * nothing replied, with [problem] saying why when something did, and its [tally].
      */
-    fun ping(host: String, timeoutMs: Int, binary: String = ANDROID_PING_BINARY): Pair<Float, String?> {
-        val target = pingHost(host) ?: return URL_NO_RESPONSE to "not a host or address"
-        val seconds = ((timeoutMs + 999) / 1000).coerceAtLeast(1)
-        return try {
-            val process = ProcessBuilder(binary, "-c", "1", "-W", seconds.toString(), target).redirectErrorStream(true).start()
-            // ping's own -W bounds the wait; the watchdog only stops one that hangs past it, such as
-            // on a slow name lookup. Process.waitFor with a timeout needs API 26, so a thread does it.
-            val timedOut = AtomicBoolean(false)
-            val watchdog = Thread {
-                try {
-                    Thread.sleep(timeoutMs + 2_000L)
-                    timedOut.set(true)
-                    process.destroy()
-                } catch (_: InterruptedException) {
-                    // The ping ended first.
+    data class PingSeen(val value: Float, val problem: String?, val tally: PingTally)
+
+    /**
+     * [count] pings from the phone through [engine], one a second, each waiting up to [timeoutMs].
+     * Blocks until the last is answered, or a little past its time when one hangs (a slow name
+     * lookup, say). [host] must pass [pingHost].
+     */
+    fun ping(host: String, timeoutMs: Int, count: Int = 1, engine: PingEngine = phonePingEngine()): PingSeen {
+        var tally = PingTally(count)
+        val target = pingHost(host) ?: return PingSeen(URL_NO_RESPONSE, "not a host or address", tally)
+        var failure: String? = null
+        var lossReason: String? = null
+        val done = runBlocking {
+            withTimeoutOrNull((count - 1) * 1_000L + timeoutMs + 2_000L) {
+                engine.echo(target, count, timeoutMs).collect { event ->
+                    tally = tally.with(event)
+                    when (event) {
+                        is PingEvent.Failed -> failure = event.reason
+                        is PingEvent.Lost -> lossReason = event.reason ?: lossReason
+                        else -> Unit
+                    }
                 }
-            }.apply { isDaemon = true; start() }
-            val text = try {
-                // Returns once ping exits, or once the watchdog's destroy closes the pipe.
-                process.inputStream.bufferedReader().use { it.readText() }
-            } finally {
-                watchdog.interrupt()
-                process.destroy()
-            }
-            if (timedOut.get()) return URL_NO_RESPONSE to "timed out"
-            val time = Regex("""time[=<]\s*([0-9.]+)\s*ms""").find(text)?.groupValues?.get(1)?.toFloatOrNull()
-            if (time != null) {
-                time to null
-            } else {
-                // ping's own words for why, such as an unknown host; a plain timeout prints none.
-                URL_NO_RESPONSE to text.lineSequence().map { it.trim() }
-                    .firstOrNull { it.startsWith("ping:", ignoreCase = true) }?.removePrefix("ping:")?.trim()
-            }
-        } catch (e: IOException) {
-            URL_NO_RESPONSE to (e.message ?: "ping could not run")
+            } != null
         }
+        val avg = tally.avgMs
+        return when {
+            avg != null -> PingSeen(avg, null, tally)
+            !done -> PingSeen(URL_NO_RESPONSE, "timed out", tally)
+            // ping's own words for why, such as an unknown host; a plain timeout gives none.
+            else -> PingSeen(URL_NO_RESPONSE, failure ?: lossReason, tally)
+        }
+    }
+
+    /** A ping check's line: "0.4 ms", "no reply: why", and with more than one ping its loss. */
+    fun pingSummary(seen: PingSeen): String {
+        val base = seen.problem?.let { "${describe(PING, seen.value)}: $it" } ?: describe(PING, seen.value)
+        val tally = seen.tally
+        if (tally.count <= 1) return base
+        val avg = if (seen.value >= 0f) "$base average" else base
+        return "$avg, ${tally.lossPercent}% lost (${tally.received} of ${tally.count} replied)"
     }
 
     /**

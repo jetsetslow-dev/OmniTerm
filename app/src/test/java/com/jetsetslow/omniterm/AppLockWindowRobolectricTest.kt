@@ -6,7 +6,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -143,8 +142,8 @@ class AppLockWindowRobolectricTest {
             withContext(main) { first.noteAppBackgrounded() }
             assertNotNull("leaving unlocked writes the record", store.record)
             clock.now += 59 * 60_000L
-            // Same process: Don't keep activities, Back to exit, or the task removed while the
-            // keep-alive service ran, then reopened from its notification.
+            // Same process: Android dropped the stopped screen (Don't keep activities). The user
+            // closing OmniTerm is AppLockUserExitRobolectricTest's.
             assertFalse(open().isAppLocked)
         }
     }

@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
+import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -11,6 +12,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -60,6 +62,7 @@ import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
 import com.jetsetslow.omniterm.R
 
 /**
@@ -128,6 +131,16 @@ internal fun alertThresholdError(
  * would be checked, and alert, once per host. A bare TCP port and a bare DNS name are checked on
  * each host's own address, so they suit any number of hosts.
  */
+/**
+ * What is wrong with a ping check's count as typed, or null: 1 to [EndpointChecks.MAX_PING_COUNT].
+ * Nothing typed is no count; other checks take none.
+ */
+internal fun alertPingCountError(metricName: String, input: String): String? {
+    if (metricName != EndpointChecks.PING) return null
+    // A count with no problem is null too, so `?.let(…) ?: "required"` refused a valid one.
+    return EndpointChecks.pingCountProblem(input.trim().toIntOrNull())
+}
+
 internal fun alertTargetError(metricName: String, target: String, hostIds: Collection<Int>): String? {
     if (!EndpointChecks.isEndpointMetric(metricName)) return null
     val trimmed = target.trim()
@@ -272,7 +285,7 @@ fun ToolsScreen(viewModel: AppViewModel) {
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(icon, contentDescription = label, tint = OmniColors.cyan, modifier = Modifier.size(28.dp))
+                        Icon(icon, contentDescription = label, tint = OmniTheme.status.info, modifier = Modifier.size(28.dp))
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     }
@@ -340,8 +353,9 @@ fun AlertsPopup(
             now = System.currentTimeMillis()
         }
     }
-    val active = alerts.filter { !it.acknowledged && it.mutedUntil < now }
-    val muted = alerts.filter { it.mutedUntil >= now }
+    val active = alerts.filter { OpenAlerts.isFiring(it, now) }
+    val muted = alerts.filter { OpenAlerts.isMuted(it, now) }
+    val paused = alerts.filter { OpenAlerts.isPaused(it) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -366,7 +380,7 @@ fun AlertsPopup(
 
                 ManualRefreshErrorBanner(viewModel, Modifier.padding(vertical = 6.dp))
 
-                if (active.isEmpty() && muted.isEmpty()) {
+                if (active.isEmpty() && muted.isEmpty() && paused.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
                         contentAlignment = Alignment.Center,
@@ -377,6 +391,7 @@ fun AlertsPopup(
                     AlertPopupIncidentList(
                         active = active,
                         muted = muted,
+                        paused = paused,
                         servers = servers,
                         deviceNames = rememberDeviceNames(viewModel),
                         measurementSystem = viewModel.measurementSystem,
@@ -413,7 +428,7 @@ fun AlertPopupHeader(
         Icon(
             Icons.Filled.NotificationsActive,
             contentDescription = null,
-            tint = OmniColors.red,
+            tint = OmniTheme.status.error,
             modifier = Modifier.size(20.dp),
         )
         Spacer(Modifier.width(8.dp))
@@ -444,6 +459,7 @@ fun AlertPopupIncidentList(
     active: List<ActiveAlertEntity>,
     muted: List<ActiveAlertEntity>,
     servers: List<ServerEntity>,
+    paused: List<ActiveAlertEntity> = emptyList(),
     measurementSystem: MeasurementSystem = MeasurementSystem.Metric,
     onAcknowledge: (Int) -> Unit,
     onMute: (Int) -> Unit,
@@ -473,7 +489,7 @@ fun AlertPopupIncidentList(
                 Text(stringResource(R.string.muted_incidents),
                     fontWeight = FontWeight.Bold,
                     fontSize = OmniTextSize.Dense,
-                    color = OmniColors.purple,
+                    color = OmniTheme.status.accent,
                     modifier = Modifier.padding(top = 4.dp, start = 4.dp),
                 )
             }
@@ -489,6 +505,60 @@ fun AlertPopupIncidentList(
                 onMuteToggle = { onUnmute(alert.id) },
                 onRefresh = { if (alert.serverId != 0) onRefresh(alert.serverId) },
             )
+        }
+        pausedIncidents(paused, servers, deviceNames, measurementSystem)
+    }
+}
+
+/**
+ * The open alerts paused while their host's auto refresh is off ([OpenAlerts]), under their own
+ * heading: listed, marked paused, but sending nothing and counted nowhere. One list for the alerts
+ * pop-up and the Alerts screen.
+ */
+internal fun LazyListScope.pausedIncidents(
+    paused: List<ActiveAlertEntity>,
+    servers: List<ServerEntity>,
+    deviceNames: Map<Int, String>,
+    measurementSystem: MeasurementSystem,
+) {
+    if (paused.isEmpty()) return
+    item(key = "paused-heading") {
+        Text(
+            stringResource(R.string.paused_incidents),
+            fontWeight = FontWeight.Bold,
+            color = OmniTheme.status.muted,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+        )
+    }
+    items(paused, key = { "paused-${it.id}" }) { alert ->
+        val server = servers.find { it.id == alert.serverId }
+        OmniCard(modifier = Modifier.fillMaxWidth().testTag("alert.paused.${alert.id}"), leftAccent = OmniTheme.status.muted) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(alert.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(stringResource(R.string.alert_paused), color = OmniTheme.status.muted, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                }
+                Text(
+                    stringResource(
+                        R.string.current_threshold,
+                        server?.name ?: deviceNames[alert.serverId] ?: "Server",
+                        alertMetricDisplay(alert.metricName, alert.currentValue, measurementSystem),
+                        alertMetricDisplay(alert.metricName, alert.thresholdValue, measurementSystem, threshold = true),
+                    ),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                // Off, it waits for auto refresh; back on, for the host's next check.
+                Text(
+                    stringResource(
+                        if (server?.autoRefresh == false) R.string.alert_paused_auto_refresh_off else R.string.alert_paused_until_checked,
+                        formatShortDateTime(alert.pausedAt),
+                    ),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("alert.paused.note.${alert.id}"),
+                )
+            }
         }
     }
 }
@@ -506,9 +576,9 @@ fun AlertPopupIncidentCard(
     modifier: Modifier = Modifier,
 ) {
     val accent = when {
-        muted -> OmniColors.purple
-        alert.severity == "CRITICAL" -> OmniColors.red
-        else -> OmniColors.amber
+        muted -> OmniTheme.status.accent
+        alert.severity == "CRITICAL" -> OmniTheme.status.error
+        else -> OmniTheme.status.warn
     }
     OmniCard(modifier = modifier.fillMaxWidth(), leftAccent = accent) {
         Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -574,12 +644,13 @@ internal fun rememberDeviceNames(viewModel: AppViewModel): Map<Int, String> {
 @Composable
 internal fun DeviceAlertsLine(viewModel: AppViewModel, subject: Int, tag: String) {
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
-    val firing = alerts.filter { it.serverId == subject && !it.acknowledged && it.mutedUntil < System.currentTimeMillis() }
+    val now = System.currentTimeMillis()
+    val firing = alerts.filter { it.serverId == subject && OpenAlerts.isFiring(it, now) }
         .map { it.metricName }.distinct()
     if (firing.isEmpty()) return
     Text(
         stringResource(R.string.device_alerts_firing, firing.joinToString(", ")),
-        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = OmniColors.red,
+        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = OmniTheme.status.error,
         modifier = Modifier.testTag(tag),
     )
 }
@@ -591,11 +662,11 @@ internal fun DeviceAlertsLine(viewModel: AppViewModel, subject: Int, tag: String
 @Composable
 internal fun AlertNotificationBlockedNote(alertsEnabled: Boolean, notificationsAllowed: Boolean) {
     if (!alertsEnabled || notificationsAllowed) return
-    OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), leftAccent = OmniColors.amber) {
+    OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), leftAccent = OmniTheme.status.warn) {
         Text(
             stringResource(R.string.notifications_are_blocked_for_omniterm_rules),
             fontSize = 11.sp,
-            color = OmniColors.amber,
+            color = OmniTheme.status.warn,
             modifier = Modifier.testTag("alerts.notificationWarning"),
         )
     }
@@ -610,7 +681,8 @@ fun AlertsToolView(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     // 0: Firing alerts, 1: Rules Config, 2: History — VM-held so the global swipe gesture can page it.
-    val activeTab = viewModel.activeAlertsTab
+    val shownTab = viewModel.activeAlertsTab
+    val pages = rememberSubtabPages(shownTab, 3) { viewModel.activeAlertsTab = it }
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val alertHistory by viewModel.alertHistory.collectAsStateWithLifecycle()
     val rules by viewModel.alertRules.collectAsStateWithLifecycle()
@@ -653,12 +725,12 @@ fun AlertsToolView(viewModel: AppViewModel) {
     ToolScaffold(
         viewModel = viewModel,
         title = stringResource(R.string.alerts_center),
-        onAdd = if (activeTab == 1) { { showCreateRuleDialog = true } } else null
+        onAdd = if (shownTab == 1) { { showCreateRuleDialog = true } } else null
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
             // Honest scope: rules are evaluated by the in-app telemetry poller, so alerts only
             // fire while OmniTerm is open. There is no background/push delivery.
-            OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), leftAccent = OmniColors.amber) {
+            OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), leftAccent = OmniTheme.status.warn) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -670,7 +742,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             Text(
                                 if (viewModel.alertsEnabled) stringResource(R.string.global_alerts_are_on) else stringResource(R.string.global_alerts_are_off),
                                 fontSize = 11.sp,
-                                color = if (viewModel.alertsEnabled) MaterialTheme.colorScheme.onSurfaceVariant else OmniColors.red,
+                                color = if (viewModel.alertsEnabled) MaterialTheme.colorScheme.onSurfaceVariant else OmniTheme.status.error,
                             )
                         }
                         Switch(
@@ -699,300 +771,319 @@ fun AlertsToolView(viewModel: AppViewModel) {
 
             ManualRefreshErrorBanner(viewModel, Modifier.padding(bottom = 8.dp))
 
-            val visibleAlerts = alerts.filter { !it.acknowledged && it.mutedUntil < now }
-            val acknowledgedAlerts = alerts.filter { it.acknowledged && it.mutedUntil < now }
-            val mutedAlerts = alerts.filter { it.mutedUntil >= now }
+            val visibleAlerts = alerts.filter { OpenAlerts.isFiring(it, now) }
+            val acknowledgedAlerts = alerts.filter { OpenAlerts.isAcknowledged(it, now) }
+            val mutedAlerts = alerts.filter { OpenAlerts.isMuted(it, now) }
+            val pausedAlerts = alerts.filter { OpenAlerts.isPaused(it) }
 
-            PrimaryTabRow(selectedTabIndex = activeTab) {
-                Tab(selected = activeTab == 0, onClick = { viewModel.activeAlertsTab = 0 }) { Text(stringResource(R.string.active, visibleAlerts.size), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-                Tab(selected = activeTab == 1, onClick = { viewModel.activeAlertsTab = 1 }) { Text(stringResource(R.string.rules), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
-                Tab(selected = activeTab == 2, onClick = { viewModel.activeAlertsTab = 2 }) { Text(stringResource(R.string.history), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+            SubtabRow(pages) {
+                Tab(selected = shownTab == 0, onClick = { viewModel.activeAlertsTab = 0 }) { Text(stringResource(R.string.active, visibleAlerts.size), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+                Tab(selected = shownTab == 1, onClick = { viewModel.activeAlertsTab = 1 }) { Text(stringResource(R.string.rules), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
+                Tab(selected = shownTab == 2, onClick = { viewModel.activeAlertsTab = 2 }) { Text(stringResource(R.string.history), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            if (activeTab == 0) {
-                if (visibleAlerts.isEmpty() && mutedAlerts.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(stringResource(R.string.no_active_alert_incidents), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else {
-                    OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                        if (visibleAlerts.isNotEmpty()) {
-                            item {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                    TextButton(onClick = { viewModel.acknowledgeAllAlerts() }) { Text(stringResource(R.string.ack_all)) }
-                                }
+            SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { activeTab ->
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (activeTab == 0) {
+                        if (visibleAlerts.isEmpty() && mutedAlerts.isEmpty() && pausedAlerts.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(stringResource(R.string.no_active_alert_incidents), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                        }
-                        items(visibleAlerts) { alert ->
-                            val srv = serversList.find { it.id == alert.serverId }
-                            val accentColor = if (alert.acknowledged) Color.Gray
-                                              else if (alert.severity == "CRITICAL") OmniColors.red
-                                              else OmniColors.amber
-                            OmniCard(modifier = Modifier.fillMaxWidth().alpha(if (alert.acknowledged) 0.6f else 1f), leftAccent = accentColor) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(alert.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = if (alert.acknowledged) Color.Gray else Color.Unspecified)
+                        } else {
+                            OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                if (visibleAlerts.isNotEmpty()) {
+                                    item {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                            TextButton(onClick = { viewModel.acknowledgeAllAlerts() }) { Text(stringResource(R.string.ack_all)) }
                                         }
-                                        Text(if (alert.acknowledged) stringResource(R.string.acknowledged) else alert.severity,
-                                            color = if (alert.acknowledged) Color.Gray else if (alert.severity == "CRITICAL") Color.Red else Color(0xFFF59E0B),
-                                            fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
                                     }
-                                    Text(
-                                        stringResource(R.string.threshold_current, alertMetricDisplay(alert.metricName, alert.thresholdValue, measurementSystem, threshold = true), alertMetricDisplay(alert.metricName, alert.currentValue, measurementSystem)),
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Text(
-                                        deviceNames[alert.serverId]?.let { stringResource(R.string.alert_device_subject, it) } ?: stringResource(R.string.server, srv?.name ?: "server"),
-                                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    val runbook = rules.find { it.id == alert.ruleId }?.runbookScriptId
-                                        ?.let { id -> scripts.find { it.id == id } }
-                                    alert.runbookRunKey?.let { runKey ->
-                                        Text(
-                                            stringResource(R.string.alert_runbook_ran, runbook?.name ?: stringResource(R.string.alert_runbook)),
-                                            fontSize = 12.sp,
-                                            color = OmniColors.cyan,
-                                            modifier = Modifier
-                                                .clickable {
-                                                    viewModel.closeAlertsPopup()
-                                                    viewModel.openFleetRun(runKey)
+                                }
+                                items(visibleAlerts) { alert ->
+                                    val srv = serversList.find { it.id == alert.serverId }
+                                    val accentColor = if (alert.acknowledged) OmniTheme.status.muted
+                                                      else if (alert.severity == "CRITICAL") OmniTheme.status.error
+                                                      else OmniTheme.status.warn
+                                    OmniCard(modifier = Modifier.fillMaxWidth().alpha(if (alert.acknowledged) 0.6f else 1f), leftAccent = accentColor) {
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(alert.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = if (alert.acknowledged) OmniTheme.status.muted else Color.Unspecified)
                                                 }
-                                                .padding(vertical = 4.dp)
-                                                .testTag("alert.runbook.ran"),
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                        if (runbook != null && alert.serverId > 0) {
-                                            TextButton(
-                                                onClick = { viewModel.openRunbook(alert.ruleId, alert.serverId) },
-                                                modifier = Modifier.testTag("alert.runbook"),
-                                            ) { Text(stringResource(R.string.alert_runbook_run, runbook.name), maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                                        }
-                                        if (!alert.acknowledged) {
-                                            TextButton(onClick = { viewModel.acknowledgeAlert(alert.id) }) { Text(stringResource(R.string.acknowledge)) }
-                                        }
-                                        TextButton(onClick = { viewModel.muteAlertForOneHour(alert.id) }) { Text(stringResource(R.string.mute_1h)) }
-                                    }
-                                }
-                            }
-                        }
-                        if (mutedAlerts.isNotEmpty()) {
-                            item {
-                                Text(stringResource(R.string.muted_incidents),
-                                    fontWeight = FontWeight.Bold,
-                                    color = OmniColors.purple,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                                )
-                            }
-                            items(mutedAlerts) { alert ->
-                                val srv = serversList.find { it.id == alert.serverId }
-                                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.purple) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                            Text(alert.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                            Text(stringResource(R.string.muted), color = OmniColors.purple, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
-                                        }
-                                        Text(
-                                            deviceNames[alert.serverId]?.let { stringResource(R.string.alert_device_subject, it) } ?: stringResource(R.string.server_2, srv?.name ?: "server"),
-                                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Text(stringResource(R.string.until, formatShortDateTime(alert.mutedUntil)), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                            TextButton(onClick = { viewModel.unmuteAlert(alert.id) }) { Text(stringResource(R.string.unmute)) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (acknowledgedAlerts.isNotEmpty()) {
-                            item {
-                                Text(
-                                    stringResource(R.string.acknowledged_incident_s_hidden_until_recovery, acknowledgedAlerts.size),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            } else if (activeTab == 1) {
-                OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                    item {
-                        OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.purple) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(stringResource(R.string.default_alert_rules), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                    Text(
-                                        stringResource(R.string.cpu_memory_disk_90_latency_250ms, formatTemperature(80f, measurementSystem)),
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = viewModel.alertPresetsEnabled,
-                                    onCheckedChange = { on ->
-                                        if (on) {
-                                            confirm.ask(
-                                                confirm.str(R.string.enable_default_rules),
-                                                confirm.str(R.string.this_creates_editable_all_hosts_alert),
-                                                confirmLabel = confirm.str(R.string.enable),
-                                                destructive = false,
-                                            ) {
-                                                viewModel.toggleAlertPresets(true)
+                                                Text(if (alert.acknowledged) stringResource(R.string.acknowledged) else alert.severity,
+                                                    color = if (alert.acknowledged) OmniTheme.status.muted else if (alert.severity == "CRITICAL") OmniTheme.status.error else OmniTheme.status.warn,
+                                                    fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
                                             }
-                                        } else {
-                                            confirm.ask(
-                                                confirm.str(R.string.disable_default_rules),
-                                                confirm.str(R.string.this_removes_the_default_cpu_memory),
-                                                confirmLabel = confirm.str(R.string.disable),
-                                            ) {
-                                                viewModel.toggleAlertPresets(false)
+                                            Text(
+                                                stringResource(R.string.threshold_current, alertMetricDisplay(alert.metricName, alert.thresholdValue, measurementSystem, threshold = true), alertMetricDisplay(alert.metricName, alert.currentValue, measurementSystem)),
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                deviceNames[alert.serverId]?.let { stringResource(R.string.alert_device_subject, it) } ?: stringResource(R.string.server, srv?.name ?: "server"),
+                                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            val runbook = rules.find { it.id == alert.ruleId }?.runbookScriptId
+                                                ?.let { id -> scripts.find { it.id == id } }
+                                            alert.runbookRunKey?.let { runKey ->
+                                                Text(
+                                                    stringResource(R.string.alert_runbook_ran, runbook?.name ?: stringResource(R.string.alert_runbook)),
+                                                    fontSize = 12.sp,
+                                                    color = OmniTheme.status.info,
+                                                    modifier = Modifier
+                                                        .clickable {
+                                                            viewModel.closeAlertsPopup()
+                                                            viewModel.openFleetRun(runKey)
+                                                        }
+                                                        .padding(vertical = 4.dp)
+                                                        .testTag("alert.runbook.ran"),
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                                if (runbook != null && alert.serverId > 0) {
+                                                    TextButton(
+                                                        onClick = { viewModel.openRunbook(alert.ruleId, alert.serverId) },
+                                                        modifier = Modifier.testTag("alert.runbook"),
+                                                    ) { Text(stringResource(R.string.alert_runbook_run, runbook.name), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                                }
+                                                if (!alert.acknowledged) {
+                                                    TextButton(onClick = { viewModel.acknowledgeAlert(alert.id) }) { Text(stringResource(R.string.acknowledge)) }
+                                                }
+                                                TextButton(onClick = { viewModel.muteAlertForOneHour(alert.id) }) { Text(stringResource(R.string.mute_1h)) }
                                             }
                                         }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    items(rules) { r ->
-                        val srv = serversList.find { it.id == r.serverId }
-                        // A rule for one host carries that host's colour; one for all hosts has none.
-                        OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = srv?.let { getServerColor(it) } ?: OmniColors.cyan) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(r.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                    val targetName = if (r.serverId == 0) "All Hosts" else srv?.name ?: deviceNames[r.serverId] ?: "host"
-                                    val shownThreshold = alertMetricDisplay(r.metricName, r.thresholdValue, measurementSystem, threshold = true)
-                                    Text(
-                                        when (r.metricName) {
-                                            EndpointChecks.TLS_EXPIRY -> stringResource(R.string.tls_rule_summary, targetName, shownThreshold)
-                                            // Every timed check alerts the same way: a failure, or a slow reply.
-                                            EndpointChecks.URL_CHECK, EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK ->
-                                                stringResource(R.string.url_rule_summary, targetName, shownThreshold, r.triggerWindow)
-                                            HostChecks.SCRUB_AGE -> stringResource(R.string.host_check_rule_summary_scrub, targetName, shownThreshold)
-                                            HostChecks.BACKUP_AGE -> stringResource(R.string.host_check_rule_summary_backup, targetName, shownThreshold)
-                                            in HostChecks.ALL -> when {
-                                                !HostChecks.isYesNo(r.metricName) -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
-                                                r.triggerWindow == "0m" -> stringResource(R.string.host_check_rule_summary_now, targetName)
-                                                else -> stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
-                                            }
-                                            DeviceChecks.SNMP_UPS_BATTERY_LOW -> stringResource(R.string.device_rule_summary_battery, targetName, shownThreshold, r.triggerWindow)
-                                            in DeviceChecks.ALL ->
-                                                if (r.triggerWindow == "0m") stringResource(R.string.host_check_rule_summary_now, targetName)
-                                                else stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
-                                            else -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
-                                        },
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    if (r.metricName == HostChecks.SCRIPT_CHECK) {
-                                        val name = ScriptChecks.scriptId(r)?.let { id -> scripts.find { it.id == id }?.name }
-                                        Text(
-                                            stringResource(R.string.script_check_rule_script, name ?: stringResource(R.string.script_check_no_script)),
-                                            fontSize = 11.sp,
-                                            color = if (name == null) OmniColors.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    }
+                                }
+                                if (mutedAlerts.isNotEmpty()) {
+                                    item {
+                                        Text(stringResource(R.string.muted_incidents),
+                                            fontWeight = FontWeight.Bold,
+                                            color = OmniTheme.status.accent,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                                         )
                                     }
-                                    r.runbookScriptId?.let { id -> scripts.find { it.id == id } }?.let { book ->
+                                    items(mutedAlerts) { alert ->
+                                        val srv = serversList.find { it.id == alert.serverId }
+                                        OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.accent) {
+                                            Column(modifier = Modifier.padding(12.dp)) {
+                                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                                    Text(alert.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                                    Text(stringResource(R.string.muted), color = OmniTheme.status.accent, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                                                }
+                                                Text(
+                                                    deviceNames[alert.serverId]?.let { stringResource(R.string.alert_device_subject, it) } ?: stringResource(R.string.server_2, srv?.name ?: "server"),
+                                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                Text(stringResource(R.string.until, formatShortDateTime(alert.mutedUntil)), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                                    TextButton(onClick = { viewModel.unmuteAlert(alert.id) }) { Text(stringResource(R.string.unmute)) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                pausedIncidents(pausedAlerts, serversList, deviceNames, measurementSystem)
+                                if (acknowledgedAlerts.isNotEmpty()) {
+                                    item {
                                         Text(
-                                            stringResource(if (r.runbookAuto) R.string.alert_rule_runbook_auto else R.string.alert_rule_runbook, book.name),
+                                            stringResource(R.string.acknowledged_incident_s_hidden_until_recovery, acknowledgedAlerts.size),
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                                         )
                                     }
-                                    if (!r.enabled) {
-                                        Text(stringResource(R.string.alert_rule_off_note), fontSize = 11.sp, color = OmniColors.amber)
-                                    } else if (EndpointChecks.isEndpointMetric(r.metricName)) {
-                                        RuleCheckLines(r, serversList, viewModel.endpointCheckResults) { EndpointChecks.breached(r, it) }
-                                    } else if (HostChecks.isHostCheck(r.metricName)) {
-                                        RuleCheckLines(r, serversList, viewModel.hostCheckResults) { HostChecks.breached(r.metricName, it, r.thresholdValue) }
-                                    } else if (DeviceChecks.isDeviceCheck(r.metricName)) {
-                                        DeviceRuleCheckLine(r, viewModel.hostCheckResults[r.id to r.serverId])
-                                    }
-                                    if (r.notes.isNotBlank()) {
-                                        Text(r.notes, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                                }
+                            }
+                        }
+                    } else if (activeTab == 1) {
+                        OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            item {
+                                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.accent) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(stringResource(R.string.default_alert_rules), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                            Text(
+                                                stringResource(R.string.cpu_memory_disk_90_latency_250ms, formatTemperature(80f, measurementSystem)),
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Switch(
+                                            checked = viewModel.alertPresetsEnabled,
+                                            onCheckedChange = { on ->
+                                                if (on) {
+                                                    confirm.ask(
+                                                        confirm.str(R.string.enable_default_rules),
+                                                        confirm.str(R.string.this_creates_editable_all_hosts_alert),
+                                                        confirmLabel = confirm.str(R.string.enable),
+                                                        destructive = false,
+                                                    ) {
+                                                        viewModel.toggleAlertPresets(true)
+                                                    }
+                                                } else {
+                                                    confirm.ask(
+                                                        confirm.str(R.string.disable_default_rules),
+                                                        confirm.str(R.string.this_removes_the_default_cpu_memory),
+                                                        confirmLabel = confirm.str(R.string.disable),
+                                                    ) {
+                                                        viewModel.toggleAlertPresets(false)
+                                                    }
+                                                }
+                                            },
+                                        )
                                     }
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    // A rule can be paused, and one restored switched off turned on.
-                                    val onLabel = stringResource(R.string.alert_rule_on)
-                                    Switch(
-                                        checked = r.enabled,
-                                        onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
-                                        modifier = Modifier.testTag("alertRule.enabled.${r.id}").semantics { contentDescription = onLabel },
-                                    )
-                                    IconButton(onClick = { editRule = r }) {
-                                        Icon(Icons.Filled.Edit, "Edit rule", tint = OmniColors.cyan)
-                                    }
-                                    IconButton(onClick = {
-                                        confirm.ask(confirm.str(R.string.delete_rule), confirm.str(R.string.delete_the_alert_rule_for, r.metricName, srv?.name ?: deviceNames[r.serverId] ?: "this host"), confirmLabel = confirm.str(R.string.delete)) {
-                                            viewModel.deleteAlertRule(r)
+                            }
+                            items(rules) { r ->
+                                val srv = serversList.find { it.id == r.serverId }
+                                // A rule for one host carries that host's colour; one for all hosts has none.
+                                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = srv?.let { getServerColor(it) } ?: OmniTheme.status.info) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(r.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                            val targetName = if (r.serverId == 0) "All Hosts" else srv?.name ?: deviceNames[r.serverId] ?: "host"
+                                            val shownThreshold = alertMetricDisplay(r.metricName, r.thresholdValue, measurementSystem, threshold = true)
+                                            Text(
+                                                when (r.metricName) {
+                                                    EndpointChecks.TLS_EXPIRY -> stringResource(R.string.tls_rule_summary, targetName, shownThreshold)
+                                                    // Every timed check alerts the same way: a failure, or a slow reply.
+                                                    EndpointChecks.URL_CHECK, EndpointChecks.PING, EndpointChecks.TCP_PORT, EndpointChecks.DNS_CHECK ->
+                                                        stringResource(R.string.url_rule_summary, targetName, shownThreshold, r.triggerWindow)
+                                                    HostChecks.SCRUB_AGE -> stringResource(R.string.host_check_rule_summary_scrub, targetName, shownThreshold)
+                                                    HostChecks.BACKUP_AGE -> stringResource(R.string.host_check_rule_summary_backup, targetName, shownThreshold)
+                                                    in HostChecks.ALL -> when {
+                                                        !HostChecks.isYesNo(r.metricName) -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
+                                                        r.triggerWindow == "0m" -> stringResource(R.string.host_check_rule_summary_now, targetName)
+                                                        else -> stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
+                                                    }
+                                                    DeviceChecks.SNMP_UPS_BATTERY_LOW -> stringResource(R.string.device_rule_summary_battery, targetName, shownThreshold, r.triggerWindow)
+                                                    in DeviceChecks.ALL ->
+                                                        if (r.triggerWindow == "0m") stringResource(R.string.host_check_rule_summary_now, targetName)
+                                                        else stringResource(R.string.host_check_rule_summary_after, targetName, r.triggerWindow)
+                                                    else -> stringResource(R.string.threshold_for, targetName, shownThreshold, r.triggerWindow)
+                                                },
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            if (r.metricName == HostChecks.SCRIPT_CHECK) {
+                                                val name = ScriptChecks.scriptId(r)?.let { id -> scripts.find { it.id == id }?.name }
+                                                Text(
+                                                    stringResource(R.string.script_check_rule_script, name ?: stringResource(R.string.script_check_no_script)),
+                                                    fontSize = 11.sp,
+                                                    color = if (name == null) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            r.runbookScriptId?.let { id -> scripts.find { it.id == id } }?.let { book ->
+                                                Text(
+                                                    stringResource(if (r.runbookAuto) R.string.alert_rule_runbook_auto else R.string.alert_rule_runbook, book.name),
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            if (!r.enabled) {
+                                                Text(stringResource(R.string.alert_rule_off_note), fontSize = 11.sp, color = OmniTheme.status.warn)
+                                            } else if (EndpointChecks.isEndpointMetric(r.metricName)) {
+                                                RuleCheckLines(r, serversList, viewModel.endpointCheckResults) { EndpointChecks.breached(r, it) }
+                                            } else if (HostChecks.isHostCheck(r.metricName)) {
+                                                RuleCheckLines(r, serversList, viewModel.hostCheckResults) { HostChecks.breached(r.metricName, it, r.thresholdValue) }
+                                            } else if (DeviceChecks.isDeviceCheck(r.metricName)) {
+                                                DeviceRuleCheckLine(r, viewModel.hostCheckResults[r.id to r.serverId])
+                                            }
+                                            if (r.notes.isNotBlank()) {
+                                                Text(r.notes, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                                            }
                                         }
-                                    }) {
-                                        Icon(Icons.Filled.Delete, "Delete rule", tint = Color.Red)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            // A rule can be paused, and one restored switched off turned on.
+                                            val onLabel = stringResource(R.string.alert_rule_on)
+                                            Switch(
+                                                checked = r.enabled,
+                                                onCheckedChange = { viewModel.updateAlertRule(r.copy(enabled = it)) },
+                                                modifier = Modifier.testTag("alertRule.enabled.${r.id}").semantics { contentDescription = onLabel },
+                                            )
+                                            IconButton(onClick = { editRule = r }) {
+                                                Icon(Icons.Filled.Edit, "Edit rule", tint = OmniTheme.status.info)
+                                            }
+                                            IconButton(onClick = {
+                                                confirm.ask(confirm.str(R.string.delete_rule), confirm.str(R.string.delete_the_alert_rule_for, r.metricName, srv?.name ?: deviceNames[r.serverId] ?: "this host"), confirmLabel = confirm.str(R.string.delete)) {
+                                                    viewModel.deleteAlertRule(r)
+                                                }
+                                            }) {
+                                                Icon(Icons.Filled.Delete, "Delete rule", tint = OmniTheme.status.error)
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                }
-            } else {
-                if (alertHistory.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(stringResource(R.string.no_alert_history_yet), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else {
-                    OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                        item {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(onClick = {
-                                    confirm.ask(confirm.str(R.string.clear_history_3), confirm.str(R.string.delete_all_alert_history), confirmLabel = confirm.str(R.string.clear)) {
-                                        viewModel.clearAlertHistory()
+                    } else {
+                        if (alertHistory.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(stringResource(R.string.no_alert_history_yet), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else {
+                            OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                item {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        TextButton(onClick = {
+                                            confirm.ask(confirm.str(R.string.clear_history_3), confirm.str(R.string.delete_all_alert_history), confirmLabel = confirm.str(R.string.clear)) {
+                                                viewModel.clearAlertHistory()
+                                            }
+                                        }) { Text(stringResource(R.string.clear_history)) }
                                     }
-                                }) { Text(stringResource(R.string.clear_history)) }
-                            }
-                        }
-                        items(alertHistory) { item ->
-                            val accent = when {
-                                item.status == "muted" -> OmniColors.purple
-                                item.status == "resolved" -> OmniColors.green
-                                item.severity == "CRITICAL" -> OmniColors.red
-                                else -> OmniColors.amber
-                            }
-                            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = accent) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(item.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                            Text(item.serverName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                items(alertHistory) { item ->
+                                    val accent = when {
+                                        item.status == "muted" -> OmniTheme.status.accent
+                                        item.status == "resolved" -> OmniTheme.status.ok
+                                        item.severity == "CRITICAL" -> OmniTheme.status.error
+                                        else -> OmniTheme.status.warn
+                                    }
+                                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = accent) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(item.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                                    Text(item.serverName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                Text(item.status.uppercase(), color = accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                            }
+                                            Text(
+                                                stringResource(R.string.current_threshold_2, alertMetricDisplay(item.metricName, item.currentValue, measurementSystem), alertMetricDisplay(item.metricName, item.thresholdValue, measurementSystem, threshold = true)) +
+                                                    item.severity,
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                stringResource(R.string.triggered_recorded, formatShortDateTime(item.triggeredTime), formatShortDateTime(item.historyTime)),
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            // When its host's auto refresh paused it, and when the next check after resumed it.
+                                            if (item.pausedAt > 0) {
+                                                Text(
+                                                    if (item.resumedAt >= item.pausedAt) {
+                                                        stringResource(R.string.alert_history_paused_resumed, formatShortDateTime(item.pausedAt), formatShortDateTime(item.resumedAt))
+                                                    } else {
+                                                        stringResource(R.string.alert_history_paused, formatShortDateTime(item.pausedAt))
+                                                    },
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.testTag("alertHistory.paused.${item.activeAlertId}"),
+                                                )
+                                            }
                                         }
-                                        Text(item.status.uppercase(), color = accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                     }
-                                    Text(
-                                        stringResource(R.string.current_threshold_2, alertMetricDisplay(item.metricName, item.currentValue, measurementSystem), alertMetricDisplay(item.metricName, item.thresholdValue, measurementSystem, threshold = true)) +
-                                            item.severity,
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Text(
-                                        stringResource(R.string.triggered_recorded, formatShortDateTime(item.triggeredTime), formatShortDateTime(item.historyTime)),
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
                                 }
                             }
                         }
@@ -1024,6 +1115,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
         var windowSelect by remember(existing) { mutableStateOf(existing?.triggerWindow ?: "5m") }
         var notesInput by remember(existing) { mutableStateOf(existing?.notes ?: "") }
         var targetInput by remember(existing) { mutableStateOf(existing?.target ?: "") }
+        var pingCountInput by remember(existing) { mutableStateOf((existing?.pingCount ?: 1).toString()) }
         var checkScriptId by remember(existing) {
             mutableStateOf(existing?.takeIf { it.metricName == HostChecks.SCRIPT_CHECK }?.let(ScriptChecks::scriptId))
         }
@@ -1055,6 +1147,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
         // user expects it to, so refuse to save instead of guessing.
         val thresholdError = alertThresholdError(threshInput, metricSelect, measurementSystem)
         val targetError = alertTargetError(metricSelect, targetInput, selectedSrvIds)
+        val pingCountError = alertPingCountError(metricSelect, pingCountInput)
         // A check runs unattended every minute, so only a script that reads can be one.
         val scriptError = if (metricSelect == HostChecks.SCRIPT_CHECK) {
             ScriptChecks.problem(checkScript, checkScript?.let { commandDangerHits(it.command) }.orEmpty())
@@ -1155,7 +1248,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                         Text(
                             stringResource(R.string.only_triggers_on_hosts_that_report),
                             fontSize = 11.sp,
-                            color = OmniColors.amber,
+                            color = OmniTheme.status.warn,
                         )
                     }
                     (hostCheckHint(metricSelect) ?: deviceCheckHint(metricSelect))?.let { hint ->
@@ -1197,6 +1290,17 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             supportingText = (targetError ?: field.hint?.takeIf { targetInput.isBlank() || field.hintAlways }?.let { stringResource(it) })
                                 ?.let { { Text(it) } },
                         )
+                        if (metricSelect == EndpointChecks.PING) {
+                            CountField(
+                                value = pingCountInput,
+                                onValueChange = { pingCountInput = it },
+                                label = stringResource(R.string.ping_count_check_label),
+                                error = pingCountError,
+                                tag = "alertRule.pingCount",
+                                hint = stringResource(R.string.ping_count_check_hint),
+                                maxDigits = 2,
+                            )
+                        }
                         Text(
                             stringResource(R.string.endpoint_checked_from_phone),
                             fontSize = 11.sp,
@@ -1247,7 +1351,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                         if (runbookAuto) {
                             Text(stringResource(R.string.alert_runbook_auto_help), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             runbookError?.let {
-                                Text(it, fontSize = 12.sp, color = OmniColors.amber, modifier = Modifier.testTag("alertRule.runbook.problem"))
+                                Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("alertRule.runbook.problem"))
                             }
                             RunNotifyPicker(runbookNotify, { runbookNotify = it }, "alertRule.runbook.notify")
                         }
@@ -1265,7 +1369,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
             confirmButton = {
                 Button(
                     enabled = (deviceMetric || selectedSrvIds.isNotEmpty()) && thresholdError == null && targetError == null && scriptError == null &&
-                        runbookError == null && backupError == null && deviceError == null,
+                        runbookError == null && backupError == null && deviceError == null && pingCountError == null,
                     onClick = {
                         val enteredThreshold = threshInput.trim().toFloatOrNull() ?: return@Button
                         val thresh = if (metricSelect == "Temperature") {
@@ -1286,6 +1390,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                         } else {
                             ""
                         }
+                        val pings = if (metricSelect == EndpointChecks.PING) pingCountInput.trim().toIntOrNull() ?: 1 else 1
                         // A runbook deleted while the dialog was open is not saved.
                         val runbookToSave = runbook?.id?.takeIf { !deviceMetric }
                         val autoToSave = runbookAuto && runbookToSave != null
@@ -1300,10 +1405,10 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             // One rule per picked host ("All hosts" collapses to a single id-0 rule).
                             val targets = if (0 in selectedSrvIds) listOf(0) else selectedSrvIds.toList()
                             targets.forEach { srvId ->
-                                viewModel.addAlertRule(srvId, metricSelect, "/", thresh, severitySelect, windowSelect, notesInput.trim(), target, runbookToSave, autoToSave, runbookNotify, secret)
+                                viewModel.addAlertRule(srvId, metricSelect, "/", thresh, severitySelect, windowSelect, notesInput.trim(), target, runbookToSave, autoToSave, runbookNotify, secret, pings)
                             }
                         } else {
-                            viewModel.updateAlertRule(existing.copy(serverId = selectedSrvIds.first(), metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = runbookToSave, runbookAuto = autoToSave, runbookNotify = runbookNotify, secret = secret))
+                            viewModel.updateAlertRule(existing.copy(serverId = selectedSrvIds.first(), metricName = metricSelect, thresholdValue = thresh, severity = severitySelect, triggerWindow = windowSelect, notes = notesInput.trim(), target = target, runbookScriptId = runbookToSave, runbookAuto = autoToSave, runbookNotify = runbookNotify, secret = secret, pingCount = pings))
                         }
                         showCreateRuleDialog = false
                         editRule = null
@@ -1434,7 +1539,7 @@ private fun DeviceRuleFields(
         }
     }
     if (subject == null || !DeviceChecks.picksItems(metricName)) {
-        error?.let { Text(it, fontSize = 12.sp, color = OmniColors.amber, modifier = Modifier.testTag("alertRule.device.problem")) }
+        error?.let { Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("alertRule.device.problem")) }
         return
     }
     val deviceId = AlertSubjects.deviceId(subject)
@@ -1472,7 +1577,7 @@ private fun DeviceRuleFields(
             )
         }
     }
-    error?.let { Text(it, fontSize = 12.sp, color = OmniColors.amber, modifier = Modifier.testTag("alertRule.device.problem")) }
+    error?.let { Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("alertRule.device.problem")) }
 }
 
 /** What a device check last saw, or that it has not been checked yet. A breaching reading shows in amber. */
@@ -1485,7 +1590,7 @@ private fun DeviceRuleCheckLine(rule: AlertRuleEntity, result: EndpointChecks.Re
     Text(
         listOfNotNull(watched, result?.summary ?: stringResource(R.string.endpoint_not_checked_yet)).joinToString(" · "),
         fontSize = 11.sp,
-        color = if (over) OmniColors.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (over) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.testTag("alertRule.check.${rule.id}"),
@@ -1607,7 +1712,7 @@ private fun RuleCheckLines(
                 (if (rule.serverId == 0) "${host.name}: " else "") +
                     listOf(result.target, result.summary).filter { it.isNotBlank() }.joinToString(" · "),
                 fontSize = 11.sp,
-                color = if (over) OmniColors.amber else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (over) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1627,7 +1732,8 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
     var showCreateScriptSheet by remember { mutableStateOf(false) }
     // VM-held so the global swipe gesture can page between Quick scripts / Fleet commands.
-    val activeScriptTab = viewModel.activeScriptsTab
+    val shownScriptTab = viewModel.activeScriptsTab
+    val pages = rememberSubtabPages(shownScriptTab, 2) { viewModel.activeScriptsTab = it }
     var createScriptTab by remember { mutableStateOf(0) }
     // When non-null the add/edit dialog opens pre-filled to edit this existing script.
     var editScript by remember { mutableStateOf<QuickScriptEntity?>(null) }
@@ -1644,205 +1750,209 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
         }
     }
 
-    val visibleScripts = if (activeScriptTab == 0) {
-        scripts.filter { it.availableForQuick }
-    } else {
-        scripts.filter { it.availableForFleet }
-    }
-    // Group by category, preserving the DAO ordering (category, sortOrder, name) within each group.
-    val grouped = visibleScripts.groupBy { it.category.ifBlank { "General" } }
-
     ToolScaffold(
         viewModel = viewModel,
         title = stringResource(R.string.scripts),
         onAdd = {
-            createScriptTab = activeScriptTab
+            createScriptTab = shownScriptTab
             showCreateScriptSheet = true
         }
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
-                PrimaryTabRow(selectedTabIndex = activeScriptTab) {
+                SubtabRow(pages) {
                     Tab(
-                        selected = activeScriptTab == 0,
+                        selected = shownScriptTab == 0,
                         onClick = { viewModel.activeScriptsTab = 0 }
                     ) { Text(stringResource(R.string.quick_scripts), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
                     Tab(
-                        selected = activeScriptTab == 1,
+                        selected = shownScriptTab == 1,
                         onClick = { viewModel.activeScriptsTab = 1 }
                     ) { Text(stringResource(R.string.fleet_commands), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
                 }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = if (activeScriptTab == 0) {
-                        "Quick scripts run on the currently selected host and can be filtered by OS or platform."
-                    } else {
-                        "Fleet commands are broadcast commands for multiple hosts or groups from the Fleet screen."
-                    },
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                Spacer(Modifier.height(8.dp))
+                SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { activeScriptTab ->
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        val visibleScripts = if (activeScriptTab == 0) {
+                            scripts.filter { it.availableForQuick }
+                        } else {
+                            scripts.filter { it.availableForFleet }
+                        }
+                        // Group by category, preserving the DAO ordering (category, sortOrder, name) within each group.
+                        val grouped = visibleScripts.groupBy { it.category.ifBlank { "General" } }
 
-                if (activeScriptTab == 0) {
-                    OmniCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), leftAccent = OmniColors.purple) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.homelab_preset_scripts), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(stringResource(R.string.proxmox_casaos_home_assistant_linux_and),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = viewModel.homelabPresetsEnabled,
-                                onCheckedChange = { on ->
-                                    if (on) {
-                                        confirm.ask(
-                                            confirm.str(R.string.enable_preset_scripts),
-                                            confirm.str(R.string.this_adds_curated_quick_scripts_for),
-                                            confirmLabel = confirm.str(R.string.enable),
-                                            destructive = false,
-                                        ) {
-                                            viewModel.toggleHomelabPresets(true)
-                                        }
-                                    } else {
-                                        confirm.ask(
-                                            confirm.str(R.string.disable_preset_scripts),
-                                            confirm.str(R.string.this_removes_the_curated_preset_scripts),
-                                            confirmLabel = confirm.str(R.string.disable),
-                                        ) {
-                                            viewModel.toggleHomelabPresets(false)
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                } else {
-                    OmniCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), leftAccent = OmniColors.cyan) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stringResource(R.string.fleet_default_commands), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(stringResource(R.string.cpu_ram_disk_services_logs_containers),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = viewModel.fleetPresetsEnabled,
-                                onCheckedChange = { on ->
-                                    if (on) {
-                                        confirm.ask(
-                                            confirm.str(R.string.enable_fleet_defaults),
-                                            confirm.str(R.string.this_adds_built_in_fleet_broadcast),
-                                            confirmLabel = confirm.str(R.string.enable),
-                                            destructive = false,
-                                        ) {
-                                            viewModel.toggleFleetPresets(true)
-                                        }
-                                    } else {
-                                        confirm.ask(
-                                            confirm.str(R.string.disable_fleet_defaults),
-                                            confirm.str(R.string.this_removes_the_built_in_fleet),
-                                            confirmLabel = confirm.str(R.string.disable),
-                                        ) {
-                                            viewModel.toggleFleetPresets(false)
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = if (activeScriptTab == 0) {
+                                "Quick scripts run on the currently selected host and can be filtered by OS or platform."
+                            } else {
+                                "Fleet commands are broadcast commands for multiple hosts or groups from the Fleet screen."
+                            },
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
 
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)
-                ) {
-                    grouped.forEach { (category, items) ->
-                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                            Text(
-                                text = category,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = OmniColors.cyan,
-                                modifier = Modifier.padding(top = 8.dp)
-                            )
-                        }
-                        items(items) { s ->
-                            OmniCard(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 84.dp)
-                                    .combinedClickable(
-                                        onClick = { editScript = s },
-                                        onLongClick = { editScript = s }
-                                    )
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    Row(verticalAlignment = Alignment.Top) {
-                                        Text(
-                                            text = "${s.emoji} ${s.name}",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        IconButton(
-                                            onClick = { editScript = s },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(Icons.Filled.Edit, "Edit script", tint = OmniColors.cyan, modifier = Modifier.size(16.dp))
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                confirm.ask(confirm.str(R.string.delete_script), confirm.str(R.string.delete_quick_script, s.name), confirmLabel = confirm.str(R.string.delete)) {
-                                                    viewModel.deleteQuickScript(s)
-                                                }
-                                            },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(Icons.Filled.Delete, "Delete script", tint = Color.Red, modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (s.availableForQuick) OmniTag("Quick", color = OmniColors.green)
-                                        if (s.availableForFleet) OmniTag("Fleet", color = OmniColors.cyan)
-                                        if (!s.targetOs.equals("Any", ignoreCase = true)) OmniTag(s.targetOs, color = OmniColors.amber)
-                                        if (!s.targetSystem.equals("Any", ignoreCase = true)) OmniTag(s.targetSystem, color = OmniColors.purple)
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = s.command,
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontFamily = OmniFonts.mono,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (s.notes.isNotBlank()) {
-                                        Text(
-                                            text = s.notes,
-                                            fontSize = 10.sp,
+                        if (activeScriptTab == 0) {
+                            OmniCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), leftAccent = OmniTheme.status.accent) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(stringResource(R.string.homelab_preset_scripts), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        Text(stringResource(R.string.proxmox_casaos_home_assistant_linux_and),
+                                            fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
                                         )
+                                    }
+                                    Switch(
+                                        checked = viewModel.homelabPresetsEnabled,
+                                        onCheckedChange = { on ->
+                                            if (on) {
+                                                confirm.ask(
+                                                    confirm.str(R.string.enable_preset_scripts),
+                                                    confirm.str(R.string.this_adds_curated_quick_scripts_for),
+                                                    confirmLabel = confirm.str(R.string.enable),
+                                                    destructive = false,
+                                                ) {
+                                                    viewModel.toggleHomelabPresets(true)
+                                                }
+                                            } else {
+                                                confirm.ask(
+                                                    confirm.str(R.string.disable_preset_scripts),
+                                                    confirm.str(R.string.this_removes_the_curated_preset_scripts),
+                                                    confirmLabel = confirm.str(R.string.disable),
+                                                ) {
+                                                    viewModel.toggleHomelabPresets(false)
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
+                            OmniCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp), leftAccent = OmniTheme.status.info) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(stringResource(R.string.fleet_default_commands), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        Text(stringResource(R.string.cpu_ram_disk_services_logs_containers),
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = viewModel.fleetPresetsEnabled,
+                                        onCheckedChange = { on ->
+                                            if (on) {
+                                                confirm.ask(
+                                                    confirm.str(R.string.enable_fleet_defaults),
+                                                    confirm.str(R.string.this_adds_built_in_fleet_broadcast),
+                                                    confirmLabel = confirm.str(R.string.enable),
+                                                    destructive = false,
+                                                ) {
+                                                    viewModel.toggleFleetPresets(true)
+                                                }
+                                            } else {
+                                                confirm.ask(
+                                                    confirm.str(R.string.disable_fleet_defaults),
+                                                    confirm.str(R.string.this_removes_the_built_in_fleet),
+                                                    confirmLabel = confirm.str(R.string.disable),
+                                                ) {
+                                                    viewModel.toggleFleetPresets(false)
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)
+                        ) {
+                            grouped.forEach { (category, items) ->
+                                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        text = category,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = OmniTheme.status.info,
+                                        modifier = Modifier.padding(top = 8.dp)
+                                    )
+                                }
+                                items(items) { s ->
+                                    OmniCard(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 84.dp)
+                                            .combinedClickable(
+                                                onClick = { editScript = s },
+                                                onLongClick = { editScript = s }
+                                            )
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            Row(verticalAlignment = Alignment.Top) {
+                                                Text(
+                                                    text = "${s.emoji} ${s.name}",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 14.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                IconButton(
+                                                    onClick = { editScript = s },
+                                                    modifier = Modifier.size(24.dp)
+                                                ) {
+                                                    Icon(Icons.Filled.Edit, "Edit script", tint = OmniTheme.status.info, modifier = Modifier.size(16.dp))
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        confirm.ask(confirm.str(R.string.delete_script), confirm.str(R.string.delete_quick_script, s.name), confirmLabel = confirm.str(R.string.delete)) {
+                                                            viewModel.deleteQuickScript(s)
+                                                        }
+                                                    },
+                                                    modifier = Modifier.size(24.dp)
+                                                ) {
+                                                    Icon(Icons.Filled.Delete, "Delete script", tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                if (s.availableForQuick) OmniTag("Quick", color = OmniTheme.status.ok)
+                                                if (s.availableForFleet) OmniTag("Fleet", color = OmniTheme.status.info)
+                                                if (!s.targetOs.equals("Any", ignoreCase = true)) OmniTag(s.targetOs, color = OmniTheme.status.warn)
+                                                if (!s.targetSystem.equals("Any", ignoreCase = true)) OmniTag(s.targetSystem, color = OmniTheme.status.accent)
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = s.command,
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontFamily = OmniFonts.mono,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (s.notes.isNotBlank()) {
+                                                Text(
+                                                    text = s.notes,
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1916,25 +2026,28 @@ fun NetworkToolView(viewModel: AppViewModel) {
     // page between these tabs the same way it does Monitor/Infra/SFTP/Fleet.
     val tab = viewModel.activeNetworkTab
     val tabs = listOf("Host Scan", "Wake-on-LAN", "Ping", "Traceroute", "Port Scan", "DNS Lookup", "WHOIS", "Speed Test", "Tunnels")
+    val pages = rememberSubtabPages(tab, tabs.size) { viewModel.activeNetworkTab = it }
 
     ToolScaffold(viewModel, "Network tools") {
         Column(modifier = Modifier.fillMaxSize()) {
-            PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp, containerColor = Color.Transparent) {
+            SubtabRow(pages, scrollable = true, edgePadding = 0.dp, containerColor = Color.Transparent) {
                 tabs.forEachIndexed { i, label ->
                     Tab(selected = tab == i, onClick = { viewModel.activeNetworkTab = i }, text = { Text(label, fontSize = 12.sp) })
                 }
             }
-            Box(modifier = Modifier.fillMaxSize()) {
-                when (tab) {
-                    0 -> HostScanTab(viewModel)
-                    1 -> WolTab(viewModel)
-                    2 -> PingTab(viewModel)
-                    3 -> TracerouteTab(viewModel)
-                    4 -> PortScanTab(viewModel)
-                    5 -> DnsLookupTab(viewModel)
-                    6 -> WhoisTab(viewModel)
-                    7 -> SpeedTestTab(viewModel)
-                    else -> TunnelsTab(viewModel)
+            SubtabPager(pages, Modifier.fillMaxSize()) { page ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (page) {
+                        0 -> HostScanTab(viewModel)
+                        1 -> WolTab(viewModel)
+                        2 -> PingTab(viewModel)
+                        3 -> TracerouteTab(viewModel)
+                        4 -> PortScanTab(viewModel)
+                        5 -> DnsLookupTab(viewModel)
+                        6 -> WhoisTab(viewModel)
+                        7 -> SpeedTestTab(viewModel)
+                        else -> TunnelsTab(viewModel)
+                    }
                 }
             }
         }
@@ -1954,8 +2067,10 @@ private fun HostScanTab(viewModel: AppViewModel) {
     // force-refreshes it for everyone. Parent of the pickers — same underlying scanHosts() sweep.
     val hosts = viewModel.hostScanResults
     val scanning = viewModel.isLanScanInProgress
-    val scope = rememberCoroutineScope()
+    val progress = viewModel.lanScanProgress
+    val pingsError = LanScan.pingsProblem(viewModel.hostScanPings.trim().toIntOrNull())
     var actionsFor by remember { mutableStateOf<AppViewModel.ScannedHost?>(null) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
 
     actionsFor?.let { host ->
         ScannedHostActionsSheet(
@@ -1965,40 +2080,133 @@ private fun HostScanTab(viewModel: AppViewModel) {
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(R.string.sweep_your_local_network_and_gather),
-            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Button(
-            onClick = { scope.launch { viewModel.refreshLanScan(force = true) } },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !scanning,
-        ) {
-            if (scanning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.scanning_network))
-            } else {
-                Icon(Icons.Filled.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(if (hosts.isEmpty()) stringResource(R.string.scan_network) else stringResource(R.string.rescan_network))
-            }
-        }
-        if (!scanning && hosts.isEmpty()) {
-            Text(stringResource(R.string.no_hosts_yet_run_a_scan), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-            items(hosts) { host ->
-                ScannedHostCard(
-                    host = host,
-                    accent = if (host.isOnline) OmniColors.green else MaterialTheme.colorScheme.onSurfaceVariant,
-                    trailingIcon = Icons.Filled.MoreVert,
-                    trailingDesc = "Actions for this host",
-                    onClick = { actionsFor = host },
+    // One list for the controls and the results, so Scan, the progress and every device stay
+    // reachable by scrolling with the advanced options open and the keyboard up.
+    OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize().padding(12.dp).testTag("hostScan.list")) {
+        item(key = "controls") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+                Text(stringResource(R.string.sweep_your_local_network_and_gather),
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                CountField(
+                    value = viewModel.hostScanPings,
+                    onValueChange = { viewModel.hostScanPings = it },
+                    label = stringResource(R.string.host_scan_pings),
+                    error = pingsError,
+                    tag = "hostScan.pings",
+                    maxDigits = 1,
+                    enabled = !scanning,
+                )
+                TextButton(onClick = { advanced = !advanced }, modifier = Modifier.testTag("hostScan.advanced")) {
+                    Icon(if (advanced) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.host_scan_advanced))
+                }
+                if (advanced) HostScanAdvancedOptions(viewModel, enabled = !scanning)
+                if (scanning) {
+                    OutlinedButton(
+                        onClick = { viewModel.cancelLanScan() },
+                        modifier = Modifier.fillMaxWidth().testTag("hostScan.cancel"),
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.host_scan_cancel))
+                    }
+                    if (progress != null) {
+                        LinearProgressIndicator(
+                            progress = { if (progress.total == 0) 0f else progress.done / progress.total.toFloat() },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            stringResource(R.string.host_scan_progress, progress.cidr, progress.done, progress.total),
+                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("hostScan.progress"),
+                        )
+                    } else {
+                        Text(stringResource(R.string.scanning_network), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    Button(
+                        onClick = { viewModel.startLanScan() },
+                        modifier = Modifier.fillMaxWidth().testTag("hostScan.scan"),
+                        enabled = viewModel.hostScanProblem() == null,
+                    ) {
+                        Icon(Icons.Filled.Lan, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (hosts.isEmpty()) stringResource(R.string.scan_network) else stringResource(R.string.rescan_network))
+                    }
+                    when (val outcome = viewModel.lanScanOutcome) {
+                        null -> if (hosts.isEmpty()) {
+                            Text(stringResource(R.string.no_hosts_yet_run_a_scan), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        else -> Text(
+                            hostScanOutcomeText(outcome),
+                            fontSize = 12.sp,
+                            color = if (outcome is AppViewModel.LanScanOutcome.Refused) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("hostScan.result"),
+                        )
+                    }
+                }
             }
+        }
+        items(hosts) { host ->
+            ScannedHostCard(
+                host = host,
+                accent = if (host.isOnline) OmniTheme.status.ok else MaterialTheme.colorScheme.onSurfaceVariant,
+                trailingIcon = Icons.Filled.MoreVert,
+                trailingDesc = "Actions for this host",
+                onClick = { actionsFor = host },
+                modifier = Modifier.testTag("hostScan.host.${host.ip}"),
+            )
         }
     }
+}
+
+/**
+ * Host Scan's advanced options: whether it looks for SNMP devices (and what that sends), and the
+ * ports its SNMP, SSH and Proxmox VE checks use, for devices that answer on other ones.
+ */
+@Composable
+private fun HostScanAdvancedOptions(viewModel: AppViewModel, enabled: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.host_scan_snmp), fontSize = 14.sp, modifier = Modifier.weight(1f))
+            Switch(
+                checked = viewModel.hostScanSnmp,
+                onCheckedChange = { viewModel.hostScanSnmp = it },
+                enabled = enabled,
+                modifier = Modifier.testTag("hostScan.snmp"),
+            )
+        }
+        Text(stringResource(R.string.host_scan_snmp_privacy), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        @Composable
+        fun port(label: Int, value: String, onChange: (String) -> Unit, what: String, tag: String, on: Boolean = true) {
+            val error = if (on) LanScan.portProblem(what, value) else null
+            OutlinedTextField(
+                value = value,
+                onValueChange = { onChange(it.filter(Char::isDigit).take(5)) },
+                label = { Text(stringResource(label)) },
+                modifier = Modifier.fillMaxWidth().testTag(tag),
+                enabled = enabled && on,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                isError = error != null,
+                supportingText = error?.let { { Text(it) } },
+            )
+        }
+        port(R.string.host_scan_snmp_port, viewModel.hostScanSnmpPort, { viewModel.hostScanSnmpPort = it }, "SNMP", "hostScan.port.snmp", viewModel.hostScanSnmp)
+        port(R.string.host_scan_ssh_port, viewModel.hostScanSshPort, { viewModel.hostScanSshPort = it }, "SSH", "hostScan.port.ssh")
+        port(R.string.host_scan_proxmox_port, viewModel.hostScanProxmoxPort, { viewModel.hostScanProxmoxPort = it }, "Proxmox VE", "hostScan.port.proxmox")
+    }
+}
+
+/** Host Scan's result line: what the last scan found and where, where it was stopped, or why it did not run. */
+@Composable
+private fun hostScanOutcomeText(outcome: AppViewModel.LanScanOutcome): String = when (outcome) {
+    is AppViewModel.LanScanOutcome.Found -> pluralStringResource(R.plurals.host_scan_found, outcome.count, outcome.count, outcome.cidr)
+    is AppViewModel.LanScanOutcome.Cancelled ->
+        pluralStringResource(R.plurals.host_scan_cancelled, outcome.count, outcome.done, outcome.total, outcome.cidr, outcome.count)
+    is AppViewModel.LanScanOutcome.Refused -> outcome.reason
 }
 
 // Rich per-host card shared by the Host Scan tab and the LAN host-picker popup, so both surfaces
@@ -2011,7 +2219,7 @@ private fun ScannedHostCard(
     onClick: () -> Unit,
     trailingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     trailingDesc: String? = null,
-    trailingTint: Color = OmniColors.cyan,
+    trailingTint: Color = OmniTheme.status.info,
     modifier: Modifier = Modifier,
 ) {
     OmniCard(
@@ -2023,7 +2231,7 @@ private fun ScannedHostCard(
         SelectionContainer {
             Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(if (host.isOnline) Color(0xFF10B981) else Color.Red))
+                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(if (host.isOnline) OmniTheme.status.ok else OmniTheme.status.error))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(host.ip, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, modifier = Modifier.weight(1f))
                     if (trailingIcon != null) {
@@ -2046,11 +2254,56 @@ private fun ScannedHostCard(
                 if (host.openPorts.isNotEmpty()) {
                     Text(
                         stringResource(R.string.open_ports, host.openPorts.joinToString(", ")),
-                        fontSize = 11.sp, fontFamily = OmniFonts.mono, color = OmniColors.green,
+                        fontSize = 11.sp, fontFamily = OmniFonts.mono, color = OmniTheme.status.ok,
                     )
                 }
+                ScannedHostBadges(host)
             }
         }
+    }
+}
+
+/**
+ * What the scan's discovery found on [host]: an SNMP agent (v2c answering "public", and its v3
+ * engine), SSH and Proxmox VE, as badges, with the SNMP agent's name and engine below.
+ */
+@Composable
+private fun ScannedHostBadges(host: AppViewModel.ScannedHost) {
+    val snmp = host.snmp
+    val badges = buildList {
+        if (snmp?.v2c == true) add("snmp.v2c" to stringResource(R.string.host_scan_badge_snmp_v2c))
+        if (snmp?.v3 == true) add("snmp.v3" to stringResource(R.string.host_scan_badge_snmp_v3))
+        host.sshPort?.let { add("ssh" to stringResource(R.string.host_scan_badge_ssh, it)) }
+        host.proxmoxPort?.let { add("proxmox" to stringResource(R.string.host_scan_badge_proxmox, it)) }
+    }
+    if (badges.isEmpty()) return
+    // The tunnel badge's neutral accent: these say what a device runs, not how well.
+    val color = tunnelBadgeColor(MaterialTheme.colorScheme)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        badges.forEach { (kind, label) ->
+            Text(
+                label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = color,
+                modifier = Modifier.testTag("hostScan.badge.${host.ip}.$kind").outlinedBadge(color),
+            )
+        }
+    }
+    snmp?.system?.let { system ->
+        Text(
+            listOf(system.name, system.description).filter { it.isNotBlank() }.joinToString(" · "),
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("hostScan.snmp.${host.ip}"),
+        )
+    }
+    snmp?.engineId?.let { engine ->
+        Text(
+            stringResource(R.string.host_scan_engine_id, engine.hex, engine.madeBy),
+            fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("hostScan.engine.${host.ip}"),
+        )
     }
 }
 
@@ -2094,19 +2347,46 @@ private fun ScannedHostActionsSheet(
                     Text(
                         stringResource(R.string.already_saved_as, savedMatch.name),
                         fontSize = 12.sp,
-                        color = OmniColors.cyan,
+                        color = OmniTheme.status.info,
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
                 } else {
                     HostActionRow(
                         icon = Icons.Filled.AddCircle,
                         label = stringResource(R.string.add_as_omniterm_host),
-                        detail = if (22 in host.openPorts) "SSH is open on port 22" else "Opens the add-host form for ${host.ip}",
-                        tint = OmniColors.cyan,
+                        detail = when {
+                            host.sshPort != null -> stringResource(R.string.host_scan_ssh_open, host.sshPort)
+                            22 in host.openPorts -> stringResource(R.string.host_scan_ssh_open, 22)
+                            else -> "Opens the add-host form for ${host.ip}"
+                        },
+                        tint = OmniTheme.status.info,
+                        tag = "hostScan.add.ssh",
                     ) { act { viewModel.addServerFromScan(host) } }
                 }
+                if (host.snmp != null) {
+                    HostActionRow(
+                        icon = Icons.Filled.Router,
+                        label = stringResource(R.string.host_scan_add_snmp),
+                        detail = stringResource(if (host.snmp.v2c) R.string.host_scan_add_snmp_v2c else R.string.host_scan_add_snmp_v3),
+                        tint = OmniTheme.status.info,
+                        tag = "hostScan.add.snmp",
+                    ) { act { viewModel.addSnmpDeviceFromScan(host) } }
+                }
+                if (host.proxmoxPort != null) {
+                    HostActionRow(
+                        icon = Icons.Filled.Dns,
+                        label = stringResource(R.string.host_scan_add_proxmox),
+                        detail = stringResource(R.string.host_scan_add_proxmox_detail, host.proxmoxPort),
+                        tint = OmniTheme.status.info,
+                        tag = "hostScan.add.proxmox",
+                    ) { act { viewModel.addProxmoxFromScan(host) } }
+                }
 
-                HostActionRow(Icons.Filled.NetworkPing, "Ping", "4 echo requests from this device") {
+                val pingDetail = when (val count = viewModel.toolPingCountOrNull() ?: DEFAULT_PING_COUNT) {
+                    0 -> stringResource(R.string.ping_scan_until_stopped)
+                    else -> pluralStringResource(R.plurals.ping_scan_requests, count, count)
+                }
+                HostActionRow(Icons.Filled.NetworkPing, "Ping", pingDetail) {
                     act { viewModel.pingTargetFromScan(host.ip) }
                 }
                 HostActionRow(Icons.Filled.Route, "Traceroute", "Trace the path to this host") {
@@ -2151,11 +2431,13 @@ private fun HostActionRow(
     label: String,
     detail: String,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    tag: String? = null,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2243,7 +2525,7 @@ private fun LanHostPickerDialog(
                     items(hosts) { host ->
                         ScannedHostCard(
                             host = host,
-                            accent = if (viewModel.portScannerTarget == host.ip) OmniColors.cyan else if (host.isOnline) OmniColors.green else MaterialTheme.colorScheme.onSurfaceVariant,
+                            accent = if (viewModel.portScannerTarget == host.ip) OmniTheme.status.info else if (host.isOnline) OmniTheme.status.ok else MaterialTheme.colorScheme.onSurfaceVariant,
                             onClick = { onPick(host.ip) },
                         )
                     }
@@ -2273,40 +2555,28 @@ private fun TargetHostFields(viewModel: AppViewModel) {
 // ── Ping (device-side ICMP) ──
 @Composable
 private fun PingTab(viewModel: AppViewModel) {
-    var pingTries by remember { mutableStateOf("4") }
     val dismissKeyboard = rememberDismissKeyboard()
+    val run = viewModel.toolPing
+    // A ping runs while this tab is on screen, and stops when it goes.
+    StopPingWhenLeft { why -> viewModel.stopPing(why) }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TargetHostFields(viewModel)
-        // 0 is meaningful here (ping until stopped), so the floor is 0 rather than 1.
-        val pingTriesError = countError(pingTries, min = 0, max = 9_999)
-        OutlinedTextField(
-            value = pingTries,
-            onValueChange = { pingTries = it.filter { c -> c.isDigit() }.take(4) },
-            label = { Text(stringResource(R.string.tries_0_keep_pinging_until_stopped)) },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            isError = pingTriesError != null,
-            supportingText = pingTriesError?.let { { Text(it) } },
-        )
+        PingCountField(viewModel.toolPingCount, { viewModel.toolPingCount = it })
+        val count = viewModel.toolPingCountOrNull()
         Button(
             onClick = {
-                if (viewModel.pingRunning) {
+                if (run.running) {
                     viewModel.stopPing()
                 } else {
                     dismissKeyboard()
-                    viewModel.startPing(
-                        viewModel.portScannerTarget,
-                        pingTries.trim().toIntOrNull() ?: return@Button,
-                    )
+                    viewModel.startPing(viewModel.portScannerTarget, count ?: return@Button)
                 }
             },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = viewModel.pingRunning ||
-                (viewModel.portScannerTarget.isNotBlank() && pingTriesError == null),
+            modifier = Modifier.fillMaxWidth().testTag("ping.start"),
+            enabled = run.running || (viewModel.portScannerTarget.isNotBlank() && count != null),
         ) {
-            if (viewModel.pingRunning) {
+            if (run.running) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(stringResource(R.string.stop))
@@ -2314,14 +2584,15 @@ private fun PingTab(viewModel: AppViewModel) {
                 Text(stringResource(R.string.start_ping))
             }
         }
+        PingProgressLine(run)
         Text(stringResource(R.string.pings_are_sent_from_this_device),
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (viewModel.pingLines.isNotEmpty()) {
+        if (run.lines.isNotEmpty()) {
             OmniCard(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 StreamOutputBox(
-                    failureHighlighted(viewModel.pingLines, ::isPingFailureLine),
+                    failureHighlighted(run.lines, ::isPingFailureLine),
                     modifier = Modifier.fillMaxSize(),
                     look = StreamOutputLook.Plain,
                 )
@@ -2413,13 +2684,13 @@ private fun PortScanTab(viewModel: AppViewModel) {
         SelectionContainer(modifier = Modifier.weight(1f)) {
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(viewModel.portScannerResults) { (port, status) ->
-                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = if (status.contains("Open")) OmniColors.green else MaterialTheme.colorScheme.onSurfaceVariant) {
+                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = if (status.contains("Open")) OmniTheme.status.ok else MaterialTheme.colorScheme.onSurfaceVariant) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(stringResource(R.string.port_2, port), fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
-                            Text(status, color = if (status.contains("Open")) Color(0xFF10B981) else Color.Gray, fontWeight = FontWeight.Bold)
+                            Text(status, color = if (status.contains("Open")) OmniTheme.status.ok else OmniTheme.status.muted, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -2475,7 +2746,7 @@ private fun WolTab(viewModel: AppViewModel) {
         }
         OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
             items(targetComputers) { target ->
-                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.green) {
+                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.ok) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2511,7 +2782,7 @@ private fun WolTab(viewModel: AppViewModel) {
                                 // flash; disabling while in flight is enough to stop double-taps.
                                 enabled = !viewModel.wolSendRunning,
                                 onClick = { confirmAndWake(confirm, viewModel, target, context) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                colors = statusButtonColors(OmniTheme.status.ok),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                 modifier = Modifier.height(36.dp),
                             ) {
@@ -2520,7 +2791,7 @@ private fun WolTab(viewModel: AppViewModel) {
                                 Text(stringResource(R.string.wake), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                             IconButton(onClick = { editingTarget = target }) {
-                                Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_wol_target), tint = OmniColors.cyan)
+                                Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_wol_target), tint = OmniTheme.status.info)
                             }
                             IconButton(
                                 onClick = {
@@ -2531,7 +2802,7 @@ private fun WolTab(viewModel: AppViewModel) {
                                     ) { viewModel.deleteWolTarget(target) }
                                 }
                             ) {
-                                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_wol_target), tint = Color.Red)
+                                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_wol_target), tint = OmniTheme.status.error)
                             }
                         }
                     }
@@ -2632,9 +2903,9 @@ private fun WolStatusDot(viewModel: AppViewModel, ip: String) {
         }
     }
     val color = when (online) {
-        true -> Color(0xFF10B981)
-        false -> Color.Red
-        null -> Color.Gray
+        true -> OmniTheme.status.ok
+        false -> OmniTheme.status.error
+        null -> OmniTheme.status.muted
     }
     Box(modifier = Modifier.padding(end = 10.dp).size(10.dp).clip(CircleShape).background(color))
 }
@@ -2725,7 +2996,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                     item {
                         Text(
                             viewModel.credentialProfileLimitMessage(),
-                            color = OmniColors.amber,
+                            color = OmniTheme.status.warn,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(top = 8.dp)
                         )
@@ -2736,7 +3007,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                     item {
                         Text(
                             authFeedback,
-                            color = if (authFeedbackOk) OmniColors.green else Color.Red,
+                            color = if (authFeedbackOk) OmniTheme.status.ok else OmniTheme.status.error,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(top = 8.dp)
                         )
@@ -2744,7 +3015,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                 }
                 item { Text(stringResource(R.string.credential_profiles_username_password), fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp)) }
                 items(profilesList) { profile ->
-                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(16.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2756,14 +3027,14 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                             }
                             Row {
                                 IconButton(modifier = Modifier.testTag("profile.edit.${profile.id}"), onClick = { editProfile = profile }) {
-                                    Icon(Icons.Filled.Edit, "Edit profile", tint = OmniColors.cyan)
+                                    Icon(Icons.Filled.Edit, "Edit profile", tint = OmniTheme.status.info)
                                 }
                                 IconButton(onClick = {
                                     confirm.ask(confirm.str(R.string.delete_profile), confirm.str(R.string.delete_credential_profile_hosts_using_it, profile.profileName), confirmLabel = confirm.str(R.string.delete)) {
                                         viewModel.deleteProfile(profile)
                                     }
                                 }) {
-                                    Icon(Icons.Filled.Delete, "Delete profile", tint = Color.Red)
+                                    Icon(Icons.Filled.Delete, "Delete profile", tint = OmniTheme.status.error)
                                 }
                             }
                         }
@@ -2772,7 +3043,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
 
                 item { Text(stringResource(R.string.ssh_keys), fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp)) }
                 items(keysList) { key ->
-                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.purple) {
+                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.accent) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(16.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2792,17 +3063,17 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                             }
                             Row {
                                 IconButton(onClick = { viewModel.openKeyInstall(keyAlias = key.alias) }, modifier = Modifier.testTag("authKeys.install.${key.id}")) {
-                                    Icon(Icons.Filled.Upload, stringResource(R.string.key_install_on_hosts), tint = OmniColors.purple)
+                                    Icon(Icons.Filled.Upload, stringResource(R.string.key_install_on_hosts), tint = OmniTheme.status.accent)
                                 }
                                 IconButton(onClick = { editKey = key }) {
-                                    Icon(Icons.Filled.Edit, "Edit key", tint = OmniColors.purple)
+                                    Icon(Icons.Filled.Edit, "Edit key", tint = OmniTheme.status.accent)
                                 }
                                 IconButton(onClick = {
                                     confirm.ask(confirm.str(R.string.delete_key), confirm.str(R.string.delete_ssh_key_from_omniterm_hosts, key.alias), confirmLabel = confirm.str(R.string.delete)) {
                                         viewModel.deleteKey(key)
                                     }
                                 }) {
-                                    Icon(Icons.Filled.Delete, "Delete key", tint = Color.Red)
+                                    Icon(Icons.Filled.Delete, "Delete key", tint = OmniTheme.status.error)
                                 }
                             }
                         }
@@ -2817,7 +3088,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                             Text(stringResource(R.string.no_trusted_host_keys_yet), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                         } else {
                             hosts.forEach { kh ->
-                                OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), leftAccent = OmniColors.amber) {
+                                OmniCard(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), leftAccent = OmniTheme.status.warn) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             // KnownHost carries no user-given name, so there is nothing to
@@ -2830,7 +3101,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                                 viewModel.removeKnownHost(kh.host)
                                             }
                                         }) {
-                                            Icon(Icons.Filled.Delete, "Remove trusted key", tint = Color.Red)
+                                            Icon(Icons.Filled.Delete, "Remove trusted key", tint = OmniTheme.status.error)
                                         }
                                     }
                                 }
@@ -2848,18 +3119,15 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
             title = { Text(stringResource(R.string.add_authentication_source)) },
             text = {
                 Column {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.profile_user_pass)) },
-                        modifier = Modifier.clickable { showAuthOption = false; showCreateProfile = true }
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.generate_ssh_key)) },
-                        modifier = Modifier.clickable { showAuthOption = false; showCreateKey = true }
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.import_ssh_key)) },
-                        modifier = Modifier.clickable { showAuthOption = false; showImportKeyDialog = true }
-                    )
+                    ListItem(modifier = Modifier.clickable { showAuthOption = false; showCreateProfile = true }) {
+                        Text(stringResource(R.string.profile_user_pass))
+                    }
+                    ListItem(modifier = Modifier.clickable { showAuthOption = false; showCreateKey = true }) {
+                        Text(stringResource(R.string.generate_ssh_key))
+                    }
+                    ListItem(modifier = Modifier.clickable { showAuthOption = false; showImportKeyDialog = true }) {
+                        Text(stringResource(R.string.import_ssh_key))
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { showAuthOption = false }) { Text(stringResource(R.string.cancel)) } }
@@ -3212,7 +3480,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                         Text(stringResource(R.string.security_key_file), fontWeight = FontWeight.Bold)
                         Text(stringResource(R.string.security_key_file_explainer), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
-                        Text(stringResource(R.string.warning_private_key_is_shown_only), color = Color.Red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.warning_private_key_is_shown_only), color = OmniTheme.status.error, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Text(stringResource(R.string.private_key), fontWeight = FontWeight.Bold)
                     }
                     OutlinedTextField(value = priv, onValueChange = {}, readOnly = true, modifier = Modifier.fillMaxWidth().height(150.dp), textStyle = androidx.compose.ui.text.TextStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 10.sp))
@@ -3344,7 +3612,7 @@ private fun BackupSelectionFeedback(viewModel: AppViewModel) {
         Text(stringResource(R.string.remembering_backup_selection), fontSize = 11.sp)
     }
     viewModel.backupSelectionError?.let {
-        Text(it, color = OmniColors.red, fontSize = 11.sp)
+        Text(it, color = OmniTheme.status.error, fontSize = 11.sp)
     }
 }
 
@@ -3399,7 +3667,7 @@ fun BackupToolView(viewModel: AppViewModel) {
             modifier = Modifier.fillMaxSize().verticalScrollWithIndicators(rememberScrollState()).padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(stringResource(R.string.omniterm_app_backup), fontWeight = FontWeight.Bold)
                     Text(
@@ -3537,9 +3805,9 @@ fun BackupToolView(viewModel: AppViewModel) {
                         Text(
                             viewModel.backupFeedback,
                             color = when (viewModel.backupFeedbackSuccess) {
-                                true -> OmniColors.green
-                                false -> OmniColors.red
-                                null -> OmniColors.amber
+                                true -> OmniTheme.status.ok
+                                false -> OmniTheme.status.error
+                                null -> OmniTheme.status.warn
                             },
                             fontSize = 12.sp,
                             modifier = Modifier.padding(top = 8.dp),
@@ -4127,12 +4395,12 @@ fun SettingsToolView(viewModel: AppViewModel) {
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 // Security lock card applies immediately (it is the auth setup itself, not a draft).
-                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         SettingsCardHeader(
                             "Security gate app lock",
                             "Require a PIN or biometrics at startup and after time away.",
-                            OmniColors.cyan,
+                            OmniTheme.status.info,
                         )
 
                         Row(
@@ -4320,9 +4588,9 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     }
                 }
 
-                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.green) {
+                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.ok) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Display Behavior", "App appearance, refresh cadence, and screen power.", OmniColors.green)
+                        SettingsCardHeader("Display Behavior", "App appearance, refresh cadence, and screen power.", OmniTheme.status.ok)
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -4526,32 +4794,23 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             }
                             Switch(checked = draftBgKeepAlive, onCheckedChange = { draftBgKeepAlive = it })
                         }
+                        if (draftBgKeepAlive) KeepAlivePermissionsRow(viewModel)
                     }
                 }
 
-                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.amber) {
+                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.warn) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Metrics Data Pruning", "Pruning metric history logs prevents database overflow.", OmniColors.amber)
+                        SettingsCardHeader("Metrics Data Pruning", "Pruning metric history logs prevents database overflow.", OmniTheme.status.warn)
                         Text(stringResource(R.string.retention_window_days, draftRetention))
-                        Slider(
-                            value = draftRetention.toFloat(),
-                            onValueChange = { draftRetention = it.toInt() },
-                            valueRange = 1f..30f,
-                            steps = 28,
-                        )
+                        IntSlider(draftRetention, { draftRetention = it }, 1..30, steps = 28)
                     }
                 }
 
-                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.purple) {
+                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.accent) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SettingsCardHeader("Terminal", "Persistent terminal display preferences.", OmniColors.purple)
+                        SettingsCardHeader("Terminal", "Persistent terminal display preferences.", OmniTheme.status.accent)
                         Text(stringResource(R.string.font_size_sp, draftTerminalFontSize), fontSize = 12.sp)
-                        Slider(
-                            value = draftTerminalFontSize.toFloat(),
-                            onValueChange = { draftTerminalFontSize = it.toInt() },
-                            valueRange = 8f..28f,
-                            steps = 19,
-                        )
+                        IntSlider(draftTerminalFontSize, { draftTerminalFontSize = it }, 8..28, steps = 19)
                         Text(stringResource(R.string.theme), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         @OptIn(ExperimentalLayoutApi::class)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -4570,12 +4829,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             }
                         }
                         Text(stringResource(R.string.scrollback_k_lines, draftTerminalScrollbackLimit / 1000), fontSize = 12.sp)
-                        Slider(
-                            value = draftTerminalScrollbackLimit.toFloat(),
-                            onValueChange = { draftTerminalScrollbackLimit = it.toInt() },
-                            valueRange = 1_000f..50_000f,
-                            steps = 48,
-                        )
+                        IntSlider(draftTerminalScrollbackLimit, { draftTerminalScrollbackLimit = it }, 1_000..50_000, steps = 48)
                         Text(stringResource(R.string.applies_to_new_terminal_sessions_existing),
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4648,22 +4902,17 @@ fun SettingsToolView(viewModel: AppViewModel) {
                     }
                 }
 
-                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.red) {
+                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.error) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        SettingsCardHeader("Alert History", "Keep the newest acknowledged, muted, and resolved incidents per host.", OmniColors.red)
+                        SettingsCardHeader("Alert History", "Keep the newest acknowledged, muted, and resolved incidents per host.", OmniTheme.status.error)
                         Text(stringResource(R.string.history_entries_per_host, draftAlertHistoryLimit))
-                        Slider(
-                            value = draftAlertHistoryLimit.toFloat(),
-                            onValueChange = { draftAlertHistoryLimit = it.toInt() },
-                            valueRange = 10f..100f,
-                            steps = 8,
-                        )
+                        IntSlider(draftAlertHistoryLimit, { draftAlertHistoryLimit = it }, 10..100, steps = 8)
                     }
                 }
 
-                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+                OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SettingsCardHeader("SFTP Transfer Warnings", "Warn before large multi-file uploads or downloads.", OmniColors.cyan)
+                        SettingsCardHeader("SFTP Transfer Warnings", "Warn before large multi-file uploads or downloads.", OmniTheme.status.info)
                         OutlinedTextField(
                             value = draftSftpWarnFileCount,
                             onValueChange = { draftSftpWarnFileCount = it.filter(Char::isDigit).take(5) },
@@ -4768,7 +5017,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
             text = { Text(stringResource(R.string.you_have_unsaved_settings_changes_leave)) },
             confirmButton = {
                 TextButton(onClick = { resetDrafts(); viewModel.discardSettingsAndLeave() }) {
-                    Text(stringResource(R.string.discard), color = OmniColors.red)
+                    Text(stringResource(R.string.discard), color = OmniTheme.status.error)
                 }
             },
             dismissButton = {
@@ -4850,7 +5099,7 @@ fun AboutToolView(viewModel: AppViewModel) {
             )
 
             Spacer(modifier = Modifier.height(24.dp))
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -4889,14 +5138,14 @@ fun AboutToolView(viewModel: AppViewModel) {
                     }
                     Text(GITHUB_URL, fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     if (linkFeedback.isNotEmpty()) {
-                        Text(linkFeedback, color = Color.Red, fontSize = 14.sp)
+                        Text(linkFeedback, color = OmniTheme.status.error, fontSize = 14.sp)
                     }
                 }
             }
 
             // Device & diagnostics — surfaced so users can copy exact build/device details into a
             // support request without hitting a crash first. Mirrors the crash reporter's environment.
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.amber) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.warn) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -4925,7 +5174,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                     // Play Store builds only: revisit ad consent. The open-source flavor renders nothing.
                     FlavorAdPrivacyButton()
                     if (diagFeedback.isNotEmpty()) {
-                        Text(diagFeedback, color = OmniColors.green, fontSize = 12.sp)
+                        Text(diagFeedback, color = OmniTheme.status.ok, fontSize = 12.sp)
                     }
                 }
             }
@@ -4949,7 +5198,7 @@ private fun CrashHistoryCard() {
     var expandedIndex by remember { mutableStateOf(-1) }
     var feedback by remember { mutableStateOf("") }
 
-    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.red) {
+    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.error) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -4987,7 +5236,7 @@ private fun CrashHistoryCard() {
                             Icon(
                                 Icons.Filled.BugReport,
                                 contentDescription = null,
-                                tint = OmniColors.red,
+                                tint = OmniTheme.status.error,
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(8.dp))
@@ -5072,7 +5321,7 @@ private fun CrashHistoryCard() {
                 }
             }
             if (feedback.isNotEmpty()) {
-                Text(feedback, color = OmniColors.green, fontSize = 12.sp)
+                Text(feedback, color = OmniTheme.status.ok, fontSize = 12.sp)
             }
         }
     }
@@ -5214,7 +5463,7 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
     val disk = remember(resetKey, cfg) { TierFields(cfg.disk) }
     val lat = remember(resetKey, cfg) { TierFields(cfg.latency) }
 
-    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.amber) {
+    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.warn) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(stringResource(R.string.health_scoring), fontWeight = FontWeight.Bold)
             Text(
@@ -5243,7 +5492,7 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
                     ScoreField("-pts", f.critPen, error = e.critPen) { f.critPen = it }
                 }
                 e.firstError?.let {
-                    Text(it, color = OmniColors.red, fontSize = 11.sp)
+                    Text(it, color = OmniTheme.status.error, fontSize = 11.sp)
                 }
             }
 
@@ -5344,7 +5593,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
         if (viewModel.dnsLookupError != null) {
             Text(
                 text = viewModel.dnsLookupError ?: "",
-                color = OmniColors.red,
+                color = OmniTheme.status.error,
                 fontSize = 13.sp,
                 fontFamily = OmniFonts.mono,
                 modifier = Modifier.padding(vertical = 4.dp)
@@ -5354,11 +5603,11 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
         SelectionContainer(modifier = Modifier.weight(1f)) {
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(viewModel.dnsLookupResults) { record ->
-                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(record.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                Text(record.type, color = OmniColors.cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(record.type, color = OmniTheme.status.info, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(stringResource(R.string.value, record.value), fontSize = 13.sp, fontFamily = OmniFonts.mono)
@@ -5404,7 +5653,7 @@ private fun WhoisTab(viewModel: AppViewModel) {
         if (viewModel.whoisError != null) {
             Text(
                 text = viewModel.whoisError ?: "",
-                color = OmniColors.red,
+                color = OmniTheme.status.error,
                 fontSize = 13.sp,
                 fontFamily = OmniFonts.mono,
                 modifier = Modifier.padding(vertical = 4.dp)
@@ -5480,14 +5729,14 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
 
         // Live gauge card.
         val mbps = viewModel.speedTestMbps
-        OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniColors.cyan) {
+        OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
             Column(modifier = Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     if (mbps != null) String.format(LocalLocale.current.platformLocale, "%.1f", mbps) else "—",
                     fontSize = 44.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = OmniFonts.mono,
-                    color = if (viewModel.isSpeedTestRunning) OmniColors.cyan else OmniColors.green,
+                    color = if (viewModel.isSpeedTestRunning) OmniTheme.status.info else OmniTheme.status.ok,
                 )
                 Text(stringResource(R.string.mbps), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(8.dp))
@@ -5517,7 +5766,7 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
             },
             modifier = Modifier.fillMaxWidth(),
             enabled = viewModel.speedTestUrl.isNotBlank(),
-            colors = if (viewModel.isSpeedTestRunning) ButtonDefaults.buttonColors(containerColor = OmniColors.amber) else ButtonDefaults.buttonColors(),
+            colors = if (viewModel.isSpeedTestRunning) statusButtonColors(OmniTheme.status.warn) else ButtonDefaults.buttonColors(),
         ) {
             if (viewModel.isSpeedTestRunning) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
@@ -5531,7 +5780,7 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
         if (viewModel.speedTestError != null) {
             Text(
                 text = viewModel.speedTestError ?: "",
-                color = OmniColors.red,
+                color = OmniTheme.status.error,
                 fontSize = 13.sp,
                 fontFamily = OmniFonts.mono,
             )
@@ -5579,7 +5828,7 @@ private fun TunnelsTab(viewModel: AppViewModel) {
                     val active = viewModel.isTunnelActive(pf.id)
                     val busy = viewModel.isTunnelBusy(pf.id)
                     val srvName = servers.find { it.id == pf.serverId }?.name ?: "(missing host)"
-                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = if (active) OmniColors.green else MaterialTheme.colorScheme.onSurfaceVariant) {
+                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = if (active) OmniTheme.status.ok else MaterialTheme.colorScheme.onSurfaceVariant) {
                         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
@@ -5590,7 +5839,11 @@ private fun TunnelsTab(viewModel: AppViewModel) {
                                         fontFamily = OmniFonts.mono,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Text(stringResource(R.string.via, srvName), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(stringResource(R.string.via, srvName), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        // This forward's own connection: through the host's VPN tunnel, or not.
+                                        TunnelRouteBadge(pf.serverId, modifier = Modifier.padding(start = 6.dp), use = LiveRoutes.forward(pf.id))
+                                    }
                                 }
                                 if (busy) {
                                     CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
@@ -5599,7 +5852,7 @@ private fun TunnelsTab(viewModel: AppViewModel) {
                                 }
                             }
                             viewModel.tunnelErrors[pf.id]?.let { err ->
-                                Text(err, color = OmniColors.red, fontSize = 11.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(top = 4.dp))
+                                Text(err, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(top = 4.dp))
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
                                 TextButton(onClick = { editing = pf; showEditor = true }, enabled = !active) { Text(stringResource(R.string.edit)) }
@@ -5607,7 +5860,7 @@ private fun TunnelsTab(viewModel: AppViewModel) {
                                     confirm.ask(confirm.str(R.string.delete_6, pf.name), confirm.str(R.string.remove_this_saved_tunnel_if_it), confirmLabel = confirm.str(R.string.delete)) {
                                         viewModel.deletePortForward(pf)
                                     }
-                                }) { Text(stringResource(R.string.delete), color = OmniColors.red) }
+                                }) { Text(stringResource(R.string.delete), color = OmniTheme.status.error) }
                             }
                         }
                     }
@@ -5754,7 +6007,7 @@ private fun TunnelEditorDialog(
                         )
                     }
                 }
-                error?.let { Text(it, color = OmniColors.red, fontSize = 12.sp) }
+                error?.let { Text(it, color = OmniTheme.status.error, fontSize = 12.sp) }
             }
         },
         confirmButton = {

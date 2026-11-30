@@ -156,7 +156,8 @@ internal object BackupHistory {
         for (s in sessions) {
             put(
                 JSONObject().put("serverId", s.serverId).put("serverName", s.serverName).put("tmuxName", s.tmuxName)
-                    .put("createdAt", s.createdAt).put("backgroundedAt", s.backgroundedAt).put("adopted", s.adopted),
+                    .put("createdAt", s.createdAt).put("backgroundedAt", s.backgroundedAt).put("adopted", s.adopted)
+                    .apply { s.controlMode?.let { put("controlMode", it) } },
             )
         }
     }
@@ -172,7 +173,14 @@ internal object BackupHistory {
             createdAt = createdAt,
             backgroundedAt = o.optLong("backgroundedAt", createdAt),
             adopted = o.optBoolean("adopted", false),
+            controlMode = nullableBoolean(o, "controlMode"),
         )
+    }
+
+    /** [key]'s true or false; null when absent, null, or not a boolean (an older backup). */
+    fun nullableBoolean(o: JSONObject, key: String): Boolean? = when (val value = o.opt(key)) {
+        is Boolean -> value
+        else -> null
     }
 
     fun stacksJson(stacks: List<StackRegistryEntity>): JSONArray = JSONArray().apply {

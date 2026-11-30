@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.FleetRunHistory
 import com.jetsetslow.omniterm.data.HostCredentials
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
+import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.RemoteParsers
@@ -43,7 +44,8 @@ class AppMcpBackend(
 
     override suspend fun activeAlerts(serverId: Int): List<McpAlert> {
         val rules = repository.getAllRules().associateBy { it.id }
-        return repository.getActiveAlerts().filter { it.serverId == serverId }.map { a ->
+        // A paused alert (its host's auto refresh is off) is no problem to report (OpenAlerts).
+        return repository.getActiveAlerts().filter { it.serverId == serverId && !OpenAlerts.isPaused(it) }.map { a ->
             val rule = rules[a.ruleId]
             McpAlert(
                 metric = a.metricName,

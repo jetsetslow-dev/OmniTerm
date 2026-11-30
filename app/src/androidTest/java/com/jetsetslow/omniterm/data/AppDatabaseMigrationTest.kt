@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 class AppDatabaseMigrationTest {
     private companion object {
         /** Keep in step with AppDatabase's @Database(version = …). */
-        const val CURRENT_VERSION = 30
+        const val CURRENT_VERSION = 33
     }
 
     @get:Rule
@@ -622,6 +622,190 @@ class AppDatabaseMigrationTest {
                 assertEquals("monitor@pve!phone", cursor.getString(1))
                 assertEquals(4, cursor.getInt(2))
                 assertEquals("100.64.0.9", cursor.getString(3))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /**
+     * Hosts and saved tmux sessions from before have no tmux mode: a host follows Settings'
+     * default, and a session resumes in its host's mode. Each then keeps one.
+     */
+    @Test
+    fun migrationToThirtyOneGivesHostsAndSavedSessionsNoTmuxMode() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-30-tmux-mode"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 30).use { db ->
+            db.execSQL(
+                "INSERT INTO servers (name, host, port, username, serverColor, authType, sudoPassword, notes, keepAlive, " +
+                    "sshCompression, persistentSession, proxyCommand, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword, " +
+                    "agentForwarding, healthScore, lastLatency, status, authStatus, tunnelHost, tags) VALUES ('nas', '192.168.1.5', 22, 'u', " +
+                    "'Default', 'password', '', '', 30, 0, 1, '', 'none', '', 0, '', '', 0, -1, 0, 'offline', 'unknown', '', 'prod')"
+            )
+            db.execSQL(
+                "INSERT INTO persistent_sessions (tmuxName, serverId, serverName, createdAt, backgroundedAt, adopted) " +
+                    "VALUES ('omniterm-calm-otter', 1, 'nas', 1000, 2000, 0)"
+            )
+        }
+
+        helper.runMigrationsAndValidate(
+            databaseName,
+            CURRENT_VERSION,
+            true,
+            *AppDatabase.ALL_MIGRATIONS,
+        ).use { db ->
+            db.query("SELECT persistentSession, tags, tmuxControlMode FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(1, cursor.getInt(0))
+                assertEquals("prod", cursor.getString(1))
+                assertTrue("an upgraded host follows Settings' default", cursor.isNull(2))
+            }
+            db.query("SELECT tmuxName, createdAt, backgroundedAt, controlMode FROM persistent_sessions").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("omniterm-calm-otter", cursor.getString(0))
+                assertEquals(1000L, cursor.getLong(1))
+                assertEquals(2000L, cursor.getLong(2))
+                assertTrue("an upgraded session's mode is unknown", cursor.isNull(3))
+            }
+            db.execSQL("UPDATE servers SET tmuxControlMode = 1 WHERE name = 'nas'")
+            db.execSQL(
+                "INSERT INTO persistent_sessions (tmuxName, serverId, serverName, createdAt, backgroundedAt, adopted, controlMode) " +
+                    "VALUES ('omniterm-brave-heron', 1, 'nas', 1, 1, 0, 0)"
+            )
+            db.query("SELECT controlMode FROM persistent_sessions WHERE tmuxName = 'omniterm-brave-heron'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0, cursor.getInt(0))
+            }
+            db.query("SELECT tmuxControlMode FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(1, cursor.getInt(0))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /** A ping check from before sends one ping, as it did; a rule then keeps the count it is given. */
+    @Test
+    fun migrationToThirtyTwoGivesPingChecksOnePing() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-31-ping-count"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 31).use { db ->
+            db.execSQL(
+                "INSERT INTO alert_rules (id, serverId, metricName, mountPoint, thresholdValue, severity, triggerWindow, enabled, notes, target, " +
+                    "runbookAuto, runbookNotify, secret) VALUES (9, 0, 'Ping', '/', 200.0, 'WARNING', '5m', 1, 'router', '192.0.2.1', 0, 'failures', '')"
+            )
+        }
+
+        helper.runMigrationsAndValidate(
+            databaseName,
+            CURRENT_VERSION,
+            true,
+            *AppDatabase.ALL_MIGRATIONS,
+        ).use { db ->
+            db.query("SELECT metricName, target, thresholdValue, pingCount FROM alert_rules WHERE id = 9").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("Ping", cursor.getString(0))
+                assertEquals("192.0.2.1", cursor.getString(1))
+                assertEquals(200f, cursor.getFloat(2))
+                assertEquals("an upgraded ping check sends one ping", 1, cursor.getInt(3))
+            }
+            db.execSQL("UPDATE alert_rules SET pingCount = 5 WHERE id = 9")
+            db.query("SELECT pingCount FROM alert_rules WHERE id = 9").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(5, cursor.getInt(0))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /**
+     * One upgrade to 33, with a share, a host and an open alert with its history saved before: the
+     * share still connects directly and can then be given a tunnel, as a host can; the host is still
+     * checked by itself and can then be left alone; the alert and its history were never paused, and
+     * the alert can then be.
+     */
+    @Test
+    fun migrationToThirtyThreeLeavesEveryShareDirectAndEveryHostCheckedByItself() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-32-shares-and-hosts"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 32).use { db ->
+            db.execSQL(
+                "INSERT INTO network_shares (id, name, protocol, address, port, sharePath, workgroup, username, password, " +
+                    "authProfileId, anonymous, useHttps, notes, lastChecked, lastStatus) VALUES (4, 'media', 'SMB', " +
+                    "'192.0.2.20', 445, 'media', '', 'u', 'enc:v1:x', NULL, 0, 0, '', 0, 'available')"
+            )
+            db.execSQL(
+                "INSERT INTO servers (name, host, port, username, serverColor, authType, sudoPassword, notes, keepAlive, " +
+                    "sshCompression, persistentSession, proxyCommand, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword, " +
+                    "agentForwarding, healthScore, lastLatency, status, authStatus, tunnelHost, tags, tmuxControlMode) VALUES ('nas', " +
+                    "'192.168.1.5', 22, 'u', 'Default', 'password', '', '', 30, 0, 1, '', 'none', '', 0, '', '', 0, -1, 0, 'offline', " +
+                    "'unknown', '', 'prod', 1)"
+            )
+            db.execSQL(
+                "INSERT INTO active_alerts (id, ruleId, serverId, metricName, currentValue, thresholdValue, severity, " +
+                    "triggeredTime, acknowledged, mutedUntil, runbookRunKey) VALUES (9, 3, 1, 'CPU Usage', 97.0, 90.0, " +
+                    "'CRITICAL', 1000, 1, 0, NULL)"
+            )
+            db.execSQL(
+                "INSERT INTO alert_history (activeAlertId, serverId, serverName, metricName, currentValue, thresholdValue, " +
+                    "severity, triggeredTime, historyTime, status) VALUES (9, 1, 'nas', 'CPU Usage', 97.0, 90.0, 'CRITICAL', " +
+                    "1000, 2000, 'acknowledged')"
+            )
+        }
+
+        helper.runMigrationsAndValidate(
+            databaseName,
+            CURRENT_VERSION,
+            true,
+            *AppDatabase.ALL_MIGRATIONS,
+        ).use { db ->
+            db.query("SELECT name, address, password, lastStatus, tunnelId, tunnelHost FROM network_shares WHERE id = 4").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("media", cursor.getString(0))
+                assertEquals("192.0.2.20", cursor.getString(1))
+                assertEquals("enc:v1:x", cursor.getString(2))
+                assertEquals("available", cursor.getString(3))
+                assertTrue("an upgraded share still connects directly", cursor.isNull(4))
+                assertEquals("", cursor.getString(5))
+            }
+            db.query("SELECT tags, tmuxControlMode, autoRefresh FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("prod", cursor.getString(0))
+                assertEquals(1, cursor.getInt(1))
+                assertEquals("an upgraded host is still checked by itself", 1, cursor.getInt(2))
+            }
+            db.execSQL(
+                "INSERT INTO tunnels (id, name, kind, config, createdAt, directWifi, nodeState) " +
+                    "VALUES (2, 'Home', 'wireguard', 'enc:v1:x', 1, '', '')"
+            )
+            db.execSQL("UPDATE network_shares SET tunnelId = 2, tunnelHost = '10.77.0.1' WHERE id = 4")
+            db.query("SELECT tunnelId, tunnelHost FROM network_shares WHERE id = 4").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(2, cursor.getInt(0))
+                assertEquals("10.77.0.1", cursor.getString(1))
+            }
+            db.execSQL("UPDATE servers SET autoRefresh = 0 WHERE name = 'nas'")
+            db.query("SELECT autoRefresh FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0, cursor.getInt(0))
+            }
+            db.query("SELECT acknowledged, pausedAt, resumedAt FROM active_alerts WHERE id = 9").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("the alert keeps its state", 1, cursor.getInt(0))
+                assertEquals("an upgraded alert was never paused", listOf(0L, 0L), listOf(cursor.getLong(1), cursor.getLong(2)))
+            }
+            db.query("SELECT status, pausedAt, resumedAt FROM alert_history WHERE activeAlertId = 9").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("acknowledged", cursor.getString(0))
+                assertEquals("nor its history", listOf(0L, 0L), listOf(cursor.getLong(1), cursor.getLong(2)))
+            }
+            db.execSQL("UPDATE active_alerts SET pausedAt = 3000 WHERE id = 9")
+            db.query("SELECT pausedAt FROM active_alerts WHERE id = 9").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(3000L, cursor.getLong(0))
             }
         }
         context.deleteDatabase(databaseName)
