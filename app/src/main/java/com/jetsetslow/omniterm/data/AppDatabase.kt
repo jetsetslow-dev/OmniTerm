@@ -383,27 +383,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        // Runs other apps and AI assistants start, as they run: each automation token's
-        // notification choice and use history, and the run each AI assistant call started. Hosts'
-        // tags, Fleet's saved target sets and schedules, the file a Fleet push sent, and whether a
-        // Fleet run used sudo. Whether an alert rule runs its runbook on its own, and the run an
-        // incident's runbook made. The Wi-Fi networks a tunnel is not needed on, and a Tailscale
-        // tunnel's node state. A Backup Age rule's repository password, encrypted.
-        /**
-         * Each host remembers its tmux control-mode choice, and each saved tmux session the mode it
-         * was started in. Both start unknown (NULL): a host follows Settings' default, and a session
-         * saved before resumes in its host's mode.
-         */
         /**
          * Network shares take a VPN tunnel as hosts do. Every share saved before connects directly,
          * as it did: no tunnel, and no address through one. Every host keeps being checked by
-         * itself, as before, until the user turns that off.
+         * itself, as before, until the user turns that off, and an open alert, or one in the
+         * history, has never been paused.
          */
         private val MIGRATION_32_33 = object : Migration(32, 33) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `network_shares` ADD COLUMN `tunnelId` INTEGER")
                 db.execSQL("ALTER TABLE `network_shares` ADD COLUMN `tunnelHost` TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE `servers` ADD COLUMN `autoRefresh` INTEGER NOT NULL DEFAULT 1")
+                for (table in listOf("active_alerts", "alert_history")) {
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `pausedAt` INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `resumedAt` INTEGER NOT NULL DEFAULT 0")
+                }
             }
         }
 
@@ -414,6 +408,11 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Each host remembers its tmux control-mode choice, and each saved tmux session the mode it
+         * was started in. Both start unknown (NULL): a host follows Settings' default, and a session
+         * saved before resumes in its host's mode.
+         */
         private val MIGRATION_30_31 = object : Migration(30, 31) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `servers` ADD COLUMN `tmuxControlMode` INTEGER")
@@ -421,6 +420,12 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        // Runs other apps and AI assistants start, as they run: each automation token's
+        // notification choice and use history, and the run each AI assistant call started. Hosts'
+        // tags, Fleet's saved target sets and schedules, the file a Fleet push sent, and whether a
+        // Fleet run used sudo. Whether an alert rule runs its runbook on its own, and the run an
+        // incident's runbook made. The Wi-Fi networks a tunnel is not needed on, and a Tailscale
+        // tunnel's node state. A Backup Age rule's repository password, encrypted.
         private val MIGRATION_29_30 = object : Migration(29, 30) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `automation_grants` ADD COLUMN `notify` TEXT NOT NULL DEFAULT 'failures'")

@@ -131,6 +131,8 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun updateAlertCurrentValue(id: Int, currentValue: Float) =
         db.activeAlertDao().updateCurrentValue(id, currentValue)
     suspend fun setAlertRunbookRunKey(id: Int, runKey: String) = db.activeAlertDao().setRunbookRunKey(id, runKey)
+    suspend fun pauseAlertsOf(serverId: Int, now: Long) = db.activeAlertDao().pauseForServer(serverId, now)
+    suspend fun resumeAlert(id: Int, now: Long) = db.activeAlertDao().resume(id, now)
 
     // Alert History functions
     val alertHistoryFlow: Flow<List<AlertHistoryEntity>> = db.alertHistoryDao().getAlertHistoryFlow()

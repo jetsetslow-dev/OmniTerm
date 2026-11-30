@@ -4178,13 +4178,15 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * Turns host [serverId]'s auto refresh on or off. Off, nothing automatic reaches it: no polling,
-     * no alert checks, schedules and pulls skip it, and a dropped terminal waits for Reconnect. On
-     * again, it is checked at once and then with the others.
+     * no alert checks, schedules and pulls skip it, a dropped terminal waits for Reconnect, and its
+     * open alerts pause ([pauseAlertsOf]). On again, it is checked at once and then with the
+     * others, and that first check opens each paused alert again or resolves it ([applyAlertSample]).
      */
     fun setAutoRefresh(serverId: Int, on: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.updateAutoRefresh(serverId, on)
             if (!on) {
+                pauseAlertsOf(serverId)
                 // A check under way stops, and what the automatic checks found stops showing:
                 // the row shows the last known state instead, until the user checks it.
                 activeProbes.remove(serverId)?.cancel()
@@ -4206,6 +4208,19 @@ class AppViewModel @JvmOverloads constructor(
                 activeProbes[srv.id] = viewModelScope.launch(Dispatchers.IO) { probeServer(srv) }
             }
             startEndpointChecks()
+        }
+    }
+
+    /**
+     * Host [serverId]'s open alerts pause (owner, 2026-11-30): they stay listed, marked paused, but
+     * notify nothing and count nowhere ([OpenAlerts]), and the history notes when.
+     */
+    private suspend fun pauseAlertsOf(serverId: Int) = alertStateMutex.withLock {
+        val now = System.currentTimeMillis()
+        repository.pauseAlertsOf(serverId, now)
+        repository.getActiveAlerts().filter { it.serverId == serverId && it.pausedAt == now }.forEach { alert ->
+            recordAlertHistory(alert, "paused")
+            clearAlertNotification(alert.ruleId, alert.serverId)
         }
     }
 
@@ -4349,6 +4364,24 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
 
+        if (currentAlert != null && OpenAlerts.isPaused(currentAlert)) {
+            // Paused while the host's auto refresh was off; it is back on, and this is the first
+            // check since. Still failing, the incident opens again, notifying once as a new one
+            // does; passing, it is resolved. Either way the history notes when it resumed.
+            val resumed = currentAlert.copy(resumedAt = now)
+            if (overThreshold) {
+                repository.resumeAlert(currentAlert.id, now)
+                recordAlertHistory(resumed, "reopened", subject.name)
+                if (OpenAlerts.isFiring(resumed, now)) {
+                    postAlertNotification(subject, r, currentValue ?: 0f, notificationTarget, notificationText)
+                    forwardAlertOpened(r, subject, currentValue ?: 0f, now, notificationTarget, notificationText)
+                }
+            } else {
+                resolveIncident(r, subject, resumed, currentValue, now)
+            }
+            return
+        }
+
         if (triggered) {
             // Check the incident for this rule on this concrete host. Global rules share the
             // same rule id across hosts, so serverId must be part of the match.
@@ -4369,33 +4402,41 @@ class AppViewModel @JvmOverloads constructor(
                 postAlertNotification(subject, r, currentValue ?: 0f, notificationTarget, notificationText)
                 // Opt-in per rule: its runbook runs on this host, in the background, once.
                 if (r.runbookAuto && r.runbookScriptId != null && subject.id > 0) AlertRunbooks.start(getApplication(), r.id, subject.id, now)
-                forwardAlert(
-                    AlertForwarding.Event(
-                        resolved = false, severity = r.severity, host = subject.name, rule = r.metricName,
-                        title = alertNotificationTitle(r, subject),
-                        text = alertNotificationText(subject, r, currentValue ?: 0f, notificationTarget, notificationText),
-                        value = currentValue ?: 0f, threshold = r.thresholdValue, timeMs = now,
-                    ),
-                )
+                forwardAlertOpened(r, subject, currentValue ?: 0f, now, notificationTarget, notificationText)
             }
         } else if (!overThreshold && alertBreachTracker.clearedFor(breachKey)) {
             // Recovered — but only after enough consecutive clean samples (hysteresis),
             // so one jittery dip doesn't flap an incident closed and re-open.
-            if (currentAlert != null) {
-                recordAlertHistory(currentAlert, "resolved", subject.name)
-                repository.deleteAlert(currentAlert.id)
-                clearAlertNotification(r.id, subject.id)
-                // A muted incident stays quiet everywhere, its recovery included.
-                if (currentAlert.mutedUntil <= now) {
-                    forwardAlert(
-                        AlertForwarding.Event(
-                            resolved = true, severity = r.severity, host = subject.name, rule = r.metricName,
-                            title = "Resolved: ${subject.name}", text = "${r.metricName} on ${subject.name} is back to normal",
-                            value = currentValue ?: currentAlert.currentValue, threshold = r.thresholdValue, timeMs = now,
-                        ),
-                    )
-                }
-            }
+            if (currentAlert != null) resolveIncident(r, subject, currentAlert, currentValue, now)
+        }
+    }
+
+    /** Sends an incident of [r] on [subject] that just opened to the alert forwarding target, if one is set. */
+    private suspend fun forwardAlertOpened(r: AlertRuleEntity, subject: AlertSubject, value: Float, now: Long, target: String, detail: String?) {
+        forwardAlert(
+            AlertForwarding.Event(
+                resolved = false, severity = r.severity, host = subject.name, rule = r.metricName,
+                title = alertNotificationTitle(r, subject),
+                text = alertNotificationText(subject, r, value, target, detail),
+                value = value, threshold = r.thresholdValue, timeMs = now,
+            ),
+        )
+    }
+
+    /** Closes [alert]: the history says resolved, its notification goes, and forwarding is told unless it was muted. */
+    private suspend fun resolveIncident(r: AlertRuleEntity, subject: AlertSubject, alert: ActiveAlertEntity, value: Float?, now: Long) {
+        recordAlertHistory(alert, "resolved", subject.name)
+        repository.deleteAlert(alert.id)
+        clearAlertNotification(r.id, subject.id)
+        // A muted incident stays quiet everywhere, its recovery included.
+        if (alert.mutedUntil <= now) {
+            forwardAlert(
+                AlertForwarding.Event(
+                    resolved = true, severity = r.severity, host = subject.name, rule = r.metricName,
+                    title = "Resolved: ${subject.name}", text = "${r.metricName} on ${subject.name} is back to normal",
+                    value = value ?: alert.currentValue, threshold = r.thresholdValue, timeMs = now,
+                ),
+            )
         }
     }
 
@@ -16673,7 +16714,7 @@ class AppViewModel @JvmOverloads constructor(
                 } else {
                     val now = System.currentTimeMillis()
                     val rules = repository.getAllRules().associateBy { it.id }
-                    active.filter { !it.acknowledged && it.mutedUntil < now }.forEach { alert ->
+                    active.filter { OpenAlerts.isFiring(it, now) }.forEach { alert ->
                         val rule = rules[alert.ruleId]
                         val subject = alertSubject(alert.serverId)
                         if (rule != null && subject != null) postAlertNotification(subject, rule, alert.currentValue)
@@ -16981,8 +17022,9 @@ class AppViewModel @JvmOverloads constructor(
     fun acknowledgeAllAlerts() {
         viewModelScope.launch {
             alertStateMutex.withLock {
+                val now = System.currentTimeMillis()
                 repository.getActiveAlerts()
-                    .filter { !it.acknowledged && it.mutedUntil < System.currentTimeMillis() }
+                    .filter { OpenAlerts.isFiring(it, now) }
                     .forEach {
                         recordAlertHistory(it, "acknowledged")
                         clearAlertNotification(it.ruleId, it.serverId)
@@ -17011,7 +17053,8 @@ class AppViewModel @JvmOverloads constructor(
                 val alert = repository.getActiveAlerts().find { it.id == alertId } ?: return@withLock
                 repository.muteAlert(alertId, 0L)
                 recordAlertHistory(alert.copy(mutedUntil = 0L), "unmuted")
-                if (alertsEnabled && !alert.acknowledged) {
+                // A paused alert stays quiet until a check after auto refresh is back on.
+                if (alertsEnabled && OpenAlerts.isFiring(alert.copy(mutedUntil = 0L), System.currentTimeMillis())) {
                     val rule = repository.getAllRules().find { it.id == alert.ruleId }
                     val subject = alertSubject(alert.serverId)
                     if (rule != null && subject != null) postAlertNotification(subject, rule, alert.currentValue)
@@ -17034,6 +17077,8 @@ class AppViewModel @JvmOverloads constructor(
                 triggeredTime = alert.triggeredTime,
                 historyTime = System.currentTimeMillis(),
                 status = status,
+                pausedAt = alert.pausedAt,
+                resumedAt = alert.resumedAt,
             )
         )
         repository.pruneAlertHistoryForServer(alert.serverId, alertHistoryLimit)
@@ -17266,6 +17311,7 @@ class AppViewModel @JvmOverloads constructor(
                 put("triggeredTime", h.triggeredTime)
                 put("historyTime", h.historyTime)
                 put("status", h.status)
+                put("pausedAt", h.pausedAt); put("resumedAt", h.resumedAt)
             })
         }
         val wolArr = org.json.JSONArray()
@@ -17363,6 +17409,7 @@ class AppViewModel @JvmOverloads constructor(
                 put("currentValue", a.currentValue.toDouble()); put("thresholdValue", a.thresholdValue.toDouble())
                 put("severity", a.severity); put("triggeredTime", a.triggeredTime)
                 put("acknowledged", a.acknowledged); put("mutedUntil", a.mutedUntil)
+                put("pausedAt", a.pausedAt); put("resumedAt", a.resumedAt)
             })
         }
         val portForwardArr = org.json.JSONArray()
@@ -18354,6 +18401,11 @@ class AppViewModel @JvmOverloads constructor(
                                 if (oldActiveAlertId > 0) activeAlertIdMap[oldActiveAlertId] = existingAlert.id
                                 continue
                             }
+                            // Paused in the backup, it waits for a check here too. Not paused there, it
+                            // pauses now when its host's auto refresh is off here, as if turned off here.
+                            val pausedAt = o.optLong("pausedAt", 0L)
+                            val resumedAt = o.optLong("resumedAt", 0L)
+                            val hostPaused = mappedServerId > 0 && repository.getServerById(mappedServerId)?.autoRefresh == false
                             val restoredAlert = ActiveAlertEntity(
                                     ruleId = mappedRuleId, serverId = mappedServerId, metricName = metric,
                                     currentValue = o.optDouble("currentValue", 0.0).toFloat(),
@@ -18362,6 +18414,8 @@ class AppViewModel @JvmOverloads constructor(
                                     triggeredTime = o.optLong("triggeredTime", System.currentTimeMillis()),
                                     acknowledged = o.optBoolean("acknowledged", false),
                                     mutedUntil = o.optLong("mutedUntil", 0L),
+                                    pausedAt = if (hostPaused && pausedAt <= resumedAt) System.currentTimeMillis() else pausedAt,
+                                    resumedAt = resumedAt,
                                 )
                             val newAlertId = repository.insertAlert(restoredAlert).toInt()
                             if (oldActiveAlertId > 0) activeAlertIdMap[oldActiveAlertId] = newAlertId
@@ -18408,6 +18462,8 @@ class AppViewModel @JvmOverloads constructor(
                                     triggeredTime = triggeredTime,
                                     historyTime = historyTime,
                                     status = status,
+                                    pausedAt = o.optLong("pausedAt", 0L),
+                                    resumedAt = o.optLong("resumedAt", 0L),
                                 )
                             )
                             existingHistoryKeys.add(historyKey)

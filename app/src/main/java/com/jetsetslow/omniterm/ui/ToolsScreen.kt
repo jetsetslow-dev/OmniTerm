@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -352,8 +353,9 @@ fun AlertsPopup(
             now = System.currentTimeMillis()
         }
     }
-    val active = alerts.filter { !it.acknowledged && it.mutedUntil < now }
-    val muted = alerts.filter { it.mutedUntil >= now }
+    val active = alerts.filter { OpenAlerts.isFiring(it, now) }
+    val muted = alerts.filter { OpenAlerts.isMuted(it, now) }
+    val paused = alerts.filter { OpenAlerts.isPaused(it) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -378,7 +380,7 @@ fun AlertsPopup(
 
                 ManualRefreshErrorBanner(viewModel, Modifier.padding(vertical = 6.dp))
 
-                if (active.isEmpty() && muted.isEmpty()) {
+                if (active.isEmpty() && muted.isEmpty() && paused.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
                         contentAlignment = Alignment.Center,
@@ -389,6 +391,7 @@ fun AlertsPopup(
                     AlertPopupIncidentList(
                         active = active,
                         muted = muted,
+                        paused = paused,
                         servers = servers,
                         deviceNames = rememberDeviceNames(viewModel),
                         measurementSystem = viewModel.measurementSystem,
@@ -456,6 +459,7 @@ fun AlertPopupIncidentList(
     active: List<ActiveAlertEntity>,
     muted: List<ActiveAlertEntity>,
     servers: List<ServerEntity>,
+    paused: List<ActiveAlertEntity> = emptyList(),
     measurementSystem: MeasurementSystem = MeasurementSystem.Metric,
     onAcknowledge: (Int) -> Unit,
     onMute: (Int) -> Unit,
@@ -501,6 +505,60 @@ fun AlertPopupIncidentList(
                 onMuteToggle = { onUnmute(alert.id) },
                 onRefresh = { if (alert.serverId != 0) onRefresh(alert.serverId) },
             )
+        }
+        pausedIncidents(paused, servers, deviceNames, measurementSystem)
+    }
+}
+
+/**
+ * The open alerts paused while their host's auto refresh is off ([OpenAlerts]), under their own
+ * heading: listed, marked paused, but sending nothing and counted nowhere. One list for the alerts
+ * pop-up and the Alerts screen.
+ */
+internal fun LazyListScope.pausedIncidents(
+    paused: List<ActiveAlertEntity>,
+    servers: List<ServerEntity>,
+    deviceNames: Map<Int, String>,
+    measurementSystem: MeasurementSystem,
+) {
+    if (paused.isEmpty()) return
+    item(key = "paused-heading") {
+        Text(
+            stringResource(R.string.paused_incidents),
+            fontWeight = FontWeight.Bold,
+            color = OmniTheme.status.muted,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+        )
+    }
+    items(paused, key = { "paused-${it.id}" }) { alert ->
+        val server = servers.find { it.id == alert.serverId }
+        OmniCard(modifier = Modifier.fillMaxWidth().testTag("alert.paused.${alert.id}"), leftAccent = OmniTheme.status.muted) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(alert.metricName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(stringResource(R.string.alert_paused), color = OmniTheme.status.muted, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                }
+                Text(
+                    stringResource(
+                        R.string.current_threshold,
+                        server?.name ?: deviceNames[alert.serverId] ?: "Server",
+                        alertMetricDisplay(alert.metricName, alert.currentValue, measurementSystem),
+                        alertMetricDisplay(alert.metricName, alert.thresholdValue, measurementSystem, threshold = true),
+                    ),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                // Off, it waits for auto refresh; back on, for the host's next check.
+                Text(
+                    stringResource(
+                        if (server?.autoRefresh == false) R.string.alert_paused_auto_refresh_off else R.string.alert_paused_until_checked,
+                        formatShortDateTime(alert.pausedAt),
+                    ),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("alert.paused.note.${alert.id}"),
+                )
+            }
         }
     }
 }
@@ -586,7 +644,8 @@ internal fun rememberDeviceNames(viewModel: AppViewModel): Map<Int, String> {
 @Composable
 internal fun DeviceAlertsLine(viewModel: AppViewModel, subject: Int, tag: String) {
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
-    val firing = alerts.filter { it.serverId == subject && !it.acknowledged && it.mutedUntil < System.currentTimeMillis() }
+    val now = System.currentTimeMillis()
+    val firing = alerts.filter { it.serverId == subject && OpenAlerts.isFiring(it, now) }
         .map { it.metricName }.distinct()
     if (firing.isEmpty()) return
     Text(
@@ -712,9 +771,10 @@ fun AlertsToolView(viewModel: AppViewModel) {
 
             ManualRefreshErrorBanner(viewModel, Modifier.padding(bottom = 8.dp))
 
-            val visibleAlerts = alerts.filter { !it.acknowledged && it.mutedUntil < now }
-            val acknowledgedAlerts = alerts.filter { it.acknowledged && it.mutedUntil < now }
-            val mutedAlerts = alerts.filter { it.mutedUntil >= now }
+            val visibleAlerts = alerts.filter { OpenAlerts.isFiring(it, now) }
+            val acknowledgedAlerts = alerts.filter { OpenAlerts.isAcknowledged(it, now) }
+            val mutedAlerts = alerts.filter { OpenAlerts.isMuted(it, now) }
+            val pausedAlerts = alerts.filter { OpenAlerts.isPaused(it) }
 
             SubtabRow(pages) {
                 Tab(selected = shownTab == 0, onClick = { viewModel.activeAlertsTab = 0 }) { Text(stringResource(R.string.active, visibleAlerts.size), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(vertical = 8.dp)) }
@@ -727,7 +787,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
             SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { activeTab ->
                 Column(modifier = Modifier.fillMaxSize()) {
                     if (activeTab == 0) {
-                        if (visibleAlerts.isEmpty() && mutedAlerts.isEmpty()) {
+                        if (visibleAlerts.isEmpty() && mutedAlerts.isEmpty() && pausedAlerts.isEmpty()) {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Text(stringResource(R.string.no_active_alert_incidents), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -824,6 +884,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                         }
                                     }
                                 }
+                                pausedIncidents(pausedAlerts, serversList, deviceNames, measurementSystem)
                                 if (acknowledgedAlerts.isNotEmpty()) {
                                     item {
                                         Text(
@@ -1008,6 +1069,19 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                                 fontSize = 11.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
+                                            // When its host's auto refresh paused it, and when the next check after resumed it.
+                                            if (item.pausedAt > 0) {
+                                                Text(
+                                                    if (item.resumedAt >= item.pausedAt) {
+                                                        stringResource(R.string.alert_history_paused_resumed, formatShortDateTime(item.pausedAt), formatShortDateTime(item.resumedAt))
+                                                    } else {
+                                                        stringResource(R.string.alert_history_paused, formatShortDateTime(item.pausedAt))
+                                                    },
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.testTag("alertHistory.paused.${item.activeAlertId}"),
+                                                )
+                                            }
                                         }
                                     }
                                 }

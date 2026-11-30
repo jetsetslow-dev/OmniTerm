@@ -71,6 +71,7 @@ import com.jetsetslow.omniterm.data.BiometricCryptoGate
 import com.jetsetslow.omniterm.data.DeviceCredentialGate
 import com.jetsetslow.omniterm.data.HostDependentCounts
 import com.jetsetslow.omniterm.data.HostTags
+import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
@@ -1223,7 +1224,8 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
     fun activeFor(key: Any) = key == current || (key == Screen.Tools && isToolSubScreen(current))
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val visibleAlertCount = if (viewModel.alertsEnabled) {
-        alerts.count { !it.acknowledged && it.mutedUntil < System.currentTimeMillis() }
+        val now = System.currentTimeMillis()
+        alerts.count { OpenAlerts.isFiring(it, now) }
     } else {
         0
     }

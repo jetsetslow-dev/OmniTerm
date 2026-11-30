@@ -315,6 +315,12 @@
     <string name="ack_all">"Ack All"</string>
     <string name="mute_1h">"MUTE 1H"</string>
     <string name="muted">"MUTED"</string>
+    <string name="alert_paused">"PAUSED"</string>
+    <string name="paused_incidents">"Paused incidents"</string>
+    <string name="alert_paused_auto_refresh_off">"Paused: auto refresh off · since %1$s"</string>
+    <string name="alert_paused_until_checked">"Paused until this host's next check · since %1$s"</string>
+    <string name="alert_history_paused">"Paused %1$s"</string>
+    <string name="alert_history_paused_resumed">"Paused %1$s · resumed %2$s"</string>
     <string name="unmute">"UNMUTE"</string>
     <string name="default_alert_rules">"Default alert rules"</string>
     <string name="no_alert_history_yet">"No alert history yet."</string>

@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.ActiveAlertEntity
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
@@ -14,6 +15,7 @@ import com.jetsetslow.omniterm.data.FleetRunEntity
 import com.jetsetslow.omniterm.data.FleetRunHistory
 import com.jetsetslow.omniterm.data.McpCallEntity
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
+import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.ServerEntity
@@ -291,6 +293,34 @@ class HistoryBackupRobolectricTest {
         } finally {
             clearViewModelsAndAwaitTerminalJobs(freshStore, main)
         }
+    }
+
+    /**
+     * An open alert comes back as it was: a paused one paused, with when; one on a host whose auto
+     * refresh is off pauses, as it would have had auto refresh been turned off on this phone.
+     */
+    @Test
+    fun aPausedAlertComesBackPausedAndOneOnAPausedHostPauses() = withModel { model, main, repo, db ->
+        val paused = repo.insertServer(host("nas").copy(autoRefresh = false)).toInt()
+        val checked = repo.insertServer(host("web")).toInt()
+        for (server in listOf(paused, checked)) {
+            repo.insertRule(AlertRuleEntity(serverId = server, metricName = "CPU Usage", thresholdValue = 90f, severity = "WARNING", notes = "cpu $server"))
+        }
+        val rules = repo.getAllRules().associate { it.serverId to it.id }
+        // Paused on the phone the backup came from, and not paused although its host is off.
+        repo.insertAlert(ActiveAlertEntity(ruleId = rules.getValue(checked), serverId = checked, metricName = "CPU Usage",
+            currentValue = 97f, thresholdValue = 90f, severity = "WARNING", triggeredTime = 1_000L, pausedAt = 5_000L))
+        repo.insertAlert(ActiveAlertEntity(ruleId = rules.getValue(paused), serverId = paused, metricName = "CPU Usage",
+            currentValue = 95f, thresholdValue = 90f, severity = "WARNING", triggeredTime = 1_000L))
+        val backup = export(model, main, BackupSelection())
+
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        restore(model, main, backup, BackupSelection())
+        val byHost = repo.getActiveAlerts().associateBy { repo.getServerById(it.serverId)!!.name }
+        assertEquals("both come back", setOf("nas", "web"), byHost.keys)
+        assertEquals("a paused alert comes back paused, with when", 5_000L, byHost.getValue("web").pausedAt)
+        assertTrue(OpenAlerts.isPaused(byHost.getValue("web")))
+        assertTrue("one on a host with auto refresh off pauses", OpenAlerts.isPaused(byHost.getValue("nas")))
     }
 
     @Test

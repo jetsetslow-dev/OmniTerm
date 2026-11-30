@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 33,
-    "identityHash": "9069a517dfb3a6b1f573e467fdf315b8",
+    "identityHash": "60d82648c37a89238db8d29ddae0c330",
     "entities": [
       {
         "tableName": "servers",
@@ -509,7 +509,7 @@
       },
       {
         "tableName": "active_alerts",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `ruleId` INTEGER NOT NULL, `serverId` INTEGER NOT NULL, `metricName` TEXT NOT NULL, `currentValue` REAL NOT NULL, `thresholdValue` REAL NOT NULL, `severity` TEXT NOT NULL, `triggeredTime` INTEGER NOT NULL, `acknowledged` INTEGER NOT NULL, `mutedUntil` INTEGER NOT NULL, `runbookRunKey` TEXT)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `ruleId` INTEGER NOT NULL, `serverId` INTEGER NOT NULL, `metricName` TEXT NOT NULL, `currentValue` REAL NOT NULL, `thresholdValue` REAL NOT NULL, `severity` TEXT NOT NULL, `triggeredTime` INTEGER NOT NULL, `acknowledged` INTEGER NOT NULL, `mutedUntil` INTEGER NOT NULL, `runbookRunKey` TEXT, `pausedAt` INTEGER NOT NULL, `resumedAt` INTEGER NOT NULL)",
         "fields": [
           {
             "fieldPath": "id",
@@ -575,6 +575,18 @@
             "fieldPath": "runbookRunKey",
             "columnName": "runbookRunKey",
             "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "pausedAt",
+            "columnName": "pausedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "resumedAt",
+            "columnName": "resumedAt",
+            "affinity": "INTEGER",
+            "notNull": true
           }
         ],
         "primaryKey": {
@@ -598,7 +610,7 @@
       },
       {
         "tableName": "alert_history",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `activeAlertId` INTEGER NOT NULL, `serverId` INTEGER NOT NULL, `serverName` TEXT NOT NULL, `metricName` TEXT NOT NULL, `currentValue` REAL NOT NULL, `thresholdValue` REAL NOT NULL, `severity` TEXT NOT NULL, `triggeredTime` INTEGER NOT NULL, `historyTime` INTEGER NOT NULL, `status` TEXT NOT NULL)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `activeAlertId` INTEGER NOT NULL, `serverId` INTEGER NOT NULL, `serverName` TEXT NOT NULL, `metricName` TEXT NOT NULL, `currentValue` REAL NOT NULL, `thresholdValue` REAL NOT NULL, `severity` TEXT NOT NULL, `triggeredTime` INTEGER NOT NULL, `historyTime` INTEGER NOT NULL, `status` TEXT NOT NULL, `pausedAt` INTEGER NOT NULL, `resumedAt` INTEGER NOT NULL)",
         "fields": [
           {
             "fieldPath": "id",
@@ -664,6 +676,18 @@
             "fieldPath": "status",
             "columnName": "status",
             "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "pausedAt",
+            "columnName": "pausedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "resumedAt",
+            "columnName": "resumedAt",
+            "affinity": "INTEGER",
             "notNull": true
           }
         ],
@@ -1969,7 +1993,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '9069a517dfb3a6b1f573e467fdf315b8')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '60d82648c37a89238db8d29ddae0c330')"
     ]
   }
 }

@@ -181,6 +181,11 @@ negative control. Review and merge remain the owner's.
   the card then says "Auto refresh off" with when the host was last seen or checked. Connecting,
   refreshing that host, picking it by name in Fleet and a Tasker or MCP call that names it still
   work. It comes back with a backup.
+- An alert that is open when a host's auto refresh is turned off pauses: it stays in the Alerts list
+  under **Paused incidents**, marked "Paused: auto refresh off", sends no notification, and is not
+  counted by the alerts bell, the Active tab or an AI assistant's host status. Turned back on, the
+  host's next check opens it again, with one notification, or resolves it. Its history says when it
+  was paused and resumed.
 
 ## Fixes
 
@@ -1234,6 +1239,57 @@ follow exactly the hosts' rules and reuse their code. No outside project's code 
   1161,2222,8007, memory] but was [4, 4, 1, true, 161,22,8006, memory]", and on the emulator the
   restored phone never showed the count (`E2eBackupRestoreSettingsTest.kt:162`).
 
+### Open alerts pause with auto refresh (owner, 2026-11-30)
+
+- **Ask.** The owner's answer to what happens to a host's open alerts when its auto refresh is
+  turned off: "PAUSE them". Listed and marked "Paused: auto refresh off"; no notifications,
+  reminders or repeats; not counted anywhere (badges, counts, Fleet's totals, the Tasker/MCP alert
+  state); back on, the next check decides (still failing: open again with at most one notification;
+  passing: resolved); the history records when it was paused and resumed.
+- **What.** `active_alerts` and `alert_history` get `pausedAt` and `resumedAt` (in the same 32 to 33
+  upgrade as the round's other columns, `DEFAULT 0`: an upgraded alert was never paused). An alert
+  is paused while `pausedAt > resumedAt`; one place says what that means (`OpenAlerts`: paused,
+  muted, acknowledged, firing), and every count and list uses it.
+  - Turning auto refresh off (`setAutoRefresh`) pauses that host's open alerts, withdraws their
+    notifications and writes "paused" to their history, under the alert lock.
+  - While paused nothing judges it (auto refresh off already skips the host's checks), and nothing
+    else notifies it: turning alerts on again, unmuting it and **Ack All** leave it alone.
+  - Back on, the first reading decides (`applyAlertSample`): over the threshold, `resumedAt` is set,
+    the history says "reopened" and it notifies and forwards once, as a new alert does (not when it
+    is acknowledged or muted); under it, it is resolved as usual. The open and resolve paths it
+    shares with a new alert are now one function each (`forwardAlertOpened`, `resolveIncident`).
+  - Counts: the bell's badge, the Alerts pop-up, the Active tab's count, the device alert line and
+    MCP's `host_status` leave it out. Fleet's online and problem totals never counted alerts, and
+    Tasker has no alert state to report.
+  - Shown: a **Paused incidents** group in the pop-up and the Active tab (one shared list), each
+    card saying "Paused: auto refresh off · since …" (or "Paused until this host's next check" once
+    it is back on); a history card adds "Paused … · resumed …".
+  - Backups carry both times; a restore pauses an open alert whose host comes back with auto
+    refresh off, as turning it off on this phone would have.
+- **Evidence.** `AlertPauseRobolectricTest` (new, 3 tests, each on a real Host offline incident on
+  a closed loopback port through the app's own polling): pause (listed, notification withdrawn, not
+  firing, not in MCP's alerts, history "paused" with the time; no notification from alerts off and
+  on, unmuting or two polling rounds); back on and failing (one notification, none from the next two
+  rounds, the same incident, history "reopened" with both times); back on and passing (resolved,
+  both times kept, no notification). `HistoryBackupRobolectricTest` (one new test: a paused alert
+  comes back paused; one on a host restored with auto refresh off pauses). `BackupCoverageTest`
+  passes with the new columns. `AppDatabaseMigrationTest` on the emulator, 17 of 17, with an alert
+  and its history saved before the upgrade. Full JVM suite 1,569 tests, 0 failed. On the emulator,
+  `E2eAlertPauseTest` (new), below.
+- **Negative controls, each seen failing for its reason.** Not pausing on turning off: all three
+  "timed out: the alert pauses". No notification on reopening and no resolve: "timed out: the next
+  check opens it again with a notification" and "timed out: the next check resolves it". Turning
+  alerts on again notifying paused alerts: "turning alerts on again does not notify it", and not
+  marking the resume: "no second notification from the checks after". Unmuting ignoring the pause:
+  "nor does unmuting it". "Firing" ignoring the pause: "it is no firing alert expected 0 but was 1".
+  MCP reporting paused alerts: "nor one MCP's host status reports expected [] but was
+  [McpAlert(metric=Host Offline …)]". Backups without the times: "a paused alert comes back paused,
+  with when expected 5000 but was 0" (and the guard: "active_alerts.pausedAt: not written into
+  backups"); the restore not pausing a paused host's alert: "one on a host with auto refresh off
+  pauses". The upgrade marking alerts paused (`DEFAULT 1`): "an upgraded alert was never paused
+  expected [0, 0] but was [1, 0]". On the emulator, a build without the Paused group in the Active
+  tab: `E2eAlertPauseTest.kt:112` timed out waiting for the paused card.
+
 ### Documentation checked against the code (final unit)
 
 - The README, privacy and guide pages for this round were checked against the app's strings and
@@ -1458,6 +1514,19 @@ API 35 emulator, my own AVD `c3v-api35` on `emulator-5554`. Screenshots:
 | `#restoreItOnACleanInstallAndSeeEachSettingBack` (`omniterm_e2e_backup_settings=check`) | passed: the restore brought each back, in the database and on the same six screens (sort menu with Memory ticked, the sync mark crossed out, "Attach in control mode" ticked, Ping count 0, Host Scan's fields, the rule's 5, the share's tunnel chip and address) |
 | The same restore on a build without the re-read | failed: the restored phone did not show the counts within 15 s |
 | Not on a device | the keep-alive answer and the session's control mode are checked in the database only (no screen shows them without a live session) |
+
+### Alert pause device check (owner, 2026-11-30)
+
+API 35 emulator, my own AVD `c3v-api35` on `emulator-5554`, a clean install of this branch's
+debug build, repo fixtures only. Screenshots: `unitC5-2026-11-29/alert-pause` in the internal
+validation folder.
+
+| Check | Result |
+| --- | --- |
+| `E2eAlertPauseTest` (new; `omniterm_e2e_alert_pause=yes host port user pass second_port`) | 1 of 1 passed, twice. Two lab hosts with a Memory Usage rule at 0 % (always over): both alerts open and notify. Auto refresh turned off on one from its ⋮ menu: its alert pauses and its notification goes; over 3 polling rounds at 5 s it never notifies again and stays paused while the other's notification stays. The Active tab says "Active (1)", lists the other alert and, under **Paused incidents**, this one with "Paused: auto refresh off · since …"; the bell's badge says 1 (`1-paused-alert-light`, `-dark`, `2-bell-counts-one-light`). Back on: the next check opens the same incident again with a notification, "Active (2)" (`3-open-again-light`); History shows it "REOPENED" with "Paused … · resumed …" (`4-history-paused-resumed-light`) |
+| The first run's pictures | the phone's heads-up banner of the withdrawn notification still covered the top (Android's banner lags the cancel; the app's own notification list no longer had it); the pictures are now taken after the polling rounds |
+| A build without the Paused group | failed at `E2eAlertPauseTest.kt:112`: the paused card never showed |
+| `AppDatabaseMigrationTest` | 17 of 17; with the upgrade marking alerts paused, the 33 test failed "an upgraded alert was never paused" |
 
 ### Unit C5 device checks
 

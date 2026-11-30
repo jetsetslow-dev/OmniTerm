@@ -276,6 +276,11 @@ data class ActiveAlertEntity(
     val mutedUntil: Long = 0L, // timestamp, 0 if not muted
     // The run in Fleet's history the rule's runbook made when this incident opened, if it ran one.
     val runbookRunKey: String? = null,
+    // When its host's auto refresh was last turned off while it was open (0: never). Paused, it
+    // stays listed but sends nothing and counts nowhere, until a check after auto refresh is back
+    // on opens it again or resolves it, at [resumedAt]. See [OpenAlerts].
+    val pausedAt: Long = 0L,
+    val resumedAt: Long = 0L,
 )
 
 @Entity(
@@ -293,7 +298,11 @@ data class AlertHistoryEntity(
     val severity: String,
     val triggeredTime: Long,
     val historyTime: Long,
-    val status: String
+    val status: String,
+    // When the incident was last paused (its host's auto refresh turned off) and resumed (the first
+    // check after it came back on), 0 for not; see [ActiveAlertEntity.pausedAt].
+    val pausedAt: Long = 0L,
+    val resumedAt: Long = 0L,
 )
 
 @Entity(tableName = "quick_scripts")

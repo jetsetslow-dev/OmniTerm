@@ -721,9 +721,10 @@ class AppDatabaseMigrationTest {
     }
 
     /**
-     * One upgrade to 33, with a share and a host saved before: the share still connects directly and
-     * can then be given a tunnel, as a host can; the host is still checked by itself and can then be
-     * left alone.
+     * One upgrade to 33, with a share, a host and an open alert with its history saved before: the
+     * share still connects directly and can then be given a tunnel, as a host can; the host is still
+     * checked by itself and can then be left alone; the alert and its history were never paused, and
+     * the alert can then be.
      */
     @Test
     fun migrationToThirtyThreeLeavesEveryShareDirectAndEveryHostCheckedByItself() {
@@ -742,6 +743,16 @@ class AppDatabaseMigrationTest {
                     "agentForwarding, healthScore, lastLatency, status, authStatus, tunnelHost, tags, tmuxControlMode) VALUES ('nas', " +
                     "'192.168.1.5', 22, 'u', 'Default', 'password', '', '', 30, 0, 1, '', 'none', '', 0, '', '', 0, -1, 0, 'offline', " +
                     "'unknown', '', 'prod', 1)"
+            )
+            db.execSQL(
+                "INSERT INTO active_alerts (id, ruleId, serverId, metricName, currentValue, thresholdValue, severity, " +
+                    "triggeredTime, acknowledged, mutedUntil, runbookRunKey) VALUES (9, 3, 1, 'CPU Usage', 97.0, 90.0, " +
+                    "'CRITICAL', 1000, 1, 0, NULL)"
+            )
+            db.execSQL(
+                "INSERT INTO alert_history (activeAlertId, serverId, serverName, metricName, currentValue, thresholdValue, " +
+                    "severity, triggeredTime, historyTime, status) VALUES (9, 1, 'nas', 'CPU Usage', 97.0, 90.0, 'CRITICAL', " +
+                    "1000, 2000, 'acknowledged')"
             )
         }
 
@@ -780,6 +791,21 @@ class AppDatabaseMigrationTest {
             db.query("SELECT autoRefresh FROM servers WHERE name = 'nas'").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals(0, cursor.getInt(0))
+            }
+            db.query("SELECT acknowledged, pausedAt, resumedAt FROM active_alerts WHERE id = 9").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("the alert keeps its state", 1, cursor.getInt(0))
+                assertEquals("an upgraded alert was never paused", listOf(0L, 0L), listOf(cursor.getLong(1), cursor.getLong(2)))
+            }
+            db.query("SELECT status, pausedAt, resumedAt FROM alert_history WHERE activeAlertId = 9").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("acknowledged", cursor.getString(0))
+                assertEquals("nor its history", listOf(0L, 0L), listOf(cursor.getLong(1), cursor.getLong(2)))
+            }
+            db.execSQL("UPDATE active_alerts SET pausedAt = 3000 WHERE id = 9")
+            db.query("SELECT pausedAt FROM active_alerts WHERE id = 9").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(3000L, cursor.getLong(0))
             }
         }
         context.deleteDatabase(databaseName)

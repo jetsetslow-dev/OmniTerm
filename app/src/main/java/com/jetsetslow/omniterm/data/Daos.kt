@@ -211,7 +211,8 @@ interface ActiveAlertDao {
     @Query("UPDATE active_alerts SET acknowledged = :acknowledged WHERE id = :id")
     suspend fun setAcknowledged(id: Int, acknowledged: Boolean)
 
-    @Query("UPDATE active_alerts SET acknowledged = 1")
+    /** Every open incident but a paused one ([OpenAlerts]), which is not shown as firing. */
+    @Query("UPDATE active_alerts SET acknowledged = 1 WHERE pausedAt <= resumedAt")
     suspend fun acknowledgeAll()
 
     @Query("UPDATE active_alerts SET mutedUntil = :mutedUntil WHERE id = :id")
@@ -222,6 +223,13 @@ interface ActiveAlertDao {
 
     @Query("UPDATE active_alerts SET runbookRunKey = :runKey WHERE id = :id")
     suspend fun setRunbookRunKey(id: Int, runKey: String)
+
+    /** Pauses host [serverId]'s open incidents that are not paused already ([OpenAlerts]). */
+    @Query("UPDATE active_alerts SET pausedAt = :now WHERE serverId = :serverId AND pausedAt <= resumedAt")
+    suspend fun pauseForServer(serverId: Int, now: Long)
+
+    @Query("UPDATE active_alerts SET resumedAt = :now WHERE id = :id")
+    suspend fun resume(id: Int, now: Long)
 
     @Query("DELETE FROM active_alerts WHERE serverId > 0 AND serverId NOT IN (:keepServerIds)")
     suspend fun deleteExceptServers(keepServerIds: List<Int>)
