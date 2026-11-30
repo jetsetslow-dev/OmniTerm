@@ -9,6 +9,7 @@ import com.jetsetslow.omniterm.data.ActiveAlertEntity
 import com.jetsetslow.omniterm.data.AlertHistoryEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.HostChecks
 import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.ServerEntity
@@ -17,6 +18,7 @@ import com.jetsetslow.omniterm.mcp.McpConfig
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.alertNotificationId
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -27,6 +29,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -39,8 +42,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * An open alert pauses with its host's auto refresh (owner, 2026-11-30): it stays listed, marked
@@ -68,7 +74,8 @@ class AlertPauseRobolectricTest {
         withContext(main) { model.setAutoRefresh(incident.serverId, on = false) }
         val paused = waitFor("the alert pauses") { repo.getActiveAlerts().singleOrNull { OpenAlerts.isPaused(it) } }
         assertEquals("it stays listed", listOf(incident.id), repo.getActiveAlerts().map { it.id })
-        assertNull("its notification is withdrawn", notifications.getNotification(id))
+        // Withdrawn right after the pause is saved and its history written, so wait for it.
+        waitFor("its notification is withdrawn") { Unit.takeIf { notifications.getNotification(id) == null } }
         val now = System.currentTimeMillis()
         assertEquals("it is no firing alert", 0, repo.getActiveAlerts().count { OpenAlerts.isFiring(it, now) })
         val mcp = AppMcpBackend(application, repo, RecordingShellTransport()) { McpConfig(hostIds = setOf(incident.serverId)) }
@@ -166,6 +173,52 @@ class AlertPauseRobolectricTest {
         val reopened = repo.getActiveAlerts().single { it.id == paused.id }
         assertTrue("firing, not acknowledged", OpenAlerts.isFiring(reopened, System.currentTimeMillis()))
         assertEquals("reopened", history(repo, paused).status)
+    }
+
+    /**
+     * A check already under way when auto refresh is turned off finishes after its host's alerts
+     * paused. Its reading must not raise an alert on that host, nor reopen the paused one: a URL
+     * check is held at the site until auto refresh is off, then answers HTTP 503.
+     */
+    @Test
+    fun aCheckUnderWayWhenAutoRefreshGoesOffRaisesNothing() = withIncident { model, main, repo, paused ->
+        val reached = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val answered = CountDownLatch(1)
+        val site = HttpServer.create(InetSocketAddress(InetAddress.getByName(LOOPBACK), 0), 0)
+        site.createContext("/") { exchange ->
+            reached.countDown()
+            release.await(20, TimeUnit.SECONDS)
+            exchange.sendResponseHeaders(503, -1)
+            exchange.close()
+            answered.countDown()
+        }
+        site.start()
+        try {
+            val url = "http://$LOOPBACK:${site.address.port}/health"
+            withContext(main) { model.addAlertRule(paused.serverId, EndpointChecks.URL_CHECK, "/", 2000f, "CRITICAL", "0m", target = url) }
+            assertTrue("the URL check reached the site", withContext(Dispatchers.IO) { reached.await(15, TimeUnit.SECONDS) })
+            val ruleId = repo.getAllRules().single { it.metricName == EndpointChecks.URL_CHECK }.id
+
+            withContext(main) { model.setAutoRefresh(paused.serverId, on = false) }
+            waitFor("the host's alert pauses") { repo.getActiveAlerts().singleOrNull { OpenAlerts.isPaused(it) } }
+            waitFor("its notification is withdrawn") { Unit.takeIf { notifications.getNotification(alertNotificationId(paused.ruleId, paused.serverId)) == null } }
+
+            release.countDown()
+            assertTrue("the site answered the held check", withContext(Dispatchers.IO) { answered.await(15, TimeUnit.SECONDS) })
+            // With the fix nothing happens, so this waits its whole 5 s; without it the alert opens in milliseconds.
+            val raised = withTimeoutOrNull(5_000) {
+                while (repo.getActiveAlerts().none { it.ruleId == ruleId }) delay(50)
+            }
+            assertNull("the check's HTTP 503 raises no alert on a host with auto refresh off", raised)
+            assertNull("nor a notification", notifications.getNotification(alertNotificationId(ruleId, paused.serverId)))
+            val hostAlert = repo.getActiveAlerts().single { it.id == paused.id }
+            assertTrue("and the paused alert stays paused", OpenAlerts.isPaused(hostAlert))
+            assertNull("without its notification", notifications.getNotification(alertNotificationId(paused.ruleId, paused.serverId)))
+        } finally {
+            release.countDown()
+            site.stop(0)
+        }
     }
 
     private suspend fun history(repo: AppRepository, incident: ActiveAlertEntity): AlertHistoryEntity =

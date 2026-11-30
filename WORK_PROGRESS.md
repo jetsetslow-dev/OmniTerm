@@ -185,7 +185,8 @@ negative control. Review and merge remain the owner's.
   under **Paused incidents**, marked "Paused: auto refresh off", sends no notification, and is not
   counted by the alerts bell, the Active tab or an AI assistant's host status. Turned back on, the
   host's next check opens it again, with one notification, or resolves it. Its history says when it
-  was paused and resumed.
+  was paused and resumed. A check already under way when auto refresh is turned off
+  raises nothing when it ends.
 
 ## Fixes
 
@@ -1296,6 +1297,24 @@ follow exactly the hosts' rules and reuse their code. No outside project's code 
   each seen failing: `acknowledgeAll()` without its paused filter: "Ack All leaves the paused alert
   unacknowledged"; the history and notification step picking unacknowledged alerts instead of
   firing ones: "its history still says paused expected:<[paus]ed> but was:<[acknowledg]ed>".
+- **A check under way when auto refresh goes off (found by the release unit's full gate).** The
+  gate's one-processor repeats failed `anOpenAlertPausesWithItsHostSendsNothingAndCountsNowhere`
+  once in five: "its notification is withdrawn expected null, but was: Notification". Two causes.
+  The test asserted the moment the paused row was saved, while the app withdraws the notification
+  a step later (after writing the history); it now waits for the withdrawal. And a real race: every
+  check read the host's auto refresh from its own copy of the host, taken when the check started,
+  and never again under the alert lock, so a check already under way when auto refresh was turned
+  off (a URL or TLS check, which can take seconds, a host check, or a probe) applied its reading
+  after the host's alerts paused: it reopened the paused alert with a notification, or opened a new
+  one on a host that raises none. **Fix.** `applyAlertSample`, which every check calls under the
+  alert lock, reads the host's auto refresh there and takes no reading while it is off;
+  `setAutoRefresh` saves the choice before it pauses the host's alerts under the same lock.
+  `AlertPauseRobolectricTest.aCheckUnderWayWhenAutoRefreshGoesOffRaisesNothing` (new) holds a URL
+  check at a loopback site until auto refresh is off, then answers HTTP 503: no alert opens, no
+  notification, and the host's paused alert stays paused. **Negative control,** the app without
+  the fix: "the check's HTTP 503 raises no alert on a host with auto refresh off expected null, but
+  was:<kotlin.Unit>" (the alert opened). The alert, auto refresh, endpoint, host and device check
+  classes (72 tests) pass, and the class passed 6 of 6 repeats on one processor (`taskset -c 0`, as the gate repeats it).
 
 ### Documentation checked against the code (final unit)
 

@@ -4345,6 +4345,11 @@ class AppViewModel @JvmOverloads constructor(
         notificationTarget: String = subject.host,
         notificationText: String? = null,
     ) {
+        // A check under way when its host's auto refresh was turned off (a probe, a URL or TLS
+        // check, a host check) ends after that host's alerts paused: it opens, reopens and resolves
+        // nothing. Read here, under the alert lock, as setAutoRefresh saves the choice before it
+        // pauses the host's alerts under the same lock; the caller's copy of the host can be older.
+        if (AlertSubjects.kind(subject.id) == AlertSubjects.Kind.HOST && repository.getServerById(subject.id)?.autoRefresh == false) return
         val breachKey = r.id to subject.id
         val triggered = alertBreachTracker.onSample(
             breachKey, overThreshold, now,
