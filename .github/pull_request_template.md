@@ -6,6 +6,11 @@
 
 <!-- Note lifecycle/race, data migration, SSH/terminal parsing, secret, network, or compatibility risks. -->
 
+## Vulnerability exceptions
+
+<!-- "None", or each entry this change adds to or renews in .github/vulnerability-exceptions.toml:
+its ID, why there is no usable fix, whether govulncheck says it is reachable, and its expiry. -->
+
 ## Verification
 
 - [ ] Relevant unit/regression tests added or updated

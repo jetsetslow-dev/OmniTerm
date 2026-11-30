@@ -19,6 +19,20 @@ change was produced.
 - Require human approval for releases and for changes affecting credentials,
   cryptography, authentication, authorization, data deletion, privacy, signing,
   payments, or repository security controls.
+- Delegated exception (the maintainer, 2026-11-30): an AI agent working for the
+  maintainer may add an entry to `.github/vulnerability-exceptions.toml`, a
+  repository security control, without asking first, but only when no fixed
+  version exists or the fixed version breaks the app, shown by a failing test or
+  device suite the entry names. The entry carries its ID, reason, evidence
+  (whether govulncheck says it is reachable, and the impact in plain words),
+  added date, an expiry at most 30 days later and
+  `approved-by = "ai-agent (maintainer delegation)"`. The agent also adds a
+  backlog row for removing it and lists it under "Vulnerability exceptions" in
+  the pull request's description. One renewal is allowed; after that the
+  maintainer decides. An agent never adds an entry when a working fix exists.
+  The checks enforce the fields and dates, and the maintainer still reviews the
+  file as its code owner before the merge. Other contributors' entries need the
+  maintainer's approval first.
 - Never submit secrets, personal data, private keys, proprietary third-party
   code, or other restricted material to an AI service.
 - Prefer original implementations, standard platform APIs, and properly

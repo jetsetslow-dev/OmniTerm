@@ -5,22 +5,31 @@ env:
   GIT_CONFIG_KEY_0: init.defaultBranch
   GIT_CONFIG_VALUE_0: main
 
+# Every pull request to main, and main itself once a week: a vulnerability disclosed after a merge
+# then shows on main before it turns someone's pull request red. Read-only throughout.
 on:
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "23 2 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   review:
+    # A required check. Besides Dependency review, which sees only the dependencies a pull request
+    # changes, it runs the vulnerability scans over everything the Go library and the workflows
+    # use, so a vulnerable dependency already on main fails every pull request too (GO-2026-6865,
+    # 2026-11-30). The release Maven graphs are checked in PR Check's SBOM job, which builds them.
     name: Review dependency changes
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,6 +37,7 @@ jobs:
           persist-credentials: false
 
       - name: Reject newly introduced vulnerable dependencies
+        if: github.event_name == 'pull_request'
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: moderate
@@ -42,3 +52,32 @@ jobs:
             Apache-2.0, MIT, BSD-2-Clause, BSD-2-Clause-Views, BSD-3-Clause, ISC, EPL-2.0, MPL-2.0,
             Unicode-3.0, OFL-1.1, CC0-1.0, Unlicense, Zlib,
             LicenseRef-scancode-google-patent-license-golang
+
+      - name: Set up the pinned Go toolchain
+        run: ./scripts/go-toolchain.sh --github
+
+      # govulncheck (tunnel/tools/go.mod) and the Go vulnerability database: what the tunnel library
+      # can reach, for the Android build that ships. .github/vulnerability-exceptions.toml is the only
+      # way past a finding; see CONTRIBUTING.md.
+      - name: Scan the Go tunnel library with govulncheck
+        run: python3 -I scripts/check-go-vulnerabilities.py
+
+      # GitHub's advisory database on the Go modules and packages and the pinned Actions. The token
+      # only reads public advisories; gh never prints it.
+      - name: Check Go modules and Actions against GitHub's advisories
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -I scripts/check-dependency-advisories.py
+          --go-mod tunnel/go.mod --go-package tunnel --actions .github
+
+      # The weekly run has no pull request to build release graphs for; GitHub's export of main's
+      # dependency graph holds the same two release classpaths (dependency-submission.yml).
+      - name: Check main's release Maven graph against GitHub's advisories
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SBOM: ${{ runner.temp }}/main-dependency-graph.spdx.json
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/dependency-graph/sbom" > "$SBOM"
+          python3 -I scripts/check-dependency-advisories.py --spdx "$SBOM"

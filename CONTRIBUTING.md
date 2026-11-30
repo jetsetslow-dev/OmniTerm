@@ -21,6 +21,18 @@ By contributing you agree that your contribution is licensed under the GPL-3.0 a
 
 Pull requests must pass build/tests, lint, dependency review, secret guards, and CodeQL where applicable. Do not commit credentials, keystores, service-account JSON, production ad IDs, host inventories, or captured terminal output containing secrets. Use synthetic fixtures rather than sanitized copies of deployed infrastructure.
 
+## Vulnerability scans
+
+Every pull request is checked for known vulnerabilities in everything the app ships, not only in the dependencies it changes. A vulnerable dependency that is already on `main` fails your pull request too, so please fix it there or wait for the fix.
+
+- **govulncheck** ([golang.org/x/vuln](https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck)) reads the [Go vulnerability database](https://vuln.go.dev) and fails when the VPN tunnel library (`tunnel/`) can actually call vulnerable code. It runs in the **Review dependency changes** check.
+- **GitHub's advisory database** is asked about the tunnel library's Go modules and packages, the pinned GitHub Actions (also in **Review dependency changes**) and the Maven libraries in both release builds (in **Validate release SBOM generation**). Moderate, high and critical advisories fail, and so do advisories that have no severity rating yet. Low ones are printed as warnings.
+- The same checks run every Monday on `main`, so a vulnerability found after a merge shows up there first. `./scripts/local-pr-check.sh --full` runs them before you push.
+
+**When a scan fails**, its log names the vulnerability's ID, the dependency and version, and the version that fixes it. Raise the dependency to that version or later: for the tunnel library, `go get <module>@<fixed version>` and `go mod tidy` in `tunnel/` (for an indirect module, the module that brings it in may need raising instead), then `./scripts/test-tunnel.sh`; for a Maven library, the version in `gradle/libs.versions.toml` and the checksums (`./scripts/refresh-verification-metadata.sh --write`); for an Action, its pinned commit. A finding in the Go standard library is fixed by raising `GO_VERSION` and its checksums in `scripts/go-toolchain.sh`.
+
+**When there is no fix yet**, only an entry in [`.github/vulnerability-exceptions.toml`](.github/vulnerability-exceptions.toml) lets the check pass, for a limited time. It is a security control: every entry needs the maintainer's approval (the file's code owner), and the file's header lists the fields each entry needs. Do not add one to get a pull request through; ask in the pull request instead.
+
 ## Terminal changes
 
 Terminal behavior is stateful and timing-sensitive. Include tests for chunk boundaries, malformed/truncated input, resize during alternate-screen use, reconnect/close races, UTF-8, and tmux control-mode framing as relevant. Update the [compatibility matrix](docs/TERMINAL_COMPATIBILITY.md) when support changes.

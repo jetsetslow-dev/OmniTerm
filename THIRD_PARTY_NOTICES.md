@@ -28,6 +28,7 @@ OmniTerm uses open-source libraries and assets. Third-party copyrights remain wi
 - Robolectric: MIT License.
 - Roborazzi: Apache License 2.0.
 - Android Gradle Plugin, Kotlin Gradle plugins, and KSP: Apache License 2.0 unless otherwise noted by their upstream projects.
+- govulncheck (`golang.org/x/vuln`, pinned in `tunnel/tools/go.mod`): BSD 3-Clause License, with Google's patent grant. A build check only; it never ships in the app. It reads the [Go vulnerability database](https://vuln.go.dev), run by the Go security team.
 
 ## Fonts And Assets
 
@@ -43,6 +44,8 @@ OmniTerm uses open-source libraries and assets. Third-party copyrights remain wi
 - Kotlin: https://kotlinlang.org/
 - kotlinx.coroutines: https://github.com/Kotlin/kotlinx.coroutines
 - JSch maintained fork: https://github.com/mwiede/jsch
+- govulncheck: https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck
+- Go vulnerability database: https://vuln.go.dev
 - Bouncy Castle: https://www.bouncycastle.org/
 - OkHttp: https://square.github.io/okhttp/
 - Retrofit: https://square.github.io/retrofit/
