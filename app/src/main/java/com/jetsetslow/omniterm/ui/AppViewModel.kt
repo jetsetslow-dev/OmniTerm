@@ -1382,6 +1382,13 @@ internal val DEVICE_LOCAL_SETTINGS = setOf(
     Automation.SETTING_ENABLED,
 ) + McpSettings.ALL
 
+/**
+ * Whether setting [key] goes into a backup and comes back from one: every setting but this
+ * phone's own ([DEVICE_LOCAL_SETTINGS]) and the Files tab's last folder on each host, which names
+ * this phone's ids. App Lock's go in but come back only to turn a lock on ([BackupAccess]).
+ */
+internal fun settingGoesInBackups(key: String): Boolean = key !in DEVICE_LOCAL_SETTINGS && !key.startsWith("sftp_last_path_")
+
 /** The built-in Fleet presets, for tests that keep [fleetPresetWindowsScripts] in step with them. */
 internal val builtInFleetPresetCommands: Map<String, String> get() =
     builtInFleetPresets.associate { it.presetKey.orEmpty() to it.command }
@@ -17379,7 +17386,7 @@ class AppViewModel @JvmOverloads constructor(
         // Everything else (theme, retention, scoring, interval, …) is kept.
         if (closedSelection.settings) {
             for (st in settings) {
-                if (st.key in DEVICE_LOCAL_SETTINGS || st.key.startsWith("sftp_last_path_")) continue
+                if (!settingGoesInBackups(st.key)) continue
                 settingsObj.put(st.key, st.value)
             }
         }
@@ -18577,7 +18584,7 @@ class AppViewModel @JvmOverloads constructor(
                             val perSharePrefixes = listOf("share_bookmarks_")
                             while (it.hasNext()) {
                                 val originalKey = it.next()
-                                if (originalKey in DEVICE_LOCAL_SETTINGS || originalKey in BackupAccess.APP_LOCK_SETTINGS) continue
+                                if (!settingGoesInBackups(originalKey) || originalKey in BackupAccess.APP_LOCK_SETTINGS) continue
                                 var newKey = originalKey
                                 val prefix = perServerPrefixes.firstOrNull { p -> originalKey.startsWith(p) }
                                 if (prefix != null) {
@@ -18747,6 +18754,9 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 reconcileHostLimit("Restored data exceeds the free Play Store host limit. Choose the one host to keep.")
+                // The ping counts and Host Scan's choices are read when the app starts: read the restored
+                // ones now that they are saved, so they show and the next ping does not save the old ones back.
+                if (result.first) loadPingCounts()
                 // Restored tmux sessions are offered to attach again, as after a restart.
                 if (result.first) restorablePersistentSessions = withContext(Dispatchers.IO) { repository.getPersistentSessions() }
                 // A restore that brought the assistant's settings left it off; stop a server still running.

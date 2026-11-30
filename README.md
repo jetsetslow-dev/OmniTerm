@@ -20,7 +20,7 @@ OmniTerm is a native Android app for running your homelab and servers from a pho
 - **AI assistants (MCP)** — let Claude Code, Gemini CLI or Codex read the hosts you pick and ask to run your scripts, with every run approved on your phone. Off until you turn it on; reachable only from this phone or through one of your own hosts.
 - **Install keys on hosts** — put a key on one host or many in one go, check that it works, and switch those hosts to sign in with it.
 - **Links and sharing** — open `ssh://` links from a browser or chat, share a command from another app into a new script, and share files from any app to upload them to a host.
-- **Encrypted, selective backups** (AES-256-GCM) of your app data.
+- **Encrypted, selective backups** (AES-256-GCM) of your app data. A restore brings back your settings with your hosts, shares and rules, including each host's tmux choice and Auto refresh, a share's VPN tunnel, ping counts, Host Scan's choices and the host sort.
 - **On-device security** — Keystore-backed credential encryption, SSH host-key pinning, FIDO2 security keys (USB or NFC) and SSH certificates, optional app lock and biometrics, and per-host SSH agent forwarding.
 
 ## App flavors & installation

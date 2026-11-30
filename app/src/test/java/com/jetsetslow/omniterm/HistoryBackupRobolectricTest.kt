@@ -4,10 +4,12 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
+import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.FleetRunEntity
 import com.jetsetslow.omniterm.data.FleetRunHistory
 import com.jetsetslow.omniterm.data.McpCallEntity
@@ -22,6 +24,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BackupContents
 import com.jetsetslow.omniterm.ui.BackupHistory
 import com.jetsetslow.omniterm.ui.BackupSelection
+import com.jetsetslow.omniterm.ui.HostSort
 import com.jetsetslow.omniterm.ui.KEEP_ALIVE_PROMPT_SETTING
 import com.jetsetslow.omniterm.ui.backupTooLargeToRestore
 import com.jetsetslow.omniterm.ui.hashPinForStorage
@@ -250,6 +253,44 @@ class HistoryBackupRobolectricTest {
         assertEquals("not_now", repo.getSetting(KEEP_ALIVE_PROMPT_SETTING))
         assertEquals("true", repo.getSetting("background_keep_alive"))
         waitWhileOnMain(main) { !model.keepAlivePromptAnswered }
+    }
+
+    /**
+     * The fix round's remembered choices come back with the settings, and show at once: each
+     * ping count, Host Scan's pings, SNMP and ports, the host sort, and a Ping rule's count. The
+     * ping counts and Host Scan's are read when the app starts, so a restore reads them again.
+     */
+    @Test
+    fun theRememberedPingAndScanChoicesComeBackAndShowAtOnce() = withModel { model, main, repo, db ->
+        val restored = mapOf(
+            "ping_count_tools" to "0", "ping_count_host" to "9", "host_scan_pings" to "3",
+            "host_scan_snmp" to "false", "host_scan_ports" to "1161,2222,8007", "host_sort" to "memory",
+        )
+        restored.forEach { (key, value) -> repo.insertSetting(key, value) }
+        repo.insertRule(
+            AlertRuleEntity(serverId = 0, metricName = EndpointChecks.PING, thresholdValue = 200f, severity = "WARNING", target = "192.0.2.1", pingCount = 5),
+        )
+        val backup = export(model, main, BackupSelection())
+
+        // A phone as it starts: nothing saved, each choice at its default.
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        val fresh = withContext(main) { AppViewModel(application) }
+        val freshStore = ViewModelStore().also { it.put("fresh", fresh) }
+        try {
+            waitWhileOnMain(main) { fresh.hostSort != HostSort.Name }
+            fun shown() = listOf(fresh.toolPingCount, fresh.hostPingCount, fresh.hostScanPings, fresh.hostScanSnmp.toString(),
+                listOf(fresh.hostScanSnmpPort, fresh.hostScanSshPort, fresh.hostScanProxmoxPort).joinToString(","), fresh.hostSort.settingValue)
+            val defaults = withContext(main) { shown() }
+            assertTrue("the fresh phone starts at its defaults: $defaults", restored.values.toList() != defaults)
+
+            restore(fresh, main, backup, BackupSelection())
+            restored.forEach { (key, value) -> assertEquals("$key is saved", value, repo.getSetting(key)) }
+            clearsOnMainWithin(main, 5_000) { shown() != restored.values.toList() }
+            assertEquals("and shows at once", restored.values.toList(), withContext(main) { shown() })
+            assertEquals("the Ping rule keeps its count", listOf(5), repo.getAllRules().filter { it.metricName == EndpointChecks.PING }.map { it.pingCount })
+        } finally {
+            clearViewModelsAndAwaitTerminalJobs(freshStore, main)
+        }
     }
 
     @Test

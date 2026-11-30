@@ -140,6 +140,9 @@ negative control. Review and merge remain the owner's.
 - Dark theme: greyed-out text (times, hints) is easier to read on cards, and card and field
   borders are visible (they were nearly the colour of the card). AMOLED and Light borders, and
   Light's greyed-out text, are a little darker too.
+- Restoring a backup shows its ping counts (Tools → Ping and a host's Ping) and Host Scan's
+  pings, SNMP choice and ports at once. Before, the old ones stayed on screen until OmniTerm
+  restarted, and the next ping saved them back over the restored ones.
 
 ## User-visible changes: shares through tunnels
 
@@ -1181,6 +1184,56 @@ follow exactly the hosts' rules and reuse their code. No outside project's code 
   web=true}". The migration with `DEFAULT 0`: "an upgraded host is still checked by itself
   expected 1 but was 0" (on the emulator).
 
+### Backup and restore of the round's settings (owner, 2026-11-30)
+
+- **Ask.** "don't forget backup and restore to save these config [for] the hosts".
+- **Audit, every setting the round added or changed.** Covered before this unit, each with a JVM
+  round trip: a host's tmux choice (`servers.tmuxControlMode`) and Auto refresh
+  (`servers.autoRefresh`), a tmux session's control mode (`persistent_sessions.controlMode`), a
+  share's tunnel and tunnel address (`network_shares.tunnelId`, `tunnelHost`), a Ping rule's count
+  (`alert_rules.pingCount`), and the settings `background_keep_alive_prompt`, `host_sort`,
+  `ping_count_tools`, `ping_count_host`, `host_scan_pings`, `host_scan_snmp` and `host_scan_ports`
+  (settings travel whole, less the phone's own). The history chart's range is not remembered at all
+  (it is per screen), so there is nothing to keep.
+- **Fixed here.** The ping counts and Host Scan's choices were saved by a restore but read only when
+  the app starts (`loadPingCounts`), so the screens kept the old values until a restart and the
+  next ping saved the old count back over the restored one. The restore now reads them again once
+  its database transaction has committed (inside the transaction the read saw the old rows: the
+  first try failed its own test for that reason).
+- **Guard (`BackupCoverageTest`, new).** Fails, naming the column or key, when:
+  - a column of the newest exported schema is not written by its table's backup section and read by
+    the restore, unless the test names it with why: carried under another name (`runbookScriptId`
+    as `runbookScript`, a grant's or schedule's `scriptId` as `script`), carried by place (the
+    settings object, a run's hosts, a token's uses, monitoring's compact arrays), or left out on
+    purpose (each table's `id`; a host's live readings and last login result; `runbookAuto`, so a
+    restored rule only offers its runbook; an incident's `runbookRunKey`; a port forward's
+    `autoStart`, which is written but restored off so no port opens by itself; a tunnel's
+    `createdAt` and Tailscale `nodeState`, this phone's sign-in; a schedule's `enabled`, restored
+    paused, and its run times and last outcome);
+  - a table has no backup section;
+  - a setting the app saves or reads (by literal or constant: `insertSetting`, `getSetting`,
+    `it.key ==`) is left out of backups without a reason. Left out, with reasons: biometrics, the
+    wrong-PIN count and lockout (this phone's), and Automation's and the AI assistant's switch and
+    settings (they travel in the Automation section and come back off). App Lock's PIN, switch and
+    grace time go in and come back only to turn a lock on; a host's Files bookmarks go with it; its
+    last Files folder does not;
+  - a file keeps its own Android preferences without saying how they travel: the last crash, crash
+    logs (opt-in section), trusted host keys (with the hosts), the current Wi-Fi (never sent), App
+    Lock's "left at" time, and the home screen widgets' hosts (set up again on each phone).
+  Export and restore now share one rule for which settings travel (`settingGoesInBackups`).
+- **Evidence.** `BackupCoverageTest` 4 of 4; `HistoryBackupRobolectricTest` (one new test: six
+  remembered choices and a Ping rule's count come back and show at once on a phone that starts
+  fresh). On the emulator, `E2eBackupRestoreSettingsTest` (new, two runs with an uninstall between
+  them), below.
+- **Negative controls, each seen failing for its reason.** Dropping `put("autoRefresh", …)`:
+  "servers.autoRefresh: not written into backups (as "autoRefresh"), and no reason given". The
+  restore not reading it: "servers.autoRefresh: written into backups (as "autoRefresh") but never
+  read back". `host_sort` made a phone-only setting: "host_sort: left out of backups, and no reason
+  given". The guard's first run found three preference files it did not name (App Lock's and the
+  widgets'). The restore not re-reading the counts: "and shows at once expected [0, 9, 3, false,
+  1161,2222,8007, memory] but was [4, 4, 1, true, 161,22,8006, memory]", and on the emulator the
+  restored phone never showed the count (`E2eBackupRestoreSettingsTest.kt:162`).
+
 ### Documentation checked against the code (final unit)
 
 - The README, privacy and guide pages for this round were checked against the app's strings and
@@ -1391,6 +1444,20 @@ software rendering (SwiftShader); a clean install of each build. Recordings and 
 | Frame statistics for that script (`dumpsys gfxinfo`, relative only: on software rendering every build misses most 16 ms frames) | before, 2 runs: 269 and 277 frames, median 53 ms, 90th percentile 65 to 73 ms, 99th 121 to 125 ms. After, 3 runs: 345 to 354 frames (the motion is drawn now), median 53 to 57 ms, 90th 69 to 73 ms, 99th 105 to 150 ms. Page changes cost no more per frame than before |
 | The first swipe after a fresh start, 7 tries with `input swipe` | 5 moved, 2 slid back. A build logging the gesture showed why: while the app composed the next page for the first time, `input swipe` delivered only 2 moves, 120 ms apart, and its release 250 px further on, so the swipe had no speed and was under half the way. Real touch input arrives batched with its history and is not affected. Not shown on a physical phone |
 | Right to left on the phone | not shown: Android's "force right-to-left" did not apply on this image without a restart of the system; the unit tests above cover it |
+
+### Backup and restore device check (owner, 2026-11-30)
+
+API 35 emulator, my own AVD `c3v-api35` on `emulator-5554`. Screenshots:
+`unitC5-2026-11-29/backup` in the internal validation folder (`backup-made-*` before the backup,
+`backup-restored-*` after the restore).
+
+| Check | Result |
+| --- | --- |
+| `E2eBackupRestoreSettingsTest#makeABackupWithTheSettingsChanged` (`omniterm_e2e_backup_settings=make`), on a clean install | passed: a host with control mode ticked and Auto refresh off, its tmux session in control mode, a share through a WireGuard tunnel at 10.77.0.20, a Ping rule of 5 pings, ping counts 0 (until stopped) and 9, Host Scan 3 pings with SNMP off and ports 1161, 2222 and 8007, Memory sort, the keep-alive question answered; each shown on its screen, then an encrypted backup written |
+| The backup copied off, the app uninstalled and installed again, the backup copied back | 2,023 bytes, the new install had no hosts and none of the settings |
+| `#restoreItOnACleanInstallAndSeeEachSettingBack` (`omniterm_e2e_backup_settings=check`) | passed: the restore brought each back, in the database and on the same six screens (sort menu with Memory ticked, the sync mark crossed out, "Attach in control mode" ticked, Ping count 0, Host Scan's fields, the rule's 5, the share's tunnel chip and address) |
+| The same restore on a build without the re-read | failed: the restored phone did not show the counts within 15 s |
+| Not on a device | the keep-alive answer and the session's control mode are checked in the database only (no screen shows them without a live session) |
 
 ### Unit C5 device checks
 
