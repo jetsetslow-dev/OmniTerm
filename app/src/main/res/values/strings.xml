@@ -299,6 +299,7 @@
     <string name="full_buffer">"Full buffer"</string>
     <string name="clear_scrollback">"Clear scrollback"</string>
     <string name="you_re_about_to_paste_a">"You're about to paste a large block of text into the terminal. Confirm to send it."</string>
+    <string name="paste_has_line_breaks">"This text has a line break. Each line break presses Enter, so the terminal may run it as a command as soon as it arrives. Confirm to send it."</string>
     <string name="paste">"Paste"</string>
     <string name="drag_to_select_or_copy_all">"Drag to select, or Copy all"</string>
     <string name="copy_all">"Copy all"</string>

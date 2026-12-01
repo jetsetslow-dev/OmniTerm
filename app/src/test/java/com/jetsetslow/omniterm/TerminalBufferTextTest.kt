@@ -2,7 +2,7 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.dropBoundaryDuplication
-import com.jetsetslow.omniterm.ui.insertedCodePointDelta
+import com.jetsetslow.omniterm.ui.insertedCodePoints
 import com.jetsetslow.omniterm.ui.isSingleTerminalEnter
 import com.jetsetslow.omniterm.ui.joinRowsRespectingWraps
 import com.jetsetslow.omniterm.ui.logicalLineAt
@@ -25,10 +25,16 @@ class TerminalBufferTextTest {
     }
 
     @Test
-    fun pasteDeltaCountsSupplementaryCharactersAsSingleCodePoints() {
+    fun insertedTextKeepsSupplementaryCharactersWhole() {
         val old = "😀".repeat(101)
-        assertEquals(1, insertedCodePointDelta(old, old + "😁"))
-        assertEquals(1, insertedCodePointDelta("a😀z", "a😁z"))
+        assertEquals("😁", insertedCodePoints(old, old + "😁"))
+        // Both emoji share their high surrogate; the edit still replaced one whole character.
+        assertEquals("😁", insertedCodePoints("a😀z", "a😁z"))
+        assertEquals("a", insertedCodePoints("aa", "aaa"))
+        assertEquals("", insertedCodePoints("abc", "ab"))
+        assertEquals("one\ntwo", insertedCodePoints("echo ", "echo one\ntwo"))
+        // Enter typed with the cursor inside the line inserts only the line break.
+        assertEquals("\n", insertedCodePoints("ls", "l\ns"))
     }
 
     @Test

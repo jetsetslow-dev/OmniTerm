@@ -112,9 +112,9 @@ class E2eTerminalPasteOwnershipTest {
             composeRule.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("fixture", delivered)) }
             composeRule.onNodeWithContentDescription("Open terminal options").performClick()
             composeRule.onNodeWithText("Paste from clipboard").performClick()
-            await("paste transport result", 15_000) { shell.pasteFeedback?.busy == false }
-            composeRule.onNodeWithText("Sent ${delivered.length} characters to terminal.").assertIsDisplayed()
-            composeRule.onNodeWithText("OK").assertIsDisplayed().performClick()
+            // Sent: a short notice, not a dialog that opens after the text is already there.
+            await("paste transport result", 15_000) { shell.pasteFeedback == null }
+            composeRule.onNodeWithText("Terminal paste").assertDoesNotExist()
             composeRule.runOnUiThread { vm.pasteText("\nPASTE-RECEIPT-FENCE\n") }
             await("successful paste observed on its captured pane", 15_000) {
                 val after = vm.executeSshCommand(fixture, "tmux capture-pane -p -J -t ${RemoteCommands.shellQuote(pane)}")
