@@ -10617,7 +10617,9 @@ class AppViewModel @JvmOverloads constructor(
     fun removeDockerImages(images: List<SimDockerImage>, server: ServerEntity? = selectedServer) {
         if (images.isEmpty() || server == null) return
         imageSelection.clear(server.id)
-        val command = images.joinToString("; ") { RemoteCommands.dockerImageAction(it.id, "remove", it.runtime) }
+        // An image listed under several tags is one image: remove it once.
+        val command = images.distinctBy { it.runtime to it.id }
+            .joinToString("; ") { RemoteCommands.dockerImageAction(it.id, "remove", it.runtime) }
         runStreamingAction("image remove", command, server = server) { loadDocker() }
     }
 

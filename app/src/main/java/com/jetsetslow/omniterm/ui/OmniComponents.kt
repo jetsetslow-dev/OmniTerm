@@ -989,8 +989,7 @@ fun HostPickerDialog(
                             )
                         }
                     }
-                    items(filtered.size, key = { filtered[it].id }) { idx ->
-                        val s = filtered[idx]
+                    uniqueItems(filtered, key = { it.id }) { s ->
                         val selectable = isSelectable(s)
                         // A host picked earlier can always be unpicked, even once it cannot be picked.
                         val enabled = selectable || s.id in selectedIds

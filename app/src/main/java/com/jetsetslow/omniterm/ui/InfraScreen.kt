@@ -520,7 +520,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
             }
         }
         // ── Downed stacks: known to the registry, zero containers on the host ──
-        items(downedStacks, key = { "down-${it.runtime}-${it.project}" }) { stack ->
+        uniqueItems(downedStacks, key = { "down-${it.runtime}-${it.project}" }) { stack ->
             OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.error) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     StackCardHeader(
@@ -869,6 +869,8 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
     // The picks belong to the host shown: see AppViewModel.imageSelection.
     val server = viewModel.selectedServer
     val selection = viewModel.imageSelection
+    // Picks go by image ID, as removing does (`rmi -f <id>`): one image listed under two tags is
+    // picked, and removed, as one. Its rows still need their own keys: see the list below.
     fun imageKey(img: SimDockerImage) = "${img.runtime}:${img.id}"
     val isSelectionMode = selection.isSelecting(server?.id)
     val picked = images.filter { selection.isPicked(server?.id, imageKey(it)) }
@@ -897,7 +899,7 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
                 }
             }
         }
-        items(images, key = { imageKey(it) }) { img ->
+        uniqueItems(images, key = { "${imageKey(it)}:${it.repository}:${it.tag}" }) { img ->
             OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = if (img.inUse) OmniTheme.status.ok else MaterialTheme.colorScheme.outlineVariant) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (isSelectionMode) {
@@ -1029,7 +1031,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                 }
             }
         }
-        items(volumes, key = { volumeKey(it) }) { vol ->
+        uniqueItems(volumes, key = { volumeKey(it) }) { vol ->
             OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.accent) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (isSelectionMode) {
@@ -1108,7 +1110,7 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
                 }
             }
         }
-        items(networks, key = { "${it.runtime}:${it.id}" }) { net ->
+        uniqueItems(networks, key = { "${it.runtime}:${it.id}" }) { net ->
             val isBuiltin = net.name in setOf("bridge", "host", "none")
             OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                 Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {

@@ -472,7 +472,7 @@ fun AlertPopupIncidentList(
         modifier = modifier.testTag("alerts-popup-list"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        items(active, key = { "active-${it.id}" }) { alert ->
+        uniqueItems(active, key = { "active-${it.id}" }) { alert ->
             AlertPopupIncidentCard(
                 alert = alert,
                 server = servers.find { it.id == alert.serverId },
@@ -494,7 +494,7 @@ fun AlertPopupIncidentList(
                 )
             }
         }
-        items(muted, key = { "muted-${it.id}" }) { alert ->
+        uniqueItems(muted, key = { "muted-${it.id}" }) { alert ->
             AlertPopupIncidentCard(
                 alert = alert,
                 server = servers.find { it.id == alert.serverId },
@@ -530,7 +530,7 @@ internal fun LazyListScope.pausedIncidents(
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
         )
     }
-    items(paused, key = { "paused-${it.id}" }) { alert ->
+    uniqueItems(paused, key = { "paused-${it.id}" }) { alert ->
         val server = servers.find { it.id == alert.serverId }
         OmniCard(modifier = Modifier.fillMaxWidth().testTag("alert.paused.${alert.id}"), leftAccent = OmniTheme.status.muted) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -5824,7 +5824,7 @@ private fun TunnelsTab(viewModel: AppViewModel) {
             }
         } else {
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                items(tunnels, key = { it.id }) { pf ->
+                uniqueItems(tunnels, key = { it.id }) { pf ->
                     val active = viewModel.isTunnelActive(pf.id)
                     val busy = viewModel.isTunnelBusy(pf.id)
                     val srvName = servers.find { it.id == pf.serverId }?.name ?: "(missing host)"
