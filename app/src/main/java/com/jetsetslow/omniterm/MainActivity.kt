@@ -2,7 +2,6 @@ package com.jetsetslow.omniterm
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
@@ -15,16 +14,18 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import com.jetsetslow.omniterm.incoming.Incoming
 import com.jetsetslow.omniterm.ui.AppLockGrace
 import com.jetsetslow.omniterm.ui.AppLockLeave
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ExternalLaunchRequest
 import com.jetsetslow.omniterm.ui.MainAppScreen
+import com.jetsetslow.omniterm.ui.openLink
 import com.jetsetslow.omniterm.ui.appLockLeaveOf
 import com.jetsetslow.omniterm.ui.flavorRequestInAppReview
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
-import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.ui.res.stringResource
 
 class MainActivity : AppCompatActivity() {
@@ -35,7 +36,6 @@ class MainActivity : AppCompatActivity() {
     const val crashKey = "last_crash"
     const val crashTimeKey = "last_crash_time"
     const val crashTtlMs = 7 * 24 * 60 * 60 * 1000L
-    val crashRecorderInstalled = AtomicBoolean(false)
 
     // The navigation bar's scrims under three-button navigation, as enableEdgeToEdge() draws them.
     private val NAVIGATION_BAR_LIGHT_SCRIM = android.graphics.Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
@@ -45,9 +45,6 @@ class MainActivity : AppCompatActivity() {
       "App version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}), ${BuildConfig.DISTRIBUTION_NAME}\n" +
         "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})"
   }
-  // Where "Report on GitHub" sends users — a prefilled new-issue form they can review before
-  // submitting (nothing is sent automatically; they choose what to share).
-  private val issuesUrl = "https://github.com/jetsetslow-dev/OmniTerm/issues/new"
 
   override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
     val vm = appViewModel
@@ -63,7 +60,6 @@ class MainActivity : AppCompatActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    installCrashRecorder()
 
     val prefs = getSharedPreferences(crashPrefsName, Context.MODE_PRIVATE)
     val previousCrash = prefs.getString(crashKey, null)
@@ -305,62 +301,52 @@ class MainActivity : AppCompatActivity() {
     }
   }
 
-  @android.annotation.SuppressLint("ApplySharedPref") // uncaught-exception state must be synchronous
-  private fun installCrashRecorder() {
-    if (!crashRecorderInstalled.compareAndSet(false, true)) return
-    val appContext = applicationContext
-    val previous = Thread.getDefaultUncaughtExceptionHandler()
-    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-      // Prepend version/build/device: release traces are obfuscated, and deobfuscating one needs
-      // the mapping.txt from this exact build — so the version (= which mapping) must travel with
-      // every report the user copies or shares.
-      val report = com.jetsetslow.omniterm.data.CrashLog.redactSensitive(
-        "${crashEnvironment()}\nThread: ${thread.name}\n${com.jetsetslow.omniterm.data.CrashLog.formatThrowable(throwable)}",
-      )
-      // The single key drives the on-launch crash screen; the history (About → Crash history) keeps
-      // the last N so a non-startup crash like a draw NPE can still be reviewed and sent later.
-      appContext.getSharedPreferences(crashPrefsName, Context.MODE_PRIVATE)
-        .edit()
-        .putString(crashKey, report)
-        .putLong(crashTimeKey, System.currentTimeMillis())
-        .commit()
-      runCatching { com.jetsetslow.omniterm.data.CrashLog.record(appContext, report) }
-      // A crash never leaves App Lock's window open for the next start.
-      com.jetsetslow.omniterm.ui.AppLockGrace.forgetAfterCrash(appContext)
-      previous?.uncaughtException(thread, throwable)
-    }
-  }
-
   private fun formatCrash(t: Throwable): String = com.jetsetslow.omniterm.data.CrashLog.formatThrowable(t)
 
   /**
-   * Open a prefilled GitHub "new issue" form for [report]. Nothing is submitted automatically — the
-   * user lands on GitHub's editor and can review/redact before posting. GitHub's URL form can't
-   * carry file attachments, so the body keeps a short headline + environment and points the user at
-   * "Share full report" (and Copy report) for the complete trace, which avoids silently dropping the
-   * most useful lines. Falls back to copying the URL if no browser can handle the intent.
+   * Opens the prefilled GitHub issue for [report] in the browser ([CrashLog.issueUrl]). Only when no
+   * app at all can open a web link does it copy the full report instead, and say so.
    */
   private fun openGitHubIssue(report: String) {
-    val headline = report.lineSequence().firstOrNull { it.isNotBlank() }?.take(160).orEmpty()
-    val body = buildString {
-      append("**Describe what you were doing when this happened:**\n\n\n")
-      append("---\n")
-      append(crashEnvironment()).append("\n\n")
-      append("Crash:\n```\n").append(headline).append("\n```\n\n")
-      append("_Attach the full report: tap \"Share full report\" on the crash screen (or paste from \"Copy report\")._\n")
-    }
-    val uri = Uri.parse(issuesUrl).buildUpon()
-      .appendQueryParameter("title", "Crash: ${headline.take(120)}")
-      .appendQueryParameter("body", body)
-      .build()
-    val intent = Intent(Intent.ACTION_VIEW, uri)
-    if (intent.resolveActivity(packageManager) != null) {
-      startActivity(intent)
-    } else {
-      // No browser available — hand the user the link so they can still file it elsewhere.
+    if (!openLink(this, com.jetsetslow.omniterm.data.CrashLog.issueUrl(report), inApp = false, toolbarColor = 0)) {
       val clipboard = getSystemService(android.content.ClipboardManager::class.java)
-      clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OmniTerm issue link", uri.toString()))
-      android.widget.Toast.makeText(this, this.getString(R.string.no_browser_found_issue_link_copied), android.widget.Toast.LENGTH_LONG).show()
+      clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OmniTerm crash report", report))
+      android.widget.Toast.makeText(this, getString(R.string.crash_no_browser_report_copied), android.widget.Toast.LENGTH_LONG).show()
+    }
+  }
+
+  /**
+   * The report the save dialog was opened for. If Android recreated this screen meanwhile, the
+   * crash screen's stored report is the one it showed.
+   */
+  private var reportToSave: String? = null
+
+  private val saveReportFile = registerForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain"),
+  ) { uri ->
+    val report = reportToSave ?: getSharedPreferences(crashPrefsName, Context.MODE_PRIVATE).getString(crashKey, null)
+    reportToSave = null
+    if (uri == null || report == null) return@registerForActivityResult
+    val appContext = applicationContext
+    lifecycleScope.launch {
+      val failure = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { com.jetsetslow.omniterm.data.CrashLog.saveReport(appContext, uri, report) }.exceptionOrNull()
+      }
+      val message = if (failure == null) getString(R.string.crash_report_saved)
+      else getString(R.string.crash_report_not_saved, failure.message ?: failure.javaClass.simpleName)
+      android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
+    }
+  }
+
+  /** Android's save dialog, to keep the whole [report] as a text file wherever the user picks. */
+  private fun saveReportAsFile(report: String) {
+    reportToSave = report
+    try {
+      val crashedAt = getSharedPreferences(crashPrefsName, Context.MODE_PRIVATE).getLong(crashTimeKey, System.currentTimeMillis())
+      saveReportFile.launch(com.jetsetslow.omniterm.data.CrashLog.reportFileName(crashedAt))
+    } catch (_: android.content.ActivityNotFoundException) {
+      reportToSave = null
+      android.widget.Toast.makeText(this, getString(R.string.no_app_saves_files), android.widget.Toast.LENGTH_LONG).show()
     }
   }
 
@@ -393,12 +379,12 @@ class MainActivity : AppCompatActivity() {
       else
         "A crash report was saved on this device. Clear it and try opening the app again. " +
           "To help fix this, tap Report on GitHub to open a prefilled issue (you can review and " +
-          "edit it before posting), then Share full report to attach the complete log — or Copy " +
-          "report to paste it yourself. Nothing is sent automatically."
+          "edit it before posting), then attach the complete log: Save report as file, or Share " +
+          "full report — or Copy report to paste it yourself. Nothing is sent automatically."
       textSize = 14f
       setPadding(0, 16, 0, 16)
     })
-    // Stack actions vertically so four buttons never overflow on a narrow screen.
+    // Stack actions vertically so five buttons never overflow on a narrow screen.
     val buttonRow = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       setPadding(0, 0, 0, 0)
@@ -415,6 +401,10 @@ class MainActivity : AppCompatActivity() {
     buttonRow.addView(Button(this).apply {
       text = getString(R.string.crash_report_github)
       setOnClickListener { openGitHubIssue(report) }
+    })
+    buttonRow.addView(Button(this).apply {
+      text = getString(R.string.crash_save_file)
+      setOnClickListener { saveReportAsFile(report) }
     })
     buttonRow.addView(Button(this).apply {
       text = getString(R.string.crash_share_full)
