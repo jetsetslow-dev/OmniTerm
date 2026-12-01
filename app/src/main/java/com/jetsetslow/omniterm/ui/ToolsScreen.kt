@@ -5194,6 +5194,7 @@ fun AboutToolView(viewModel: AppViewModel) {
 @Composable
 private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val copyToClipboard = rememberClipboardCopy()
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf(com.jetsetslow.omniterm.data.CrashLog.all(context)) }
@@ -5209,14 +5210,14 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
         savingTime = null
         if (uri == null || report == null) return@rememberLauncherForActivityResult
         saving = true
-        feedback = context.getString(R.string.crash_report_saving)
+        feedback = resources.getString(R.string.crash_report_saving)
         scope.launch {
             val failure = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { com.jetsetslow.omniterm.data.CrashLog.saveReport(context, uri, report) }.exceptionOrNull()
             }
             saving = false
-            feedback = if (failure == null) context.getString(R.string.crash_report_saved)
-            else context.getString(R.string.crash_report_not_saved, failure.message ?: failure.javaClass.simpleName)
+            feedback = if (failure == null) resources.getString(R.string.crash_report_saved)
+            else resources.getString(R.string.crash_report_not_saved, failure.message ?: failure.javaClass.simpleName)
         }
     }
 
@@ -5292,7 +5293,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                                         saveFile.launch(com.jetsetslow.omniterm.data.CrashLog.reportFileName(entry.timeMs))
                                     } catch (_: android.content.ActivityNotFoundException) {
                                         savingTime = null
-                                        feedback = context.getString(R.string.no_app_saves_files)
+                                        feedback = resources.getString(R.string.no_app_saves_files)
                                     }
                                 },
                                 enabled = !saving,
@@ -5309,7 +5310,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                                         val url = com.jetsetslow.omniterm.data.CrashLog.issueUrl(entry.report)
                                         if (!openLink(context, url, linkOpenInApp, toolbarColor)) {
                                             copyToClipboard(entry.report)
-                                            feedback = context.getString(R.string.crash_no_browser_report_copied)
+                                            feedback = resources.getString(R.string.crash_no_browser_report_copied)
                                         }
                                     },
                                     modifier = Modifier.weight(1f),
