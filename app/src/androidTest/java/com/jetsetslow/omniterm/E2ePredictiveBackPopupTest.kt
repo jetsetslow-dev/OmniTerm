@@ -30,12 +30,13 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * v0.9.300 crashed during a back gesture: "This input is not added to any dispatcher". A menu (any
- * focusable popup) that closes while a predictive back gesture is in progress leaves Android
- * animating the gesture into the menu's removed back input, and navigationevent 1.1.x threw on it.
+ * focusable popup) that leaves the screen while a predictive back gesture is in progress leaves
+ * Android animating the gesture into the menu's removed back input, and navigationevent 1.1.x threw
+ * on it.
  *
  * Here a real Material menu is open, a real back swipe starts from the screen's left edge, the menu
- * closes mid-gesture, and the finger goes back and lifts, so Android cancels the gesture with its
- * progress animation. The app must still be running afterwards.
+ * leaves the screen mid-gesture, and the finger goes back and lifts, so Android cancels the gesture
+ * with its progress animation. The app must still be running afterwards.
  *
  * Needs gesture navigation and predictive back on: on API 35 run, once,
  * `adb root; adb shell setprop persist.wm.debug.predictive_back_always_enforce 1;
@@ -49,19 +50,23 @@ class E2ePredictiveBackPopupTest {
     @Test fun aMenuClosingDuringABackGestureDoesNotCrashTheApp() {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("omniterm_e2e_predictive_back") == "yes")
-        var expanded by mutableStateOf(true)
+        var present by mutableStateOf(true)
         // Written by the UI thread, read by this one.
         val menuBack = AtomicReference<NavigationEventDispatcher?>(null)
         val menuGone = AtomicBoolean(false)
         composeRule.setContent {
             Box(Modifier.fillMaxSize()) {
-                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                    val owner = LocalView.current.findViewTreeNavigationEventDispatcherOwner()
-                    DisposableEffect(owner) {
-                        menuBack.set(owner?.navigationEventDispatcher)
-                        onDispose { menuGone.set(true) }
+                // The menu's owner leaves the screen (a list refreshed, a row went away), so the menu
+                // goes at once, with no closing animation to wait for.
+                if (present) {
+                    DropdownMenu(expanded = true, onDismissRequest = {}) {
+                        val owner = LocalView.current.findViewTreeNavigationEventDispatcherOwner()
+                        DisposableEffect(owner) {
+                            menuBack.set(owner?.navigationEventDispatcher)
+                            onDispose { menuGone.set(true) }
+                        }
+                        DropdownMenuItem(text = { Text("Host actions") }, onClick = {})
                     }
-                    DropdownMenuItem(text = { Text("Host actions") }, onClick = {})
                 }
             }
         }
@@ -76,9 +81,10 @@ class E2ePredictiveBackPopupTest {
             started,
         )
 
-        // The menu closes while the finger is still down, as when a refresh or a tap closes it.
-        composeRule.runOnUiThread { expanded = false }
-        assertTrue("the menu left the screen mid-gesture", waitFor(3_000) { menuGone.get() })
+        // The menu leaves while the finger is still down.
+        composeRule.runOnUiThread { present = false }
+        // Waiting through the rule advances its frame clock, so the screen recomposes.
+        composeRule.waitUntil(3_000) { menuGone.get() }
 
         // The finger keeps moving, comes back and lifts: Android cancels the gesture and animates its
         // progress back to zero, into the callback the gesture started with.

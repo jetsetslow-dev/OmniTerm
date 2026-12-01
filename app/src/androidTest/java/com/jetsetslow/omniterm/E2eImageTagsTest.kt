@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -72,18 +73,37 @@ class E2eImageTagsTest {
         composeRule.waitForIdle()
 
         // Row by row, as a finger scrolls: every row passes through the list's look-ahead cache.
-        val list = composeRule.onNode(hasScrollToNodeAction())
         for (img in images) {
-            list.performScrollToNode(hasText("${img.repository}:${img.tag}"))
+            onSettledList(vm) { performScrollToNode(hasText("${img.repository}:${img.tag}")) }
             composeRule.waitForIdle()
         }
         // The list's two header cards come before the images.
-        list.performScrollToIndex(images.size + 1)
+        onSettledList(vm) { performScrollToIndex(images.size + 1) }
         composeRule.waitForIdle()
         for (tag in listOf("one", "two")) {
             val row = images.first { it.runtime == runtime && it.repository.endsWith(REPOSITORY) && it.tag == tag }
-            list.performScrollToNode(hasText("${row.repository}:${row.tag}"))
+            onSettledList(vm) { performScrollToNode(hasText("${row.repository}:${row.tag}")) }
             composeRule.onNode(hasText("${row.repository}:${row.tag}")).assertExists()
+        }
+    }
+
+    /**
+     * Runs [action] on the Images list once it is on screen. A host running no containers shows a
+     * spinner in its place while the lists reload (opening the screen starts one more load), so a
+     * step that finds no list waits for it and tries again. A crash in the list is not an
+     * [AssertionError] and is never retried.
+     */
+    private fun onSettledList(vm: AppViewModel, action: SemanticsNodeInteraction.() -> Unit) {
+        repeat(3) { attempt ->
+            composeRule.waitUntil(30_000) {
+                !vm.dockerLoading && composeRule.onAllNodes(hasScrollToNodeAction()).fetchSemanticsNodes().size == 1
+            }
+            try {
+                composeRule.onNode(hasScrollToNodeAction()).action()
+                return
+            } catch (e: AssertionError) {
+                if (attempt == 2) throw e
+            }
         }
     }
 

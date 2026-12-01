@@ -106,7 +106,7 @@ class E2eCrashCaptureStressTest {
             await("the browser asked to open the issue", 5_000) { opened.get() != null }
             val issue = requireNotNull(opened.get()?.data)
             assertEquals("/jetsetslow-dev/OmniTerm/issues/new", issue.path)
-            assertEquals("Crash: " + CrashLog.headlineOf(report), issue.getQueryParameter("title"))
+            assertEquals("Crash: " + CrashLog.headlineOf(report).take(120), issue.getQueryParameter("title"))
             val form = issue.getQueryParameter("title").orEmpty() + issue.getQueryParameter("body").orEmpty()
             SECRETS.forEach { assertFalse("Sensitive crash value in the issue link: $it", form.contains(it)) }
 
