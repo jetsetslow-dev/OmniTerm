@@ -1,3 +1,96 @@
+# Paste asks before it sends (owner, 2026-11-30)
+
+The record of this pull request, from `main` after #162. The owner's report: "when pasting text in
+terminal the paste happens before the confirmation dialogue looks like a race conditions". An app
+fix on its own pull request, ahead of the stable release; security-relevant, because a paste could
+run commands without the confirmation the user expected.
+
+## User-visible changes
+
+- A paste with a line break asks first at any length, as a paste longer than 100 characters
+  already did, whether it comes from **⋮ OPT › Paste from clipboard** or from the keyboard's
+  clipboard or Paste. Nothing is sent until you tap **Paste**, and **Cancel** sends nothing. Before,
+  a paste of up to 100 characters went straight to the terminal, line breaks and all, so each line
+  ran on a shell without bracketed paste (sh, dash, BusyBox, older bash).
+- After a paste is sent, a short notice says "Sent N characters to terminal." It was a "Terminal
+  paste" dialog with OK, which opened after the text had already run and read like a confirmation
+  that came too late.
+- The confirmation says why it asks: a line break presses Enter, so the terminal may run the line
+  as soon as it arrives. Its count is in characters, as the limit is; an emoji counted as two.
+- While a paste waits for your answer, nothing you type reaches the terminal.
+
+## Fix
+
+What the owner saw, found on the API 35 emulator with Gboard and the repository's SSH fixture (a
+BusyBox shell, no bracketed paste): a paste of 100 characters or fewer went out at once, whatever
+it held. **Paste from clipboard** with 45 characters on several lines ran each line, and then a
+modal "Terminal paste: Sent 45 characters to terminal. OK" opened. The policy behind it
+(`terminalClipboardPasteAction`) asked only for more than 100 characters, and the keyboard field
+asked for a line break only while typing to several terminals. A paste over 100 characters was
+held correctly: Gboard commits a paste from its clipboard, or its Paste, as one edit (seen in a
+probe log: one edit of 672 characters, then no bytes until the answer).
+
+A race in the keyboard field, found in the code and reproduced in a test: when a paste was held for
+the dialog, the field kept the pasted text until its next frame. A keyboard's follow-up edit in that
+frame (finishing its composing text, moving the selection; Gboard sends such edits within 1 to 4 ms
+of a commit) was then diffed against the paste. In swipe-typing mode that pressed Enter on the
+first line and sent the remaining lines while the dialog was open; a keyboard that commits a paste
+in pieces sent the pieces before the one that asked.
+
+The fix, one rule for every way in (`terminalPasteNeedsConfirmation` in `AppViewModel.kt`): a paste
+asks first when it is longer than 100 characters (counted as characters, not UTF-16 units) or holds
+a line break, other than a single Enter on its own. The Paste from clipboard button, the keyboard
+field and the confirmed-paste path all use it. While a paste waits for its answer the keyboard
+field sends nothing: text a keyboard adds after the paste joins it, other edits and keys are
+dropped. A sent paste shows a toast instead of the modal dialog; an interrupted one keeps its
+dialog. A hardware keyboard's Ctrl+V and Ctrl+Shift+V send the control character, as a terminal
+does, and Shift+Insert sends the Insert key; the Paste key, like a keyboard's own Paste, arrives as
+one edit in the field and follows the rule.
+
+Why a short paste with a line break always asks, typing broadcast or not: a line break is Enter.
+On a shell without bracketed paste each line runs as it arrives, which is what the owner saw; a
+short single line only lands on the command line. A keyboard's Enter key, alone, is not a paste.
+`pasteText(String)`, which the field now calls only with text the rule let through, keeps its old
+check (a line break while typing to several terminals) because device suites use it to type their
+commands.
+
+Tests (negative control: the new tests run on `origin/main`'s code, e1c0179, then with the fix):
+
+- `TerminalPasteConfirmRobolectricTest` (new) drives the real Term screen's hidden field through
+  its keyboard connection, as a keyboard's clipboard does. On main 4 of 5 fail: the short paste with
+  line breaks was sent before the answer (`expected:<[]> but was:<[echo one\recho two]>`), and in
+  swipe-typing mode a selection change right after a 216-character paste sent
+  `printf '%s\n' 'paste line 2 of six'…` while the dialog was open. With the fix all 5 pass:
+  nothing before the answer, Cancel sends nothing, Paste sends the text once, then a toast and no
+  dialog; typing and Enter stay plain typing.
+- `TerminalClipboardPastePolicyTest`: two new cases fail on main (a line break at any length; 100
+  emoji are 100 characters) and pass with the fix.
+- Updated for the toast: `TerminalPasteReceiptRobolectricTest`, `E2eTerminalPasteOwnershipTest`.
+  `TerminalBufferTextTest` covers `insertedCodePoints`, which replaces `insertedCodePointDelta`.
+- With the fix, the 8 paste and terminal-input classes: 74 tests, 0 failures.
+
+## Device checks
+
+API 35 emulator (AVD `paste-api35`, serial `emulator-5584`, Gboard), the repository's SSH fixture
+"E2E Foreground Demo" (BusyBox shell, no bracketed paste), debug build of this branch:
+
+- `./scripts/test-hosts.sh suite E2eTerminalPasteConfirmTest omniterm_e2e_paste_confirm=yes`
+  (new, opt-in): OK, 1 test, 8 cases in 21 s. Through the Paste from clipboard button and through
+  the keyboard field, a short paste with line breaks and a single line over 100 characters, each
+  cancelled and confirmed: the dialog named the characters; a typed fence command came back while
+  the dialog was open with nothing of the paste ahead of it; Cancel sent nothing; Paste ran each
+  line exactly once (counted in the terminal's buffer); no dialog after sending.
+- By hand with Gboard, swipe-typing on (Gboard offers its clipboard there): the 24-character
+  clip `echo GB-ONE⏎echo GB-TWO⏎`, from Gboard's Paste item chip and from its clipboard panel,
+  opened "Paste 24 characters?" with the line-break explanation; Cancel showed "Paste cancelled.
+  Nothing was sent." and nothing ran. With `cat -v` running on the fixture, Paste delivered the
+  two lines once, with no stray bytes, and a "Sent 24 characters to terminal." toast showed
+  instead of a dialog. **Paste from clipboard** with the same clip asked first too (it was sent at
+  once before this change); Cancel sent nothing. Screenshots looked at for each step.
+- During an earlier device batch the emulator itself crashed twice in its SwiftShader renderer
+  ("Failed to find ColorBuffer"), once as the suite started; the suite then ran on a restart with
+  the guest's Vulkan off. An emulator fault, not the app's.
+
 # Fix round: the owner's 2026-11-22 report
 
 The record of this pull request, from main after #154: the fixes and asks from the owner's
