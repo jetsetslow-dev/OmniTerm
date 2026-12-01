@@ -249,6 +249,13 @@ dependencies {
     implementation(libs.guava.android) {
       because("Play Ads transitively requests a Guava release with published security advisories")
     }
+    // Compose UI 1.13 brings navigationevent 1.1.x, which throws "This input is not added to any
+    // dispatcher" when a menu or other popup closes during a predictive back gesture and Android
+    // then animates the gesture's progress into it. 1.2.0 ignores events sent to a removed input
+    // (b/515890298). Its own constraint lifts navigationevent-compose to the same version.
+    implementation(libs.androidx.navigationevent) {
+      because("navigationevent 1.1.x crashes when a popup closes during a predictive back gesture")
+    }
   }
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.activity.compose)
