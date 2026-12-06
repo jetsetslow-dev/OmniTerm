@@ -17,38 +17,118 @@ These rules apply to every contributor and automation tool working in this repos
   discussion through a link, and require fresh independent review on the final candidate.
   Keep code-owner, stale-review and last-push approval protections intact.
 
+## Pull request lanes (owner, Nov 30)
+
+- **App pull requests**: features and fixes, one per finished unit, opened as soon as the unit is
+  done. No dependency update rides along unless the feature needs it; the pull request body then
+  says why.
+- **Security pull requests**: a reachable vulnerability with a fix ships alone, the same day, ahead
+  of everything else. The recipe: the smallest change that takes the fixed version (for a Go module
+  `go get <module>@<fixed>` and `go mod tidy` in `tunnel/`; for a Maven library the catalog version
+  and `./scripts/refresh-verification-metadata.sh --write`; for an Action its pinned commit), the
+  device suites of the areas that library touches (`scripts/device-sweep.sh`, below), the push
+  gate, the pull request, CI. Nothing else goes in it.
+- **Dependency and tooling pull requests**: Dependabot's own, merged on their own once CI passes.
+  Gradle updates arrive as separate pull requests for what ships (`gradle-runtime`,
+  `gradle-runtime-major`) and for test and build tools (`gradle-tooling`, `gradle-tooling-major`;
+  `scripts/change-scope.py check` keeps that list equal to the map's). A runtime library a feature
+  relies on (the tunnel's Go modules, SSH, SMB, FTP and WebDAV, SNMP, biometrics) also runs that
+  feature's device suites before the merge: on the pull request's branch,
+  `ANDROID_SERIAL=<serial> ./scripts/device-sweep.sh` picks them from the changed paths and
+  catalog entries. A test or build tool never blocks an app or security pull request: the push
+  gate only reports its update, for this lane.
+- Every pull request body has a `Lane:` line: `app`, `security` or `dependency/tooling`.
+
+## Test at the source
+
+- A unit, or a dependency update, runs its own device and fixture suites before it counts as done;
+  a release only re-confirms. One command: `ANDROID_SERIAL=<serial> ./scripts/device-sweep.sh`
+  (the suites the branch's changes need; `--area <area>`, `--suite <name>` or `--all` choose
+  instead, `--list` shows them). It never picks a device, installs from clean, keeps the screen on,
+  closes dialogs that steal focus, provisions the lab host once, and prints a table: suite,
+  arguments, executed, skipped, failed. It reruns a suite once only for a known device-side setup
+  failure (`setup_failures` in the map), labelled in the table; any other failure stands.
+- `scripts/device-suites.toml` is the one map from changed paths and libraries to suites, read by
+  the sweep and the push gate alike. A new `E2e*` suite, area or covered path goes into it in the
+  same pull request; `scripts/change-scope.py check` (in the gate and PR Check) fails on a suite
+  whose class, test or opt-in is gone, a fixture name `test-hosts.sh` does not fill in, or a
+  Dependabot tooling group that differs from the map.
+- The crash smoke, `scripts/crash-smoke.sh` (the crash sweep's fixed monkey seeds, surface stress,
+  predictive back, rotation, font scale and process death; it fails on any FATAL exception or ANR),
+  is a script suite in the map that every area with screens lists. The sweep runs it last, on its
+  own clean install, with `ANDROID_SERIAL` set and no arguments, and never runs it again after a
+  failure. Until the script is on the branch, the sweep and the gate say so and skip it.
+
+## Release freeze
+
+- The owner's "release" is the automatic `main` prerelease: a pull request is gated, merged, and
+  its `main` commit becomes the prerelease (`docs/RELEASE_RUNBOOK.md`). While that pull request is
+  being shipped, a new request goes to the next pull request, except a security fix, or when the
+  owner says "in this PR". The release re-confirms what its units already tested; it is not where
+  testing starts.
+- A stable (production) tag is made only when the owner says "prod release".
+
 ## Validate before publishing
 
-- For any build-affecting change, run `./scripts/local-pr-check.sh --full` before the final commit
-  or push. `--quick` is for intermediate iteration only and is not a final validation result.
-- One full gate per push (owner, Nov 9): batch fixes, checkpoints, bot findings and pending
-  Dependabot updates into the pull request in flight, with targeted tests in between. Open a
-  separate pull request only for work the owner has split out.
+- Before each push, run `./scripts/local-pr-check.sh`, the lean push gate. CI runs lint, the unit
+  tests and their repeats, the API 29 migration test, the release SBOMs, the scans and CodeQL on
+  every pull request; the gate runs what CI cannot, cheapest first, and only what the change
+  touches:
+  1. the secret scan, the relative links in the docs, the scripts' self-tests and workflow guards,
+     the Actions allowlist (read live from the repository settings), the duplicate check, the Go
+     library's tests and licences;
+  2. the vulnerability scans, blocking: GitHub's advisories on both release graphs, the Go modules
+     and packages and the Actions, then govulncheck. They run on every gate; no option, record or
+     unchanged input skips them (`scripts/test-local-pr-check.sh` fails if one could);
+  3. the update check, which only reports: its list goes to the dependency lane, in
+     `$(git rev-parse --git-path omniterm-gate)/dependency-updates.txt`, and never fails the gate;
+  4. a compile and every instrumentation test on the API 34+ device `ANDROID_SERIAL` names (API 35
+     is the target), then the crash smoke on that device when the change touches an area with
+     screens;
+  5. the fixture suites the changed paths need, through `scripts/device-sweep.sh`.
+  Docs and the secret checks always run. A step whose inputs (`INPUTS` in the script) do not differ
+  from the base, or have not changed since it last passed here, is skipped and the summary says so:
+  after a passing run, a fix reruns only what it touches. A change to what builds the app (Gradle
+  files, the catalog, `tunnel/go.mod` and `go.sum`) reruns every step that builds. The record of
+  passes lives under `.git/`, never committed; `--fresh` ignores it, `--plan` shows what would run
+  and why, `--no-suites` leaves step 5 out (say so in the pull request).
+- A deliberate choice: a change to JVM unit tests alone (`app/src/test/`) does not rerun the device
+  tests, since the device never runs that code; PR Check runs and repeats those tests. A change to
+  the instrumentation tests (`app/src/androidTest/`) does rerun them.
+- `./scripts/local-pr-check.sh --full` runs everything with nothing skipped, the update check
+  blocking: for `main`, before a release, or for anyone who wants it. It is no longer needed for
+  each push.
 - Never report a suite as passing if Gradle excluded or skipped part of it. State the exact
   platform-specific exclusions and the gate that will exercise them.
 - Keep `scripts/local-pr-check.sh` aligned with `.github/workflows/android-pr-check.yml` whenever
   build, test, lint, migration, SBOM, signing-input, or dependency-verification behavior changes.
 - Run `git diff --check` and `git diff --cached --check` before committing.
-- The gate and PR Check run every unit-test class the change adds or edits five more times
+- PR Check runs every unit-test class the change adds or edits five more times
   (`scripts/repeat-changed-tests.sh`): a test that depends on timing passed PR Check once and then
-  failed main's release build. The gate runs those repeats on one processor (`--cpus 1`), since a
-  test racing a thread it starts can pass every time on a desktop and lose on a CI runner. Fix such
-  a test's race; never retry it until it passes.
+  failed main's release build. Its **Repeat changed tests on one processor** job runs them five
+  more times on one processor (`--cpus 1`), beside Build & Test, since a test racing a thread it
+  starts can pass every time on several processors and lose on one. The push gate no longer runs
+  them. Fix such a test's race; never retry it until it passes.
 - Every gate also checks what only showed on GitHub before: the Go modules' licences against
   Dependency review's `allow-licenses` (`scripts/check-licenses.py`), workflow wiring such as the
   CodeQL Go job setting up the pinned toolchain before CodeQL's init (`scripts/test-workflow-guards.sh`),
   and Scorecard's Dockerfile rule: every base image pinned by digest, one digest per image and tag
   (`scripts/check-pinned-images.py`). Scorecard annotates the pull request instead of failing a check.
-- `--full` also catches what GitHub would only report after the push: updates Dependabot would
-  open a PR for (`scripts/check-dependency-updates.py`, run first so a new release fails the gate in
-  seconds; take them in the change, or hold one in
-  `.github/dependabot.yml` with its reason and the condition that lifts it), dependencies with a known
-  vulnerability (`scripts/check-dependency-advisories.py`, Dependabot's database and graphs, the Go
-  modules and packages included, unrated advisories failing; and `scripts/check-go-vulnerabilities.py`,
-  govulncheck on the tunnel library; both also run on every PR, in required checks) and CodeQL alerts in Kotlin/Java and Go (`scripts/local-codeql.sh`, the
+- The vulnerability scans are `scripts/check-dependency-advisories.py` (Dependabot's database and
+  graphs, the Go modules and packages included, unrated advisories failing) and
+  `scripts/check-go-vulnerabilities.py` (govulncheck on the tunnel library); both also run on every
+  pull request, in required checks. An update Dependabot would propose
+  (`scripts/check-dependency-updates.py`) goes to the dependency lane, or is held in
+  `.github/dependabot.yml` with its reason and the condition that lifts it.
+- `--full` adds what GitHub would only report after the push: the update check run first and
+  blocking, so a new release fails it in seconds; the unit tests and lint; the changed test classes
+  five more times on one processor; the forced-refresh dependency verification; CodeQL alerts in
+  Kotlin/Java and Go (`scripts/local-codeql.sh`, the
   workflow's CLI version and `security-extended` queries, over the test sources too, which only
-  main's run compiles; it prints how to install the Java CLI and
-  fetches the Go bundle itself, checked against its digest). Bump the CLI pin and both digests in
+  main's run compiles; it fetches the workflow's Java and Go bundles itself into the repository's
+  gitignored toolchain folder, checked against their digests, installs nothing on the host, and
+  stops with a clear message when the CLI it finds is another version; `--fetch-only` fetches and
+  checks without analysing). Bump the CLI pin and both digests in
   that script with the `github/codeql-action` pin in `codeql.yml`. It also makes the release build
   the release workflow makes (R8 on both flavors, the Play bundle, one open-source APK per
   architecture plus the universal one) and checks it with `scripts/verify-release-apks.py`, as the

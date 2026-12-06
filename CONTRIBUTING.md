@@ -8,16 +8,27 @@ By contributing you agree that your contribution is licensed under the GPL-3.0 a
 
 1. Branch from `main` using a descriptive name such as `fix/terminal-resize` or `feature/ssh-option`.
 2. Keep changes focused and add regression tests for behavior changes.
-3. Run the smallest relevant tests, then the repository gate before requesting review:
+3. Run the smallest relevant tests while you work, for example:
 
    ```bash
-   ./scripts/test-release-version.sh
-   ./gradlew testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest --no-daemon
-   ./gradlew assembleDebug --no-daemon
-   ./gradlew lintOpenSourceDebug lintPlayStoreDebug --no-daemon
+   ./gradlew testOpenSourceDebugUnitTest --tests '<TestClass>' --no-daemon
    ```
 
-4. Open a pull request explaining the user-visible behavior, risks, test evidence, and screenshots for UI changes.
+4. Before you push, run the push gate with an Android 14 or later device or emulator attached:
+
+   ```bash
+   ANDROID_SERIAL=<serial> ./scripts/local-pr-check.sh
+   ```
+
+   It runs what the pull request's checks on GitHub cannot (the vulnerability scans, the app's
+   instrumentation tests and crash smoke on your device, and the device suites your change needs
+   against the repository's test hosts), and only what your change touches. The unit tests, lint,
+   the release build and CodeQL run on GitHub. Without a device it says what it could not run.
+   `./scripts/local-pr-check.sh --full` runs everything locally. To run the device suites for one
+   part of the app on their own: `ANDROID_SERIAL=<serial> ./scripts/device-sweep.sh --area <area>`
+   (`--list` shows them).
+
+5. Open a pull request explaining the user-visible behavior, risks, test evidence, and screenshots for UI changes, with its lane: an app change, a security fix (alone, nothing else in it), or a dependency or tooling update (on its own, apart from app changes).
 
 Pull requests must pass build/tests, lint, dependency review, secret guards, and CodeQL where applicable. Do not commit credentials, keystores, service-account JSON, production ad IDs, host inventories, or captured terminal output containing secrets. Use synthetic fixtures rather than sanitized copies of deployed infrastructure.
 
@@ -27,7 +38,7 @@ Every pull request is checked for known vulnerabilities in everything the app sh
 
 - **govulncheck** ([golang.org/x/vuln](https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck)) reads the [Go vulnerability database](https://vuln.go.dev) and fails when the VPN tunnel library (`tunnel/`) can actually call vulnerable code. It runs in the **Review dependency changes** check.
 - **GitHub's advisory database** is asked about the tunnel library's Go modules and packages, the pinned GitHub Actions (also in **Review dependency changes**) and the Maven libraries in both release builds (in **Validate release SBOM generation**). Moderate, high and critical advisories fail, and so do advisories that have no severity rating yet. Low ones are printed as warnings.
-- The same checks run every Monday on `main`, so a vulnerability found after a merge shows up there first, and before every release publishes anything ([release runbook](docs/RELEASE_RUNBOOK.md#vulnerability-scan-before-publishing)). `./scripts/local-pr-check.sh --full` runs them before you push.
+- The same checks run every Monday on `main`, so a vulnerability found after a merge shows up there first, and before every release publishes anything ([release runbook](docs/RELEASE_RUNBOOK.md#vulnerability-scan-before-publishing)). `./scripts/local-pr-check.sh` runs them before you push, every time.
 
 **When a scan fails**, its log names the vulnerability's ID, the dependency and version, and the version that fixes it. Raise the dependency to that version or later: for the tunnel library, `go get <module>@<fixed version>` and `go mod tidy` in `tunnel/` (for an indirect module, the module that brings it in may need raising instead), then `./scripts/test-tunnel.sh`; for a Maven library, the version in `gradle/libs.versions.toml` and the checksums (`./scripts/refresh-verification-metadata.sh --write`); for an Action, its pinned commit. A finding in the Go standard library is fixed by raising `GO_VERSION` and its checksums in `scripts/go-toolchain.sh`.
 
