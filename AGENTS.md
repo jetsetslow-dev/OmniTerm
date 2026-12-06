@@ -108,7 +108,12 @@ These rules apply to every contributor and automation tool working in this repos
   failed main's release build. Its **Repeat changed tests on one processor** job runs them five
   more times on one processor (`--cpus 1`), beside Build & Test, since a test racing a thread it
   starts can pass every time on several processors and lose on one. The push gate no longer runs
-  them. Fix such a test's race; never retry it until it passes.
+  them. Measured on the 91 classes #162 and #163 changed (i5-10400): one repeat took 3 min 27 s on
+  four workers and 4 min 41 s on one processor, 1.37 times as long. On CI, Build & Test's five
+  four-processor repeats of #162's 87 classes took 18 min 22 s, so the one-processor job needs about
+  25 minutes for a change that size, plus setup, beside Build & Test's 34 to 53. It has no class
+  cap: Build & Test's 60-minute limit is reached first, at about 120 changed classes, and a change
+  that large should be split anyway. Fix such a test's race; never retry it until it passes.
 - Every gate also checks what only showed on GitHub before: the Go modules' licences against
   Dependency review's `allow-licenses` (`scripts/check-licenses.py`), workflow wiring such as the
   CodeQL Go job setting up the pinned toolchain before CodeQL's init (`scripts/test-workflow-guards.sh`),

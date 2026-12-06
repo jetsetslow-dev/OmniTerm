@@ -176,9 +176,11 @@ jobs:
 
   # The changed test classes five more times on ONE processor, beside Build & Test (whose own repeats
   # use all four): a test racing a thread it starts can win every time on several processors and
-  # lose on one, as PR #147's tunnel test did (3 of 13 runs). It moved here from the push gate, which
-  # ran it on one processor of the developer's machine (23.5 minutes for #162's 87 classes). It needs
-  # nothing from Build & Test, so it runs beside it. The unit tests compile on every processor
+  # lose on one, as PR #147's tunnel test did (3 of 13 runs). It moved here from the push gate. On
+  # one processor a repeat takes 1.37 times as long as on four (measured on the 91 classes of #162
+  # and #163), so #162's 87 classes, whose four-processor repeats took 18 min 22 s in Build & Test,
+  # need about 25 minutes here; no class cap, since Build & Test's 60-minute limit binds first. It
+  # needs nothing from Build & Test, so it runs beside it. The unit tests compile on every processor
   # first; only the test runs are pinned (scripts/repeat-changed-tests.sh).
   repeat-one-cpu:
     name: Repeat changed tests on one processor

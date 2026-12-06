@@ -26,7 +26,9 @@ By contributing you agree that your contribution is licensed under the GPL-3.0 a
    the release build and CodeQL run on GitHub. Without a device it says what it could not run.
    `./scripts/local-pr-check.sh --full` runs everything locally. To run the device suites for one
    part of the app on their own: `ANDROID_SERIAL=<serial> ./scripts/device-sweep.sh --area <area>`
-   (`--list` shows them).
+   (`--list` shows them). The test hosts' tailnet key and Nebula certificates last a day: a suite
+   that needs one that has run out is reported "not run: fixture credentials expired" with the
+   `./scripts/test-hosts.sh` command that renews it.
 
 5. Open a pull request explaining the user-visible behavior, risks, test evidence, and screenshots for UI changes, with its lane: an app change, a security fix (alone, nothing else in it), or a dependency or tooling update (on its own, apart from app changes).
 
