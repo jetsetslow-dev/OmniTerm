@@ -1,0 +1,341 @@
+#!/usr/bin/env bash
+# Runs device suites against the repository's fixtures on ONE pinned device, from a clean install,
+# and prints what ran. Units and dependency updates run it before they count as done (AGENTS.md,
+# "Test at the source"); the push gate runs it for the suites a change needs. Which suites an area
+# or a change needs is in scripts/device-suites.toml, read through scripts/change-scope.py.
+#
+#   ANDROID_SERIAL=<serial> scripts/device-sweep.sh [what] [options]
+#   what:  --changed [--base REF]   the suites the branch's changes need (default; REF origin/main)
+#          --area <area>...         an area's suites (tunnels, shares, discovery, ...)
+#          --suite <name>...        named suites
+#          --all                    every suite in the map
+#   --list                 print the suites and stop
+#   --prepare              only check the pinned device and keep it awake and unlocked (the push
+#                          gate's device tests use this before they start)
+#   --no-build             install the debug APKs already built (app/build/outputs) instead of
+#                          building them first
+#   --no-access-fixture    leave out suites that need the Cloudflare Access fixture library
+#   --results FILE         also write "<suite><TAB>passed|failed|not run" lines to FILE
+#
+# It never picks a device: ANDROID_SERIAL must name one that adb lists as ready, and every adb
+# command it sends carries that serial. It never starts, stops or kills an emulator.
+#
+# Before the suites: uninstall and install the app and its test APK, keep the screen on
+# (screen_off_timeout 2147483647; an emulator reports no AC power, so stay-awake does nothing),
+# wake it, dismiss the keyguard and any system dialog that took focus, and allow the app past
+# Doze. Suites that save their own host at the lab host's address run on that clean install; the
+# lab host ("E2E Foreground Demo") is then provisioned once and trusted for the rest, so no suite
+# meets a duplicate row. Suites on the Access fixture library run next, on their own clean install;
+# the normal app is rebuilt after them and checked for the fixture's seam. Script suites (such as
+# scripts/crash-smoke.sh) run last, each on a clean install of the normal app, with ANDROID_SERIAL
+# set; a script not on this branch yet is skipped, and the table says so.
+#
+# A suite runs again once only when its output shows a device-side setup failure (device-suites.toml,
+# setup_failures), labelled in the table; any other failure stands, and a script suite never runs
+# again (an ANR's "isn't responding" is what the crash smoke is there to catch). Exits 0 when every
+# suite passed or was skipped, 1 when one failed, 2 when none failed but some could not run (a
+# fixture down).
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+if [[ -z "$SDK" && -f "$ROOT/local.properties" ]]; then
+  SDK="$(sed -n 's/^sdk\.dir=//p' "$ROOT/local.properties" | tail -1)"
+fi
+ADB="${OMNITERM_ADB:-$(command -v adb || echo "$SDK/platform-tools/adb")}"
+TEST_HOSTS="${OMNITERM_TEST_HOSTS:-$ROOT/scripts/test-hosts.sh}"
+GRADLEW="${OMNITERM_GRADLEW:-$ROOT/gradlew}"
+SCOPE=(python3 -I -B "$ROOT/scripts/change-scope.py")
+APP=com.jetsetslow.omniterm.app.oss
+APP_APK=app/build/outputs/apk/openSource/debug/app-openSource-debug.apk
+TEST_APK=app/build/outputs/apk/androidTest/openSource/debug/app-openSource-debug-androidTest.apk
+ACCESS_AAR="$ROOT/tunnel/build/fixture/omnitunnel-access-fixture.aar"
+GRADLE_ARGS=(--no-daemon --no-configuration-cache -Pomniterm.lowResourceBuild=false -q)
+
+usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+SELECT=()
+BASE="${OMNITERM_BASE_REF:-origin/main}"
+LIST=false BUILD=true ACCESS=true RESULTS="" PREPARE=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --changed) shift ;;
+    --base) [[ $# -ge 2 ]] || usage; BASE="$2"; shift 2 ;;
+    --area|--suite) [[ $# -ge 2 ]] || usage; SELECT+=("$1" "$2"); shift 2 ;;
+    --all) SELECT+=(--all); shift ;;
+    --list) LIST=true; shift ;;
+    --prepare) PREPARE=true; shift ;;
+    --no-build) BUILD=false; shift ;;
+    --no-access-fixture) ACCESS=false; shift ;;
+    --results) [[ $# -ge 2 ]] || usage; RESULTS="$2"; shift 2 ;;
+    -h|--help) usage ;;
+    *) echo "device-sweep: unknown option $1" >&2; usage ;;
+  esac
+done
+[[ ${#SELECT[@]} -gt 0 ]] || SELECT=(--base "$BASE" --explain)
+
+LINES=""
+[[ "$PREPARE" == true ]] || LINES="$("${SCOPE[@]}" suites "${SELECT[@]}")" || exit 2
+if [[ "$PREPARE" == false && -z "$LINES" ]]; then
+  echo "device-sweep: no device suite covers this change."
+  [[ -z "$RESULTS" ]] || : >"$RESULTS"
+  exit 0
+fi
+if [[ "$LIST" == true ]]; then
+  cut -f1,2,6 <<<"$LINES" | column -t -s $'\t'
+  exit 0
+fi
+
+# The device: named, attached and ready, or nothing is touched.
+if [[ -z "${ANDROID_SERIAL:-}" ]]; then
+  echo "device-sweep: set ANDROID_SERIAL to the device to use; it never picks one, so it cannot land on another tool's emulator." >&2
+  exit 2
+fi
+SERIAL="$ANDROID_SERIAL"
+if ! "$ADB" devices | awk -v s="$SERIAL" 'NR > 1 && $1 == s && $2 == "device" { found = 1 } END { exit !found }'; then
+  echo "device-sweep: $SERIAL is not attached and ready (adb devices)." >&2
+  exit 2
+fi
+export ANDROID_SERIAL="$SERIAL" PATH="$(dirname "$ADB"):$PATH"
+dev() { "$ADB" -s "$SERIAL" "$@"; }
+API="$(dev shell getprop ro.build.version.sdk | tr -d '\r')"
+ABI="$(dev shell getprop ro.product.cpu.abi | tr -d '\r')"
+echo "device-sweep: $SERIAL, API $API, $ABI"
+
+prepare() {
+  local i
+  for ((i = 0; i < 90; i++)); do
+    [[ "$(dev shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]] && break
+    sleep 2
+  done
+  dev shell settings put system screen_off_timeout 2147483647 >/dev/null
+  dev shell input keyevent KEYCODE_WAKEUP >/dev/null
+  dev shell wm dismiss-keyguard >/dev/null 2>&1
+  # A "System UI isn't responding" or similar dialog keeps window focus from the app's activity.
+  dev shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1
+}
+
+if [[ "$PREPARE" == true ]]; then
+  prepare
+  echo "device-sweep: $SERIAL is booted, awake and unlocked"
+  exit 0
+fi
+
+mapfile -t SETUP_FAILURES < <("${SCOPE[@]}" setup-failures)
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+LOGS="$ROOT/build/device-sweep/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$LOGS"
+
+build() { # build [extra Gradle arguments...]
+  "$GRADLEW" :app:assembleOpenSourceDebug :app:assembleOpenSourceDebugAndroidTest "${GRADLE_ARGS[@]}" "$@" \
+    >"$LOGS/build.log" 2>&1 || { echo "device-sweep: the debug build failed (log: $LOGS/build.log)" >&2; return 1; }
+}
+
+clean_install() {
+  [[ -f "$APP_APK" && -f "$TEST_APK" ]] || { echo "device-sweep: no debug APKs; run without --no-build" >&2; return 1; }
+  dev uninstall "$APP" >/dev/null 2>&1
+  dev uninstall "$APP.test" >/dev/null 2>&1
+  dev install -r -t "$APP_APK" >/dev/null && dev install -r -t "$TEST_APK" >/dev/null ||
+    { echo "device-sweep: install failed" >&2; return 1; }
+  dev shell dumpsys deviceidle whitelist "+$APP" >/dev/null 2>&1
+  prepare
+}
+
+LAB_HOST=false
+provision_lab_host() {
+  "$TEST_HOSTS" suite 'E2eLabHostProvisioner#provisionLabHost' omniterm_e2e_provision_host=yes host port user pass \
+    >"$LOGS/provision.log" 2>&1 &&
+    "$TEST_HOSTS" suite 'E2eLabHostProvisioner#trustLabHostKey' omniterm_e2e_trust_host=yes \
+      >>"$LOGS/provision.log" 2>&1 ||
+    { echo "device-sweep: provisioning the lab host failed (log: $LOGS/provision.log)" >&2; return 1; }
+  LAB_HOST=true
+}
+
+UP="$("$TEST_HOSTS" status 2>/dev/null | awk 'NR > 1 && $2 == "Up" { print $1 }')"
+ROWS=()
+FAILED=0 NOT_RUN=0
+row() { # name, args, install, executed, skipped, failed, seconds, result
+  local kind="not run"
+  case "$8" in passed*) kind=passed ;; failed*) kind=failed ;; skipped*) kind=skipped ;; esac
+  ROWS+=("| $1 | \`$2\` | $3 | $4 | $5 | $6 | $7 s | $8 |")
+  printf '%s\t%s\n' "$1" "$kind" >>"$WORK/results"
+}
+
+run_suite() { # name, run, args, install
+  local name="$1" run="$2" args="$3" install="$4" out rc start total skipped failures label="" pattern attempt
+  local -a argv
+  read -r -a argv <<<"$args"
+  for attempt in 1 2; do
+    start=$(date +%s)
+    out="$("$TEST_HOSTS" suite "$run" "${argv[@]}" 2>&1)"
+    rc=$?
+    printf '%s\n' "$out" >"$LOGS/$name.$attempt.log"
+    [[ $rc -eq 0 || $attempt -eq 2 ]] && break
+    pattern=""
+    for p in "${SETUP_FAILURES[@]}"; do grep -qF -- "$p" <<<"$out" && { pattern="$p"; break; }; done
+    [[ -n "$pattern" ]] || break
+    echo "device-sweep: $name met a setup failure (\"$pattern\"); waking the device and running it once more"
+    label=", rerun once after a setup failure (\"$pattern\")"
+    prepare
+  done
+  total="$(grep -oE '^OK \(([0-9]+) tests?\)' <<<"$out" | grep -oE '[0-9]+' | head -1)"
+  failures=0
+  if [[ -z "$total" ]]; then
+    total="$(sed -nE 's/^Tests run: ([0-9]+),.*/\1/p' <<<"$out" | head -1)"
+    failures="$(sed -nE 's/^Tests run: [0-9]+, +Failures: ([0-9]+).*/\1/p' <<<"$out" | head -1)"
+  fi
+  skipped="$(sed -nE 's/.*\(([0-9]+) skipped by their opt-in\).*/\1/p' <<<"$out" | tail -1)"
+  total="${total:-0}" skipped="${skipped:-0}" failures="${failures:-0}"
+  if [[ $rc -eq 0 ]]; then
+    row "$name" "$args" "$install" $((total - skipped)) "$skipped" 0 $(($(date +%s) - start)) "passed$label"
+  else
+    [[ "$failures" -gt 0 ]] || failures=1
+    FAILED=$((FAILED + 1))
+    row "$name" "$args" "$install" $((total - skipped)) "$skipped" "$failures" $(($(date +%s) - start)) \
+      "failed$label (log: ${LOGS#"$ROOT"/}/$name.$attempt.log)"
+  fi
+}
+
+run_script() { # name, script: on its own, never again; its log's end is shown when it fails
+  local name="$1" script="$2" start rc
+  start=$(date +%s)
+  ANDROID_SERIAL="$SERIAL" "$ROOT/$script" >"$LOGS/$name.1.log" 2>&1
+  rc=$?
+  if [[ $rc -eq 0 ]]; then
+    row "$name" "" "clean, no lab host" 1 0 0 $(($(date +%s) - start)) passed
+  else
+    FAILED=$((FAILED + 1))
+    echo "device-sweep: $script failed (exit $rc); the end of its log:" >&2
+    tail -n 40 "$LOGS/$name.1.log" >&2
+    row "$name" "" "clean, no lab host" 1 0 1 $(($(date +%s) - start)) "failed (log: ${LOGS#"$ROOT"/}/$name.1.log)"
+  fi
+}
+
+# One group per install: suites without the lab host, then with it, then the Access fixture's, then
+# scripts.
+declare -a GROUP_NONE=() GROUP_LAB=() GROUP_ACCESS=() GROUP_SCRIPT=()
+while IFS=$'\t' read -r name run lab library fixtures args; do
+  missing=""
+  [[ "$args" == - ]] && args=""
+  if [[ "$run" == scripts/*.sh ]]; then
+    if [[ -f "$ROOT/$run" ]]; then
+      GROUP_SCRIPT+=("$name"$'\t'"$run")
+    else
+      echo "device-sweep: $run is not on this branch yet; $name is skipped."
+      row "$name" "" "-" 0 0 0 0 "skipped: $run is not on this branch yet"
+    fi
+    continue
+  fi
+  for f in ${fixtures//,/ }; do [[ "$f" == - ]] || grep -qx -- "$f" <<<"$UP" || missing+=" $f"; done
+  if [[ -n "$missing" ]]; then
+    NOT_RUN=$((NOT_RUN + 1))
+    row "$name" "$args" "-" 0 0 0 0 "not run: fixture down:$missing"
+    continue
+  fi
+  if [[ "$library" != - ]]; then
+    if [[ "$ACCESS" == false ]]; then
+      NOT_RUN=$((NOT_RUN + 1))
+      row "$name" "$args" "-" 0 0 0 0 "not run: --no-access-fixture"
+      continue
+    fi
+    GROUP_ACCESS+=("$name"$'\t'"$run"$'\t'"$args")
+  elif [[ "$lab" == 1 ]]; then
+    GROUP_LAB+=("$name"$'\t'"$run"$'\t'"$args")
+  else
+    GROUP_NONE+=("$name"$'\t'"$run"$'\t'"$args")
+  fi
+done <<<"$LINES"
+
+run_group() { # install label, then entries
+  local install="$1" entry
+  shift
+  for entry in "$@"; do
+    IFS=$'\t' read -r name run args <<<"$entry"
+    run_suite "$name" "$run" "$args" "$install"
+  done
+}
+
+setup_failed() { # a step before the suites failed: every suite left is not run
+  local why="$1" entry
+  shift
+  for entry in "$@"; do
+    IFS=$'\t' read -r name run args <<<"$entry"
+    NOT_RUN=$((NOT_RUN + 1))
+    row "$name" "$args" "-" 0 0 0 0 "not run: $why"
+  done
+}
+
+if [[ "$BUILD" == true && $((${#GROUP_NONE[@]} + ${#GROUP_LAB[@]} + ${#GROUP_SCRIPT[@]})) -gt 0 ]]; then
+  echo "device-sweep: building the debug app and its tests"
+  build || {
+    setup_failed "the build failed" ${GROUP_NONE[@]+"${GROUP_NONE[@]}"} ${GROUP_LAB[@]+"${GROUP_LAB[@]}"} \
+      ${GROUP_ACCESS[@]+"${GROUP_ACCESS[@]}"} ${GROUP_SCRIPT[@]+"${GROUP_SCRIPT[@]}"}
+    GROUP_NONE=() GROUP_LAB=() GROUP_ACCESS=() GROUP_SCRIPT=()
+  }
+fi
+if [[ $((${#GROUP_NONE[@]} + ${#GROUP_LAB[@]})) -gt 0 ]]; then
+  if clean_install; then
+    run_group "clean, no lab host" ${GROUP_NONE[@]+"${GROUP_NONE[@]}"}
+    if [[ ${#GROUP_LAB[@]} -gt 0 ]]; then
+      if provision_lab_host; then
+        run_group "clean, lab host" "${GROUP_LAB[@]}"
+      else
+        setup_failed "the lab host could not be provisioned" "${GROUP_LAB[@]}"
+      fi
+    fi
+  else
+    setup_failed "the install failed" ${GROUP_NONE[@]+"${GROUP_NONE[@]}"} ${GROUP_LAB[@]+"${GROUP_LAB[@]}"}
+  fi
+fi
+if [[ ${#GROUP_ACCESS[@]} -gt 0 ]]; then
+  case "$ABI" in
+    x86_64) target=android/amd64 ;;
+    arm64-v8a) target=android/arm64 ;;
+    *) target=android/arm ;;
+  esac
+  echo "device-sweep: building the Cloudflare Access fixture library ($target) and an app on it"
+  if OMNITUNNEL_TARGETS="$target" "$ROOT/scripts/build-tunnel.sh" --access-fixture "$ACCESS_AAR" >"$LOGS/access-build.log" 2>&1 &&
+    build "-Pomniterm.tunnelAar=$ACCESS_AAR" && clean_install && provision_lab_host; then
+    run_group "clean, Access fixture library, lab host" "${GROUP_ACCESS[@]}"
+  else
+    setup_failed "the Access fixture app could not be built or installed (logs: ${LOGS#"$ROOT"/})" "${GROUP_ACCESS[@]}"
+  fi
+  # The fixture app must not stay in app/build/outputs: build the normal one again and check it.
+  echo "device-sweep: building the normal app again and checking it holds no fixture seam"
+  if ! build || ! python3 -I -B "$ROOT/scripts/check-tunnel-seam.py" --built >"$LOGS/seam.log" 2>&1; then
+    echo "device-sweep: the normal app was not rebuilt cleanly after the Access suite (logs: ${LOGS#"$ROOT"/})" >&2
+    FAILED=$((FAILED + 1))
+  fi
+fi
+for entry in ${GROUP_SCRIPT[@]+"${GROUP_SCRIPT[@]}"}; do
+  IFS=$'\t' read -r name run <<<"$entry"
+  if clean_install; then
+    run_script "$name" "$run"
+  else
+    setup_failed "the install failed" "$entry"
+  fi
+done
+
+echo
+echo "Device sweep on $SERIAL (API $API), $(date '+%Y-%m-%d %H:%M'), logs in ${LOGS#"$ROOT"/}:"
+echo
+echo "| Suite | Arguments | Install | Executed | Skipped | Failed | Time | Result |"
+echo "| --- | --- | --- | --- | --- | --- | --- | --- |"
+printf '%s\n' "${ROWS[@]}"
+[[ -z "$RESULTS" ]] || cp "$WORK/results" "$RESULTS" 2>/dev/null || : >"$RESULTS"
+if [[ $FAILED -gt 0 ]]; then
+  echo "device-sweep: $FAILED failed." >&2
+  exit 1
+fi
+if [[ $NOT_RUN -gt 0 ]]; then
+  echo "device-sweep: $NOT_RUN could not run; none failed." >&2
+  exit 2
+fi
+SKIPPED="$(grep -c $'\tskipped$' "$WORK/results" 2>/dev/null || true)"
+if [[ "${SKIPPED:-0}" -gt 0 ]]; then
+  echo "device-sweep: $((${#ROWS[@]} - SKIPPED)) passed, $SKIPPED skipped (not on this branch yet)."
+else
+  echo "device-sweep: all ${#ROWS[@]} passed."
+fi

@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# Pins scripts/device-sweep.sh with stand-ins for adb, test-hosts.sh, Gradle and the tunnel build:
+# it refuses to run without a pinned ANDROID_SERIAL or on a device that is not attached, sends every
+# adb command to that serial and never an emulator command, runs suites that must not meet the lab
+# host before provisioning it and the Access fixture library's last (rebuilding the normal app
+# after), reruns a suite once only for a setup failure and says so, marks a suite whose fixture is
+# down as not run, runs a script suite (the crash smoke) last on its own clean install with the
+# pinned serial, never again, failing the sweep when it fails and skipping it with a note when the
+# script is not on the branch, and prints the table and the results file.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+fail() { echo "test-device-sweep: $*" >&2; exit 1; }
+
+TREE="$WORK/tree"
+mkdir -p "$TREE/scripts" "$TREE/app/build/outputs/apk/openSource/debug" \
+  "$TREE/app/build/outputs/apk/androidTest/openSource/debug" "$WORK/bin"
+cp "$ROOT/scripts/device-sweep.sh" "$ROOT/scripts/change-scope.py" "$ROOT/scripts/device-suites.toml" "$TREE/scripts/"
+touch "$TREE/app/build/outputs/apk/openSource/debug/app-openSource-debug.apk" \
+  "$TREE/app/build/outputs/apk/androidTest/openSource/debug/app-openSource-debug-androidTest.apk"
+LOG="$WORK/calls.log"
+
+cat >"$WORK/bin/adb" <<'EOF'
+#!/usr/bin/env bash
+echo "adb $*" >>"$CALLS"
+case "$*" in
+  devices) printf 'List of devices attached\nemulator-5582\tdevice\nemulator-5554\tdevice\n' ;;
+  *"getprop ro.build.version.sdk") echo 35 ;;
+  *"getprop ro.product.cpu.abi") echo x86_64 ;;
+  *"getprop sys.boot_completed") echo 1 ;;
+esac
+EOF
+cat >"$TREE/scripts/test-hosts.sh" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == status ]]; then
+  echo "NAMES STATUS PORTS"
+  for name in $UP; do echo "$name Up 1 hour"; done
+  exit 0
+fi
+echo "suite $2 serial=$ANDROID_SERIAL ${*:3}" >>"$CALLS"
+seen="$(grep -c "^suite $2 " "$CALLS")"
+case "$2" in
+  E2eHostSortTest)  # a device-side setup failure the first time
+    if [[ "$seen" == 1 ]]; then echo "java.lang.IllegalStateException: No compose hierarchies found in the app"
+      echo "Tests run: 1,  Failures: 1"; exit 1; fi ;;
+  E2eVpnTunnelTest) echo "java.lang.AssertionError: expected the badge"; echo "Tests run: 2,  Failures: 1"
+    echo "== $2: Tests run: 2,  Failures: 1 (0 skipped by their opt-in)"; exit 1 ;;
+esac
+echo "OK (2 tests)"
+echo "== $2: OK (2 tests) (1 skipped by their opt-in)"
+EOF
+cat >"$TREE/gradlew" <<'EOF'
+#!/usr/bin/env bash
+echo "gradlew $*" >>"$CALLS"
+EOF
+cat >"$TREE/scripts/build-tunnel.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "build-tunnel targets=$OMNITUNNEL_TARGETS $*" >>"$CALLS"
+mkdir -p "$(dirname "$2")" && touch "$2"
+EOF
+cat >"$TREE/scripts/check-tunnel-seam.py" <<'EOF'
+import os
+open(os.environ["CALLS"], "a").write("seam-check\n")
+EOF
+chmod +x "$WORK/bin/adb" "$TREE/scripts/test-hosts.sh" "$TREE/gradlew" "$TREE/scripts/build-tunnel.sh"
+export CALLS="$LOG" OMNITERM_ADB="$WORK/bin/adb"
+ALL_UP="omniterm-test-runtime-docker omniterm-test-direct omniterm-test-runtime-podman omniterm-test-wireguard
+  omniterm-test-internal-a omniterm-test-cloudflare-access"
+sweep() { (cd "$TREE" && UP="${UP:-$ALL_UP}" ./scripts/device-sweep.sh "$@"); }
+
+# No serial: refused before any adb command.
+: >"$LOG"
+rc=0; out="$(unset ANDROID_SERIAL; sweep --suite host-sort 2>&1)" || rc=$?
+[[ $rc -eq 2 && "$out" == *"set ANDROID_SERIAL"* ]] || fail "ran without ANDROID_SERIAL (exit $rc): $out"
+[[ ! -s "$LOG" ]] || fail "touched adb without ANDROID_SERIAL: $(cat "$LOG")"
+# A serial adb does not list: refused, nothing sent to it.
+rc=0; out="$(ANDROID_SERIAL=emulator-9999 sweep --suite host-sort 2>&1)" || rc=$?
+[[ $rc -eq 2 && "$out" == *"emulator-9999 is not attached"* ]] || fail "ran on a missing device (exit $rc): $out"
+grep -q -- '-s emulator-9999' "$LOG" && fail "sent a command to a device that is not attached"
+
+# Three suites: one meets a setup failure and passes on its one rerun, one passes, one fails for real.
+: >"$LOG"
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite vpn --suite app-surfaces --suite host-sort --no-build \
+  --no-access-fixture --results "$WORK/results.tsv" 2>&1)" || rc=$?
+[[ $rc -eq 1 ]] || fail "a failed suite must fail the sweep (exit $rc): $out"
+grep '^adb ' "$LOG" | grep -v '^adb devices$' | grep -qv -- '^adb -s emulator-5582 ' &&
+  fail "an adb command went to another device: $(grep '^adb ' "$LOG" | grep -v -- '-s emulator-5582' | head -3)"
+grep -qE '^adb (-s [^ ]+ )?emu( |$)' "$LOG" && fail "sent an emulator command"
+grep -q '^gradlew' "$LOG" && fail "--no-build still built"
+grep -q 'screen_off_timeout 2147483647' "$LOG" || fail "did not keep the screen on"
+grep -q 'uninstall com.jetsetslow.omniterm.app.oss$' "$LOG" || fail "did not uninstall before installing"
+order="$(grep '^suite ' "$LOG" | awk '{ print $2 }' | paste -sd' ' -)"
+[[ "$order" == "E2eHostSortTest E2eHostSortTest E2eLabHostProvisioner#provisionLabHost E2eLabHostProvisioner#trustLabHostKey E2eAppSurfaceStressTest E2eVpnTunnelTest" ]] ||
+  fail "run order: $order"
+grep '^suite ' "$LOG" | grep -qv 'serial=emulator-5582' && fail "a suite ran without the pinned serial"
+grep -q '| host-sort | .* | clean, no lab host | 1 | 1 | 0 | .* | passed, rerun once after a setup failure ("No compose hierarchies found") |' <<<"$out" ||
+  fail "the rerun is not labelled: $out"
+grep -q '| app-surfaces | `omniterm_e2e_surfaces=yes omniterm_e2e_sftp_home` | clean, lab host | 1 | 1 | 0 |' <<<"$out" ||
+  fail "executed and skipped counts: $out"
+grep -q '| vpn | .* | 2 | 0 | 1 | .* | failed (log: ' <<<"$out" || fail "the failure row: $out"
+[[ "$(grep -c '^suite E2eVpnTunnelTest' "$LOG")" == 1 ]] || fail "a real failure was rerun"
+[[ "$(sort "$WORK/results.tsv" | paste -sd' ' -)" == "app-surfaces	passed host-sort	passed vpn	failed" ]] ||
+  fail "results file: $(cat "$WORK/results.tsv")"
+
+# A fixture down: that suite is not run, the others pass, and the sweep says it is incomplete.
+: >"$LOG"
+rc=0; out="$(UP="omniterm-test-runtime-docker" ANDROID_SERIAL=emulator-5582 sweep --suite app-surfaces --suite vpn --no-build 2>&1)" || rc=$?
+[[ $rc -eq 2 ]] || fail "a suite left out must not pass the sweep (exit $rc)"
+grep -q '| vpn | .* | not run: fixture down: omniterm-test-wireguard omniterm-test-internal-a |' <<<"$out" ||
+  fail "the fixture-down row: $out"
+grep -q '^suite E2eVpnTunnelTest' "$LOG" && fail "ran a suite whose fixture is down"
+
+# The Access fixture library: built for the device's ABI, its own install and lab host, last; then
+# the normal app is built again and checked for the seam.
+: >"$LOG"
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite access --suite app-surfaces 2>&1)" || rc=$?
+[[ $rc -eq 0 ]] || fail "the Access run failed (exit $rc): $out"
+steps="$(grep -E '^(gradlew|build-tunnel|seam-check|suite)' "$LOG" | sed -E 's/^gradlew .*-Pomniterm.tunnelAar=.*/fixture-build/; s/^(gradlew) .*/\1/; s/^(build-tunnel targets=[^ ]+).*/\1/; s/^(suite [^ ]+).*/\1/' | paste -sd'|' -)"
+[[ "$steps" == "gradlew|suite E2eLabHostProvisioner#provisionLabHost|suite E2eLabHostProvisioner#trustLabHostKey|suite E2eAppSurfaceStressTest|build-tunnel targets=android/amd64|fixture-build|suite E2eLabHostProvisioner#provisionLabHost|suite E2eLabHostProvisioner#trustLabHostKey|suite E2eCloudflareAccessTunnelTest|gradlew|seam-check" ]] ||
+  fail "Access sequence: $steps"
+grep -q '| access | .* | clean, Access fixture library, lab host | 1 | 1 | 0 |' <<<"$out" || fail "the Access row: $out"
+
+# The crash smoke, a script suite. Not on the branch: skipped with a note, and the sweep still passes.
+: >"$LOG"
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite crash-smoke --suite app-surfaces --no-build --results "$WORK/results.tsv" 2>&1)" || rc=$?
+[[ $rc -eq 0 ]] || fail "a missing crash smoke script must not fail the sweep (exit $rc): $out"
+grep -q '| crash-smoke | `` | - | 0 | 0 | 0 | 0 s | skipped: scripts/crash-smoke.sh is not on this branch yet |' <<<"$out" ||
+  fail "the skipped crash smoke row: $out"
+grep -q 'scripts/crash-smoke.sh is not on this branch yet; crash-smoke is skipped' <<<"$out" || fail "no note for the missing script"
+[[ "$(sort "$WORK/results.tsv" | paste -sd' ' -)" == "app-surfaces	passed crash-smoke	skipped" ]] ||
+  fail "results with the crash smoke skipped: $(cat "$WORK/results.tsv")"
+# On the branch and passing: run last, after a clean install of its own, with the pinned serial.
+cat >"$TREE/scripts/crash-smoke.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "crash-smoke serial=$ANDROID_SERIAL args=$#" >>"$CALLS"
+echo "crash smoke: no FATAL, no ANR"
+EOF
+chmod +x "$TREE/scripts/crash-smoke.sh"
+: >"$LOG"
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite crash-smoke --suite app-surfaces 2>&1)" || rc=$?
+[[ $rc -eq 0 ]] || fail "a passing crash smoke failed the sweep (exit $rc): $out"
+steps="$(grep -E '^(gradlew|crash-smoke|suite|adb -s emulator-5582 uninstall com.jetsetslow.omniterm.app.oss$)' "$LOG" | sed -E 's/^(gradlew|suite [^ ]+|adb).*/\1/' | paste -sd'|' -)"
+[[ "$steps" == "gradlew|adb|suite E2eLabHostProvisioner#provisionLabHost|suite E2eLabHostProvisioner#trustLabHostKey|suite E2eAppSurfaceStressTest|adb|crash-smoke serial=emulator-5582 args=0" ]] ||
+  fail "crash smoke sequence: $steps"
+grep -q '| crash-smoke | `` | clean, no lab host | 1 | 0 | 0 | .* | passed |' <<<"$out" || fail "the crash smoke row: $out"
+# Failing (the negative control): the sweep fails, the script is not run again, its trace is shown.
+cat >"$TREE/scripts/crash-smoke.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "crash-smoke serial=$ANDROID_SERIAL" >>"$CALLS"
+echo "seed 4242: FATAL EXCEPTION: main"
+echo "isn't responding"
+exit 1
+EOF
+: >"$LOG"
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite crash-smoke --no-build 2>&1)" || rc=$?
+[[ $rc -eq 1 ]] || fail "a failing crash smoke must fail the sweep (exit $rc): $out"
+[[ "$(grep -c '^crash-smoke ' "$LOG")" == 1 ]] || fail "the crash smoke ran again after failing"
+grep -q 'seed 4242: FATAL EXCEPTION: main' <<<"$out" || fail "the failing crash smoke's trace is not shown: $out"
+grep -q '| crash-smoke | `` | clean, no lab host | 1 | 0 | 1 | .* | failed (log: ' <<<"$out" || fail "the failed crash smoke row: $out"
+rm "$TREE/scripts/crash-smoke.sh"
+
+# --list and --prepare need no table; --prepare still refuses an unpinned run.
+ANDROID_SERIAL=emulator-5582 sweep --area tunnels --list | grep -q '^access' || fail "--list"
+rc=0; (unset ANDROID_SERIAL; sweep --prepare >/dev/null 2>&1) || rc=$?
+[[ $rc -eq 2 ]] || fail "--prepare without ANDROID_SERIAL"
+echo "test-device-sweep: device sweep checks passed"

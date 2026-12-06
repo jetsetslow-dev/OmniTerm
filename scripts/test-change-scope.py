@@ -38,31 +38,40 @@ def suites(paths, libraries=()):
 
 
 TUNNELS = scope.ordered(CONFIG["area"]["tunnels"]["suites"], CONFIG)
+SMOKE = scope.ordered(CONFIG["area"]["smoke"]["suites"], CONFIG)
+SHARES = ["share-wireguard", "share-tailscale", "share-nebula"]
 # A tunnel change selects the tunnel suites (the negative control the gate's brief asks for), and
 # its Go modules do too, unless it is govulncheck's tools module.
 expect(suites(["tunnel/omnitunnel/tailscale.go"]), TUNNELS, "a tunnel change")
 expect(suites(["tunnel/go.mod", "tunnel/go.sum"]), TUNNELS, "a Go module update")
-expect(suites([APP + "data/tunnel/TunnelManager.kt"]), TUNNELS, "the app's tunnel code")
+expect(suites([APP + "data/tunnel/TunnelManager.kt"]), scope.ordered(TUNNELS + SMOKE, CONFIG),
+       "the app's tunnel code (and its screens' smoke set)")
 expect(suites(["tunnel/tools/go.mod"]), [], "govulncheck's module")
-expect(suites([APP + "data/shares/SmbFsClient.kt"]), ["share-wireguard", "share-tailscale", "share-nebula"],
-       "shares code")
-expect(suites([APP + "data/LanScan.kt"]), ["discovery"], "Host Scan")
+expect(suites([APP + "data/shares/SmbFsClient.kt"]), SHARES + ["crash-smoke"], "shares code")
+expect(suites([APP + "data/LanScan.kt"]), ["discovery", "crash-smoke"], "Host Scan")
+# The crash smoke: every area with screens runs it, last; the Go library alone does not; a change
+# to the script itself runs it.
+expect([a for a, e in CONFIG["area"].items() if "crash-smoke" not in e["suites"]], ["tunnels"],
+       "the areas without the crash smoke")
+expect(suites(["scripts/crash-smoke.sh"]), ["crash-smoke"], "a change to the crash smoke script")
+expect(scope.suite_line("crash-smoke", CONFIG).split("\t"), ["crash-smoke", "scripts/crash-smoke.sh", "0", "-", "-", "-"],
+       "a script suite's line")
 expect(suites(["README.md", "docs/RELEASE_RUNBOOK.md", "scripts/local-pr-check.sh", ".github/dependabot.yml",
                "app/src/test/java/com/jetsetslow/omniterm/XTest.kt"]), [], "docs, tooling and JVM tests")
-expect(suites([APP + "ui/SomethingNew.kt"]), CONFIG["smoke"], "an unknown path gets the smoke set")
+expect(suites([APP + "ui/SomethingNew.kt"]), SMOKE, "an unknown path gets the smoke set")
 expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eVpnTunnelTest.kt"]), ["vpn"],
        "a changed suite runs itself")
 expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eShareTunnelTest.kt"]),
        ["share-wireguard", "share-tailscale", "share-nebula"], "every suite that runs a changed class")
 # Libraries from the version catalog: a runtime library runs its feature's suites, a tool none, and
 # anything unknown (the Android Gradle Plugin included) the smoke set.
-expect(suites([], ["com.hierynomus:smbj"]), ["share-wireguard", "share-tailscale", "share-nebula"], "SMB library")
+expect(suites([], ["com.hierynomus:smbj"]), SHARES + ["crash-smoke"], "SMB library")
 expect(suites([], ["io.github.takahirom.roborazzi:roborazzi", "junit:junit"]), [], "test tools")
-expect(suites([], ["com.android.application"]), CONFIG["smoke"], "the Android Gradle Plugin")
-# The order device-sweep.sh needs: suites that must not meet the lab host first, the Access fixture
-# library's last.
-order = scope.ordered(["access", "app-surfaces", "host-sort", "vpn"], CONFIG)
-expect(order, ["host-sort", "app-surfaces", "vpn", "access"], "run order")
+expect(suites([], ["com.android.application"]), SMOKE, "the Android Gradle Plugin")
+# The order device-sweep.sh needs: suites that must not meet the lab host first, then the Access
+# fixture library's, then scripts, which may install the app again.
+order = scope.ordered(["crash-smoke", "access", "app-surfaces", "host-sort", "vpn"], CONFIG)
+expect(order, ["host-sort", "app-surfaces", "vpn", "access", "crash-smoke"], "run order")
 # The tab-separated line keeps every field, "-" for an empty one.
 expect(scope.suite_line("host-sort", CONFIG).split("\t")[2:5], ["0", "-", ",".join(CONFIG["suite"]["host-sort"]["fixtures"])],
        "suite line")
@@ -98,6 +107,13 @@ expect(any("does not fill in secret_thing" in p for p in broken(lambda c: c["sui
        True, "a fixture name test-hosts.sh does not know")
 expect(any("no suite ghost" in p for p in broken(lambda c: c["area"]["tunnels"]["suites"].append("ghost"))),
        True, "an area naming no suite")
+expect(any("not both or neither" in p for p in broken(lambda c: c["suite"]["crash-smoke"].update(run="E2eVpnTunnelTest"))),
+       True, "a suite with both a class and a script")
+expect(any("a script suite runs scripts/<name>.sh" in p
+           for p in broken(lambda c: c["suite"]["crash-smoke"]["args"].append("ts_key"))), True, "a script suite given a secret")
+expect(any("a script suite runs scripts/<name>.sh" in p
+           for p in broken(lambda c: c["suite"]["crash-smoke"].update(script="/tmp/x.sh"))), True, "a script outside scripts/")
+expect(any("no [area.smoke]" in p for p in broken(lambda c: c["area"].pop("smoke"))), True, "no smoke area")
 with tempfile.TemporaryDirectory() as tmp:
     text = (HERE.parent / ".github/dependabot.yml").read_text()
     dropped = pathlib.Path(tmp) / "dropped.yml"

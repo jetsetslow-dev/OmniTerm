@@ -7,8 +7,9 @@
   change-scope.py suites [--base REF] [--state DIR] [--area A]... [--suite S]... [--all] [--explain]
       the device suites those paths need, from scripts/device-suites.toml, one per line as
       name<TAB>run<TAB>lab_host<TAB>tunnel_library<TAB>fixtures<TAB>arguments ("-" when empty), as
-      device-sweep.sh runs them: suites that need no lab host first, the Access fixture library's
-      last. --area, --suite and --all choose instead of the paths. With --state, a suite that has
+      device-sweep.sh runs them: suites that need no lab host first, then the Access fixture
+      library's, then script suites (run is then the script's path, scripts/...sh). --area,
+      --suite and --all choose instead of the paths. With --state, a suite that has
       passed since is left out unless a path it covers, or the build, changed after that pass.
   change-scope.py step decide|record <step> --state DIR [--base REF] [--fresh] -- <glob>...
       whether a gate step's inputs (the files the globs match; "!glob" leaves files out) changed
@@ -183,6 +184,11 @@ def load_map():
     return tomllib.loads(MAP.read_text())
 
 
+def runner(suite):
+    """What a suite runs: its instrumentation class (and #method), or the path of its script."""
+    return suite.get("run") or suite["script"]
+
+
 def catalog_coordinates(text):
     """{"group:name" or plugin id: version} from a version catalog."""
     if text is None:
@@ -230,8 +236,12 @@ def areas_for(paths, libraries, config):
     def add(area, why):
         found.setdefault(area, []).append(why)
 
-    runs = {name: suite["run"].split("#")[0] for name, suite in config["suite"].items()}
+    runs = {name: suite["run"].split("#")[0] for name, suite in config["suite"].items() if "run" in suite}
+    scripts = {suite["script"]: name for name, suite in config["suite"].items() if "script" in suite}
     for path in paths:
+        if path in scripts:
+            add(f"suite:{scripts[path]}", path)
+            continue
         if path.startswith(ANDROID_TEST) and pathlib.PurePath(path).name.startswith("E2e"):
             cls = pathlib.PurePath(path).stem
             own = [name for name, run in runs.items() if run == cls]
@@ -265,8 +275,10 @@ def ordered(names, config):
     suites = config["suite"]
 
     def key(name):
+        # A script may install the app again, which would drop the lab host: script suites go last.
         s = suites[name]
-        return (1 if s.get("tunnel_library") else 0, 1 if s.get("lab_host") else 0, list(suites).index(name))
+        group = 2 if "script" in s else 1 if s.get("tunnel_library") else 0
+        return (group, 1 if s.get("lab_host") else 0, list(suites).index(name))
 
     return sorted(set(names), key=key)
 
@@ -274,7 +286,7 @@ def ordered(names, config):
 def suite_line(name, config):
     s = config["suite"][name]
     # "-" for an empty field: a shell reading tab-separated fields merges empty ones away.
-    return "\t".join([name, s["run"], "1" if s.get("lab_host") else "0", s.get("tunnel_library") or "-",
+    return "\t".join([name, runner(s), "1" if s.get("lab_host") else "0", s.get("tunnel_library") or "-",
                       ",".join(s.get("fixtures", [])) or "-", " ".join(s["args"]) or "-"])
 
 
@@ -373,6 +385,15 @@ def map_problems(config, dependabot=None):
         for labels in re.findall(r"^    ([a-z0-9_]+(?: \| [a-z0-9_]+)*)\)", body.group(1), re.M):
             known |= set(labels.split(" | "))
     for name, suite in config["suite"].items():
+        if ("run" in suite) == ("script" in suite):
+            problems.append(f"suite {name}: needs either run (a class) or script, not both or neither")
+            continue
+        if "script" in suite:
+            # The script may not be on this branch yet (the sweep and the gate then skip it, saying so),
+            # but it must be a repository script that can take nothing it is not given.
+            if not re.fullmatch(r"scripts/[\w.-]+\.sh", suite["script"]) or suite["args"] or suite.get("lab_host"):
+                problems.append(f"suite {name}: a script suite runs scripts/<name>.sh, with no args and no lab host")
+            continue
         cls = suite["run"].split("#")[0]
         source = ROOT / ANDROID_TEST / f"{cls}.kt"
         if not source.exists():
@@ -391,7 +412,8 @@ def map_problems(config, dependabot=None):
         problems += [f"area {area}: no suite {s}" for s in entry["suites"] if s not in config["suite"]]
     for rule in config["rule"] + config["library"]:
         problems += [f"a rule names no such area {a}" for a in rule["areas"] if a not in config["area"]]
-    problems += [f"smoke: no suite {s}" for s in config["smoke"] if s not in config["suite"]]
+    if "smoke" not in config["area"]:
+        problems.append("no [area.smoke], which a path or library no rule matches gets")
     return problems + dependabot_tooling_problems(config, dependabot)
 
 
