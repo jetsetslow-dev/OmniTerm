@@ -291,8 +291,9 @@ step_device() {
   ensure_keystore
   # Every instrumentation test, not just the data layer: a screen that crashes on first open passes
   # every JVM test. The E2e suites skip themselves here (no opt-in); step 5 runs the ones needed.
-  ANDROID_SERIAL="$ANDROID_SERIAL" ./gradlew connectedOpenSourceDebugAndroidTest --serial "$ANDROID_SERIAL" \
-    "${GRADLE_ARGS[@]}" || rc=$?
+  # ANDROID_SERIAL alone picks the device: AGP 9.5's --serial option fails on a device it matches
+  # (UnsupportedOperationException: it removes the serial from Gradle's read-only list).
+  ANDROID_SERIAL="$ANDROID_SERIAL" ./gradlew connectedOpenSourceDebugAndroidTest "${GRADLE_ARGS[@]}" || rc=$?
   DEVICE_BUILT=true
   NOTE="$ANDROID_SERIAL, API $DEVICE_API: $(python3 -I - <<'PY'
 import pathlib, xml.etree.ElementTree as ET

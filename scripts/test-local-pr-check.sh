@@ -85,6 +85,9 @@ if re.search(r"\|\|\s*(true|:)\b", crash) or "set +e" in crash:
     problems.append("step_crash-smoke can pass when the crash smoke fails")
 if not re.search(r'if \[\[ ! -f "\$CRASH_SMOKE" \]\]; then\n\s*echo "note: [^"]*"\n\s*NOTE=[^\n]*SKIPPED=true\n\s*return 0', crash):
     problems.append("a missing crash smoke script is not skipped with a printed note")
+device = function("step_device") or ""
+if 'ANDROID_SERIAL="$ANDROID_SERIAL" ./gradlew connectedOpenSourceDebugAndroidTest' not in device or "--serial" in device:
+    problems.append("step_device does not pick the device by ANDROID_SERIAL alone (AGP's --serial fails on a match)")
 suites_step = function("step_suites") or ""
 if 'grep -v "^$CRASH_SUITE"' not in suites_step:
     problems.append("step_suites runs the crash smoke again")
@@ -132,6 +135,7 @@ broken crash-smoke-before-device "'updates device crash-smoke suites)'" "'update
 broken crash-smoke-failure-ignored "'./scripts/device-sweep.sh --suite \"\$CRASH_SUITE\" \"\${build[@]}\"'" "'./scripts/device-sweep.sh --suite \"\$CRASH_SUITE\" \"\${build[@]}\" || true'"
 broken crash-smoke-missing-fails "'    echo \"note: \$CRASH_SMOKE is not on this branch yet; the crash smoke is skipped.\"\n'" "'    echo \"\$CRASH_SMOKE is missing\" >&2; exit 1\n'"
 broken crash-smoke-run-twice "'grep -v \"^\$CRASH_SUITE\"'" "'grep -v \"^nothing\"'"
+broken device-serial-option "'connectedOpenSourceDebugAndroidTest \"\${GRADLE_ARGS[@]}\"'" "'connectedOpenSourceDebugAndroidTest --serial \"\$ANDROID_SERIAL\" \"\${GRADLE_ARGS[@]}\"'"
 broken expired-credentials-as-failure "'STOP_RESULT=\"not run\"'" "'STOP_RESULT=FAILED'"
 broken expired-credentials-summary "'| \$CURRENT_STEP | \$STOP_RESULT |'" "'| \$CURRENT_STEP | FAILED |'"
 broken updates-fail-the-gate "'    NOTE=\"report: the check did not finish (see above)\"\n  fi\n  return 0'" "'    NOTE=\"report: the check did not finish (see above)\"\n    return 1\n  fi\n  return 0'"
