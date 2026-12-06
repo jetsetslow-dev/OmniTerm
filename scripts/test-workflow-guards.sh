@@ -8,8 +8,10 @@
 # pull request: govulncheck and the advisory check in Dependency review's job, after the pinned Go
 # toolchain, and the advisory check on both release graphs in PR Check's SBOM job, after they are
 # built. In the release workflow, both scans run on every trigger in a job with no environment,
-# secret or write permission that every publishing step waits for. Each rule is also shown failing
-# on a copy of the workflow broken the way it guards against.
+# secret or write permission that every publishing step waits for. PR Check repeats the changed
+# test classes on one processor in a job of its own that waits for nothing but the change filter,
+# beside Build & Test's repeats on every processor (the push gate no longer runs them). Each rule is
+# also shown failing on a copy of the workflow broken the way it guards against.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -235,7 +237,49 @@ sys.exit(1 if problems else 0)
 PY
 }
 
+# check_repeats <android-pr-check.yml>: the one-processor repeats run on every code change, in
+# parallel with Build & Test, and Build & Test keeps its own.
+check_repeats() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+def job(name):
+    start = next((i for i, l in enumerate(lines) if l == f"  {name}:"), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [\w-]+:\s*$", lines[i])), len(lines))
+    return [l for l in lines[start:end] if not l.lstrip().startswith("#")]
+problems = []
+one = job("repeat-one-cpu")
+if one is None:
+    problems.append("no repeat-one-cpu job")
+else:
+    if not any(re.match(r"^    needs: changes\s*$", l) for l in one):
+        problems.append("repeat-one-cpu must need only the change filter, so it runs beside Build & Test")
+    if not any(l.strip() == "if: needs.changes.outputs.code == 'true'" for l in one):
+        problems.append("repeat-one-cpu does not run on every code change")
+    body = "\n".join(one)
+    step = re.search(r"- name: Repeat changed unit tests on one processor\n(.*?)(?=\n      - name: |\Z)", body, re.S)
+    if step is None:
+        problems.append("repeat-one-cpu has no repeat step")
+    else:
+        text = step.group(1)
+        for needle in ("scripts/repeat-changed-tests.sh", '--base "$BASE_SHA"', "--runs 5", "--cpus 1"):
+            if needle not in text:
+                problems.append(f"the one-processor repeat step does not pass {needle}")
+        if re.search(r"^        if:", text, re.M):
+            problems.append("the one-processor repeat step has a condition")
+both = job("build-and-test")
+if both is None or not any("scripts/repeat-changed-tests.sh" in l for l in both):
+    problems.append("Build & Test no longer repeats the changed tests on every processor")
+for p in problems:
+    print(f"android-pr-check.yml: {p}")
+sys.exit(1 if problems else 0)
+PY
+}
+
 check "$WORKFLOW"
+check_repeats "$PR_CHECK"
 check_release "$RELEASE"
 check_release_scan "$RELEASE"
 check_scans "$REVIEW" "$PR_CHECK"
@@ -251,6 +295,7 @@ expect_failure() {
     --release-scan) checker=check_release_scan source="$RELEASE"; shift ;;
     --review) checker=check_scans source="$REVIEW"; shift ;;
     --pr-check) checker=check_scans source="$PR_CHECK"; shift ;;
+    --repeats) checker=check_repeats source="$PR_CHECK"; shift ;;
   esac
   local name="$1" broken="$work/$1.yml"
   python3 -I -c "$2" "$source" "$broken"
@@ -260,7 +305,7 @@ expect_failure() {
   fi
   local args=("$broken")
   if [[ "$source" == "$REVIEW" ]]; then args=("$broken" "$PR_CHECK"); fi
-  if [[ "$source" == "$PR_CHECK" ]]; then args=("$REVIEW" "$broken"); fi
+  if [[ "$source" == "$PR_CHECK" && "$checker" == check_scans ]]; then args=("$REVIEW" "$broken"); fi
   if "$checker" "${args[@]}" >/dev/null; then
     echo "test-workflow-guards: '$name' passed the check" >&2
     exit 1
@@ -378,5 +423,23 @@ s = open(sys.argv[1]).read()
 job = $SCAN_JOB
 broken = job.replace('          --cyclonedx build/reports/cyclonedx/playStoreReleaseRuntimeClasspath.bom.json\n', '')
 open(sys.argv[2], 'w').write(s.replace(job, broken))"
+
+# The one-processor repeats: gone, on every processor, waiting for Build & Test, or skippable.
+REPEAT_EDIT='import sys
+s = open(sys.argv[1]).read()
+assert OLD in s, "the repeat job changed; update this test: " + OLD
+open(sys.argv[2], "w").write(s.replace(OLD, NEW, 1))'
+expect_failure --repeats repeats-dropped "OLD = '      - name: Repeat changed unit tests on one processor\n'
+NEW = '      - name: Repeat changed unit tests\n'
+$REPEAT_EDIT"
+expect_failure --repeats repeats-every-processor "OLD = ' --runs 5 --cpus 1 -- '
+NEW = ' --runs 5 -- '
+$REPEAT_EDIT"
+expect_failure --repeats repeats-after-build "OLD = '    name: Repeat changed tests on one processor\n    needs: changes\n'
+NEW = '    name: Repeat changed tests on one processor\n    needs: [changes, build-and-test]\n'
+$REPEAT_EDIT"
+expect_failure --repeats repeats-skippable "OLD = '      - name: Repeat changed unit tests on one processor\n'
+NEW = '      - name: Repeat changed unit tests on one processor\n        if: github.event.pull_request.draft == false\n'
+$REPEAT_EDIT"
 
 echo "test-workflow-guards: workflow wiring checks passed"

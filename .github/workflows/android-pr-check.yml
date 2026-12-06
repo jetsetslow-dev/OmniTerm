@@ -122,10 +122,16 @@ jobs:
           python3 -I -B ./scripts/test-check-pinned-images.py
           python3 -I -B ./scripts/check-pinned-images.py
           ./scripts/test-workflow-guards.sh
+          ./scripts/test-local-pr-check.sh
           ./scripts/test-retry-network.sh
           ./scripts/test-tunnel.sh
           python3 -I -B ./scripts/test-check-tunnel-seam.py
           python3 -I -B ./scripts/test-verify-release-apks.py
+          python3 -I -B ./scripts/test-check-doc-links.py
+          python3 -I -B ./scripts/check-doc-links.py
+          python3 -I -B ./scripts/test-change-scope.py
+          python3 -I -B ./scripts/change-scope.py check
+          ./scripts/test-device-sweep.sh
 
       # Same check as scripts/local-pr-check.sh: a new copy-pasted block fails the build.
       - name: Check for new duplicated code
@@ -168,6 +174,45 @@ jobs:
         if: always()
         run: rm -f debug.keystore
 
+  # The changed test classes five more times on ONE processor, beside Build & Test (whose own repeats
+  # use all four): a test racing a thread it starts can win every time on several processors and
+  # lose on one, as PR #147's tunnel test did (3 of 13 runs). It moved here from the push gate, which
+  # ran it on one processor of the developer's machine (23.5 minutes for #162's 87 classes). It needs
+  # nothing from Build & Test, so it runs beside it. The unit tests compile on every processor
+  # first; only the test runs are pinned (scripts/repeat-changed-tests.sh).
+  repeat-one-cpu:
+    name: Repeat changed tests on one processor
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Android Gradle
+        uses: ./.github/actions/setup-android-gradle
+
+      - name: Provide ephemeral debug keystore
+        run: |
+          umask 077
+          keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
+            -alias androiddebugkey -dname CN=Android-Debug -keyalg RSA -keysize 2048 -validity 1
+
+      - name: Repeat changed unit tests on one processor
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          ./scripts/repeat-changed-tests.sh --base "$BASE_SHA" --runs 5 --cpus 1 -- \
+            --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx4g
+
+      - name: Delete debug keystore
+        if: always()
+        run: rm -f debug.keystore
+
   build-and-test-skip:
     # Companion no-op: satisfies the required "Build & Test" check on PRs that change no code.
     name: Build & Test
@@ -177,6 +222,17 @@ jobs:
     timeout-minutes: 2
     steps:
       - run: echo "No build-affecting files changed; skipping Build & Test."
+
+  repeat-one-cpu-skip:
+    # Companion no-op, so the check can be made required like Build & Test without holding up PRs
+    # that change no code.
+    name: Repeat changed tests on one processor
+    needs: changes
+    if: needs.changes.outputs.code != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "No build-affecting files changed; no test classes to repeat."
 
   migration-test:
     name: Validate Room migrations
