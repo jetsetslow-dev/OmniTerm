@@ -14,6 +14,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The gate running this test exports its own snapshot; the records below are of the files as they are.
+unset OMNITERM_GATE_SNAPSHOT
 GATE="$ROOT/scripts/local-pr-check.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

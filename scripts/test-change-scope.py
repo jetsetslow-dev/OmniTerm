@@ -12,6 +12,9 @@ import subprocess
 import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
+# The push gate exports its own snapshot of the repository for change-scope.py; the scratch
+# repositories below must be read as they are, not as that snapshot.
+os.environ.pop("OMNITERM_GATE_SNAPSHOT", None)
 spec = importlib.util.spec_from_file_location("change_scope", HERE / "change-scope.py")
 scope = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scope)
