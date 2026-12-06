@@ -821,15 +821,34 @@ internal fun terminalKeyAllowedInReadOnly(key: TermKey): Boolean =
 
 internal enum class TerminalClipboardPasteAction { EMPTY, BLOCKED_READ_ONLY, SEND, CONFIRM }
 
+/** A paste longer than this many characters (Unicode code points) asks first. */
+internal const val TERMINAL_PASTE_CONFIRM_CHARACTERS = 100
+
+/**
+ * Whether a paste waits for the user's answer before any of it is sent. The one rule for every way
+ * text is pasted into a terminal: the Paste from clipboard button, a keyboard's clipboard or Paste,
+ * a hardware keyboard's paste, and typing to several terminals.
+ *
+ * A line break presses Enter, and a shell without bracketed paste (sh, dash, BusyBox, older bash)
+ * runs each line the moment it arrives, so a paste with one asks at any length. A short paste of one
+ * line only lands on the command line, where nothing runs until the user presses Enter. One Enter on
+ * its own is the keyboard's Enter key, not a paste.
+ */
+internal fun terminalPasteNeedsConfirmation(
+    text: String,
+    confirmThreshold: Int = TERMINAL_PASTE_CONFIRM_CHARACTERS,
+): Boolean = text.codePointCount(0, text.length) > confirmThreshold ||
+    (!isSingleTerminalEnter(text) && text.any { it == '\n' || it == '\r' })
+
 /** Policy shared by the explicit terminal paste button and its unit tests. */
 internal fun terminalClipboardPasteAction(
     text: String?,
     readOnly: Boolean,
-    confirmThreshold: Int = 100,
+    confirmThreshold: Int = TERMINAL_PASTE_CONFIRM_CHARACTERS,
 ): TerminalClipboardPasteAction = when {
     readOnly -> TerminalClipboardPasteAction.BLOCKED_READ_ONLY
     text.isNullOrEmpty() -> TerminalClipboardPasteAction.EMPTY
-    text.length > confirmThreshold -> TerminalClipboardPasteAction.CONFIRM
+    terminalPasteNeedsConfirmation(text, confirmThreshold) -> TerminalClipboardPasteAction.CONFIRM
     else -> TerminalClipboardPasteAction.SEND
 }
 
@@ -10007,11 +10026,14 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Send a multi-character block (a paste) as a single ordered write. Sending the whole block at
-     * once — rather than one typeText() call per character — keeps the bytes contiguous and avoids
-     * any chance of interleaving with other input. Newlines are normalized to CR (0x0D), matching
-     * what the Enter key sends, so each pasted line is submitted as the shell expects. Sticky
-     * Ctrl/Alt/Shift modifiers are intentionally ignored for bulk paste.
+     * Send a multi-character block as a single ordered write. Sending the whole block at once —
+     * rather than one typeText() call per character — keeps the bytes contiguous and avoids any
+     * chance of interleaving with other input. Newlines are normalized to CR (0x0D), matching what
+     * the Enter key sends, so each line is submitted as the shell expects. Sticky Ctrl/Alt/Shift
+     * modifiers are intentionally ignored for bulk paste.
+     *
+     * The keyboard field calls this only with text that [terminalPasteNeedsConfirmation] already
+     * let through; a paste that asks first goes to [pendingTerminalPaste] before it gets here.
      */
     fun pasteText(text: String) {
         if (terminalReadOnly) return
@@ -10040,7 +10062,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** The confirmation owns both the receiver selection and each connection generation. */
     internal fun pasteText(text: String, target: TerminalPasteTarget, confirmed: Boolean = false) {
-        if (!confirmed && terminalTyping.enabled && text.any { it == '\n' || it == '\r' }) {
+        if (!confirmed && terminalPasteNeedsConfirmation(text)) {
             pendingTerminalPaste = PendingTerminalPaste(text, target)
             return
         }
@@ -10095,9 +10117,16 @@ class AppViewModel @JvmOverloads constructor(
             // A later paste owns its own progress; an older receipt must not replace it.
             if (owner.pasteFeedback !== progress) return@launch
             owner.pasteFeedback = when (outcome) {
-                TerminalWriteOutcome.ACCEPTED -> TerminalPasteFeedback(
-                    getApplication<Application>().resources.getQuantityString(R.plurals.terminal_paste_sent, characters, characters),
-                )
+                TerminalWriteOutcome.ACCEPTED -> {
+                    // A short notice, not a dialog: a dialog that opened once the text was already
+                    // in the terminal looked like a paste confirmation arriving too late.
+                    val app = getApplication<Application>()
+                    val sent = app.resources.getQuantityString(R.plurals.terminal_paste_sent, characters, characters)
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        android.widget.Toast.makeText(app, sent, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    null
+                }
                 TerminalWriteOutcome.UNCERTAIN -> TerminalPasteFeedback(
                     "Paste was interrupted. Some text may have been sent; check the terminal before retrying.",
                 )

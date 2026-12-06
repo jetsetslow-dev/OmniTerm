@@ -21,6 +21,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowToast
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -67,7 +69,7 @@ class TerminalPasteReceiptRobolectricTest {
                 shell.controlMode = true
                 shell.controlReady = true
                 shell.activePaneId = "%1"
-                model.pasteText(payload, model.captureTerminalPasteTarget(shell))
+                model.pasteText(payload, model.captureTerminalPasteTarget(shell), confirmed = true)
             }
             if (oversized) {
                 assertFalse("Oversized input must not enter the writer", transport.shell.started.isCompleted)
@@ -85,15 +87,18 @@ class TerminalPasteReceiptRobolectricTest {
             }
             transport.shell.failure = if (fail) IOException("fixture partial write") else null
             transport.shell.release.complete(Unit)
-            withTimeout(5_000) { while (shell.pasteFeedback?.busy != false) delay(10) }
-            val feedback = checkNotNull(shell.pasteFeedback).message
+            withTimeout(5_000) { while (shell.pasteFeedback?.busy == true) delay(10) }
             if (fail) {
+                val feedback = checkNotNull(shell.pasteFeedback).message
                 assertTrue(feedback, feedback.contains("Some text may have been sent"))
                 withTimeout(5_000) { while (!transport.shell.closed.value) delay(10) }
                 assertFalse("An old failure cannot close the replacement", replacement.closed.value)
                 assertTrue("An old failure cannot disconnect the replacement", shell.isConnected)
             } else {
-                assertEquals("Sent 9000 characters to terminal.", feedback)
+                // Sent: a short notice, and no dialog left open over the terminal.
+                assertNull(shell.pasteFeedback)
+                ShadowLooper.idleMainLooper()
+                assertEquals("Sent 9000 characters to terminal.", ShadowToast.getTextOfLatestToast())
                 assertTrue("Large paste must exercise more than one wire command", transport.shell.pasteWrites.size > 1)
                 assertTrue(transport.shell.pasteWrites.all { it.startsWith("send-keys -t %1 ") })
                 assertFalse(transport.shell.pasteWrites.any { it.contains("send-keys -t %2 ") })

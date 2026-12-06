@@ -2484,14 +2484,26 @@ private fun PaneTerminalContent(
                 // command typed by swipe (or a momentary multi-word composing region the IME hands us
                 // mid-gesture) was being misread as a paste and popped the confirm dialog.
                 val prevText = fieldBuffer.onEdit(newText)
-                val insertedDelta = insertedCodePointDelta(prevText, newText)
-                if (insertedDelta > 100 || (viewModel.terminalTyping.enabled &&
-                        !isSingleTerminalEnter(newText.removePrefix(prevText)) &&
-                        newText.removePrefix(prevText).any { it == '\n' || it == '\r' })) {
-                    // Large paste: defer to the paste dialog and clear the field. The text before it
-                    // has already been sent.
+                // While a paste waits for the user's answer nothing typed is sent. The field keeps
+                // the pasted text until its next frame, so a keyboard's follow-up edit in that frame
+                // (finishing its composing text, moving the selection) was diffed against the paste
+                // and sent the lines after the first one while the dialog was open. Text a keyboard
+                // adds after the paste (one that commits a paste in pieces) joins the paste; every
+                // other edit is dropped.
+                viewModel.pendingTerminalPaste?.let { pending ->
+                    if (newText.length > prevText.length && newText.startsWith(prevText)) {
+                        viewModel.pendingTerminalPaste = pending.copy(text = pending.text + newText.substring(prevText.length))
+                    }
+                    inputField = TextFieldValue("")
+                    return@BasicTextField
+                }
+                val inserted = insertedCodePoints(prevText, newText)
+                if (terminalPasteNeedsConfirmation(inserted)) {
+                    // A paste that asks first (the same rule as the Paste from clipboard button):
+                    // hand it to the paste dialog and clear the field. The text before it has
+                    // already been sent.
                     viewModel.pendingTerminalPaste = PendingTerminalPaste(
-                        newText.removePrefix(prevText),
+                        inserted,
                         viewModel.captureTerminalPasteTarget(currentSession),
                     )
                     inputField = TextFieldValue("")
@@ -2586,6 +2598,8 @@ private fun PaneTerminalContent(
                 }
                 .onPreviewKeyEvent { e ->
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    // Nothing typed is sent while a paste waits for the user's answer.
+                    if (viewModel.pendingTerminalPaste != null) return@onPreviewKeyEvent true
                     fun physicalKey(key: TermKey): Boolean {
                         viewModel.isCtrlPressed = e.isCtrlPressed
                         viewModel.isAltPressed = e.isAltPressed
@@ -2904,12 +2918,16 @@ private fun PaneTerminalContent(
                 viewModel.pendingTerminalPaste = null
                 viewModel.cancelTerminalPaste(pending.target)
             }
+            val characters = pending.text.codePointCount(0, pending.text.length)
             AlertDialog(
                 onDismissRequest = { cancelPaste() },
-                title = { Text(pluralStringResource(R.plurals.paste_characters, pending.text.length, pending.text.length)) },
-                text = { Text(if (pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled)
-                    pending.target.receivers.orEmpty().size.let { pluralStringResource(R.plurals.typing_paste_confirmation, it, it) }
-                    else stringResource(R.string.you_re_about_to_paste_a)) },
+                title = { Text(pluralStringResource(R.plurals.paste_characters, characters, characters)) },
+                text = { Text(when {
+                    pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled ->
+                        pending.target.receivers.orEmpty().size.let { pluralStringResource(R.plurals.typing_paste_confirmation, it, it) }
+                    pending.text.any { it == '\n' || it == '\r' } -> stringResource(R.string.paste_has_line_breaks)
+                    else -> stringResource(R.string.you_re_about_to_paste_a)
+                }) },
                 confirmButton = {
                     TextButton(onClick = {
                         viewModel.pendingTerminalPaste = null
@@ -3296,26 +3314,23 @@ private fun commonCodePointPrefixIndex(first: String, second: String): Int {
 }
 
 /**
- * Number of Unicode scalar values [new] shares with [old] at the start and end combined (clamped so
- * the two matched regions never overlap). Subtracting this from [new]'s code-point count gives the
- * changed middle size used to distinguish a paste from an incremental swipe edit.
+ * The text an edit put in: what [new] holds between the start and end it shares with [old] (whole
+ * Unicode scalar values). For an edit that appends, the appended text.
  */
-private fun longestCommonAffix(old: String, new: String): Int {
-    val oldPoints = old.codePoints().toArray()
-    val newPoints = new.codePoints().toArray()
-    val max = minOf(oldPoints.size, newPoints.size)
-    var prefix = 0
-    while (prefix < max && oldPoints[prefix] == newPoints[prefix]) prefix++
-    var suffix = 0
-    while (suffix < max - prefix &&
-        oldPoints[oldPoints.lastIndex - suffix] == newPoints[newPoints.lastIndex - suffix]
-    ) suffix++
-    return prefix + suffix
+internal fun insertedCodePoints(old: String, new: String): String {
+    val prefix = commonCodePointPrefixIndex(old, new)
+    var oldEnd = old.length
+    var newEnd = new.length
+    while (oldEnd > prefix && newEnd > prefix) {
+        val oldPoint = old.codePointBefore(oldEnd)
+        if (oldPoint != new.codePointBefore(newEnd)) break
+        val width = Character.charCount(oldPoint)
+        if (oldEnd - width < prefix || newEnd - width < prefix) break
+        oldEnd -= width
+        newEnd -= width
+    }
+    return new.substring(prefix, newEnd)
 }
-
-/** Number of newly inserted Unicode scalar values, independent of UTF-16 surrogate width. */
-internal fun insertedCodePointDelta(old: String, new: String): Int =
-    (new.codePointCount(0, new.length) - longestCommonAffix(old, new)).coerceAtLeast(0)
 
 /** True only for one IME Enter commit; multi-line clipboard/paste blocks stay byte-preserving. */
 internal fun isSingleTerminalEnter(text: String): Boolean =
