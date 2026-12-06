@@ -11,6 +11,13 @@ easy to send. Lane: app fix. Review and merge remain the owner's.
 - Containers → Images no longer crashes on a host where an image has more than one tag ("Key …
   was already used"). Each tag has its own row, and every list in the app that keys its rows now
   copes with a repeated entry instead of crashing.
+- Remove on a Containers → Images row removes that tag only (`rmi <repository:tag>`, Docker and
+  Podman alike): the image stays while it has another tag and goes with its last one, and a row with
+  no tag (`<none>`) removes its image by ID. Picks go by row too. When a container uses the image,
+  Docker or Podman refuses and its refusal stays on screen; the app then names the containers and
+  asks again before forcing it (`rmi -f`), saying that Podman deletes those containers too and
+  Docker keeps them. Before, Remove ran `rmi -f <image ID>`: it deleted the image with every tag and
+  forced past any container using it, while the question named one tag.
 - Report on GitHub (on the crash screen and in Crash history) opens the prefilled issue in the
   browser. Before, it only copied the link. Only when no app can open web links does it copy the
   full report, and it says so.
@@ -32,6 +39,12 @@ easy to send. Lane: app fix. Review and merge remain the owner's.
   published APK's.
 - Images: `docker images` lists an image once per tag, and the list keyed its rows by runtime and
   image ID.
+- Image removal: one command (`RemoteCommands.dockerImagesRemove`) and one ViewModel path
+  (`removeDockerImages`) now serve a row's Remove and a batch of picks, for Docker and Podman. The
+  owner set the behaviour on 2026-12-01, after this unit found that a row's Remove deleted every tag.
+  Whether a container keeps an image is asked after the unforced removal: each row still on the host
+  is looked up by its full image ID (`ps -a --filter ancestor=`), as the list holds only 12
+  characters of it and Podman compares the whole ID.
 - Report on GitHub: it asked `resolveActivity` first, which on Android 11+ can answer null for a
   browser the app may not see, and then copied the link instead of opening it.
 - Crash history: the recorder started in MainActivity, so a process started by a widget, a
