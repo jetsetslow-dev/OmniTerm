@@ -99,6 +99,7 @@ code put back, and failed there:
 | Test | Failed before the fix with |
 | --- | --- |
 | `TermSessionScopeTest.allHostsIsTheDefault...` | host B listed none of host A's sessions |
+| `TermHostViewRobolectricTest.underAllHostsASecondHostListsTheFirstsSession...` | host B's list never showed host A's saved session |
 | `HostListTest` (5 "the other way" tests) | the order ran the one fixed way |
 | `SettingWritesTest` (2 tests) | the failure share read 0 after 25; an older save won over a newer |
 | `TunnelRenameRobolectricTest` | badges kept the old name |
@@ -109,6 +110,7 @@ code put back, and failed there:
 | `FleetRunHistoryRobolectricTest.aRetryRunsTheWayItsRunRan...` | the retry ran in tmux after the switch changed |
 | `FleetRunHistoryRobolectricTest.aRunAnotherAppStarted...` | History had no retry |
 
+Three earlier `TermHostViewRobolectricTest` tests that keep one host's sessions off another's list now pick This host.
 `FleetRetryRulesTest` covers which runs and hosts can be retried; `HistoryBackupRobolectricTest`,
 `BackupCoverageTest` and the device `AppDatabaseMigrationTest` cover the new columns.
 
