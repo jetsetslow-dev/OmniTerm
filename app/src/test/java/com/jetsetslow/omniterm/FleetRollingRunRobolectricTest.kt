@@ -135,7 +135,7 @@ class FleetRollingRunRobolectricTest {
         val report = withContext(main) { model.broadcastReport() }
         assertTrue(report, report.startsWith("$ $COMMAND\n"))
         assertTrue(report, report.contains("== Rolling a · complete\nran on a\n"))
-        assertTrue(report, report.contains("== Rolling d · complete\nran on d\n"))
+        assertTrue(report, report.contains("== Rolling d · Attempt 2 · complete\nran on d\n"))
     }
 
     @Test

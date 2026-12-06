@@ -47,7 +47,7 @@ internal fun AppRule.tunnelBroadcast(
 
 /** The tunnel host [serverId]'s connections go through now, the one its badge names; null for none. */
 internal fun liveTunnelOf(serverId: Int): LiveRoute? =
-    LiveRoutes.route(LiveRoutes.through.value, TunnelManager.statuses.value, LiveRoutes.host(serverId))
+    LiveRoutes.route(LiveRoutes.through.value, TunnelManager.statuses.value, TunnelManager.names.value, LiveRoutes.host(serverId))
 
 private fun badgeOf(tunnelName: String) = hasContentDescription("Connected through tunnel $tunnelName")
 
@@ -152,7 +152,7 @@ internal fun AppRule.assertHostPing(vm: AppViewModel, host: ServerEntity, tunnel
 
 /** The tunnel network share [shareId]'s connections ([use], or any of them) go through now; null for none. */
 internal fun liveTunnelOfShare(shareId: Int, use: String? = null): LiveRoute? =
-    LiveRoutes.route(LiveRoutes.through.value, TunnelManager.statuses.value, LiveRoutes.share(shareId), use)
+    LiveRoutes.route(LiveRoutes.through.value, TunnelManager.statuses.value, TunnelManager.names.value, LiveRoutes.share(shareId), use)
 
 private fun shareCard(shareId: Int) = hasAnyAncestor(hasTestTag("share.card.$shareId"))
 

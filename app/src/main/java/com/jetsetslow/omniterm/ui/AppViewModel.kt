@@ -409,6 +409,8 @@ private const val HOST_PING_COUNT_KEY = "ping_count_host"
 private const val HOST_SCAN_PINGS_KEY = "host_scan_pings"
 private const val HOST_SCAN_SNMP_KEY = "host_scan_snmp"
 private const val HOST_SCAN_PORTS_KEY = "host_scan_ports"
+private const val HOST_SORT_DIRECTION_KEY = "host_sort_direction"
+private const val TERM_SESSION_SCOPE_KEY = "term_session_scope"
 
 /** Orders for Monitor → Processes. Disk and GPU apply only when the host reports them. */
 enum class ProcessSort { Cpu, Mem, Disk, Gpu }
@@ -424,7 +426,10 @@ internal fun sortProcesses(list: List<SimProcess>, sort: ProcessSort): List<SimP
 /** A device-side check the Hosts tab can run against a host. */
 enum class HostCheck { Ping, Traceroute }
 
-/** Orders for the Hosts list. Ties keep the name order the list is loaded in. */
+/**
+ * Orders for the Hosts list, each also offered the other way round ([SortDirection]). Ties keep
+ * the name order the list is loaded in.
+ */
 enum class HostSort(val settingValue: String) {
     Name("name"),
     Status("status"),
@@ -438,40 +443,49 @@ enum class HostSort(val settingValue: String) {
     }
 }
 
+/** One entry of the Hosts sort menu: an order and its direction. */
+data class HostOrder(val sort: HostSort, val direction: SortDirection) {
+    companion object {
+        /** The menu's entries: each order its own way first, then the other way. */
+        val ALL: List<HostOrder> = HostSort.entries.flatMap { sort -> SortDirection.entries.map { HostOrder(sort, it) } }
+    }
+}
+
 /** The notification of [ruleId]'s alert on [serverId]: posted, updated and cleared under this id. */
 internal fun alertNotificationId(ruleId: Int, serverId: Int) = "alert_${ruleId}_$serverId".hashCode()
 
 /**
- * [hosts] (loaded by name) in [sort] order. Status puts online hosts first, then those being
- * checked, then offline ones. Health puts the lowest scores first, so hosts needing attention lead,
- * and hosts without a score last. Latency is fastest first, with hosts that are not online last.
- * CPU and memory use are highest first, from the reading each host's card shows ([live]); a host
- * without one (offline, not checked yet, or behind a tunnel that is down) comes last.
+ * [hosts] (loaded by name) in [sort] order, [direction] which way. Each order's own way
+ * ([SortDirection.Natural]) is the one it always had: Name A to Z; Status online hosts first, then
+ * those being checked, then offline ones; Health the lowest scores first, so hosts needing attention
+ * lead; Latency fastest first; CPU and memory use highest first, from the reading each host's card
+ * shows ([live]). [SortDirection.Reversed] turns each round. Hosts without a reading for the order
+ * (no health score, not online for latency, no CPU or memory reading: offline, not checked yet, or
+ * behind a tunnel that is down) come last either way.
  */
 internal fun sortHosts(
     hosts: List<ServerEntity>,
     sort: HostSort,
     health: (ServerEntity) -> Int,
     live: (ServerEntity) -> HostMetrics?,
+    direction: SortDirection = SortDirection.Natural,
 ): List<ServerEntity> =
     when (sort) {
-        HostSort.Name -> hosts
-        HostSort.Status -> hosts.sortedBy {
+        HostSort.Name -> if (direction == SortDirection.Reversed) hosts.asReversed() else hosts
+        HostSort.Status -> hosts.sortedByReading(direction, highestFirst = false) {
             when (it.status) {
-                "online" -> 0
-                "connecting" -> 1
-                else -> 2
+                "online" -> 0.0
+                "connecting" -> 1.0
+                else -> 2.0
             }
         }
-        HostSort.Health -> hosts.sortedBy { health(it).let { score -> if (score < 0) Int.MAX_VALUE else score } }
-        HostSort.Latency -> hosts.sortedBy { if (it.status == "online") it.lastLatency else Int.MAX_VALUE }
-        HostSort.Cpu -> hosts.highestFirst { live(it)?.cpuPercent }
-        HostSort.Memory -> hosts.highestFirst { metrics -> live(metrics)?.takeIf { it.memTotalBytes > 0 }?.memPercent }
+        HostSort.Health -> hosts.sortedByReading(direction, highestFirst = false) { health(it).takeIf { score -> score >= 0 }?.toDouble() }
+        HostSort.Latency -> hosts.sortedByReading(direction, highestFirst = false) { host -> host.lastLatency.takeIf { host.status == "online" }?.toDouble() }
+        HostSort.Cpu -> hosts.sortedByReading(direction, highestFirst = true) { live(it)?.cpuPercent?.toDouble() }
+        HostSort.Memory -> hosts.sortedByReading(direction, highestFirst = true) { host ->
+            live(host)?.takeIf { it.memTotalBytes > 0 }?.memPercent?.toDouble()
+        }
     }
-
-/** Highest [reading] first; hosts without one last. Stable, so ties and the unread keep the loaded order. */
-private fun List<ServerEntity>.highestFirst(reading: (ServerEntity) -> Float?): List<ServerEntity> =
-    sortedBy { host -> reading(host)?.takeIf { !it.isNaN() }?.let { -it } ?: Float.MAX_VALUE }
 
 /**
  * An OpenSSH command line reaching [srv] as [username], through its jump host or proxy when it has
@@ -979,6 +993,8 @@ data class BroadcastResultItem(
     val note: String? = null,
     /** The tmux run this host's command is in, when Broadcast ran it in tmux. */
     val tmuxRunId: String? = null,
+    /** Which of the run's attempts on this host this is: a retry is the next one ([FleetRetry]). */
+    val attempt: Int = 1,
 )
 
 data class BackupSelection(
@@ -1491,6 +1507,8 @@ class AppViewModel @JvmOverloads constructor(
     private val appLockGrace = AppLockGrace.get(application)
     /** Whether the settings collector has seen rows rather than allSettings' empty placeholder. */
     private var settingsRowsSeen = false
+    /** Settings saved here and not yet back from the database ([saveSetting]); the collector reads through it. */
+    private val settingWrites = SettingWrites()
 
     /**
      * Clock for the background lock timer: [android.os.SystemClock.elapsedRealtime] (CLOCK_BOOTTIME),
@@ -2310,7 +2328,7 @@ class AppViewModel @JvmOverloads constructor(
     fun chooseSftpSortOption(option: SftpSortOption) {
         sftpSortOption = option
         sftpEntries = sortSftpEntries(sftpEntries)
-        viewModelScope.launch { repository.insertSetting("sftp_sort", option.name) }
+        saveSetting("sftp_sort", option.name)
     }
 
     // ── Multi-select + clipboard (copy / cut / move) ──
@@ -3263,6 +3281,15 @@ class AppViewModel @JvmOverloads constructor(
     // Above init: the settings collector there assigns it while the constructor is still running.
     var hostSort by mutableStateOf(HostSort.Name)
         private set
+    /** Which way [hostSort] runs. Above init for the same reason. */
+    var hostSortDirection by mutableStateOf(SortDirection.Natural)
+        private set
+    /**
+     * Whose sessions Term's list shows: every host's, the default (owner, 2026-12-01), or the shown
+     * host's alone. Above init for the same reason.
+     */
+    var termSessionScope by mutableStateOf(TermSessionScope.All)
+        private set
     // Above init for the same reason: whether Fleet Broadcast runs each command in its own tmux session.
     var broadcastInTmux by mutableStateOf(false)
         private set
@@ -3458,15 +3485,18 @@ class AppViewModel @JvmOverloads constructor(
             // synchronously inside the ViewModel constructor (Main.immediate launches undispatched).
             // Every property assigned in here must be declared ABOVE the init block, or its
             // mutableStateOf delegate is still null and the app crashes on startup.
-            allSettings.collect { list ->
+            allSettings.collect { stored ->
                 // allSettings starts with an empty placeholder. When the start-up read above has
                 // already answered, the placeholder must not undo what it set: App Lock would read
                 // as off (no lock screen, and no window when the app is left) and battery saver as
                 // off until the next emission. A table that really is empty never arrives apart
                 // from the placeholder: the StateFlow drops the equal value, and the start-up read
                 // saw it empty too.
-                val placeholder = list.isEmpty() && !settingsRowsSeen
-                if (list.isNotEmpty()) settingsRowsSeen = true
+                val placeholder = stored.isEmpty() && !settingsRowsSeen
+                if (stored.isNotEmpty()) settingsRowsSeen = true
+                // A value saved here stays as it was set until its write is back, rather than the
+                // value a list read before the write landed still holds (SettingWrites).
+                val list = settingWrites.over(stored)
                 val pinVal = list.find { it.key == "app_pin" }?.value
                 failedPinAttempts = list.find { it.key == "pin_failed_attempts" }
                     ?.value?.toIntOrNull()?.coerceIn(0, PIN_MAX_ATTEMPTS) ?: failedPinAttempts
@@ -3579,6 +3609,8 @@ class AppViewModel @JvmOverloads constructor(
                     list.find { it.key == "measurement_system" }?.value
                 )
                 hostSort = HostSort.fromSetting(list.find { it.key == "host_sort" }?.value)
+                hostSortDirection = SortDirection.fromSetting(list.find { it.key == HOST_SORT_DIRECTION_KEY }?.value)
+                termSessionScope = TermSessionScope.fromSetting(list.find { it.key == TERM_SESSION_SCOPE_KEY }?.value)
                 broadcastInTmux = list.find { it.key == "broadcast_in_tmux" }?.value?.toBooleanStrictOrNull() ?: false
                 broadcastBatchSize = list.find { it.key == "broadcast_batch_size" }?.value?.toIntOrNull()
                     ?.takeIf { it in BROADCAST_BATCH_SIZES } ?: 0
@@ -3600,7 +3632,7 @@ class AppViewModel @JvmOverloads constructor(
                 // before deciding — otherwise we'd evaluate against an empty list and never lock.
                 // Locking only once also prevents re-locking (and re-prompting biometrics) on every
                 // later settings write.
-                if (!coldStartLockEvaluated && list.isNotEmpty()) {
+                if (!coldStartLockEvaluated && stored.isNotEmpty()) {
                     // Cold start: if app lock is enabled, demand the PIN/biometric on this relaunch
                     // unless the app was left unlocked within its window.
                     evaluateColdStartLock()
@@ -7481,13 +7513,11 @@ class AppViewModel @JvmOverloads constructor(
      * used, yet most consumer routers publish no PTR records for DHCP clients, so it returned the IP
      * literal for nearly everything. It is also unbounded — the JDK resolver exposes no per-call
      * timeout — so against a slow or blackholing resolver each lookup blocked for seconds, and since
-     * the sweep awaits all of them the whole scan looked hung. [withTimeoutOrNull] over
-     * [runInterruptible] is what actually bounds it.
+     * the sweep awaits all of them the whole scan looked hung. [LanHostnameResolver.boundedReverseDns]
+     * bounds it.
      */
     private suspend fun resolveLanHostname(ip: String): String = coroutineScope {
-        val reverseDns = withTimeoutOrNull(REVERSE_DNS_TIMEOUT_MS) {
-            runInterruptible(Dispatchers.IO) { LanHostnameResolver.queryReverseDns(ip) }
-        }
+        val reverseDns = LanHostnameResolver.boundedReverseDns(ip, REVERSE_DNS_TIMEOUT_MS)
         LanHostnameWire.normalizeHostname(reverseDns, ip).takeIf { it.isNotBlank() }?.let {
             return@coroutineScope it
         }
@@ -11765,9 +11795,35 @@ class AppViewModel @JvmOverloads constructor(
         if ((lastSeenAt[serverId] ?: 0L) < at) lastSeenAt[serverId] = at
     }
 
-    fun updateHostSort(sort: HostSort) {
+    /** The Hosts list's order and its direction (each order's own way unless said), remembered. */
+    fun updateHostSort(sort: HostSort, direction: SortDirection = SortDirection.Natural) {
         hostSort = sort
-        viewModelScope.launch { repository.insertSetting("host_sort", sort.settingValue) }
+        hostSortDirection = direction
+        saveSetting("host_sort", sort.settingValue)
+        saveSetting(HOST_SORT_DIRECTION_KEY, direction.settingValue)
+    }
+
+    /** Term's session list: every host's sessions, or the shown host's alone; remembered. */
+    fun updateTermSessionScope(scope: TermSessionScope) {
+        termSessionScope = scope
+        saveSetting(TERM_SESSION_SCOPE_KEY, scope.settingValue)
+    }
+
+    /**
+     * Saves setting [key] as [value], which the caller has already put on screen; it stays as set
+     * while the write lands, whatever a list of settings read before then holds ([SettingWrites]).
+     */
+    private fun saveSetting(key: String, value: String) {
+        settingWrites.saving(key, value)
+        viewModelScope.launch {
+            var failed = true
+            try {
+                repository.insertSetting(key, value)
+                failed = false
+            } finally {
+                settingWrites.ended(key, value, allSettings.value, failed)
+            }
+        }
     }
 
     /** [sshCommandFor] with the user a credential profile signs in as, for the ⋮ menu's copy. */
@@ -12772,7 +12828,7 @@ class AppViewModel @JvmOverloads constructor(
     fun chooseShareSortOption(option: SftpSortOption) {
         shareSortOption = option
         shareEntries = sortEntriesBy(shareEntries, option)
-        viewModelScope.launch { repository.insertSetting("share_sort", option.name) }
+        saveSetting("share_sort", option.name)
     }
 
     // ── Share browser: multi-select + batch actions ──
@@ -15136,19 +15192,19 @@ class AppViewModel @JvmOverloads constructor(
     // MULTI-HOST FLEET BROADCAST CODE
     fun updateBroadcastInTmux(on: Boolean) {
         broadcastInTmux = on
-        viewModelScope.launch { repository.insertSetting("broadcast_in_tmux", on.toString()) }
+        saveSetting("broadcast_in_tmux", on.toString())
     }
 
     /** Rolling runs: how many hosts start at a time (one of [BROADCAST_BATCH_SIZES]); 0 is all at once. */
     fun updateBroadcastBatchSize(size: Int) {
         broadcastBatchSize = size.takeIf { it in BROADCAST_BATCH_SIZES } ?: 0
-        viewModelScope.launch { repository.insertSetting("broadcast_batch_size", broadcastBatchSize.toString()) }
+        saveSetting("broadcast_batch_size", broadcastBatchSize.toString())
     }
 
     /** In a rolling run, leave the remaining hosts alone once a host in a batch fails. */
     fun updateBroadcastStopOnFailure(on: Boolean) {
         broadcastStopOnFailure = on
-        viewModelScope.launch { repository.insertSetting("broadcast_stop_on_failure", on.toString()) }
+        saveSetting("broadcast_stop_on_failure", on.toString())
     }
 
     /** Runs Fleet's next command as root on each host, or writes its next push as root. */
@@ -15159,7 +15215,7 @@ class AppViewModel @JvmOverloads constructor(
     /** With [broadcastStopOnFailure], the share of the hosts that may fail first (one of [BROADCAST_FAILURE_PERCENTS]). */
     fun updateBroadcastFailurePercent(percent: Int) {
         broadcastFailurePercent = percent.takeIf { it in BROADCAST_FAILURE_PERCENTS } ?: 0
-        viewModelScope.launch { repository.insertSetting("broadcast_failure_percent", broadcastFailurePercent.toString()) }
+        saveSetting("broadcast_failure_percent", broadcastFailurePercent.toString())
     }
 
     /** Hosts on the cards that did not succeed: failed, or not run after a failure or a stop. */
@@ -15167,22 +15223,99 @@ class AppViewModel @JvmOverloads constructor(
         get() = broadcastResults.filter { it.didNotSucceed }.map { it.serverId }
 
     /**
-     * Runs the last command again, with the same values, on [ids] (the hosts that did not succeed,
-     * as the confirmation listed them); the other cards keep their results.
+     * Runs the cards' run again on [ids] (hosts that did not succeed, as the confirmation listed
+     * them: one card's, or every one that failed) as the run's next attempt on each: the same
+     * command with the same values, or the same file, and as the run ran ([FleetRunOptions]),
+     * whatever Broadcast's switches say now (owner, 2026-12-04). A run with sudo asks again. It
+     * stays the same run in the history, which keeps each host's earlier attempts; the other cards
+     * keep their results.
      */
     fun retryFailedBroadcastHosts(ids: List<Int> = broadcastRetryableIds) {
         if (ids.isEmpty() || isBroadcastExecuting || lastBroadcastCommand.isBlank()) return
-        runFleetBroadcast(
-            lastBroadcastCommand, ids, lastBroadcastParams,
-            keepOtherResults = true, source = FleetRunHistory.SOURCE_RETRY, push = lastBroadcastPush,
-            sudo = lastBroadcastSudo,
-        )
+        val cards = broadcastResults.filter { it.serverId in ids && it.didNotSucceed }
+        val run = cards.firstNotNullOfOrNull { card -> broadcastCardRun[card.serverId]?.let(historyRuns::get) } ?: return
+        // Hosts are named by id: one with auto refresh off, or offline now, is tried as the user asked.
+        val attempts = cards.filter { broadcastCardRun[it.serverId] == run.runKey }.associate { it.serverId to it.attempt + 1 }
+        if (attempts.isEmpty()) return
+        if (!run.options.sudo) {
+            startFleetRetry(run, attempts)
+            return
+        }
+        askSudoForFleet(servers.value.filter { it.id in attempts }) { startFleetRetry(run, attempts) }
+    }
+
+    /**
+     * Retries [serverIds] of [run] from the history: its hosts whose last attempt did not succeed,
+     * for a run from any source, Tasker's and an AI assistant's too. The run takes the cards, with
+     * each host's last result, and the retry goes on as one made there ([retryFailedBroadcastHosts]),
+     * as the run's next attempt in the same run. A run that cannot be run again as it ran
+     * ([FleetRetry.problem]) is not.
+     */
+    fun retryFleetRunHosts(run: FleetRunEntity, serverIds: List<Int>) {
+        if (isBroadcastExecuting || serverIds.isEmpty()) return
+        // On the cards still: the run's own values and file are known.
+        if (isOnBroadcastCards(run.runKey)) {
+            retryFailedBroadcastHosts(serverIds)
+            return
+        }
+        if (FleetRetry.problem(run) != null) return
+        viewModelScope.launch {
+            val results = FleetRetry.latest(fleetRunResults(run.id))
+            val known = repository.getAllServers().mapTo(HashSet()) { it.id }
+            val ids = serverIds.filter { id -> id in known && results.any { it.serverId == id && it.didNotSucceed } }
+            if (ids.isEmpty() || isBroadcastExecuting) return@launch
+            broadcastResults.clear()
+            broadcastCardRun.clear()
+            historyRuns.clear()
+            lastBroadcastPush?.let { push -> lastBroadcastPush = null; discardFleetPushFile(push) }
+            lastBroadcastCommand = run.command
+            // Each placeholder takes its default, as the run that filled them did ([FleetRetry.problem]).
+            lastBroadcastParams = emptyMap()
+            lastBroadcastRunId = run.runKey
+            lastBroadcastScriptName = run.scriptName
+            lastBroadcastOptions = FleetRunOptions.of(run)
+            historyRuns[run.runKey] = PendingFleetRun(
+                run.runKey, run.startedAt, run.command, run.scriptName, run.source, run.pushedFile, lastBroadcastOptions, dirty = false,
+            )
+            broadcastResults.addAll(results)
+            results.forEach { broadcastCardRun[it.serverId] = run.runKey }
+            retryFailedBroadcastHosts(ids)
+        }
+    }
+
+    /** Whether the run [runKey] is the one on Broadcast's cards, so a retry of it is made there. */
+    fun isOnBroadcastCards(runKey: String): Boolean = historyRuns.containsKey(runKey)
+
+    /** Asks once, for [hosts], before [then] runs a Fleet command with sudo; the next run asks again. */
+    private fun askSudoForFleet(hosts: List<ServerEntity>, then: () -> Unit) {
+        val app = getApplication<Application>()
+        val named = hosts.take(SUDO_NAMED_HOSTS).joinToString(", ") { it.name } + if (hosts.size > SUDO_NAMED_HOSTS) ", …" else ""
+        pendingSudoAction = PendingSudoAction(app.resources.getQuantityString(R.plurals.broadcast_sudo_hosts, hosts.size, hosts.size, named), then)
+    }
+
+    /** [run]'s next attempt on each host in [attempts] (by id, the attempt it is), as [run] ran. */
+    private fun startFleetRetry(run: PendingFleetRun, attempts: Map<Int, Int>) {
+        if (isBroadcastExecuting || historyRuns[run.runKey] !== run) return
+        broadcastStopRequested = false
+        isBroadcastExecuting = true
+        run.dirty = true
+        val push = lastBroadcastPush
+        broadcastJob = viewModelScope.launch {
+            val byId = repository.getAllServers().associateBy { it.id }
+            // In the cards' order, which a rolling retry's batches follow.
+            val selected = broadcastResults.map { it.serverId }.filter { it in attempts }.mapNotNull(byId::get)
+            if (selected.isEmpty()) {
+                isBroadcastExecuting = false
+                return@launch
+            }
+            runFleetHosts(run, selected, push, attempts)
+        }
     }
 
     /** The last run as plain text, one section per host, for Share. */
     fun broadcastReport(): String = fleetReport(
         lastBroadcastPush?.let { fleetPushHeading(it.fileName, it.destination) }
-            ?: fleetPrompt(lastBroadcastSudo) + ScriptParams.preview(lastBroadcastCommand, lastBroadcastParams),
+            ?: fleetPrompt(lastBroadcastOptions.sudo) + ScriptParams.preview(lastBroadcastCommand, lastBroadcastParams),
         broadcastResults,
         BROADCAST_OUTPUT_MAX_CHARS,
     )
@@ -15206,7 +15339,8 @@ class AppViewModel @JvmOverloads constructor(
             FleetOutputGroups.group(hosts).forEach { same ->
                 val item = same.first()
                 appendLine()
-                appendLine("== ${same.joinToString(", ") { it.serverName }} · ${app.getString(item.status.label)}" + (item.note?.let { " · $it" } ?: ""))
+                val attempt = if (item.attempt > 1) " · " + app.getString(R.string.broadcast_attempt, item.attempt) else ""
+                appendLine("== ${same.joinToString(", ") { it.serverName }}$attempt · ${app.getString(item.status.label)}" + (item.note?.let { " · $it" } ?: ""))
                 if (item.truncated) appendLine(app.getString(R.string.broadcast_output_truncated, keptChars))
                 if (item.output.isNotBlank()) appendLine(item.output.trimEnd())
             }
@@ -15237,6 +15371,7 @@ class AppViewModel @JvmOverloads constructor(
         status = BroadcastStatus.entries.firstOrNull { it.name == host.status } ?: BroadcastStatus.Failure,
         truncated = host.truncated,
         note = host.note,
+        attempt = host.attempt,
     )
 
     /**
@@ -15302,11 +15437,16 @@ class AppViewModel @JvmOverloads constructor(
     /** The file the last run pushed, or null when it ran a command; a retry pushes it again. */
     internal var lastBroadcastPush: FleetPush? = null
         private set
-    /** Whether the last run used sudo; a retry does too, and asks again. */
-    var lastBroadcastSudo = false
+    /** How the cards' run ran ([FleetRunOptions]); a retry runs so too, and with sudo asks again. */
+    var lastBroadcastOptions = FleetRunOptions()
         private set
+    /** Whether the last run used sudo; a retry does too, and asks again. */
+    val lastBroadcastSudo: Boolean get() = lastBroadcastOptions.sudo
 
-    /** A run on the cards, for the history: saved when it ends, and again when a host in it finishes later. */
+    /**
+     * A run on the cards, for the history: saved when it ends, and again when a host in it finishes
+     * later or a retry adds an attempt.
+     */
     private class PendingFleetRun(
         val runKey: String,
         val startedAt: Long,
@@ -15314,7 +15454,7 @@ class AppViewModel @JvmOverloads constructor(
         val scriptName: String?,
         val source: String,
         val pushedFile: String? = null,
-        val sudo: Boolean = false,
+        val options: FleetRunOptions = FleetRunOptions(),
         var dirty: Boolean = true,
     )
 
@@ -15418,8 +15558,9 @@ class AppViewModel @JvmOverloads constructor(
         val now = System.currentTimeMillis()
         val saves = historyRuns.values.filter { it.dirty }.map { run ->
             run.dirty = false
+            // Each card is its host's last attempt; the earlier ones are saved already, and stay.
             val hosts = broadcastResults.filter { broadcastCardRun[it.serverId] == run.runKey }.map { item ->
-                FleetRunHistory.host(item.serverId, item.serverName, item.status.name, item.note, item.output, item.truncated)
+                FleetRunHistory.host(item.serverId, item.serverName, item.status.name, item.note, item.output, item.truncated, item.attempt)
             }
             FleetRunEntity(
                 runKey = run.runKey,
@@ -15429,7 +15570,12 @@ class AppViewModel @JvmOverloads constructor(
                 scriptName = run.scriptName,
                 source = run.source,
                 pushedFile = run.pushedFile,
-                sudo = run.sudo,
+                sudo = run.options.sudo,
+                inTmux = run.options.inTmux,
+                batchSize = run.options.batchSize,
+                stopOnFailure = run.options.stopOnFailure,
+                failurePercent = run.options.failurePercent,
+                timeoutMs = run.options.timeoutMs,
             ) to hosts
         }
         // A run a retry took every card from is saved already and is done with.
@@ -15458,7 +15604,6 @@ class AppViewModel @JvmOverloads constructor(
         command: String,
         resolvedIds: List<Int>? = null,
         paramValues: Map<String, String> = emptyMap(),
-        keepOtherResults: Boolean = false,
         // FleetRunHistory.SOURCE_*, for the run history.
         source: String = FleetRunHistory.SOURCE_FLEET,
         // A file to push instead of a command; [command] is then where it goes.
@@ -15469,23 +15614,18 @@ class AppViewModel @JvmOverloads constructor(
         if (command.isBlank()) return
         if (isBroadcastExecuting) return
         if (!sudo) {
-            startFleetBroadcast(command, resolvedIds, paramValues, keepOtherResults, source, push, sudo = false)
+            startFleetBroadcast(command, resolvedIds, paramValues, source, push, sudo = false)
             return
         }
         // One answer covers this run's hosts; the next run with sudo asks again.
-        val app = getApplication<Application>()
         val hosts = resolvedIds?.let { ids -> servers.value.filter { it.id in ids } } ?: servers.value.filter { broadcastTargets.matches(it) }
-        val named = hosts.take(SUDO_NAMED_HOSTS).joinToString(", ") { it.name } + if (hosts.size > SUDO_NAMED_HOSTS) ", …" else ""
-        pendingSudoAction = PendingSudoAction(app.resources.getQuantityString(R.plurals.broadcast_sudo_hosts, hosts.size, hosts.size, named)) {
-            startFleetBroadcast(command, resolvedIds, paramValues, keepOtherResults, source, push, sudo = true)
-        }
+        askSudoForFleet(hosts) { startFleetBroadcast(command, resolvedIds, paramValues, source, push, sudo = true) }
     }
 
     private fun startFleetBroadcast(
         command: String,
         resolvedIds: List<Int>?,
         paramValues: Map<String, String>,
-        keepOtherResults: Boolean,
         source: String,
         push: FleetPush?,
         sudo: Boolean,
@@ -15493,19 +15633,18 @@ class AppViewModel @JvmOverloads constructor(
         if (command.isBlank()) return
         if (isBroadcastExecuting) return
         val cmd = command.trim()
-        // A retry runs the last command again, whatever the picker shows now.
-        val scriptName = when {
-            push != null -> null
-            source == FleetRunHistory.SOURCE_RETRY -> lastBroadcastScriptName
-            else -> broadcastPreset?.takeIf { it.command.trim() == cmd }?.name
-        }
+        val scriptName = if (push != null) null else broadcastPreset?.takeIf { it.command.trim() == cmd }?.name
         val targets = broadcastTargets
-        // A push is one SFTP transfer per host, with nothing to keep running in tmux. A sudo
-        // password cannot be handed to a command inside tmux without leaving it on the host.
-        val inTmux = broadcastInTmux && push == null && !sudo
         val batchSize = broadcastBatchSize
-        val stopOnFailure = broadcastStopOnFailure && batchSize > 0
-        val failurePercent = broadcastFailurePercent
+        val options = FleetRunOptions(
+            sudo = sudo,
+            // A push is one SFTP transfer per host, with nothing to keep running in tmux. A sudo
+            // password cannot be handed to a command inside tmux without leaving it on the host.
+            inTmux = broadcastInTmux && push == null && !sudo,
+            batchSize = batchSize,
+            stopOnFailure = broadcastStopOnFailure && batchSize > 0,
+            failurePercent = broadcastFailurePercent,
+        )
         val runId = UUID.randomUUID().toString().replace("-", "").take(10)
         lastBroadcastCommand = cmd
         lastBroadcastParams = paramValues
@@ -15513,14 +15652,12 @@ class AppViewModel @JvmOverloads constructor(
         lastBroadcastScriptName = scriptName
         lastBroadcastPush.takeIf { it != push }?.let { previous -> lastBroadcastPush = push; discardFleetPushFile(previous) }
         lastBroadcastPush = push
-        lastBroadcastSudo = sudo
+        lastBroadcastOptions = options
         broadcastStopRequested = false
         isBroadcastExecuting = true
-        if (!keepOtherResults) {
-            broadcastResults.clear()
-            broadcastCardRun.clear()
-            historyRuns.clear()
-        }
+        broadcastResults.clear()
+        broadcastCardRun.clear()
+        historyRuns.clear()
 
         broadcastJob = viewModelScope.launch {
             val allServers = repository.getAllServers()
@@ -15538,85 +15675,95 @@ class AppViewModel @JvmOverloads constructor(
                 isBroadcastExecuting = false
                 return@launch
             }
-            historyRuns[runId] = PendingFleetRun(runId, System.currentTimeMillis(), cmd, scriptName, source, pushedFile = push?.fileName, sudo = sudo)
-            selected.forEach { broadcastCardRun[it.id] = runId }
-            val operationId = "fleet-broadcast-${UUID.randomUUID()}"
-            LongOperationNotifications.start(
-                getApplication(),
-                operationId,
-                push?.let { getApplication<Application>().getString(R.string.fleet_push_running, it.fileName, selected.size) }
-                    ?: "Running command on ${selected.size} hosts",
-                destination = "fleet",
-            )
-            var succeeded = false
-            var cancelled = false
-            // A rolling run's later hosts wait their turn; the rest start at once.
-            val batches = broadcastBatches(selected, batchSize)
-            val waiting = if (batches.size > 1) BroadcastStatus.Waiting else BroadcastStatus.Running
-            val fresh = selected.map { BroadcastResultItem(serverId = it.id, serverName = it.name, status = waiting) }
-            if (keepOtherResults) {
-                fresh.forEach { item ->
-                    val index = broadcastResults.indexOfFirst { it.serverId == item.serverId }
-                    if (index >= 0) broadcastResults[index] = item else broadcastResults.add(item)
-                }
-            } else {
-                broadcastResults.addAll(fresh)
-            }
-            val app = getApplication<Application>()
-            val limiter = Semaphore(BROADCAST_PARALLEL)
-            suspend fun runBatch(batch: List<ServerEntity>) = coroutineScope {
-                batch.map { srv ->
-                    async {
-                        limiter.withPermit {
-                            updateBroadcastResult(srv.id) { it.copy(status = BroadcastStatus.Running) }
-                            when {
-                                push != null -> pushFileToHost(srv, push, sudo)
-                                inTmux -> broadcastHostInTmux(srv, cmd, runId)
-                                else -> broadcastHostPlain(srv, cmd, sudo)
-                            }
+            val run = PendingFleetRun(runId, System.currentTimeMillis(), cmd, scriptName, source, pushedFile = push?.fileName, options = options)
+            historyRuns[runId] = run
+            runFleetHosts(run, selected, push, attempts = emptyMap())
+        }
+    }
+
+    /**
+     * Runs [run]'s command, or pushes [push], on [selected] as [run]'s options say, each host's
+     * card becoming its attempt in [attempts] (1 for a host not in it; a retry's are the next):
+     * every host at once, or a rolling run's batches, stopping as its failure limit says, each
+     * batch within the run's time limit unless it runs in tmux. Runs in the Broadcast job.
+     */
+    private suspend fun runFleetHosts(run: PendingFleetRun, selected: List<ServerEntity>, push: FleetPush?, attempts: Map<Int, Int>) {
+        val options = run.options
+        val cmd = run.command
+        selected.forEach { broadcastCardRun[it.id] = run.runKey }
+        val operationId = "fleet-broadcast-${UUID.randomUUID()}"
+        LongOperationNotifications.start(
+            getApplication(),
+            operationId,
+            push?.let { getApplication<Application>().getString(R.string.fleet_push_running, it.fileName, selected.size) }
+                ?: "Running command on ${selected.size} hosts",
+            destination = "fleet",
+        )
+        var succeeded = false
+        var cancelled = false
+        // A rolling run's later hosts wait their turn; the rest start at once.
+        val batches = broadcastBatches(selected, options.batchSize)
+        val waiting = if (batches.size > 1) BroadcastStatus.Waiting else BroadcastStatus.Running
+        // A retried host's card becomes its new attempt; the other cards keep their results.
+        selected.map { BroadcastResultItem(serverId = it.id, serverName = it.name, status = waiting, attempt = attempts[it.id] ?: 1) }.forEach { item ->
+            val index = broadcastResults.indexOfFirst { it.serverId == item.serverId }
+            if (index >= 0) broadcastResults[index] = item else broadcastResults.add(item)
+        }
+        val timeoutMs = options.timeoutMs.takeIf { it > 0 } ?: BROADCAST_TIMEOUT_MS
+        val app = getApplication<Application>()
+        val limiter = Semaphore(BROADCAST_PARALLEL)
+        suspend fun runBatch(batch: List<ServerEntity>) = coroutineScope {
+            batch.map { srv ->
+                async {
+                    limiter.withPermit {
+                        updateBroadcastResult(srv.id) { it.copy(status = BroadcastStatus.Running) }
+                        when {
+                            push != null -> pushFileToHost(srv, push, options.sudo)
+                            options.inTmux -> broadcastHostInTmux(srv, cmd, FleetRetry.tmuxRunId(run.runKey, attempts[srv.id] ?: 1))
+                            else -> broadcastHostPlain(srv, cmd, options.sudo)
                         }
                     }
-                }.awaitAll()
-            }
-            try {
-                var failedSoFar = 0
-                for ((index, batch) in batches.withIndex()) {
-                    // A tmux run outlives a dropped connection, so it is not cut off at the plain
-                    // broadcast's limit; Stop ends it. The limit is per batch, so a long rolling run
-                    // is not cut off at the total.
-                    if (inTmux) runBatch(batch) else withTimeout(BROADCAST_TIMEOUT_MS) { runBatch(batch) }
-                    val failed = batch.filter { host -> broadcastResults.firstOrNull { it.serverId == host.id }?.status != BroadcastStatus.Success }
-                    failedSoFar += failed.size
-                    if (stopOnFailure && index < batches.lastIndex && broadcastFailuresExceed(failedSoFar, selected.size, failurePercent)) {
-                        markWaitingBroadcastsNotRun(
-                            if (failurePercent == 0) {
-                                app.getString(R.string.broadcast_not_run_after_failure, failed.first().name)
-                            } else {
-                                app.getString(R.string.broadcast_not_run_over_threshold, failedSoFar, selected.size, failurePercent)
-                            },
-                        )
-                        break
-                    }
                 }
-                succeeded = selected.all { host -> broadcastResults.firstOrNull { it.serverId == host.id }?.status == BroadcastStatus.Success }
-            } catch (e: TimeoutCancellationException) {
-                markRunningBroadcastsFailed(app.getString(R.string.broadcast_timed_out, BROADCAST_TIMEOUT_MS / 60_000))
-                markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_timed_out))
-            } catch (e: CancellationException) {
-                cancelled = true
-                if (inTmux && broadcastStopRequested) stopBroadcastTmuxRuns(selected.map { it.id })
-                markRunningBroadcastsFailed(app.getString(R.string.broadcast_stopped))
-                markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_stopped))
-            } finally {
-                broadcastJob = null
-                updateBroadcastExecuting()
-                LongOperationNotifications.finish(
-                    getApplication(),
-                    operationId,
-                    succeeded,
-                    cancelled = cancelled,
-                )
+            }.awaitAll()
+        }
+        try {
+            var failedSoFar = 0
+            for ((index, batch) in batches.withIndex()) {
+                // A tmux run outlives a dropped connection, so it is not cut off at the plain
+                // broadcast's limit; Stop ends it. The limit is per batch, so a long rolling run
+                // is not cut off at the total.
+                if (options.inTmux) runBatch(batch) else withTimeout(timeoutMs) { runBatch(batch) }
+                val failed = batch.filter { host -> broadcastResults.firstOrNull { it.serverId == host.id }?.status != BroadcastStatus.Success }
+                failedSoFar += failed.size
+                if (options.stopOnFailure && index < batches.lastIndex && broadcastFailuresExceed(failedSoFar, selected.size, options.failurePercent)) {
+                    markWaitingBroadcastsNotRun(
+                        if (options.failurePercent == 0) {
+                            app.getString(R.string.broadcast_not_run_after_failure, failed.first().name)
+                        } else {
+                            app.getString(R.string.broadcast_not_run_over_threshold, failedSoFar, selected.size, options.failurePercent)
+                        },
+                    )
+                    break
+                }
             }
+            succeeded = selected.all { host -> broadcastResults.firstOrNull { it.serverId == host.id }?.status == BroadcastStatus.Success }
+        } catch (e: TimeoutCancellationException) {
+            markRunningBroadcastsFailed(app.getString(R.string.broadcast_timed_out, (timeoutMs / 60_000).coerceAtLeast(1L)))
+            markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_timed_out))
+        } catch (e: CancellationException) {
+            cancelled = true
+            if (options.inTmux && broadcastStopRequested) stopBroadcastTmuxRuns(selected.map { it.id })
+            markRunningBroadcastsFailed(app.getString(R.string.broadcast_stopped))
+            markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_stopped))
+        } finally {
+            broadcastJob = null
+            updateBroadcastExecuting()
+            LongOperationNotifications.finish(
+                getApplication(),
+                operationId,
+                succeeded,
+                cancelled = cancelled,
+            )
         }
     }
 
@@ -15884,7 +16031,9 @@ class AppViewModel @JvmOverloads constructor(
     /** A host that had no tmux: installs it, behind the sudo check, then starts the run there. */
     fun installTmuxForBroadcast(serverId: Int) {
         val cmd = lastBroadcastCommand.takeIf { it.isNotBlank() } ?: return
-        val runId = lastBroadcastRunId
+        val card = broadcastResults.firstOrNull { it.serverId == serverId } ?: return
+        // The host's attempt's own tmux run, as it would have started it.
+        val runId = FleetRetry.tmuxRunId(broadcastCardRun[serverId] ?: lastBroadcastRunId, card.attempt)
         viewModelScope.launch {
             val srv = repository.getServerById(serverId) ?: return@launch
             installHostTool(srv, HostTool.Tmux) {
@@ -16621,11 +16770,13 @@ class AppViewModel @JvmOverloads constructor(
                 val wifi = CurrentWifi.state.value.name
                 val before = repository.tunnelDirectWifi(id).orEmpty()
                 val direct = directWifi?.let(TunnelNetworks::stored) ?: before
+                val oldName = repository.getTunnel(id)?.name
                 repository.updateTunnel(id, trimmedName, config?.takeIf { it.isNotBlank() }, direct, newNode)
                 if (!config.isNullOrBlank()) withContext(Dispatchers.IO) { TunnelManager.stop(id) }
                 if (newNode) TailscaleNetwork.forget(id)
                 // Naming, or no longer naming, the Wi-Fi the phone is on moves its hosts now.
                 routesMoved(RouteChanges.onListSaved(id, before, direct, wifi))
+                if (oldName != null && oldName != trimmedName) recheckTunnelDownIn(id)
             }
         }
         return result.exceptionOrNull()?.let { it.message ?: "The tunnel could not be saved." }
@@ -16666,6 +16817,18 @@ class AppViewModel @JvmOverloads constructor(
         if (moved.tunnelled.isNotEmpty()) leaveRouteOf(moved.tunnelled, nowDirect = false)
         RouteChanges.announce(moved)
         viewModelScope.launch(Dispatchers.IO) { recheckHostsOf(moved.tunnels) }
+    }
+
+    /**
+     * A renamed tunnel's hosts and shares that show why it carries nothing said so in its old name
+     * (the reason is the tunnel's own words): checks them again now, so it reads in the new one.
+     * Badges need no check: they look the name up as they show ([TunnelManager.names]).
+     */
+    private suspend fun recheckTunnelDownIn(tunnelId: Int) {
+        val hosts = repository.getAllServers().any { it.tunnelId == tunnelId && it.id in tunnelDownReasons }
+        if (hosts) viewModelScope.launch(Dispatchers.IO) { recheckHostsOf(setOf(tunnelId)) }
+        val shares = repository.getAllNetworkShares().filter { it.tunnelId == tunnelId && it.id in shareTunnelDownReasons }
+        for (share in shares) viewModelScope.launch(Dispatchers.IO) { updateNetworkShareAvailability(share) }
     }
 
     /** Checks the hosts of [tunnelIds] again now, shown as being checked until each answers. */
@@ -18747,8 +18910,11 @@ class AppViewModel @JvmOverloads constructor(
                         }
                         val importedFleetRuns = if (!closedSelection.fleetHistory) 0 else repository.restoreFleetRuns(
                             BackupHistory.fleetRunsFrom(root.optJSONArray("fleetRuns")).map { (run, hosts) ->
-                                var elsewhere = 0
-                                run to hosts.map { h -> h.copy(serverId = serverIdMap[h.serverId] ?: --elsewhere) }.distinctBy { it.serverId }
+                                // A host not on this phone matches none of its hosts; its attempts stay one host's.
+                                val elsewhere = HashMap<Int, Int>()
+                                run to hosts.map { h ->
+                                    h.copy(serverId = serverIdMap[h.serverId] ?: elsewhere.getOrPut(h.serverId) { -(elsewhere.size + 1) })
+                                }.distinctBy { it.serverId to it.attempt }
                             },
                         )
                         val importedAssistantCalls = if (!closedSelection.assistantLog) 0 else {

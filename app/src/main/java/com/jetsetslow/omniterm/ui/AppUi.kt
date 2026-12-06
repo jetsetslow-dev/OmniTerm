@@ -2193,35 +2193,25 @@ fun ServersMainView(viewModel: AppViewModel) {
                         Icon(
                             Icons.AutoMirrored.Filled.Sort,
                             contentDescription = stringResource(R.string.sort_hosts),
-                            tint = if (viewModel.hostSort != HostSort.Name) MaterialTheme.colorScheme.primary else OmniTheme.status.muted,
+                            tint = if (viewModel.hostSort != HostSort.Name || viewModel.hostSortDirection != SortDirection.Natural) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                OmniTheme.status.muted
+                            },
                         )
                     }
-                    DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                        HostSort.entries.forEach { sort ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        stringResource(
-                                            when (sort) {
-                                                HostSort.Name -> R.string.sort_by_name
-                                                HostSort.Status -> R.string.sort_by_status
-                                                HostSort.Health -> R.string.sort_by_health
-                                                HostSort.Latency -> R.string.sort_by_latency
-                                                HostSort.Cpu -> R.string.sort_by_cpu
-                                                HostSort.Memory -> R.string.sort_by_memory
-                                            }
-                                        )
-                                    )
-                                },
-                                leadingIcon = {
-                                    if (sort == viewModel.hostSort) Icon(Icons.Filled.Check, contentDescription = null)
-                                },
-                                onClick = {
-                                    showSortMenu = false
-                                    viewModel.updateHostSort(sort)
-                                },
-                            )
-                        }
+                    // Each order both ways (owner, 2026-12-01): online or offline first, CPU high or low first, ...
+                    OverflowDropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                        SortMenuItems(
+                            choices = HostOrder.ALL,
+                            selected = HostOrder(viewModel.hostSort, viewModel.hostSortDirection),
+                            label = { stringResource(hostOrderLabel(it)) },
+                            onPick = { order ->
+                                showSortMenu = false
+                                viewModel.updateHostSort(order.sort, order.direction)
+                            },
+                            tag = { "hosts.sort.${it.sort.settingValue}.${it.direction.settingValue}" },
+                        )
                     }
                 }
                 IconButton(
@@ -2332,6 +2322,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                 viewModel.hostSort,
                 health = { viewModel.currentHealthScore(it) },
                 live = { viewModel.currentMetricsForServer(it.id) },
+                direction = viewModel.hostSortDirection,
             )
 
             if (filteredList.isEmpty()) {
@@ -2393,7 +2384,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         .padding(horizontal = 12.dp)
                         .testTag("hosts.list"),
                     state = rememberTopAnchoredLazyListState(
-                        order = Triple(viewModel.hostSort, viewModel.serverSearchText, viewModel.selectedGroupChip),
+                        order = Triple(HostOrder(viewModel.hostSort, viewModel.hostSortDirection), viewModel.serverSearchText, viewModel.selectedGroupChip),
                         keys = filteredList.map { it.id },
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -3902,4 +3893,18 @@ private fun AutoRefreshOffLine(viewModel: AppViewModel, server: ServerEntity) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).testTag("server.autoRefreshOff.${server.id}"),
     )
+}
+
+/** The Hosts sort menu's name for [order], saying which way it runs. */
+@androidx.annotation.StringRes
+internal fun hostOrderLabel(order: HostOrder): Int {
+    val natural = order.direction == SortDirection.Natural
+    return when (order.sort) {
+        HostSort.Name -> if (natural) R.string.sort_by_name else R.string.sort_by_name_reversed
+        HostSort.Status -> if (natural) R.string.sort_by_status else R.string.sort_by_status_reversed
+        HostSort.Health -> if (natural) R.string.sort_by_health else R.string.sort_by_health_reversed
+        HostSort.Latency -> if (natural) R.string.sort_by_latency else R.string.sort_by_latency_reversed
+        HostSort.Cpu -> if (natural) R.string.sort_by_cpu else R.string.sort_by_cpu_reversed
+        HostSort.Memory -> if (natural) R.string.sort_by_memory else R.string.sort_by_memory_reversed
+    }
 }

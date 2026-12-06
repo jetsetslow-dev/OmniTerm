@@ -5,6 +5,7 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.WolTargetEntity
 import com.jetsetslow.omniterm.ui.DEVICE_LOCAL_SETTINGS
 import com.jetsetslow.omniterm.ui.HostSort
+import com.jetsetslow.omniterm.ui.SortDirection
 import com.jetsetslow.omniterm.ui.sortHosts
 import com.jetsetslow.omniterm.ui.sshCommandFor
 import com.jetsetslow.omniterm.ui.wolTargetFor
@@ -28,8 +29,8 @@ class HostListTest {
     )
     private val health = mapOf(1 to -1, 2 to 80, 3 to 30, 4 to 95)
 
-    private fun order(sort: HostSort, live: Map<Int, HostMetrics> = emptyMap()) =
-        sortHosts(hosts, sort, health = { health.getValue(it.id) }, live = { live[it.id] }).map { it.name }
+    private fun order(sort: HostSort, live: Map<Int, HostMetrics> = emptyMap(), direction: SortDirection = SortDirection.Natural) =
+        sortHosts(hosts, sort, health = { health.getValue(it.id) }, live = { live[it.id] }, direction = direction).map { it.name }
 
     private fun reading(cpu: Float, memUsed: Long, memTotal: Long = 100) =
         HostMetrics(cpu, memUsed, memTotal, 0, 0, 0f, 0f, 0f, 0, 0)
@@ -76,6 +77,51 @@ class HostListTest {
         val live = hosts.associate { it.id to reading(cpu = 40f, memUsed = 50) }
         assertEquals(listOf("alpha", "bravo", "charlie", "delta"), order(HostSort.Cpu, live))
         assertEquals(listOf("alpha", "bravo", "charlie", "delta"), order(HostSort.Memory, live))
+    }
+
+    // Owner, 2026-12-01: "sort order is hardcoded, it should be user selectable i.e. online or
+    // offline first, cpu high or low first, name ascending or descending". Each order runs the
+    // other way too; hosts nothing is known about stay last either way.
+
+    @Test
+    fun `name runs Z to A the other way`() {
+        assertEquals(listOf("delta", "charlie", "bravo", "alpha"), order(HostSort.Name, direction = SortDirection.Reversed))
+    }
+
+    @Test
+    fun `status the other way puts offline hosts first and keeps names in order within each`() {
+        assertEquals(listOf("alpha", "charlie", "bravo", "delta"), order(HostSort.Status, direction = SortDirection.Reversed))
+    }
+
+    @Test
+    fun `health the other way is the highest score first, unscored hosts still last`() {
+        assertEquals(listOf("delta", "bravo", "charlie", "alpha"), order(HostSort.Health, direction = SortDirection.Reversed))
+    }
+
+    @Test
+    fun `latency the other way is slowest first, hosts that are not online still last`() {
+        assertEquals(listOf("bravo", "delta", "alpha", "charlie"), order(HostSort.Latency, direction = SortDirection.Reversed))
+    }
+
+    @Test
+    fun `cpu and memory the other way are lowest first, hosts without a reading still last`() {
+        val live = mapOf(
+            1 to reading(cpu = 5f, memUsed = 0, memTotal = 0),
+            2 to reading(cpu = 12f, memUsed = 90),
+            4 to reading(cpu = 73.5f, memUsed = 20),
+        )
+        assertEquals(listOf("alpha", "bravo", "delta", "charlie"), order(HostSort.Cpu, live, SortDirection.Reversed))
+        assertEquals(listOf("delta", "bravo", "alpha", "charlie"), order(HostSort.Memory, live, SortDirection.Reversed))
+    }
+
+    @Test
+    fun `the direction is kept as a setting a backup carries, and defaults to each order's own`() {
+        assertEquals(SortDirection.Natural, SortDirection.fromSetting(null))
+        assertEquals(SortDirection.Natural, SortDirection.fromSetting("bogus"))
+        assertEquals(SortDirection.Reversed, SortDirection.fromSetting(SortDirection.Reversed.settingValue))
+        assertFalse("a settings backup carries the direction", "host_sort_direction" in DEVICE_LOCAL_SETTINGS)
+        // Natural is today's order for every key, so a phone without the setting sorts as before.
+        for (sort in HostSort.entries) assertEquals(order(sort), order(sort, direction = SortDirection.Natural))
     }
 
     @Test

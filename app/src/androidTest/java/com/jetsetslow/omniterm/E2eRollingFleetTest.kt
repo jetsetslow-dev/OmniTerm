@@ -39,10 +39,13 @@ import java.util.UUID
 
 /**
  * A rolling Fleet run over SSH to the repository's provisioned disposable host, listed twice: one
- * host at a time, the first fails, so the second is not run; Retry runs both again, and the two,
- * ending the same way, share one card, in Broadcast and in History, and one section of the report
- * that Share hands to the share sheet as a file. Allowing half the hosts to fail, the second runs
- * after the first fails, and the cards can be narrowed to the failed host or to a text.
+ * host at a time, the first fails, so the second is not run. The second card's own Retry runs it
+ * alone, then "Retry all failed (1)" the first (owner, 2026-12-04: "retry individually as well as
+ * retry all failed"): each is its host's second attempt in the same run, and the two, ending the
+ * same way, share one card, in Broadcast and in History, and one section of the report that Share
+ * hands to the share sheet as a file. A run saved as Tasker saves one is retried from History.
+ * Allowing half the hosts to fail, the second runs after the first fails, and the cards can be
+ * narrowed to the failed host or to a text.
  */
 class E2eRollingFleetTest {
     @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
@@ -87,6 +90,7 @@ class E2eRollingFleetTest {
                 }
         }
         var monitoring = false
+        val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
         try {
             withTimeout(15_000) { while (vm.servers.value.none { it.id == copyId }) delay(20) }
             val previousProbe = vm.lastTelemetryStartMs
@@ -135,13 +139,31 @@ class E2eRollingFleetTest {
             assertEquals("Exited with status 3.", first[0].note)
             assertEquals("Not run: ${first[0].serverName} did not succeed, and the run stops on a failure.", first[1].note)
             composeRule.onNodeWithText("not run").assertIsDisplayed()
+            composeRule.onNodeWithText("Retry all failed (2)").assertIsDisplayed()
+            composeRule.onNodeWithTag("fleet.output.${first[0].serverId}.retry").assertIsDisplayed()
+            composeRule.saveScreen("fleet-retry-1-each-failed-card-has-retry")
+
+            // The host that was not run, on its own: the run's rolling choice says one at a time.
+            composeRule.onNodeWithTag("fleet.output.${first[1].serverId}.retry").performScrollTo().performClick()
+            composeRule.onNodeWithText("Run again on 1 host?").assertIsDisplayed()
+            composeRule.saveScreen("fleet-retry-2-one-host-confirmation")
+            composeRule.onNodeWithText("Run").performClick()
+            withTimeout(60_000) { while (!vm.isBroadcastExecuting) delay(20) }
+            withTimeout(90_000) { while (vm.isBroadcastExecuting) delay(50) }
+            val one = vm.broadcastResults.toList()
+            assertEquals(one.toString(), listOf(BroadcastStatus.Failure to 1, BroadcastStatus.Success to 2), one.map { it.status to it.attempt })
+            composeRule.onNodeWithTag("fleet.output.${first[1].serverId}.attempt", useUnmergedTree = true).assertTextEquals("Attempt 2")
+            composeRule.onNodeWithText("Retry all failed (1)").assertIsDisplayed()
+            composeRule.saveScreen("fleet-retry-3-one-retried-attempt-2")
 
             composeRule.onNodeWithTag("fleet.broadcast.retry").performClick()
-            composeRule.onNodeWithText("Run again on 2 hosts?").assertIsDisplayed()
+            composeRule.onNodeWithText("Run again on 1 host?").assertIsDisplayed()
             composeRule.onNodeWithText("Run").performClick()
             withTimeout(60_000) { while (!vm.isBroadcastExecuting) delay(20) }
             withTimeout(90_000) { while (vm.isBroadcastExecuting) delay(50) }
             val retried = vm.broadcastResults.toList()
+            assertEquals("each is its host's second attempt", listOf(2, 2), retried.map { it.attempt })
+            composeRule.saveScreen("fleet-retry-4-all-retried")
             assertEquals(retried.toString(), listOf(BroadcastStatus.Success, BroadcastStatus.Success), retried.map { it.status })
             assertEquals("The cards keep their order", first.map { it.serverId }, retried.map { it.serverId })
             retried.forEach { assertTrue(it.output, it.output.contains("again")) }
@@ -160,18 +182,59 @@ class E2eRollingFleetTest {
             assertEquals(Intent.ACTION_SEND, send.action)
             val report = checkNotNull(send.getStringExtra(Intent.EXTRA_TEXT)) { "A short run goes in the message too" }
             assertTrue(report, report.startsWith("$ $command\n"))
-            assertTrue("The two hosts share one section", report.contains("== $names · complete\nagain"))
+            assertTrue("The two hosts share one section", report.contains("== $names · Attempt 2 · complete\nagain"))
             val uri = checkNotNull(IntentCompat.getParcelableExtra(send, Intent.EXTRA_STREAM, Uri::class.java))
             assertTrue("The receiving app may read the file", send.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
             val attached = context.contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }
             assertEquals("The attached file is the same run, through the app's provider", report, attached)
 
-            // The retry in History shows them the same way.
-            val retry = repository.fleetRunsFlow.first().maxBy { it.run.startedAt }.run
+            // The retries are the run's, in History: one run, each host's two attempts, the
+            // retried two sharing one card as on Broadcast.
+            val runs = repository.fleetRunsFlow.first()
+            val retry = runs.maxBy { it.run.startedAt }.run
+            assertEquals("one run, not one for each retry", 2, repository.fleetRunHosts(retry.id).count { it.attempt == 2 })
+            assertEquals(2, runs.single { it.run.id == retry.id }.succeeded)
             composeRule.runOnUiThread { vm.openFleetRun(retry.runKey) }
             composeRule.waitUntil(10_000) { runCatching { composeRule.onNodeWithTag("fleet.history.details").assertExists() }.isSuccess }
             // The live card and the history's: the same tag, in two windows.
             composeRule.onAllNodesWithTag(shared).assertCountEquals(2).assertAll(hasText(names))
+            composeRule.saveScreen("fleet-retry-5-history-keeps-both-attempts")
+            composeRule.onNodeWithText("Back").performClick()
+            composeRule.onNodeWithText("Close").performClick()
+            composeRule.waitForIdle()
+
+            // A run Tasker started that failed on the host, saved as the automation runner saves one,
+            // is retried from History: the run comes onto the cards and the host's second attempt
+            // is added to it (owner: "offered for Tasker/MCP-started runs in History too").
+            val tasker = "e2e-tasker-${UUID.randomUUID().toString().take(8)}"
+            repository.recordFleetRun(
+                com.jetsetslow.omniterm.data.FleetRunEntity(
+                    runKey = tasker, startedAt = System.currentTimeMillis(), finishedAt = System.currentTimeMillis(),
+                    command = "echo tasker-retry-ok", source = com.jetsetslow.omniterm.data.FleetRunHistory.SOURCE_AUTOMATION,
+                    timeoutMs = com.jetsetslow.omniterm.data.Automation.RUN_TIMEOUT_MS,
+                ),
+                listOf(com.jetsetslow.omniterm.data.FleetRunHistory.host(host.id, host.name, BroadcastStatus.Failure.name, "Exited with status 1.", "", truncated = false)),
+            )
+            val taskerRun = repository.fleetRunsFlow.first { runs -> runs.any { it.run.runKey == tasker } }.single { it.run.runKey == tasker }.run
+            composeRule.runOnUiThread { vm.openFleetRun(tasker) }
+            composeRule.waitUntil(10_000) { runCatching { composeRule.onNodeWithTag("fleet.history.retry").assertExists() }.isSuccess }
+            composeRule.onNodeWithTag("fleet.history.retry").assertTextEquals("Retry all failed (1)")
+            composeRule.saveScreen("fleet-retry-6-history-tasker-run")
+            composeRule.onNodeWithTag("fleet.history.retry").performClick()
+            composeRule.onNodeWithText("Run again on 1 host?").assertIsDisplayed()
+            composeRule.saveScreen("fleet-retry-7-history-retry-confirmation")
+            composeRule.onNodeWithText("Run").performClick()
+            withTimeout(60_000) { while (!vm.isBroadcastExecuting) delay(20) }
+            withTimeout(90_000) { while (vm.isBroadcastExecuting) delay(50) }
+            assertEquals(listOf(Triple(host.id, BroadcastStatus.Success, 2)), vm.broadcastResults.map { Triple(it.serverId, it.status, it.attempt) })
+            withTimeout(10_000) { while (repository.fleetRunHosts(taskerRun.id).size < 2) delay(50) }
+            assertEquals(
+                "Tasker's run, with the host's second attempt",
+                listOf("Failure" to 1, "Success" to 2),
+                repository.fleetRunHosts(taskerRun.id).map { it.status to it.attempt },
+            )
+            assertEquals(com.jetsetslow.omniterm.data.FleetRunHistory.SOURCE_AUTOMATION, repository.fleetRunsFlow.first().single { it.run.runKey == tasker }.run.source)
+            composeRule.saveScreen("fleet-retry-8-history-retry-done")
 
             // Allowing half the hosts to fail, the second runs after the first fails. Coming back to
             // Broadcast with no cards shows its controls again, and closes the history.
@@ -242,6 +305,7 @@ class E2eRollingFleetTest {
                 vm.navigateTo(originalScreen)
             }
             repository.deleteServerAndDependents(copyId)
+            runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
         }
     }
 

@@ -51,7 +51,7 @@ class TunnelRouteTest {
     fun aTunnelThatIsNotRunningCarriesNothing() {
         LiveRoutes.record(HOST, LiveRoutes.COMMANDS, WG)
         for (state in listOf(TunnelStates.STARTING, TunnelStates.NEEDS_LOGIN, TunnelStates.FAILED)) {
-            assertNull(state, route(mapOf(WG to status("home-wg", state))))
+            assertNull(state, route(mapOf(WG to status(state))))
         }
         assertNull("stopped", route(emptyMap()))
     }
@@ -82,12 +82,12 @@ class TunnelRouteTest {
     }
 
     private fun route(
-        tunnels: Map<Int, TunnelStatus> = mapOf(WG to status("home-wg", TunnelStates.RUNNING)),
+        tunnels: Map<Int, TunnelStatus> = mapOf(WG to status(TunnelStates.RUNNING)),
         subject: String = HOST,
         use: String? = null,
-    ) = LiveRoutes.route(LiveRoutes.through.value, tunnels, subject, use)
+    ) = LiveRoutes.route(LiveRoutes.through.value, tunnels, mapOf(WG to "home-wg"), subject, use)
 
-    private fun status(name: String, state: String) = TunnelStatus(0, 0, 0, 0, state = state, name = name)
+    private fun status(state: String) = TunnelStatus(0, 0, 0, 0, state = state)
 
     private fun transport(): TerminalSession = mockk<TerminalSession>(relaxed = true).also {
         val closed = MutableStateFlow(false)

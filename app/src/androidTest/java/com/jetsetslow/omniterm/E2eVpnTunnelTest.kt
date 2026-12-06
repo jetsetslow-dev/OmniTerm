@@ -40,6 +40,7 @@ import org.junit.Test
  * - on a Wi-Fi a tunnel is listed as not needed on, its host is reached directly, and off that
  *   list it is behind the tunnel again;
  * - a bookmark on a host reached through the tunnel shows its badge in Files' Bookmarks;
+ * - renamed in its editor while it runs, the tunnel's new name is on the host's badge at once;
  * - a tunnel whose peer never answers is named as the reason its host is offline ("is not
  *   answering"), and a host whose route changes (its tunnel's Wi-Fi list saved, the phone leaving
  *   or rejoining that Wi-Fi) is checked again over its new route without a refresh;
@@ -121,6 +122,24 @@ class E2eVpnTunnelTest {
             // which would go directly, is refused.
             composeRule.assertTunnelBadge(vm, inside, tunnel.id, tunnelName, shot = "vpn-badge-through-tunnel")
             composeRule.assertBookmarkBadge(vm, inside, tunnelName, shot = "vpn-bookmark-badge")
+            // Renamed in its editor while it runs (owner, 2026-12-01: "when an existing tunnel name
+            // is updated the server on which it is configured still shows the old name"): the
+            // host's badge names the new name, and the tunnel keeps running. Then its name again.
+            val renamed = "E2E WG renamed $stamp"
+            composeRule.runOnUiThread { vm.navigateTo(Screen.VpnTunnels) }
+            composeRule.waitUntil(15_000) { has("vpn.edit.${tunnel.id}") }
+            composeRule.onNodeWithTag("vpn.edit.${tunnel.id}").performClick()
+            composeRule.waitUntil(10_000) { has("vpn.name") }
+            composeRule.onNodeWithTag("vpn.name").performTextReplacement(renamed)
+            composeRule.onNodeWithTag("vpn.save").performClick()
+            composeRule.waitUntil(15_000) { vm.tunnels.value.any { it.id == tunnel.id && it.name == renamed } }
+            assertTrue("the rename did not stop the tunnel", TunnelManager.statuses.value[tunnel.id] != null)
+            composeRule.assertTunnelBadge(vm, inside, tunnel.id, renamed, shot = "vpn-badge-renamed")
+            var named: String? = "pending"
+            composeRule.runOnUiThread { vm.saveTunnel(tunnel.id, tunnelName, null) { named = it } }
+            composeRule.waitUntil(15_000) { named != "pending" }
+            assertEquals(null, named)
+            composeRule.waitUntil(15_000) { liveTunnelOf(inside)?.tunnelName == tunnelName }
             composeRule.assertHostPing(vm, vm.servers.value.single { it.id == inside }, tunnelName, refused = true, shot = "vpn-ping-refused")
 
             // A host that answers directly...
