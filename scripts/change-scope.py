@@ -27,8 +27,8 @@
   change-scope.py expired <suite>...
       the short-lived fixture credentials (short_lived in the map) those suites take that end before
       they could finish (their seconds and a build margin from now), one per line as
-      arg<TAB>renew command<TAB>when it ends (local time, or "missing"). device-sweep.sh does not
-      run a suite that takes one. Prints no credential.
+      arg<TAB>renew command<TAB>when it ends (local time, "missing" or "unreadable").
+      device-sweep.sh does not run a suite that takes one. Prints no credential.
   change-scope.py check
       the map's own consistency: every suite's class and opt-ins exist, every fixture name is one
       scripts/test-hosts.sh fills in, every area and suite named is defined, and the libraries it
@@ -243,7 +243,11 @@ def cmd_expired(names, now=None):
     for entry in config.get("short_lived", []):
         if entry["arg"] not in taken:
             continue
-        end = credential_end(entry)
+        try:
+            end = credential_end(entry)
+        except (ValueError, KeyError, IndexError, TypeError):  # json and base64 errors are ValueErrors
+            print("\t".join([entry["arg"], entry["renew"], "unreadable"]))
+            continue
         if end is None or end < deadline:
             when = "missing" if end is None else datetime.datetime.fromtimestamp(end).strftime("%Y-%m-%d %H:%M")
             print("\t".join([entry["arg"], entry["renew"], when]))

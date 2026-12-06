@@ -132,7 +132,7 @@ trap 'rm -rf "$WORK"' EXIT
 "${SCOPE[@]}" expired $(cut -f1 <<<"$LINES") >"$WORK/expired" ||
   { echo "device-sweep: could not read when the fixtures' credentials end (scripts/change-scope.py expired)" >&2; exit 2; }
 mapfile -t EXPIRED <"$WORK/expired"
-validity() { [[ "$2" == missing ]] && echo "$1 missing" || echo "$1 valid until $2"; }
+validity() { [[ "$2" == missing || "$2" == unreadable ]] && echo "$1 $2" || echo "$1 valid until $2"; }
 for entry in ${EXPIRED[@]+"${EXPIRED[@]}"}; do
   IFS=$'\t' read -r arg renew when <<<"$entry"
   echo "device-sweep: fixture credentials expired ($(validity "$arg" "$when")); renew them with $renew, then run again."

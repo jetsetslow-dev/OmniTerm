@@ -129,8 +129,8 @@ expect(any("short_lived nebula_config" in p for p in broken(lambda c: c["short_l
 # or the Nebula certificates' NotAfter), and a suite taking one is listed when it ends before the
 # suites could finish; suites taking neither, never. Nothing about the credential itself is printed.
 def nebula_pem(not_after):
-    tlv = lambda tag, body: bytes([tag, len(body)]) + body
-    details = tlv(0x80, b"lab") + tlv(0x85, (not_after - 86400).to_bytes(4, "big")) + tlv(0x86, not_after.to_bytes(4, "big"))
+    tlv = lambda tag, body: bytes([tag]) + (bytes([len(body)]) if len(body) < 128 else bytes([0x81, len(body)])) + body
+    details = tlv(0x80, b"OmniTerm disposable lab CA") + tlv(0x85, (not_after - 86400).to_bytes(4, "big")) + tlv(0x86, not_after.to_bytes(4, "big"))
     der = tlv(0x30, tlv(0xA0, details) + tlv(0x82, bytes(32)) + tlv(0x83, bytes(64)))
     return "-----BEGIN NEBULA CERTIFICATE V2-----\n" + base64.b64encode(der).decode() + "\n-----END NEBULA CERTIFICATE V2-----\n"
 
@@ -164,6 +164,10 @@ with tempfile.TemporaryDirectory() as tmp:
     expect(expired(root, ["share-nebula"], NOW), [NEBULA], "a certificate that ends before the suite could finish")
     phone.write_text(json.dumps({"pki": {"ca": nebula_pem(NOW + 86400), "cert": nebula_pem(NOW + 82800)}}))
     expect(expired(root, ["nebula", "share-nebula"], NOW), [], "fresh Nebula certificates")
+    phone.write_text(json.dumps({"pki": {"ca": "-----BEGIN NEBULA CERTIFICATE V2-----\nAAAA\n", "cert": ""}}))
+    expect(expired(root, ["nebula"], NOW), [NEBULA], "a Nebula configuration that cannot be read")
+    phone.write_text("{")
+    expect(expired(root, ["nebula"], NOW), [NEBULA], "a Nebula configuration that is not JSON")
     env.write_text(f"OMNITERM_TEST_TS_PHONE_KEY_EXPIRES={NOW - 1}\n")
     expect(expired(root, ["tailscale", "proxmox-tailnet"], NOW), [KEY], "an expired tailnet key")
     env.write_text("OMNITERM_TEST_TS_PHONE_KEY=x\n")
