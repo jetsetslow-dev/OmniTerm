@@ -311,8 +311,10 @@ state that a screen reads.
 - Dependabot cannot safely author complete Gradle checksums itself. Preserve
   `.github/workflows/dependabot-verification-metadata.yml`: it reads only the version catalog and
   never trusts metadata from the bot PR, regenerates on trusted `main`, and opens a separate fixup
-  PR without executing untrusted PR code under `pull_request_target`. Keep it scoped to Gradle
-  Dependabot branches. It requires the repository Actions setting that permits PR creation, but
+  PR without executing PR code. It runs on `pull_request`, with the job's `permissions:` raising
+  Dependabot's read-only token: GitHub blocks `pull_request_target` in public repositories by
+  default since 2026-12-02 (startup_failure, no job, no check), so no workflow may use it
+  (`scripts/test-workflow-guards.sh`). Keep it scoped to Gradle Dependabot branches. It requires the repository Actions setting that permits PR creation, but
   must never approve its own PR; independent review and normal branch protections still apply.
   It commits through the Git Data API so GitHub signs the commit, and fails rather than publish
   an unsigned one; keep it that way.
