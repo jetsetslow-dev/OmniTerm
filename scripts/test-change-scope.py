@@ -2,8 +2,11 @@
 """Pins scripts/change-scope.py: which device suites a change needs (scripts/device-suites.toml),
 when a gate step's inputs count as unchanged, and the map's own consistency check, each rule also
 shown failing."""
+import base64
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -117,6 +120,58 @@ expect(any("a script suite runs scripts/<name>.sh" in p
 expect(any("a script suite runs scripts/<name>.sh" in p
            for p in broken(lambda c: c["suite"]["crash-smoke"].update(script="/tmp/x.sh"))), True, "a script outside scripts/")
 expect(any("no [area.smoke]" in p for p in broken(lambda c: c["area"].pop("smoke"))), True, "no smoke area")
+expect(any("short_lived ts_key" in p for p in broken(lambda c: c["short_lived"][0].update(renew="rm -rf state"))),
+       True, "a short-lived credential renewed other than by test-hosts.sh")
+expect(any("short_lived nebula_config" in p for p in broken(lambda c: c["short_lived"][1].update(expires="age:3"))),
+       True, "a short-lived credential whose end cannot be read")
+
+# Short-lived fixture credentials: when each ends is read from the fixture state (a recorded time,
+# or the Nebula certificates' NotAfter), and a suite taking one is listed when it ends before the
+# suites could finish; suites taking neither, never. Nothing about the credential itself is printed.
+def nebula_pem(not_after):
+    tlv = lambda tag, body: bytes([tag, len(body)]) + body
+    details = tlv(0x80, b"lab") + tlv(0x85, (not_after - 86400).to_bytes(4, "big")) + tlv(0x86, not_after.to_bytes(4, "big"))
+    der = tlv(0x30, tlv(0xA0, details) + tlv(0x82, bytes(32)) + tlv(0x83, bytes(64)))
+    return "-----BEGIN NEBULA CERTIFICATE V2-----\n" + base64.b64encode(der).decode() + "\n-----END NEBULA CERTIFICATE V2-----\n"
+
+
+def expired(root, names, now):
+    saved, scope.ROOT = scope.ROOT, root
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            scope.cmd_expired(names, now=now)
+    finally:
+        scope.ROOT = saved
+    return [line.split("\t")[:2] for line in out.getvalue().splitlines()]
+
+
+NOW = 1_800_000_000
+expect(scope.nebula_not_after(nebula_pem(NOW + 5)), NOW + 5, "a Nebula V2 certificate's NotAfter")
+with tempfile.TemporaryDirectory() as tmp:
+    root = pathlib.Path(tmp)
+    (root / "scripts/test-hosts/.nebula").mkdir(parents=True)
+    phone = root / "scripts/test-hosts/.nebula/phone.json"
+    env = root / "scripts/test-hosts/.env"
+    NEBULA = ["nebula_config", "./scripts/test-hosts.sh nebula"]
+    KEY = ["ts_key", "./scripts/test-hosts.sh tailnet-phone"]
+    expect(expired(root, ["nebula", "tailscale"], NOW), [KEY, NEBULA], "missing fixture state")
+    phone.write_text(json.dumps({"pki": {"ca": nebula_pem(NOW - 60), "cert": nebula_pem(NOW + 82800)}}))
+    env.write_text(f"OMNITERM_TEST_TS_PHONE_KEY_EXPIRES={NOW + 86400}\n")
+    expect(expired(root, ["nebula", "tailscale", "vpn"], NOW), [NEBULA], "an expired Nebula CA")
+    expect(expired(root, ["vpn", "app-surfaces", "crash-smoke"], NOW), [], "suites taking no short-lived credential")
+    phone.write_text(json.dumps({"pki": {"ca": nebula_pem(NOW + 86400), "cert": nebula_pem(NOW + 600)}}))
+    expect(expired(root, ["share-nebula"], NOW), [NEBULA], "a certificate that ends before the suite could finish")
+    phone.write_text(json.dumps({"pki": {"ca": nebula_pem(NOW + 86400), "cert": nebula_pem(NOW + 82800)}}))
+    expect(expired(root, ["nebula", "share-nebula"], NOW), [], "fresh Nebula certificates")
+    env.write_text(f"OMNITERM_TEST_TS_PHONE_KEY_EXPIRES={NOW - 1}\n")
+    expect(expired(root, ["tailscale", "proxmox-tailnet"], NOW), [KEY], "an expired tailnet key")
+    env.write_text("OMNITERM_TEST_TS_PHONE_KEY=x\n")
+    os.utime(env, (NOW - 25 * 3600, NOW - 25 * 3600))
+    expect(expired(root, ["tailscale"], NOW), [KEY], "a key minted before its end was recorded, by the file's age")
+    os.utime(env, (NOW - 3600, NOW - 3600))
+    expect(expired(root, ["tailscale"], NOW), [], "a key minted an hour ago, by the file's age")
+
 with tempfile.TemporaryDirectory() as tmp:
     text = (HERE.parent / ".github/dependabot.yml").read_text()
     dropped = pathlib.Path(tmp) / "dropped.yml"

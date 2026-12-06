@@ -24,6 +24,11 @@
   change-scope.py setup-failures
       the output lines that mean the device, not the app, failed a suite (device-sweep.sh reruns
       such a suite once, labelled).
+  change-scope.py expired <suite>...
+      the short-lived fixture credentials (short_lived in the map) those suites take that end before
+      they could finish (their seconds and a build margin from now), one per line as
+      arg<TAB>renew command<TAB>when it ends (local time, or "missing"). device-sweep.sh does not
+      run a suite that takes one. Prints no credential.
   change-scope.py check
       the map's own consistency: every suite's class and opt-ins exist, every fixture name is one
       scripts/test-hosts.sh fills in, every area and suite named is defined, and the libraries it
@@ -33,6 +38,7 @@ The state (DIR, under .git, never committed) holds each step's and suite's last 
 the time and every file's Git blob ID at that moment, so a later run can say what changed since.
 """
 import argparse
+import base64
 import datetime
 import fnmatch
 import hashlib
@@ -178,6 +184,69 @@ class State:
     def when(self, key):
         record = self.passes[key]
         return f"{record['commit'][:9]} at {record['date']}"
+
+
+# The sweep's builds (the app, its tests, the Access fixture library) before the suites start.
+BUILD_MARGIN_SECONDS = 15 * 60
+
+
+def der(data, i=0):
+    """One DER element at i: (tag, contents, index after it)."""
+    tag, length = data[i], data[i + 1]
+    i += 2
+    if length & 0x80:
+        size = length & 0x7F
+        length = int.from_bytes(data[i:i + size], "big")
+        i += size
+    return tag, data[i:i + length], i + length
+
+
+def nebula_not_after(pem):
+    """A Nebula V2 certificate's NotAfter, in Unix seconds: [6] in the details ([0], its first element)."""
+    body = base64.b64decode("".join(l for l in pem.splitlines() if l and not l.startswith("-----")))
+    _, certificate, _ = der(body)
+    _, details, _ = der(certificate)
+    i = 0
+    while i < len(details):
+        tag, value, i = der(details, i)
+        if tag == 0x86:
+            return int.from_bytes(value, "big", signed=True)
+    raise ValueError("a Nebula certificate without NotAfter")
+
+
+def credential_end(entry):
+    """When a short-lived fixture credential ends (Unix seconds), or None when it is missing."""
+    kind, _, where = entry["expires"].partition(":")
+    if kind == "env":
+        env = ROOT / "scripts/test-hosts/.env"
+        if not env.exists():
+            return None
+        for line in env.read_text().splitlines():
+            name, _, value = line.partition("=")
+            if name.strip() == where and value.strip().isdigit():
+                return int(value.strip())
+        return int(env.stat().st_mtime) + 3600 * entry["fallback_hours"] if "fallback_hours" in entry else None
+    if kind == "nebula":
+        config = ROOT / where
+        if not config.exists():
+            return None
+        pki = json.loads(config.read_text())["pki"]
+        return min(nebula_not_after(pki[k]) for k in ("ca", "cert"))
+    raise ValueError(f"short_lived {entry['arg']}: unknown expires kind {kind}")
+
+
+def cmd_expired(names, now=None):
+    config = load_map()
+    suites = [config["suite"][n] for n in names]
+    taken = {arg for s in suites for arg in s.get("args", [])}
+    deadline = (now or datetime.datetime.now().timestamp()) + sum(s.get("seconds", 0) for s in suites) + BUILD_MARGIN_SECONDS
+    for entry in config.get("short_lived", []):
+        if entry["arg"] not in taken:
+            continue
+        end = credential_end(entry)
+        if end is None or end < deadline:
+            when = "missing" if end is None else datetime.datetime.fromtimestamp(end).strftime("%Y-%m-%d %H:%M")
+            print("\t".join([entry["arg"], entry["renew"], when]))
 
 
 def load_map():
@@ -412,6 +481,12 @@ def map_problems(config, dependabot=None):
         problems += [f"area {area}: no suite {s}" for s in entry["suites"] if s not in config["suite"]]
     for rule in config["rule"] + config["library"]:
         problems += [f"a rule names no such area {a}" for a in rule["areas"] if a not in config["area"]]
+    for entry in config.get("short_lived", []):
+        kind = entry.get("expires", "").partition(":")[0]
+        if entry.get("arg") not in known or kind not in ("env", "nebula") or \
+                not entry.get("renew", "").startswith("./scripts/test-hosts.sh "):
+            problems.append(f"short_lived {entry.get('arg')}: needs a fixture name test-hosts.sh fills in, "
+                            "expires = env:<NAME> or nebula:<file>, and a test-hosts.sh renew command")
     if "smoke" not in config["area"]:
         problems.append("no [area.smoke], which a path or library no rule matches gets")
     return problems + dependabot_tooling_problems(config, dependabot)
@@ -474,6 +549,8 @@ def main():
     p = sub.add_parser("snapshot")
     p.add_argument("file")
     sub.add_parser("setup-failures")
+    p = sub.add_parser("expired")
+    p.add_argument("names", nargs="*")
     sub.add_parser("check")
     args = parser.parse_args()
     if args.command == "paths":
@@ -489,6 +566,8 @@ def main():
         pathlib.Path(args.file).write_text(json.dumps(manifest_now(), sort_keys=True))
     elif args.command == "setup-failures":
         print("\n".join(load_map()["setup_failures"]))
+    elif args.command == "expired":
+        cmd_expired(args.names)
     else:
         check_map()
 

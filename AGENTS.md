@@ -172,6 +172,17 @@ state that a screen reads.
   the fixtures' addresses and secrets by name and sends the `am instrument` line on adb's standard
   input, so no password, key or token is on a command line where `ps` shows it. Never pass a
   secret with `-e` on `adb shell`'s command line. Each suite's doc comment shows its line.
+- Two fixture credentials run out by design, one day after they are made. The tailnet's phone key
+  (`ts_key`) lasts 24 hours from `test-hosts.sh up`, `tailnet` or `tailnet-phone`, and its end is
+  recorded beside it. The Nebula lab's CA lasts 24 hours and its certificates 23, from `up` or
+  `nebula`. `scripts/device-sweep.sh` reads when each ends (the recorded time, or the
+  certificates' NotAfter) before it starts. A suite whose credential would end before the sweep
+  could finish is reported "not run: fixture credentials expired", with the command that renews it,
+  and never runs, so it cannot pass for an app failure. The push gate then stops as "not run", not
+  FAILED. Renew with `./scripts/test-hosts.sh tailnet-phone` (it mints a key and restarts nothing)
+  or `./scripts/test-hosts.sh nebula` (it recreates only the Nebula container), from the worktree
+  that owns the fixtures, then copy `scripts/test-hosts/.env` and `.nebula/` to the others. The
+  lifetimes and the renew commands live in `short_lived` in `scripts/device-suites.toml`.
 - Every `E2e*` suite is opt-in behind `assumeTrue(...)` on an instrumentation argument. A plain
   `connectedAndroidTest` **skips them and still reports BUILD SUCCESSFUL**. Never cite a connected
   run as screen coverage without naming the arguments you passed and the test count that executed.

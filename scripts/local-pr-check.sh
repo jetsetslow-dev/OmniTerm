@@ -343,7 +343,7 @@ step_crash-smoke() {
 }
 
 step_suites() {
-  local lines rc=0
+  local lines rc=0 renew
   local -a pick=() build=(--no-build)
   if [[ "$SUITES" == false ]]; then
     NOTE="left out with --no-suites" NOT_RUN=true
@@ -366,7 +366,15 @@ step_suites() {
   NOTE="$((${#pick[@]} / 2)) suite(s): $(awk -F'\t' '{ n[$2]++ } END { for (k in n) printf "%s %d, ", k, n[k] }' "$STATE/suites.tsv" | sed 's/, $//')"
   case $rc in
     0) return 0 ;;
-    2) echo "Some suites could not run (a fixture is down?): start them with ./scripts/test-hosts.sh, or push with --no-suites and say so in the pull request." >&2
+    2) # A suite whose fixture credentials ran out (they last a day) was not run: say which command
+       # renews them, and stop as "not run", not as a failure of the app.
+       renew="$("${SCOPE[@]}" expired $(cut -f1 <<<"$lines") | cut -f2 | sort -u | paste -sd ';' | sed 's/;/ and /g')"
+       if [[ -n "$renew" ]]; then
+         NOTE="$NOTE; fixture credentials expired — run $renew" STOP_RESULT="not run"
+         echo "Fixture credentials expired (they last a day): run $renew, then run the gate again." >&2
+       else
+         echo "Some suites could not run (a fixture is down?): start them with ./scripts/test-hosts.sh, or push with --no-suites and say so in the pull request." >&2
+       fi
        return 1 ;;
     *) return 1 ;;
   esac
@@ -420,14 +428,16 @@ step_codeql() {
 
 # --- The run.
 SUMMARY=()
-CURRENT_STEP="" STEP_START=0
+# STOP_RESULT: what the step that stopped the gate is called in the summary (FAILED unless it set
+# "not run": its suites could not start, as with expired fixture credentials).
+CURRENT_STEP="" STEP_START=0 STOP_RESULT=FAILED
 GATE_START=$(date +%s)
 fmt() { local s=$1; ((s >= 60)) && printf '%dm %02ds' $((s / 60)) $((s % 60)) || printf '%ds' "$s"; }
 summary() {
   local rc=$? total=$(($(date +%s) - GATE_START)) line
   [[ "$PLAN" == true ]] && return
   if [[ -n "$CURRENT_STEP" ]]; then
-    SUMMARY+=("| $CURRENT_STEP | FAILED | $(fmt $(($(date +%s) - STEP_START))) | $NOTE |")
+    SUMMARY+=("| $CURRENT_STEP | $STOP_RESULT | $(fmt $(($(date +%s) - STEP_START))) | $NOTE |")
   fi
   if [[ "$CREATED_THROWAWAY_KEYSTORE" == true ]]; then rm -f "$ROOT/debug.keystore"; fi
   [[ -z "$UPDATES_PID" ]] || kill "$UPDATES_PID" 2>/dev/null || true
@@ -437,7 +447,7 @@ summary() {
     echo "| Step | Result | Time | Note |"
     echo "| --- | --- | --- | --- |"
     for line in "${SUMMARY[@]}"; do echo "$line"; done
-    echo "| total | $([[ $rc -eq 0 ]] && echo passed || echo FAILED) | $(fmt $total) | |"
+    echo "| total | $([[ $rc -eq 0 ]] && echo passed || echo "$STOP_RESULT") | $(fmt $total) | |"
   } | tee "$STATE/last-run.md"
 }
 trap summary EXIT

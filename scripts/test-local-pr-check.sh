@@ -85,8 +85,13 @@ if re.search(r"\|\|\s*(true|:)\b", crash) or "set +e" in crash:
     problems.append("step_crash-smoke can pass when the crash smoke fails")
 if not re.search(r'if \[\[ ! -f "\$CRASH_SMOKE" \]\]; then\n\s*echo "note: [^"]*"\n\s*NOTE=[^\n]*SKIPPED=true\n\s*return 0', crash):
     problems.append("a missing crash smoke script is not skipped with a printed note")
-if 'grep -v "^$CRASH_SUITE"' not in (function("step_suites") or ""):
+suites_step = function("step_suites") or ""
+if 'grep -v "^$CRASH_SUITE"' not in suites_step:
     problems.append("step_suites runs the crash smoke again")
+if '"${SCOPE[@]}" expired $(cut -f1 <<<"$lines")' not in suites_step or 'STOP_RESULT="not run"' not in suites_step:
+    problems.append("step_suites does not stop as 'not run' when fixture credentials expired")
+if "| $CURRENT_STEP | $STOP_RESULT |" not in (function("summary") or ""):
+    problems.append("the summary does not show a step that stopped as 'not run' that way")
 for p in problems:
     print(f"local-pr-check.sh: {p}")
 sys.exit(1 if problems else 0)
@@ -127,6 +132,8 @@ broken crash-smoke-before-device "'updates device crash-smoke suites)'" "'update
 broken crash-smoke-failure-ignored "'./scripts/device-sweep.sh --suite \"\$CRASH_SUITE\" \"\${build[@]}\"'" "'./scripts/device-sweep.sh --suite \"\$CRASH_SUITE\" \"\${build[@]}\" || true'"
 broken crash-smoke-missing-fails "'    echo \"note: \$CRASH_SMOKE is not on this branch yet; the crash smoke is skipped.\"\n'" "'    echo \"\$CRASH_SMOKE is missing\" >&2; exit 1\n'"
 broken crash-smoke-run-twice "'grep -v \"^\$CRASH_SUITE\"'" "'grep -v \"^nothing\"'"
+broken expired-credentials-as-failure "'STOP_RESULT=\"not run\"'" "'STOP_RESULT=FAILED'"
+broken expired-credentials-summary "'| \$CURRENT_STEP | \$STOP_RESULT |'" "'| \$CURRENT_STEP | FAILED |'"
 broken updates-fail-the-gate "'    NOTE=\"report: the check did not finish (see above)\"\n  fi\n  return 0'" "'    NOTE=\"report: the check did not finish (see above)\"\n    return 1\n  fi\n  return 0'"
 
 # Behaviour of the crash smoke step, run from the gate's own text on a stand-in device in a scratch
@@ -170,6 +177,40 @@ printf '#!/usr/bin/env bash\necho "seed 7: FATAL EXCEPTION: main"\nexit 1\n' >"$
 rc=0; out="$(crash_step "$CRASH_TREE")" || rc=$?
 [[ $rc -ne 0 && "$out" == *"FATAL EXCEPTION"* && "$out" != *recorded* && "$out" != *NOTE=* ]] ||
   { echo "test-local-pr-check: a planted failing crash smoke did not fail the step (exit $rc): $out" >&2; exit 1; }
+
+# Behaviour of the suites step when the sweep could not run some suites (its exit 2): expired
+# fixture credentials stop the gate as "not run" with the command that renews them, never as an
+# app failure; a fixture that is down still stops it as FAILED with the old hint.
+suites_step() { # suites_step <tree> <what expired prints>: prints what the step left; exits as it did
+  local tree=$1
+  {
+    echo 'set -euo pipefail'
+    echo 'MODE=push BASE=HEAD STATE=state NOTE="" NOT_RUN=false SKIPPED=false DEVICE_BUILT=true DEVICE_OK=false SUITES=true'
+    echo 'STOP_RESULT=FAILED CRASH_SUITE=crash-smoke ANDROID_SERIAL=emulator-5582'
+    echo 'SCOPE=(fake_scope)'
+    printf 'fake_scope() { case "$1" in suites) printf "nebula\\t-\\t1\\t-\\t-\\t-\\tbecause\\n" ;; expired) printf %q ;; esac; }\n' "$2"
+    echo 'device_ready() { DEVICE_OK=true; }'
+    echo 'trap '"'"'echo "STOP_RESULT=$STOP_RESULT NOTE=$NOTE"'"'"' EXIT'
+    sed -n '/^needed_suites() {/,/^}/p; /^step_suites() {/,/^}/p' "$GATE"
+    echo 'step_suites'
+  } >"$tree/step.sh"
+  (cd "$tree" && bash step.sh 2>&1)
+}
+SUITES_TREE="$WORK/suites-tree"
+mkdir -p "$SUITES_TREE/scripts" "$SUITES_TREE/state"
+cat >"$SUITES_TREE/scripts/device-sweep.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'nebula\tnot run\n' >"${*: -1}"
+exit 2
+EOF
+chmod +x "$SUITES_TREE/scripts/device-sweep.sh"
+rc=0; out="$(suites_step "$SUITES_TREE" $'nebula_config\t./scripts/test-hosts.sh nebula\t2026-12-05 22:44\n')" || rc=$?
+[[ $rc -ne 0 && "$out" == *"Fixture credentials expired (they last a day): run ./scripts/test-hosts.sh nebula, then run the gate again."* &&
+  "$out" == *"STOP_RESULT=not run NOTE="*"; fixture credentials expired — run ./scripts/test-hosts.sh nebula"* ]] ||
+  { echo "test-local-pr-check: expired fixture credentials did not stop the gate as not run (exit $rc): $out" >&2; exit 1; }
+rc=0; out="$(suites_step "$SUITES_TREE" "")" || rc=$?
+[[ $rc -ne 0 && "$out" == *"a fixture is down?"* && "$out" == *"STOP_RESULT=FAILED "* && "$out" != *"credentials expired"* ]] ||
+  { echo "test-local-pr-check: a fixture that is down (exit $rc): $out" >&2; exit 1; }
 
 # Behaviour: with every step recorded as passed on the files as they are, a plan skips each step
 # that may skip and still runs the scans; a changed input reruns its step and only that one.

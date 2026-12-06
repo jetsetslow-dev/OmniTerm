@@ -38,6 +38,26 @@ setup_failures = [
   "isn't responding",
 ]
 
+# Fixture credentials that run out by design, each with the command that renews it. device-sweep.sh
+# does not run a suite that takes `arg` when the credential ends before the sweep could finish (the
+# suites' `seconds` and a build margin from now): the table says "not run: fixture credentials
+# expired" with that command, never an app failure. When it ends is read, never guessed from the
+# app's output: `env:<NAME>` is a time scripts/test-hosts/.env records (Unix seconds; without it,
+# the file's age against `fallback_hours`), `nebula:<file>` the earliest NotAfter of the CA and
+# certificate in that Nebula configuration.
+[[short_lived]]
+# The phone's Headscale key: minted for 24 hours (test-hosts.sh, TS_KEY_HOURS).
+arg = "ts_key"
+expires = "env:OMNITERM_TEST_TS_PHONE_KEY_EXPIRES"
+fallback_hours = 24
+renew = "./scripts/test-hosts.sh tailnet-phone"
+
+[[short_lived]]
+# The Nebula lab: its CA lasts 24 hours and its certificates 23 (tunnel/cmd/nebulalab).
+arg = "nebula_config"
+expires = "nebula:scripts/test-hosts/.nebula/phone.json"
+renew = "./scripts/test-hosts.sh nebula"
+
 [suite.app-surfaces]
 run = "E2eAppSurfaceStressTest"
 args = ["omniterm_e2e_surfaces=yes", "omniterm_e2e_sftp_home"]

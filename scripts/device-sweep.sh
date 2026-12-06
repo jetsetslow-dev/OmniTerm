@@ -32,9 +32,12 @@
 #
 # A suite runs again once only when its output shows a device-side setup failure (device-suites.toml,
 # setup_failures), labelled in the table; any other failure stands, and a script suite never runs
-# again (an ANR's "isn't responding" is what the crash smoke is there to catch). Exits 0 when every
-# suite passed or was skipped, 1 when one failed, 2 when none failed but some could not run (a
-# fixture down).
+# again (an ANR's "isn't responding" is what the crash smoke is there to catch). A suite that takes
+# a short-lived fixture credential (the tailnet key, the Nebula lab's certificates: short_lived in
+# the map) that ends before the sweep could finish is not run, and the table names the command that
+# renews it: an expired credential is never reported as an app failure. Exits 0 when every suite
+# passed or was skipped, 1 when one failed, 2 when none failed but some could not run (a fixture
+# down, or its credentials expired).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -125,6 +128,15 @@ fi
 mapfile -t SETUP_FAILURES < <("${SCOPE[@]}" setup-failures)
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+# Short-lived credentials that end before these suites could finish: arg, renew command, when.
+"${SCOPE[@]}" expired $(cut -f1 <<<"$LINES") >"$WORK/expired" ||
+  { echo "device-sweep: could not read when the fixtures' credentials end (scripts/change-scope.py expired)" >&2; exit 2; }
+mapfile -t EXPIRED <"$WORK/expired"
+validity() { [[ "$2" == missing ]] && echo "$1 missing" || echo "$1 valid until $2"; }
+for entry in ${EXPIRED[@]+"${EXPIRED[@]}"}; do
+  IFS=$'\t' read -r arg renew when <<<"$entry"
+  echo "device-sweep: fixture credentials expired ($(validity "$arg" "$when")); renew them with $renew, then run again."
+done
 LOGS="$ROOT/build/device-sweep/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$LOGS"
 
@@ -232,6 +244,16 @@ while IFS=$'\t' read -r name run lab library fixtures args; do
   if [[ -n "$missing" ]]; then
     NOT_RUN=$((NOT_RUN + 1))
     row "$name" "$args" "-" 0 0 0 0 "not run: fixture down:$missing"
+    continue
+  fi
+  stale=""
+  for entry in ${EXPIRED[@]+"${EXPIRED[@]}"}; do
+    IFS=$'\t' read -r arg renew when <<<"$entry"
+    [[ " $args " == *" $arg "* ]] && stale+="${stale:+; }run $renew ($(validity "$arg" "$when"))"
+  done
+  if [[ -n "$stale" ]]; then
+    NOT_RUN=$((NOT_RUN + 1))
+    row "$name" "$args" "-" 0 0 0 0 "not run: fixture credentials expired — $stale"
     continue
   fi
   if [[ "$library" != - ]]; then

@@ -6,7 +6,9 @@
 # after), reruns a suite once only for a setup failure and says so, marks a suite whose fixture is
 # down as not run, runs a script suite (the crash smoke) last on its own clean install with the
 # pinned serial, never again, failing the sweep when it fails and skipping it with a note when the
-# script is not on the branch, and prints the table and the results file.
+# script is not on the branch, does not run a suite whose short-lived fixture credentials (the Nebula
+# lab's certificates, the tailnet key) end before it could finish and names the renew command, and
+# prints the table and the results file.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -160,6 +162,56 @@ rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite crash-smoke --no-build 2
 grep -q 'seed 4242: FATAL EXCEPTION: main' <<<"$out" || fail "the failing crash smoke's trace is not shown: $out"
 grep -q '| crash-smoke | `` | clean, no lab host | 1 | 0 | 1 | .* | failed (log: ' <<<"$out" || fail "the failed crash smoke row: $out"
 rm "$TREE/scripts/crash-smoke.sh"
+
+# Short-lived fixture credentials: a suite that takes one ending before the sweep could finish is
+# not run, with the command that renews it; never run and failed. Stand-in Nebula V2 certificates
+# carry only the fields read (the details' NotBefore and NotAfter).
+nebula_config() { # nebula_config <CA NotAfter> <certificate NotAfter> (Unix seconds)
+  python3 -I - "$1" "$2" >"$TREE/scripts/test-hosts/.nebula/phone.json" <<'PY'
+import base64, json, sys
+tlv = lambda tag, body: bytes([tag, len(body)]) + body
+def pem(not_after):
+    details = tlv(0x80, b"lab") + tlv(0x85, (not_after - 86400).to_bytes(4, "big")) + tlv(0x86, not_after.to_bytes(4, "big"))
+    der = tlv(0x30, tlv(0xA0, details) + tlv(0x82, bytes(32)) + tlv(0x83, bytes(64)))
+    return "-----BEGIN NEBULA CERTIFICATE V2-----\n" + base64.b64encode(der).decode() + "\n-----END NEBULA CERTIFICATE V2-----\n"
+print(json.dumps({"pki": {"ca": pem(int(sys.argv[1])), "cert": pem(int(sys.argv[2]))}}))
+PY
+}
+NOW=$(date +%s)
+mkdir -p "$TREE/scripts/test-hosts/.nebula"
+NEBULA_UP="$ALL_UP omniterm-test-nebula omniterm-test-headscale omniterm-test-tailnet-router"
+# An expired CA (the negative control): not run, nothing sent to the device for it.
+nebula_config $((NOW - 3600)) $((NOW + 86400))
+: >"$LOG"
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite nebula --suite app-surfaces --no-build 2>&1)" || rc=$?
+[[ $rc -eq 2 ]] || fail "a suite with an expired CA must leave the sweep incomplete, not failed (exit $rc): $out"
+grep -q '| nebula | .* | not run: fixture credentials expired — run ./scripts/test-hosts.sh nebula (nebula_config valid until [0-9-]* [0-9:]*) |' <<<"$out" ||
+  fail "the expired-CA row: $out"
+grep -q 'device-sweep: fixture credentials expired (nebula_config valid until .*); renew them with ./scripts/test-hosts.sh nebula' <<<"$out" ||
+  fail "no note naming the renew command: $out"
+grep -q '^suite E2eNebulaTunnelTest' "$LOG" && fail "ran a suite whose CA expired"
+grep -q '| app-surfaces | .* | passed |' <<<"$out" || fail "a suite without that credential did not run: $out"
+# A certificate that ends before the sweep could finish (its seconds and the build margin) counts too.
+nebula_config $((NOW + 86400)) $((NOW + 600))
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite nebula --no-build 2>&1)" || rc=$?
+[[ $rc -eq 2 && "$out" == *"not run: fixture credentials expired"* ]] || fail "a certificate ending mid-sweep (exit $rc): $out"
+# Fresh: it runs.
+nebula_config $((NOW + 86400)) $((NOW + 82800))
+: >"$LOG"
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite nebula --no-build 2>&1)" || rc=$?
+[[ $rc -eq 0 ]] && grep -q '^suite E2eNebulaTunnelTest' "$LOG" || fail "fresh certificates did not run the suite (exit $rc): $out"
+# The tailnet key's recorded end: past, not run; ahead, run.
+printf 'OMNITERM_TEST_TS_PHONE_KEY_EXPIRES=%s\n' $((NOW - 60)) >"$TREE/scripts/test-hosts/.env"
+: >"$LOG"
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite tailscale --no-build 2>&1)" || rc=$?
+[[ $rc -eq 2 ]] && grep -q '| tailscale | .* | not run: fixture credentials expired — run ./scripts/test-hosts.sh tailnet-phone (ts_key valid until ' <<<"$out" ||
+  fail "an expired tailnet key (exit $rc): $out"
+grep -q '^suite E2eTailscaleTunnelTest' "$LOG" && fail "ran a suite whose tailnet key expired"
+printf 'OMNITERM_TEST_TS_PHONE_KEY_EXPIRES=%s\n' $((NOW + 86400)) >"$TREE/scripts/test-hosts/.env"
+: >"$LOG"
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite tailscale --no-build 2>&1)" || rc=$?
+[[ $rc -eq 0 ]] && grep -q '^suite E2eTailscaleTunnelTest' "$LOG" || fail "a fresh tailnet key did not run the suite (exit $rc): $out"
+rm -rf "$TREE/scripts/test-hosts/.nebula" "$TREE/scripts/test-hosts/.env"
 
 # --list and --prepare need no table; --prepare still refuses an unpinned run.
 ANDROID_SERIAL=emulator-5582 sweep --area tunnels --list | grep -q '^access' || fail "--list"
