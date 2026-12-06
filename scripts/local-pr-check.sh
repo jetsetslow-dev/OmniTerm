@@ -353,7 +353,7 @@ step_suites() {
   lines="$(needed_suites --explain)"
   lines="$(grep -v "^$CRASH_SUITE"$'\t' <<<"$lines" || true)"
   if [[ -z "$lines" ]]; then
-    NOTE="no suite needed"
+    NOTE="no suite needed" SKIPPED=true
     return 0
   fi
   device_ready
