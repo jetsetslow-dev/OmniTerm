@@ -16,6 +16,7 @@ import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ShellScreen
+import com.jetsetslow.omniterm.ui.TermSessionScope
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CoroutineDispatcher
@@ -40,10 +41,12 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.Executors
 
 /**
- * The Term screen shows the selected host's own sessions, and wherever a new tmux session can be
- * started on a persistent host, it offers the control-mode choice (owner, 2026-11-22). A saved
- * session on one host used to put a picker of every host's sessions over every host, with no
- * choice, and the connect card with the choice could not be reached on any host.
+ * Under This host, the Term screen shows the selected host's own sessions, and wherever a new tmux
+ * session can be started on a persistent host, it offers the control-mode choice (owner,
+ * 2026-11-22). A saved session on one host used to put a picker of every host's sessions over every
+ * host, with no choice, and the connect card with the choice could not be reached on any host.
+ * All hosts, the default since 2026-12-01, lists every host's sessions and still offers the choice
+ * for the host shown.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -62,17 +65,29 @@ class TermHostViewRobolectricTest {
         )
     }
 
-    /** Host A has a saved tmux session; host B, persistent too, has none: B shows its connect card. */
+    /**
+     * Host A has a saved tmux session; host B, persistent too, has none: under This host, B shows
+     * its connect card.
+     */
     @Test
-    fun aSecondHostOffersTheChoiceWhileTheFirstHasASavedSession() = withTerm(savedOnB = false) { model, main, _, b ->
+    fun aSecondHostOffersTheChoiceWhileTheFirstHasASavedSession() = withTerm(savedOnB = false, scope = TermSessionScope.ThisHost) { model, main, _, b ->
         show(model, main, b)
         composeTestRule.onNodeWithText(CHOICE).assertExists()
         assertTrue("A's saved session is not B's to show", nodes(A_SESSION).isEmpty())
     }
 
-    /** A host with saved sessions lists only its own, and offers the choice beside New session. */
+    /** Under All hosts, B lists A's saved session, and its New session still offers the choice for B. */
     @Test
-    fun theSessionListOffersTheChoiceBesideNewSession() = withTerm(savedOnB = true) { model, main, a, _ ->
+    fun underAllHostsASecondHostListsTheFirstsSessionAndOffersTheChoice() = withTerm(savedOnB = false) { model, main, _, b ->
+        show(model, main, b)
+        composeTestRule.waitUntil(10_000) { nodes(A_SESSION).isNotEmpty() }
+        composeTestRule.onNodeWithText("NEW SESSION → $HOST_B").assertExists()
+        composeTestRule.onNodeWithText(CHOICE).assertExists()
+    }
+
+    /** Under This host, a host with saved sessions lists only its own, and offers the choice beside New session. */
+    @Test
+    fun theSessionListOffersTheChoiceBesideNewSession() = withTerm(savedOnB = true, scope = TermSessionScope.ThisHost) { model, main, a, _ ->
         show(model, main, a)
         composeTestRule.waitUntil(10_000) { nodes(A_SESSION).isNotEmpty() }
         composeTestRule.onNodeWithText("NEW SESSION → $HOST_A").assertExists()
@@ -132,7 +147,7 @@ class TermHostViewRobolectricTest {
      * showed the first online host in its place, so B's failure sat on A's view, under A's name.
      */
     @Test
-    fun anOfflineHostsFailedConnectShowsOnItsOwnCard() = withTerm(savedOnB = false, offlineB = true) { model, main, a, b ->
+    fun anOfflineHostsFailedConnectShowsOnItsOwnCard() = withTerm(savedOnB = false, offlineB = true, scope = TermSessionScope.ThisHost) { model, main, a, b ->
         failOn(model, main, b)
         composeTestRule.setContent {
             MyApplicationTheme {
@@ -202,6 +217,7 @@ class TermHostViewRobolectricTest {
     private fun withTerm(
         savedOnB: Boolean,
         offlineB: Boolean = false,
+        scope: TermSessionScope = TermSessionScope.All,
         body: suspend (AppViewModel, CoroutineDispatcher, Int, Int) -> Unit,
     ) = runBlocking {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
@@ -234,6 +250,7 @@ class TermHostViewRobolectricTest {
                     model.probedServerIds[id] != true || online == (offlineB && id == b)
                 }
             }
+            withContext(main) { model.updateTermSessionScope(scope) }
             body(model, main, a, b)
         } finally {
             try {

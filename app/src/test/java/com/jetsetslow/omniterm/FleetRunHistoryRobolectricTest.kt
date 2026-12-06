@@ -201,10 +201,9 @@ class FleetRunHistoryRobolectricTest {
         transport.replies[PI] = "up 2 days\n"
         withContext(main) { model.retryFleetRunHosts(run, listOf(piId)) }
         withTimeout(10_000) {
-            while (repository.fleetRunHosts(run.id).count { it.serverId == piId } < 2 || withContext(main) { model.isBroadcastExecuting }) {
-                kotlinx.coroutines.delay(20)
-            }
+            while (repository.fleetRunHosts(run.id).count { it.serverId == piId } < 2) kotlinx.coroutines.delay(20)
         }
+        waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting }
         val runs = repository.fleetRunsFlow.first()
         assertEquals("Tasker's run, not a new one", listOf("tasker-run"), runs.map { it.run.runKey })
         assertEquals(FleetRunHistory.SOURCE_AUTOMATION, runs.single().run.source)
