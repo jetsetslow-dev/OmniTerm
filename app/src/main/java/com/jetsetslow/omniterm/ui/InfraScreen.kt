@@ -520,7 +520,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
             }
         }
         // ── Downed stacks: known to the registry, zero containers on the host ──
-        items(downedStacks, key = { "down-${it.runtime}-${it.project}" }) { stack ->
+        uniqueItems(downedStacks, key = { "down-${it.runtime}-${it.project}" }) { stack ->
             OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.error) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     StackCardHeader(
@@ -869,9 +869,32 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
     // The picks belong to the host shown: see AppViewModel.imageSelection.
     val server = viewModel.selectedServer
     val selection = viewModel.imageSelection
-    fun imageKey(img: SimDockerImage) = "${img.runtime}:${img.id}"
+    // A row is one tag of an image (`docker images` lists an image once per tag), and removing a
+    // row removes that tag only: picks and row keys go by row.
+    fun rowKey(img: SimDockerImage) = "${img.runtime}:${img.id}:${img.repository}:${img.tag}"
     val isSelectionMode = selection.isSelecting(server?.id)
-    val picked = images.filter { selection.isPicked(server?.id, imageKey(it)) }
+    val picked = images.filter { selection.isPicked(server?.id, rowKey(it)) }
+
+    // A removal Docker or Podman refused because containers use the image: name them and ask again
+    // before forcing it.
+    val refused = viewModel.imagesInUse?.takeIf { it.server.id == server?.id }
+    LaunchedEffect(refused) {
+        if (refused != null) {
+            viewModel.imagesInUse = null
+            val message = buildString {
+                append(confirm.str(
+                    R.string.image_in_use_message,
+                    refused.images.joinToString(", ", transform = RemoteCommands::dockerImageRemoveTarget),
+                    refused.containers.joinToString(", "),
+                ))
+                if (refused.images.any { it.runtime != "podman" }) append(" ").append(confirm.str(R.string.image_in_use_docker))
+                if (refused.images.any { it.runtime == "podman" }) append(" ").append(confirm.str(R.string.image_in_use_podman))
+            }
+            confirm.ask(confirm.str(R.string.image_in_use), message, confirmLabel = confirm.str(R.string.remove_anyway)) {
+                viewModel.removeDockerImages(refused.images, refused.server, force = true, endPicking = false)
+            }
+        }
+    }
 
     val updates = server?.id?.let { viewModel.imageUpdateReports[it] }
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -897,11 +920,11 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
                 }
             }
         }
-        items(images, key = { imageKey(it) }) { img ->
+        uniqueItems(images, key = ::rowKey) { img ->
             OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = if (img.inUse) OmniTheme.status.ok else MaterialTheme.colorScheme.outlineVariant) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (isSelectionMode) {
-                        Checkbox(checked = img in picked, onCheckedChange = { selection.toggle(server?.id, imageKey(img)) })
+                        Checkbox(checked = img in picked, onCheckedChange = { selection.toggle(server?.id, rowKey(img)) })
                     }
                     Column(modifier = Modifier.weight(1f).padding(12.dp)) {
                     Row(
@@ -933,10 +956,14 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
                         OmniButton(
                             label = stringResource(R.string.remove),
                             onClick = {
-                                confirm.ask(confirm.str(R.string.remove_image), confirm.str(R.string.permanently_remove_image, img.repository, img.tag), confirmLabel = confirm.str(R.string.remove)) {
-                                    viewModel.dockerImageAction(img.id, "remove", img.runtime)
+                                val target = RemoteCommands.dockerImageRemoveTarget(img)
+                                val message = if (target == img.id) confirm.str(R.string.remove_untagged_image, img.id)
+                                else confirm.str(R.string.remove_image_tag, target)
+                                confirm.ask(confirm.str(R.string.remove_image), message, confirmLabel = confirm.str(R.string.remove)) {
+                                    viewModel.removeDockerImages(listOf(img), server, endPicking = false)
                                 }
                             },
+                            modifier = Modifier.testTag("images.remove.${img.runtime}.${img.repository}:${img.tag}"),
                             color = OmniTheme.status.error,
                             small = true
                         )
@@ -1029,7 +1056,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                 }
             }
         }
-        items(volumes, key = { volumeKey(it) }) { vol ->
+        uniqueItems(volumes, key = { volumeKey(it) }) { vol ->
             OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.accent) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (isSelectionMode) {
@@ -1108,7 +1135,7 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
                 }
             }
         }
-        items(networks, key = { "${it.runtime}:${it.id}" }) { net ->
+        uniqueItems(networks, key = { "${it.runtime}:${it.id}" }) { net ->
             val isBuiltin = net.name in setOf("bridge", "host", "none")
             OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                 Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {

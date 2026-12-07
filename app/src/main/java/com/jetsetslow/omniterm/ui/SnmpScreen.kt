@@ -95,7 +95,7 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
             Text(stringResource(R.string.snmp_none), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 32.dp))
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
-            items(devices, key = { it.id }) { device ->
+            uniqueItems(devices, key = { it.id }) { device ->
                 SnmpDeviceCard(
                     device,
                     viewModel.snmpReadings[device.id],

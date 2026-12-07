@@ -218,7 +218,7 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                             modifier = Modifier.padding(top = if (sessions.isEmpty()) 0.dp else 8.dp)
                         )
                     }
-                    items(restorableSessions, key = { "${it.serverId}/${it.tmuxName}" }) { s ->
+                    uniqueItems(restorableSessions, key = { "${it.serverId}/${it.tmuxName}" }) { s ->
                         OmniCard(
                             modifier = Modifier.fillMaxWidth().clickable {
                                 viewModel.resumePersistentSession(s.serverId, s.tmuxName)

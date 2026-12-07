@@ -1,6 +1,6 @@
 # Pull request lanes, a lean push gate and testing at the source (owner, 2026-11-30)
 
-The record of this pull request, from `main` after #163. Shipping #162 took 8 h 25 min from the
+The record of this pull request, from `main` after #164. Shipping #162 took 8 h 25 min from the
 release agent starting to the push; 3 h 20 min of that went on gate runs (the passing one took
 71 min), most of it re-running what CI runs anyway, and a test tool released mid-gate (Roborazzi
 1.80.0) failed the blocking update check. The owner: app features, fixes and security shipments come
@@ -55,8 +55,8 @@ None in the app. For contributors (CONTRIBUTING.md):
   - reruns a suite once only for a known device-side setup failure, labelled;
   - prints a table.
 
-  The crash smoke (`scripts/crash-smoke.sh`, from the crash-fix pull request) is a script suite in
-  every area with screens. It runs last, on its own clean install, and never runs twice. Until the
+  The crash smoke (`scripts/crash-smoke.sh`, which the crash sweep adds) is a script suite in every
+  area with screens. It runs last, on its own clean install, and never runs twice. Until the
   script is on the branch, the sweep and the gate say so and skip it.
 - **Repeats on one processor move to CI.** PR Check's new **Repeat changed tests on one processor**
   job runs the changed test classes five more times with `--cpus 1`, beside Build & Test. The
@@ -216,6 +216,58 @@ proxmox-tailnet, tailscale and share-tailscale ("authkey expired") and nebula an
 `--suite paste-confirm` (newly mapped) passed in 46 s. The tests-only and tunnel-code timing runs
 above ran the same 8 suites again, all passing, after the shared Headscale moved to 0.29.8 with
 fresh tailnet keys.
+
+# Crash fixes: the owner's 2026-12-01 report on v0.9.300-main.1
+
+The record of this pull request, from main after #162: two crashes the owner hit on the
+v0.9.300-main.1 prerelease (Samsung SM-S918B, Android 17), and two changes that make a crash report
+easy to send. Lane: app fix. Review and merge remain the owner's.
+
+## User-visible changes
+
+- A back swipe no longer crashes the app when a menu or other pop-up closes during the swipe
+  ("This input is not added to any dispatcher").
+- Containers → Images no longer crashes on a host where an image has more than one tag ("Key …
+  was already used"). Each tag has its own row, and every list in the app that keys its rows now
+  copes with a repeated entry instead of crashing.
+- Remove on a Containers → Images row removes that tag only (`rmi <repository:tag>`, Docker and
+  Podman alike): the image stays while it has another tag and goes with its last one, and a row with
+  no tag (`<none>`) removes its image by ID. Picks go by row too. When a container uses the image,
+  Docker or Podman refuses and its refusal stays on screen; the app then names the containers and
+  asks again before forcing it (`rmi -f`), saying that Podman deletes those containers too and
+  Docker keeps them. Before, Remove ran `rmi -f <image ID>`: it deleted the image with every tag and
+  forced past any container using it, while the question named one tag.
+- Report on GitHub (on the crash screen and in Crash history) opens the prefilled issue in the
+  browser. Before, it only copied the link. Only when no app can open web links does it copy the
+  full report, and it says so.
+- Crash history and the crash screen have **Save as file**: Android's save dialog keeps the whole
+  report (app version, phone, thread, the full error with every cause) as a text file wherever you
+  pick, ready to drop into the GitHub issue. No permission is needed.
+- Crashes are recorded from the moment the app starts, so a crash in a widget, a notification
+  action, an automation, a scheduled job or the AI assistant service reaches Crash history too.
+
+## Causes
+
+- Back swipe: Compose UI 1.13.0 (Compose BOM 2026.11.01, merged in #162) gives every focusable
+  pop-up its own back input from androidx.navigationevent and removes it when the pop-up leaves.
+  Android keeps animating a gesture's progress into the callback it started with, and
+  navigationevent 1.1.x throws when that input has no dispatcher. navigationevent 1.2.0 (stable)
+  ignores events sent to a removed input (b/515890298). This pull request requires it through a
+  dependency constraint, its one dependency change, because the fix needs it. The trace was
+  deobfuscated with the R8 mapping of a local release build of e1c0179 whose code matches the
+  published APK's.
+- Images: `docker images` lists an image once per tag, and the list keyed its rows by runtime and
+  image ID.
+- Image removal: one command (`RemoteCommands.dockerImagesRemove`) and one ViewModel path
+  (`removeDockerImages`) now serve a row's Remove and a batch of picks, for Docker and Podman. The
+  owner set the behaviour on 2026-12-01, after this unit found that a row's Remove deleted every tag.
+  Whether a container keeps an image is asked after the unforced removal: each row still on the host
+  is looked up by its full image ID (`ps -a --filter ancestor=`), as the list holds only 12
+  characters of it and Podman compares the whole ID.
+- Report on GitHub: it asked `resolveActivity` first, which on Android 11+ can answer null for a
+  browser the app may not see, and then copied the link instead of opening it.
+- Crash history: the recorder started in MainActivity, so a process started by a widget, a
+  receiver, a job or the MCP service recorded nothing. It now starts in the Application.
 
 # Paste asks before it sends (owner, 2026-11-30)
 
