@@ -8,8 +8,8 @@
 # - a step whose inputs are unchanged since it passed is skipped, and one whose inputs changed runs
 #   (--plan, against a record made for the purpose);
 # - the crash smoke (scripts/crash-smoke.sh, the map's crash-smoke suite) runs right after the
-#   device tests in both modes, through device-sweep.sh, and its failure fails the gate; a missing
-#   script is skipped with a printed note. A planted failing script is shown failing the step;
+#   fixture suites, the last device step, in both modes, through device-sweep.sh, and its failure
+#   fails the gate; a missing script is skipped with a printed note. A planted failing script is shown failing the step;
 # - the release graphs' SBOMs the scans read are reused only when a record kept with them in build/
 #   shows what resolves them unchanged since they were built; never because nothing differs from
 #   the base, since the files on disk may have been built from other ones.
@@ -76,8 +76,8 @@ for name in ("STEPS", "FULL_STEPS"):
     steps = array(name) or []
     if "crash-smoke" not in steps:
         problems.append(f"{name} has no crash-smoke step")
-    elif "device" not in steps or steps.index("crash-smoke") != steps.index("device") + 1:
-        problems.append(f"{name} does not run the crash smoke right after the device tests")
+    elif "suites" not in steps or steps.index("crash-smoke") != steps.index("suites") + 1:
+        problems.append(f"{name} does not run the crash smoke right after the fixture suites")
 names = re.search(r"^CRASH_SMOKE=(\S+) CRASH_SUITE=(\S+)$", text, re.M)
 if not names or suites.get(names.group(2), {}).get("script") != names.group(1):
     problems.append("CRASH_SMOKE and CRASH_SUITE are not the map's crash smoke script suite")
@@ -150,18 +150,18 @@ open(sys.argv[2], "w").write(s.replace(OLD, NEW, 1))'
 broken() { expect_failure "$1" "OLD = $2
 NEW = $3
 $EDIT"; }
-broken vulnerabilities-not-a-step "'vulnerabilities updates device crash-smoke suites)'" "'updates device crash-smoke suites)'"
+broken vulnerabilities-not-a-step "'vulnerabilities updates device suites crash-smoke)'" "'updates device suites crash-smoke)'"
 broken vulnerabilities-skippable "'ALWAYS=(secrets docs allowlist vulnerabilities updates)'" "'ALWAYS=(secrets docs allowlist updates)'"
-broken vulnerabilities-not-in-full "'  vulnerabilities device crash-smoke suites release codeql)'" "'  device crash-smoke suites release codeql)'"
+broken vulnerabilities-not-in-full "'  vulnerabilities device suites crash-smoke release codeql)'" "'  device suites crash-smoke release codeql)'"
 broken no-govulncheck "' &&\n    python3 -I ./scripts/check-go-vulnerabilities.py)'" "')'"
 broken no-go-packages "'      --go-package tunnel \\\\\n'" "''"
 broken scan-failure-ignored "'    python3 -I ./scripts/check-go-vulnerabilities.py)'" "'    python3 -I ./scripts/check-go-vulnerabilities.py) || true'"
 broken skip-option "'    --no-suites) SUITES=false; shift ;;'" "'    --no-suites) SUITES=false; shift ;;\n    --skip-vulnerabilities) STEPS=(\${STEPS[@]/vulnerabilities}); shift ;;'"
 broken decide-before-always "'  if is_always \"\$step\"; then\n    why=\"always runs\"\n  elif'" "'  IFS=\$'\"'\"'\\\\t'\"'\"' read -r decision why < <(decide \"\$step\")\n  if [[ \$decision == skip ]]; then :\n  elif is_always \"\$step\"; then\n    why=\"always runs\"\n  elif'"
 broken updates-blocking "'check-dependency-updates.py --report \"\$UPDATES_REPORT\"'" "'check-dependency-updates.py'"
-broken crash-smoke-not-a-step "'updates device crash-smoke suites)'" "'updates device suites)'"
-broken crash-smoke-not-in-full "'  vulnerabilities device crash-smoke suites release codeql)'" "'  vulnerabilities device suites release codeql)'"
-broken crash-smoke-before-device "'updates device crash-smoke suites)'" "'updates crash-smoke device suites)'"
+broken crash-smoke-not-a-step "'updates device suites crash-smoke)'" "'updates device suites)'"
+broken crash-smoke-not-in-full "'  vulnerabilities device suites crash-smoke release codeql)'" "'  vulnerabilities device suites release codeql)'"
+broken crash-smoke-before-suites "'updates device suites crash-smoke)'" "'updates device crash-smoke suites)'"
 broken crash-smoke-failure-ignored "'./scripts/device-sweep.sh --suite \"\$CRASH_SUITE\" \"\${build[@]}\"'" "'./scripts/device-sweep.sh --suite \"\$CRASH_SUITE\" \"\${build[@]}\" || true'"
 broken crash-smoke-missing-fails "'    echo \"note: \$CRASH_SMOKE is not on this branch yet; the crash smoke is skipped.\"\n'" "'    echo \"\$CRASH_SMOKE is missing\" >&2; exit 1\n'"
 broken crash-smoke-run-twice "'grep -v \"^\$CRASH_SUITE\"'" "'grep -v \"^nothing\"'"
@@ -365,7 +365,7 @@ STATE="$WORK/state"
 )
 plan() { (cd "$ROOT" && OMNITERM_GATE_STATE="$STATE" "$GATE" --plan --base HEAD "$@" 2>/dev/null) | awk -F'\t' 'NF == 3 { print $1 "=" $2 }' | paste -sd' ' -; }
 got="$(plan)"
-[[ "$got" == "secrets=run docs=run scripts=skip allowlist=run duplicates=skip tunnel=skip vulnerabilities=run updates=run device=skip crash-smoke=skip suites=skip" ]] ||
+[[ "$got" == "secrets=run docs=run scripts=skip allowlist=run duplicates=skip tunnel=skip vulnerabilities=run updates=run device=skip suites=skip crash-smoke=skip" ]] ||
   { echo "test-local-pr-check: plan with every step passed: $got" >&2; exit 1; }
 got="$(plan --fresh)"
 [[ "$got" == *"vulnerabilities=run"* && "$got" == *"device=run"* ]] || { echo "test-local-pr-check: --fresh plan: $got" >&2; exit 1; }

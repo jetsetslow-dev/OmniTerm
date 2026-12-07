@@ -9,7 +9,8 @@
 # both before it runs this; by hand, `./gradlew :app:installOpenSourceDebug
 # :app:installOpenSourceDebugAndroidTest`. It takes no arguments and never picks a device.
 # Exit 0: no crash and no ANR. 1: a crash, an ANR or a phase that failed or ran out of time (the
-# details are at the end). 2: it could not start (no device, app missing). Nothing is run twice.
+# details are at the end). 2: it could not start (no device, app missing). 3: no crash, but a
+# device setting it changed did not go back (listed at the end). Nothing is run twice.
 #
 # Every phase starts from cleared app data:
 #   1. E2eAppSurfaceStressTest's no-host walk at font scale 2.0: every screen, subtab and theme,
@@ -18,10 +19,12 @@
 #      predictive back gestures (a pop-up closing during one crashed v0.9.300).
 #   2. monkey with fixed seeds, each under its own device setup (below), then process death: Home,
 #      `am kill`, and the app reopened from the launcher so it restores its saved state.
-# The device settings it changes (gesture navigation, predictive back, font scale, dark mode,
-# rotation, "Don't keep activities") are put back as they were when it ends. On API 35 predictive
-# back for an app that has not opted in needs a debug property that Android reads only as it
-# starts, so on a rootable device (an emulator) without it the smoke restarts the device once
+# It notes the device's settings first (the radios, airplane mode, location, Do Not Disturb,
+# gesture navigation, predictive back, font scale, dark mode, rotation, brightness, screen timeout,
+# animation scales, "Don't keep activities"), keeps the notification shade shut while it runs, and
+# puts them all back when it ends, however it ends; one that does not go back fails it. On API 35
+# predictive back for an app that has not opted in needs a debug property that Android reads only
+# as it starts, so on a rootable device (an emulator) without it the smoke restarts the device once
 # (about a minute); a phone's user build runs the back gestures as plain back.
 #
 # Negative control: CRASH_SMOKE_PLANT=1 makes Android end the app (`am crash`) part way into the
@@ -85,32 +88,142 @@ TRACES="$LOGS/traces.txt"
 : >"$TRACES"
 
 # ---- the device, and putting it back -------------------------------------------------------------
-WAS_FONT="$(ds settings get system font_scale)"
-WAS_FINISH="$(ds settings get global always_finish_activities)"
-WAS_AUTOROTATE="$(ds settings get system accelerometer_rotation)"
-WAS_ROTATION="$(ds settings get system user_rotation)"
-WAS_NIGHT="$(ds cmd uimode night | sed -n 's/^Night mode: //p')"
-WAS_NAV="$(ds settings get secure navigation_mode)"
+# Everything the smoke or monkey can change on the device is noted here and put back when the smoke
+# ends, however it ends, then read again: a setting that did not go back fails the smoke (exit 3
+# when nothing else failed), since a device left in another state misleads every test after it.
+# Monkey once opened the quick settings and turned on airplane mode and Do Not Disturb and the
+# brightness down, which cut the network for every suite that ran after the smoke.
+PLAIN_SETTINGS=(
+  "system font_scale" "global always_finish_activities" "system accelerometer_rotation"
+  "system user_rotation" "system screen_brightness" "system screen_brightness_mode"
+  "system screen_off_timeout" "global window_animation_scale" "global transition_animation_scale"
+  "global animator_duration_scale"
+)
+declare -A WAS=()
+for setting in "${PLAIN_SETTINGS[@]}"; do
+  WAS[$setting]="$(ds settings get $setting)"
+done
+# The ones set by a command rather than `settings put`, in the order they are put back (airplane
+# mode first: it switches the radios after it).
+STATES=(airplane wifi data bluetooth location dnd night nav)
+state_of() {
+  case "$1" in
+    airplane) ds settings get global airplane_mode_on ;;
+    wifi) if ds cmd wifi status | grep -q '^Wifi is enabled'; then echo on; else echo off; fi ;;
+    data) ds settings get global mobile_data ;;
+    bluetooth) ds settings get global bluetooth_on ;;
+    location) ds cmd location is-location-enabled ;;
+    dnd) ds settings get global zen_mode ;;
+    night) ds cmd uimode night | sed -n 's/^Night mode: //p' ;;
+    nav) ds settings get secure navigation_mode ;;
+  esac
+}
+set_state() { # $1 the name, $2 a value state_of gave for it
+  local on=disable
+  [[ "$2" == 1 || "$2" == on ]] && on=enable
+  case "$1" in
+    airplane) ds cmd connectivity airplane-mode "$on" ;;
+    wifi) ds svc wifi "$on" ;;
+    data) ds svc data "$on" ;;
+    bluetooth) ds svc bluetooth "$on" ;;
+    location) ds cmd location set-location-enabled "$2" ;;
+    dnd)
+      case "$2" in
+        1) ds cmd notification set_dnd priority ;;
+        2) ds cmd notification set_dnd none ;;
+        3) ds cmd notification set_dnd alarms ;;
+        *) ds cmd notification set_dnd off ;;
+      esac ;;
+    night) ds cmd uimode night "$2" ;;
+    nav)
+      case "$2" in
+        0) ds cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton ;;
+        1) ds cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.twobutton ;;
+        *) ds cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural ;;
+      esac ;;
+  esac >/dev/null
+}
+declare -A WAS_STATE=()
+for name in "${STATES[@]}"; do
+  WAS_STATE[$name]="$(state_of "$name")"
+done
 WAS_PREDICTIVE=""
 ROOTED=false
 
+# adb as root: `adb root` restarts adbd, and a command sent before it is back runs as the shell user
+# or not at all (a restored property once stayed as it was), so this waits until adbd is root.
+be_root() {
+  dev root >/dev/null 2>&1 || return 1
+  for _ in $(seq 1 30); do
+    dev wait-for-device
+    [[ "$(ds id -u)" == 0 ]] && return 0
+    sleep 1
+  done
+  return 1
+}
+
+noted() { [[ -n "${WAS_STATE[$1]}" && "${WAS_STATE[$1]}" != null ]]; } # this device has it
+
+# After each seed: the connection and the alerts as they were, so the rest of the run has them.
+radios_back() {
+  local name now
+  for name in airplane wifi data bluetooth location dnd; do
+    noted "$name" || continue
+    now="$(state_of "$name")"
+    [[ "$now" == "${WAS_STATE[$name]}" ]] && continue
+    echo "crash-smoke: $name changed (was ${WAS_STATE[$name]}, now $now); putting it back"
+    set_state "$name" "${WAS_STATE[$name]}"
+  done
+}
+
 restore() {
-  ds settings put system font_scale "${WAS_FONT/null/1.0}" >/dev/null
-  ds settings put global always_finish_activities "${WAS_FINISH/null/0}" >/dev/null
-  ds settings put system accelerometer_rotation "${WAS_AUTOROTATE/null/0}" >/dev/null
-  ds settings put system user_rotation "${WAS_ROTATION/null/0}" >/dev/null
-  [[ -n "$WAS_NIGHT" ]] && ds cmd uimode night "$WAS_NIGHT" >/dev/null
-  if [[ "$WAS_NAV" == 0 ]]; then
-    ds cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton >/dev/null
-  elif [[ "$WAS_NAV" == 1 ]]; then
-    ds cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.twobutton >/dev/null
-  fi
-  if [[ "$ROOTED" == true ]]; then
-    dev root >/dev/null 2>&1 && dev wait-for-device
+  local rc=$? name setting now bad=()
+  trap - EXIT
+  ds cmd statusbar send-disable-flag none >/dev/null
+  for name in "${STATES[@]}"; do
+    noted "$name" || continue
+    [[ "$(state_of "$name")" == "${WAS_STATE[$name]}" ]] || set_state "$name" "${WAS_STATE[$name]}"
+  done
+  for setting in "${PLAIN_SETTINGS[@]}"; do
+    if [[ "${WAS[$setting]}" == null ]]; then
+      ds settings delete $setting >/dev/null
+    else
+      ds settings put $setting "${WAS[$setting]}" >/dev/null
+    fi
+  done
+  if [[ "$ROOTED" == true ]] && be_root; then
     ds setprop persist.wm.debug.predictive_back_always_enforce "${WAS_PREDICTIVE:-0}" >/dev/null
   fi
+  # Read it all again; the radios take a few seconds to settle.
+  for _ in $(seq 1 20); do
+    bad=()
+    for name in "${STATES[@]}"; do
+      noted "$name" || continue
+      now="$(state_of "$name")"
+      [[ "$now" == "${WAS_STATE[$name]}" ]] || bad+=("$name: was ${WAS_STATE[$name]}, now $now")
+    done
+    for setting in "${PLAIN_SETTINGS[@]}"; do
+      now="$(ds settings get $setting)"
+      [[ "$now" == "${WAS[$setting]}" ]] || bad+=("$setting: was ${WAS[$setting]}, now $now")
+    done
+    if [[ "$ROOTED" == true ]]; then
+      now="$(ds getprop persist.wm.debug.predictive_back_always_enforce)"
+      [[ "$now" == "${WAS_PREDICTIVE:-0}" || ( -z "$WAS_PREDICTIVE" && -z "$now" ) ]] ||
+        bad+=("persist.wm.debug.predictive_back_always_enforce: was ${WAS_PREDICTIVE:-unset}, now $now")
+    fi
+    [[ ${#bad[@]} -eq 0 ]] && break
+    sleep 1
+  done
+  if [[ ${#bad[@]} -gt 0 ]]; then
+    echo "crash-smoke: FAILED to put $SERIAL back as it was; these did not go back:"
+    printf '  %s\n' "${bad[@]}"
+    [[ $rc -eq 0 ]] && rc=3
+  fi
+  exit "$rc"
 }
 trap restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 awake() {
   ds settings put system screen_off_timeout 2147483647 >/dev/null
@@ -121,10 +234,9 @@ awake() {
 
 # Gesture navigation, and predictive back for this app (API 35 needs the debug property, which
 # needs root; an emulator's google_apis image allows it, a phone's user build does not).
-if dev root >/dev/null 2>&1; then
-  dev wait-for-device
+if be_root; then
   for _ in $(seq 1 30); do [[ "$(ds getprop sys.boot_completed)" == 1 ]] && break; sleep 1; done
-  [[ "$(ds id -u)" == 0 ]] && ROOTED=true
+  ROOTED=true
 fi
 booted() { # true once Android has finished starting again
   for _ in $(seq 1 120); do [[ "$(ds getprop sys.boot_completed)" == 1 ]] && return 0; sleep 1; done
@@ -151,6 +263,9 @@ else
 fi
 ds cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural >/dev/null
 for _ in $(seq 1 20); do [[ "$(ds settings get secure navigation_mode)" == 2 ]] && break; sleep 0.5; done
+# The notification shade and quick settings stay shut: monkey stays in the app, not in the device's
+# settings.
+ds cmd statusbar send-disable-flag statusbar-expansion >/dev/null
 awake
 
 fresh_app() { # cleared data, notifications allowed, nothing of the last phase in the crash buffers
@@ -236,6 +351,7 @@ for entry in "${SEEDS[@]}"; do
   rc=$?
   tr -d '\r' <"$LOGS/monkey-$seed.log" >"$LOGS/monkey-$seed.txt"
   wait 2>/dev/null
+  radios_back
   if found_crashes "seed $seed ($what)"; then
     continue
   fi

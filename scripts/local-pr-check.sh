@@ -16,11 +16,12 @@
 #                  dependency lane, never a failure                                always
 #     4. device    compile, then every instrumentation test on the API 34+ device ANDROID_SERIAL
 #                  names (CI runs only the data-layer tests, on API 29)
-#        crash-smoke  scripts/crash-smoke.sh on the same device when the change touches an area
-#                  with screens: fixed monkey seeds, rotation, font scale, process death; fails on
-#                  any FATAL exception or ANR. Skipped, with a note, until the script is on the branch
 #     5. suites    the fixture suites the changed paths need (scripts/device-suites.toml), through
 #                  scripts/device-sweep.sh on the same device
+#        crash-smoke  scripts/crash-smoke.sh on the same device when the change touches an area
+#                  with screens: fixed monkey seeds, rotation, font scale, process death; fails on
+#                  any FATAL exception or ANR. Last, so that nothing it or monkey does to the device
+#                  can reach another suite. Skipped, with a note, until the script is on the branch
 #   Steps marked "always" run every time. Each other step runs only when its inputs differ from the
 #   merge base with REF (default origin/main) and have changed since it last passed here, so after
 #   a passing run a fix reruns only what it touches; a suite reruns only when a path it covers, or
@@ -69,10 +70,10 @@ done
 
 # The steps, in order. ALWAYS lists the ones no record, flag or unchanged input may skip; the
 # vulnerability scans are among them (scripts/test-local-pr-check.sh fails if they are not).
-STEPS=(secrets docs scripts allowlist duplicates tunnel vulnerabilities updates device crash-smoke suites)
+STEPS=(secrets docs scripts allowlist duplicates tunnel vulnerabilities updates device suites crash-smoke)
 ALWAYS=(secrets docs allowlist vulnerabilities updates)
 FULL_STEPS=(updates secrets docs scripts allowlist duplicates tunnel unit-lint repeats metadata
-  vulnerabilities device crash-smoke suites release codeql)
+  vulnerabilities device suites crash-smoke release codeql)
 # The crash smoke: a script suite in scripts/device-suites.toml that every area with screens lists.
 CRASH_SMOKE=scripts/crash-smoke.sh CRASH_SUITE=crash-smoke
 
@@ -341,8 +342,9 @@ needed_suites() { # the suites the change needs (change-scope.py suites lines); 
 
 step_crash-smoke() {
   # A screen that crashes on a rotation, a font scale or a process death passes every test above.
-  # The crash smoke is a script suite every area with screens lists; it runs on its own clean
-  # install of the app the device step just built, and any failure fails the gate.
+  # The crash smoke is a script suite every area with screens lists; it runs last of the device
+  # steps (monkey once turned airplane mode on and cut the network for the suites after it), on its
+  # own clean install of the app the device step built, and any failure fails the gate.
   if [[ ! -f "$CRASH_SMOKE" ]]; then
     echo "note: $CRASH_SMOKE is not on this branch yet; the crash smoke is skipped."
     NOTE="$CRASH_SMOKE is not on this branch yet" SKIPPED=true
@@ -371,7 +373,7 @@ step_suites() {
     NOTE="left out with --no-suites" NOT_RUN=true
     return 0
   fi
-  # The crash smoke had its own step.
+  # The crash smoke has its own step, after this one.
   lines="$(needed_suites --explain)"
   lines="$(grep -v "^$CRASH_SUITE"$'\t' <<<"$lines" || true)"
   if [[ -z "$lines" ]]; then
