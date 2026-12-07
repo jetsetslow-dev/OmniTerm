@@ -354,7 +354,7 @@ private fun TunnelEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, k
             textStyle = TextStyle(fontFamily = OmniFonts.mono, fontSize = 11.sp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp).testTag("vpn.config"),
         )
-        TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("vpn.import")) {
+        TextButton(onClick = { importLauncher.launchOrTell(arrayOf("*/*"), context) }, modifier = Modifier.testTag("vpn.import")) {
             Text(stringResource(R.string.vpn_import))
         }
         checkMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.check")) }

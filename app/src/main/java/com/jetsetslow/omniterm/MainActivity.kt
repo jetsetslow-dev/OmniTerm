@@ -23,6 +23,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ExternalLaunchRequest
 import com.jetsetslow.omniterm.ui.MainAppScreen
 import com.jetsetslow.omniterm.ui.SafeLaunchedEffect
+import com.jetsetslow.omniterm.ui.launchOrTell
 import com.jetsetslow.omniterm.ui.openLink
 import com.jetsetslow.omniterm.ui.appLockLeaveOf
 import com.jetsetslow.omniterm.ui.flavorRequestInAppReview
@@ -338,13 +339,9 @@ class MainActivity : AppCompatActivity() {
   /** Android's save dialog, to keep the whole [report] as a text file wherever the user picks. */
   private fun saveReportAsFile(report: String) {
     reportToSave = report
-    try {
-      val crashedAt = getSharedPreferences(crashPrefsName, Context.MODE_PRIVATE).getLong(crashTimeKey, System.currentTimeMillis())
-      saveReportFile.launch(com.jetsetslow.omniterm.data.CrashLog.reportFileName(crashedAt))
-    } catch (_: android.content.ActivityNotFoundException) {
-      reportToSave = null
-      android.widget.Toast.makeText(this, getString(R.string.no_app_saves_files), android.widget.Toast.LENGTH_LONG).show()
-    }
+    val crashedAt = getSharedPreferences(crashPrefsName, Context.MODE_PRIVATE).getLong(crashTimeKey, System.currentTimeMillis())
+    val name = com.jetsetslow.omniterm.data.CrashLog.reportFileName(crashedAt)
+    if (!saveReportFile.launchOrTell(name, this, R.string.no_app_saves_files)) reportToSave = null
   }
 
   /**

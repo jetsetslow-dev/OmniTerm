@@ -3771,7 +3771,7 @@ fun BackupToolView(viewModel: AppViewModel) {
 
                         Button(
                             onClick = {
-                                importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                importBackupLauncher.launchOrTell(arrayOf("application/json", "*/*"), context)
                             },
                             enabled = !importReading && !importInspecting && !viewModel.backupRestoreRunning,
                             modifier = Modifier.weight(1f),
@@ -3848,7 +3848,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                                             showExportPasswordDialog = true
                                         } else {
                                             pendingExportPassword = ""
-                                            launcher.launch("omniterm_backup_${System.currentTimeMillis() / 1000}.json")
+                                            launcher.launchOrTell("omniterm_backup_${System.currentTimeMillis() / 1000}.json", context, R.string.no_app_saves_files)
                                         }
                                     }
                                 ) {
@@ -3890,7 +3890,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                                         pendingExportPassword = exportPassword
                                         exportPassword = ""
                                         showExportPasswordDialog = false
-                                        launcher.launch("omniterm_backup_${System.currentTimeMillis() / 1000}.json")
+                                        launcher.launchOrTell("omniterm_backup_${System.currentTimeMillis() / 1000}.json", context, R.string.no_app_saves_files)
                                     }
                                 ) { Text(stringResource(R.string.choose_location)) }
                             },

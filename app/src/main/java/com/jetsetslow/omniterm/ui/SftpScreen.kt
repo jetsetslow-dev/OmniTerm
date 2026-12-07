@@ -654,7 +654,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
             confirmButton = {
                 Button(onClick = {
                     pendingLargeDownloadConfirm = false
-                    downloadFolderLauncher.launch(null)
+                    downloadFolderLauncher.launchOrTell(null, context)
                 }) { Text(stringResource(R.string.continue_label)) }
             },
             dismissButton = {
@@ -729,7 +729,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                         if (selectedShareFileNames.size >= largeBatchFileThreshold || selectedShareBytes >= largeBatchBytesThreshold) {
                             pendingLargeDownloadConfirm = true
                         } else {
-                            downloadFolderLauncher.launch(null)
+                            downloadFolderLauncher.launchOrTell(null, context)
                         }
                     },
                 ) { Icon(Icons.Filled.Download, contentDescription = stringResource(R.string.download_selected_files)) }
@@ -816,7 +816,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 enabled = !viewModel.shareOpRunning && !viewModel.shareLoading,
             ) { Icon(Icons.Filled.CreateNewFolder, contentDescription = stringResource(R.string.new_folder)) }
             IconButton(
-                onClick = { uploadLauncher.launch(arrayOf("*/*")) },
+                onClick = { uploadLauncher.launchOrTell(arrayOf("*/*"), context) },
                 enabled = !viewModel.shareTransferRunning,
             ) { Icon(Icons.Filled.UploadFile, contentDescription = stringResource(R.string.upload_files_from_device)) }
         }
@@ -1186,7 +1186,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                             onClick = {
                                                 menuForName = null
                                                 pendingDownloadName = file.name
-                                                downloadLauncher.launch(file.name)
+                                                downloadLauncher.launchOrTell(file.name, context, R.string.no_app_saves_files)
                                             },
                                         )
                                     }
@@ -1779,7 +1779,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 if (selectedRemoteFileNames.size >= largeBatchFileThreshold || selectedRemoteBytes >= largeBatchBytesThreshold) {
                                     pendingLargeDownloadConfirm = true
                                 } else {
-                                    downloadFolderLauncher.launch(null)
+                                    downloadFolderLauncher.launchOrTell(null, context)
                                 }
                             }
                         ) {
@@ -1993,7 +1993,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         CompactSftpIconButton(enabled = viewModel.sftpFileCreation == null, onClick = { showNewFileDialog = true }) {
                             Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = stringResource(R.string.new_file))
                         }
-                        CompactSftpIconButton(onClick = { uploadLauncher.launch(arrayOf("*/*")) }) {
+                        CompactSftpIconButton(onClick = { uploadLauncher.launchOrTell(arrayOf("*/*"), context) }) {
                             Icon(Icons.Filled.Upload, contentDescription = stringResource(R.string.upload_files))
                         }
                         CompactSftpIconButton(
@@ -2148,7 +2148,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 confirmButton = {
                     Button(onClick = {
                         pendingLargeDownloadConfirm = false
-                        downloadFolderLauncher.launch(null)
+                        downloadFolderLauncher.launchOrTell(null, context)
                     }) { Text(stringResource(R.string.continue_label)) }
                 },
                 dismissButton = {
@@ -2545,7 +2545,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 onClick = {
                                     pendingDownloadName = file.name
                                     selectedFileForOption = null
-                                    downloadLauncher.launch(file.name)
+                                    downloadLauncher.launchOrTell(file.name, context, R.string.no_app_saves_files)
                                 }
                             ) {
                                 Icon(Icons.Filled.Download, null)

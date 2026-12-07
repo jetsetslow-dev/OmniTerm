@@ -1179,6 +1179,7 @@ internal fun savedTargetsSummary(targets: FleetTargets, servers: List<ServerEnti
  */
 @Composable
 private fun FleetPushDialog(viewModel: AppViewModel, targetCount: Int, onPush: () -> Unit, onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
     ) { uri -> uri?.let(viewModel::pickFleetPushFile) }
@@ -1190,7 +1191,7 @@ private fun FleetPushDialog(viewModel: AppViewModel, targetCount: Int, onPush: (
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedButton(
-                    onClick = { picker.launch(arrayOf("*/*")) },
+                    onClick = { picker.launchOrTell(arrayOf("*/*"), context) },
                     enabled = !viewModel.fleetPushReading,
                     modifier = Modifier.fillMaxWidth().testTag("fleet.push.choose"),
                 ) {
