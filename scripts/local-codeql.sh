@@ -5,6 +5,12 @@
 #
 # The CLI version follows the workflow's github/codeql-action pin (its src/defaults.json
 # "cliVersion"); bump CODEQL_VERSION and both bundle digests together with that pin.
+#
+# Both bundles are the workflow's own, fetched on first use into the repository's gitignored
+# toolchain folder beside the Go toolchain (outside what the Java extractor indexes) and checked
+# against their digests: nothing is installed on the host. OMNITERM_CODEQL and OMNITERM_CODEQL_GO
+# point at an existing CLI of the same version instead; an existing ~/sdks/codeql-<version> is used
+# as it is. --fetch-only fetches and checks both, then stops.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,45 +19,56 @@ cd "$ROOT"
 CODEQL_VERSION=2.27.6
 CODEQL_JAVA_BUNDLE_SHA256=8682d0809eb607a4f08bd2038bde129463908bb8465dda9ae3f790b45b84e599
 CODEQL_GO_BUNDLE_SHA256=518c5c2797288c133f5f55126f5f456b9f5ad059ba326413171c7bf139ad23d5
-CODEQL="${OMNITERM_CODEQL:-$HOME/sdks/codeql-$CODEQL_VERSION/codeql/codeql}"
-# The Go bundle is fetched here on first use, beside the repository's Go toolchain (gitignored, and
-# outside what the Java extractor indexes).
-CODEQL_GO_DIR="$ROOT/.go-toolchain/codeql-$CODEQL_VERSION"
-CODEQL_GO="${OMNITERM_CODEQL_GO:-$CODEQL_GO_DIR/codeql/codeql}"
-
-if [[ ! -x "$CODEQL" ]]; then
-  cat >&2 <<EOF
-CodeQL $CODEQL_VERSION is not installed at $CODEQL. Install the Java bundle the workflow uses:
-  mkdir -p ~/sdks/codeql-$CODEQL_VERSION && cd ~/sdks/codeql-$CODEQL_VERSION
-  curl -fsSLO https://github.com/github/codeql-action/releases/download/codeql-bundle-v$CODEQL_VERSION/codeql-bundle-java-linux64.tar.zst
-  echo "$CODEQL_JAVA_BUNDLE_SHA256  codeql-bundle-java-linux64.tar.zst" | sha256sum -c -
-  tar --zstd -xf codeql-bundle-java-linux64.tar.zst && rm codeql-bundle-java-linux64.tar.zst
-or point OMNITERM_CODEQL at an existing $CODEQL_VERSION CLI.
-EOF
-  exit 1
+CODEQL_CACHE="${OMNITERM_CODEQL_CACHE:-$ROOT/.go-toolchain}"
+CODEQL_JAVA_DIR="$CODEQL_CACHE/codeql-java-$CODEQL_VERSION"
+CODEQL_GO_DIR="$CODEQL_CACHE/codeql-$CODEQL_VERSION"
+if [[ -n "${OMNITERM_CODEQL:-}" ]]; then
+  CODEQL="$OMNITERM_CODEQL"
+elif [[ -x "$HOME/sdks/codeql-$CODEQL_VERSION/codeql/codeql" ]]; then
+  CODEQL="$HOME/sdks/codeql-$CODEQL_VERSION/codeql/codeql"
+else
+  CODEQL="$CODEQL_JAVA_DIR/codeql/codeql"
 fi
-if [[ ! -x "$CODEQL_GO" ]]; then
-  if [[ -n "${OMNITERM_CODEQL_GO:-}" || "$(uname -s)-$(uname -m)" != "Linux-x86_64" ]]; then
-    echo "CodeQL $CODEQL_VERSION for Go is not at $CODEQL_GO; point OMNITERM_CODEQL_GO at one." >&2
+CODEQL_GO="${OMNITERM_CODEQL_GO:-$CODEQL_GO_DIR/codeql/codeql}"
+FETCH_ONLY=false
+[[ "${1:-}" != --fetch-only ]] || FETCH_ONLY=true
+
+fetch_bundle() { # fetch_bundle <language> <bundle digest> <folder> <variable that overrides it>
+  local language=$1 digest=$2 dir=$3 override=$4 fetch bundle actual tool
+  if [[ -n "${!override:-}" ]]; then
+    echo "CodeQL $CODEQL_VERSION for $language is not at ${!override} ($override); point it at the workflow's version." >&2
     exit 1
   fi
+  if [[ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]]; then
+    echo "CodeQL $CODEQL_VERSION for $language: the workflow's bundle is for Linux x86_64; point $override at a $CODEQL_VERSION CLI for this host." >&2
+    exit 1
+  fi
+  for tool in curl sha256sum tar zstd; do
+    command -v "$tool" >/dev/null || {
+      echo "CodeQL $CODEQL_VERSION for $language: fetching the workflow's bundle needs $tool; or point $override at a $CODEQL_VERSION CLI." >&2
+      exit 1
+    }
+  done
+  bundle="codeql-bundle-$language-linux64.tar.zst"
+  echo "Fetching CodeQL $CODEQL_VERSION for $language, the workflow's version, into ${dir#"$ROOT"/}"
   fetch="$(mktemp -d)"
-  bundle="codeql-bundle-go-linux64.tar.zst"
   curl -fsSL --retry 3 --max-time 900 -o "$fetch/$bundle" \
     "https://github.com/github/codeql-action/releases/download/codeql-bundle-v$CODEQL_VERSION/$bundle"
   actual="$(sha256sum "$fetch/$bundle" | cut -d' ' -f1)"
-  if [[ "$actual" != "$CODEQL_GO_BUNDLE_SHA256" ]]; then
+  if [[ "$actual" != "$digest" ]]; then
     rm -rf "$fetch"
-    echo "$bundle has SHA-256 $actual, expected $CODEQL_GO_BUNDLE_SHA256; not unpacked." >&2
+    echo "$bundle has SHA-256 $actual, expected $digest; not unpacked." >&2
     exit 1
   fi
   mkdir -p "$fetch/unpacked"
   tar --zstd -xf "$fetch/$bundle" -C "$fetch/unpacked"
-  rm -rf "$CODEQL_GO_DIR"
-  mkdir -p "$(dirname "$CODEQL_GO_DIR")"
-  mv "$fetch/unpacked" "$CODEQL_GO_DIR"
+  rm -rf "$dir"
+  mkdir -p "$(dirname "$dir")"
+  mv "$fetch/unpacked" "$dir"
   rm -rf "$fetch"
-fi
+}
+[[ -x "$CODEQL" ]] || fetch_bundle java "$CODEQL_JAVA_BUNDLE_SHA256" "$CODEQL_JAVA_DIR" OMNITERM_CODEQL
+[[ -x "$CODEQL_GO" ]] || fetch_bundle go "$CODEQL_GO_BUNDLE_SHA256" "$CODEQL_GO_DIR" OMNITERM_CODEQL_GO
 for cli in "$CODEQL" "$CODEQL_GO"; do
   installed="$("$cli" version --format=terse)"
   if [[ "$installed" != "$CODEQL_VERSION" ]]; then
@@ -59,6 +76,10 @@ for cli in "$CODEQL" "$CODEQL_GO"; do
     exit 1
   fi
 done
+if [[ "$FETCH_ONLY" == true ]]; then
+  echo "CodeQL $CODEQL_VERSION, the workflow's version: $CODEQL and $CODEQL_GO"
+  exit 0
+fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

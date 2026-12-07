@@ -117,4 +117,20 @@ try:
 finally:
     check.urllib.request.urlopen = real_urlopen
 
+# Report only (the push gate): the list goes to a file for the dependency lane, and nothing fails.
+with tempfile.TemporaryDirectory() as tmp:
+    report = pathlib.Path(tmp) / "lane/updates.txt"
+    check.write_report(report, pathlib.Path(tmp), ["a:b 1.0 -> 1.1 (libs.versions.toml: b)"], "1 Gradle")
+    lines = report.read_text().splitlines()
+    expect(lines[-1], "a:b 1.0 -> 1.1 (libs.versions.toml: b)", "report: each update on its own line")
+    expect(lines[0].startswith("# Updates Dependabot would propose, ") and "(1 Gradle checked)" in lines[0], True,
+           "report: when and what was checked")
+    check.write_report(report, pathlib.Path(tmp), [], "1 Gradle")
+    expect(report.read_text().splitlines()[1:], ["# None."], "report: an empty list says so")
+    source = (HERE / "check-dependency-updates.py").read_text()
+    main_body = source[source.index("def main():"):]
+    report_at = main_body.index("if args.report:")
+    expect(main_body.index("sys.exit(", report_at) > main_body.index("return", report_at), True,
+           "report: main returns before the failure an update causes without --report")
+
 print("check-dependency-updates checks passed.")

@@ -1,3 +1,245 @@
+# Pull request lanes, a lean push gate and testing at the source (owner, 2026-11-30)
+
+The record of this pull request, from `main` after #167. Shipping #162 took 8 h 25 min from the
+release agent starting to the push; 3 h 20 min of that went on gate runs (the passing one took
+71 min), most of it re-running what CI runs anyway, and a test tool released mid-gate (Roborazzi
+1.80.0) failed the blocking update check. The owner: app features, fixes and security shipments come
+before helper tools. This pull request carries the decisions the owner approved that day. It is a
+tooling pull request (Lane: dependency/tooling) and changes nothing in the app.
+
+## User-visible changes
+
+None in the app. For contributors (CONTRIBUTING.md):
+
+- `./scripts/local-pr-check.sh` now runs only what CI cannot do, and only what the change touches.
+  It runs the vulnerability scans every time. It reports available updates without failing on them,
+  runs the instrumentation tests and crash smoke on your device, and runs the device suites your
+  change needs. `--full` still runs everything.
+- `./scripts/device-sweep.sh` runs the device suites for a change, an area (`--area tunnels`) or one
+  suite in one command, and prints a table of what ran.
+- Each pull request names its lane: an app change, a security fix, or a dependency or tooling update.
+
+## What changed
+
+- **Lanes** (AGENTS.md, "Pull request lanes"; the PR template's `Lane:` line). App pull requests
+  carry no dependency update unless a feature needs it. A reachable vulnerability with a fix ships
+  alone, the same day. Dependabot's pull requests merge on their own once CI passes; a runtime
+  library a feature relies on also runs that feature's device suites. `.github/dependabot.yml`
+  splits Gradle into `gradle-runtime` and `gradle-tooling` (each with a `-major` group), so a test or
+  build tool never arrives with a library the app ships; the tailscale.com hold stays.
+  `change-scope.py check` keeps the tooling list equal to the map's.
+- **The lean push gate** (`scripts/local-pr-check.sh`), cheapest first:
+  1. the secret scan;
+  2. the docs' relative links (new: `scripts/check-doc-links.py`);
+  3. the scripts' self-tests;
+  4. the Actions allowlist, the duplicate check, and the Go library's tests and licences;
+  5. the vulnerability scans, blocking and never skippable;
+  6. the update check, report only, with its list written for the dependency lane;
+  7. the API 35 instrumentation tests, then the crash smoke;
+  8. the fixture suites the changed paths need.
+
+  Lint, the unit tests and their repeats, the release build and CodeQL are left to CI. Each step
+  has its inputs. A step is skipped, and the summary says so, when none of its inputs differ from
+  the base or when they have not changed since it last passed. A change to what builds the app
+  reruns every build step. `--plan` shows what would run and why. `--full` keeps the old complete
+  run (the update check blocking, CodeQL included), now fetching the workflow's CodeQL 2.27.6
+  bundles itself, checked against their digests, instead of asking for an install. The machine
+  has 2.27.5, which it refuses with a clear message.
+- **Test at the source.** `scripts/device-suites.toml` is the one map from changed paths and
+  libraries to device suites: 23 suites, 13 areas, unknown paths to a smoke set. The sweep and the
+  gate both read it, and `change-scope.py check` fails on a suite whose class, opt-in or fixture is
+  gone. `scripts/device-sweep.sh` does these things:
+  - pins the serial, installs from clean and keeps the screen on;
+  - closes dialogs that steal focus and provisions the lab host once;
+  - runs the suites through `test-hosts.sh suite`;
+  - reruns a suite once only for a known device-side setup failure, labelled;
+  - prints a table.
+
+  The crash smoke (`scripts/crash-smoke.sh`, which the crash sweep adds) is a script suite in every
+  area with screens. It runs last, on its own clean install, and never runs twice. Until the
+  script is on the branch, the sweep and the gate say so and skip it.
+- **Repeats on one processor move to CI.** PR Check's new **Repeat changed tests on one processor**
+  job runs the changed test classes five more times with `--cpus 1`, beside Build & Test. The
+  numbers that decided it are below.
+- **Expired fixture credentials.** Found by this unit's sweep: the tailnet's phone key and the
+  Nebula lab's certificates last a day. A sweep the day after the fixtures came up therefore failed
+  five tunnel suites with "authkey expired" and "Nebula CA certificate is invalid or expired", which
+  read as app failures. The sweep now reads when each credential ends: the key's end, which
+  `test-hosts.sh` now records, and the certificates' NotAfter. A suite whose credential would end
+  before the sweep could finish is reported "not run: fixture credentials expired", with the
+  `test-hosts.sh` command that renews it. The gate stops as "not run", not FAILED.
+- **The Dependabot checksum fixup runs again.** On #164 the
+  `dependabot-verification-metadata.yml` workflow ended in startup_failure, with no job and no check
+  (run 47682662668). Its annotation: "GitHub restricts `pull_request_target` on public repositories
+  by default. To allow the event trigger, configure an Actions policy." GitHub's docs say that
+  default was enforced from 2026-12-02. #162's run on Nov 30 was still "skipped". The fixup now runs
+  on `pull_request`, as GitHub recommends. The job's `permissions:` raises the read-only token that
+  Dependabot's runs start with, which GitHub allows for Dependabot. It is still limited to
+  Dependabot's own Gradle branches, checks out main, and reads only the version catalog from the
+  pull request. `test-workflow-guards.sh` fails on any workflow that triggers on
+  `pull_request_target`, and on a fixup open to other pull requests or checking out their code. Six
+  broken copies show it failing, and so does `main`'s file. The alternative was an owner setting
+  (Settings › Actions › Policies, an event policy allowing `pull_request_target`); with this change
+  none is needed.
+- **The gate's device step picks the device by `ANDROID_SERIAL` alone.** It also passed `--serial`,
+  and AGP 9.5 fails on a device that option matches: it removes the serial from Gradle's read-only
+  list, so the step died in 12 s with UnsupportedOperationException and 0 tests. The
+  disassembled task shows the `List.remove` on the `ListProperty`'s value. Found by the timing
+  runs, guarded in `test-local-pr-check.sh`.
+- **The gate can run under the machine lock itself.** On a shared machine it is heavy work that
+  needs the lock, and it relied on its caller to hold it. With `OMNITERM_MACHINE_LOCK` (a lock
+  command taking `status`, `try` and `release`) and `OMNITERM_MACHINE_LOCK_OWNER` set:
+  - a lock the owner already holds is used and left held, so no one can take it between the gate
+    and the caller's next job;
+  - a free one is taken before the first step and released when the gate ends, however it ends;
+  - one another owner holds stops the gate with "nothing ran".
+
+  Without them it takes no lock, and AGENTS.md says the caller must hold one.
+  `test-local-pr-check.sh` runs the gate against a stand-in lock another owner holds. On passing and
+  failing runs it checks that a free lock is taken and given back, and that a lock the caller held
+  is still the caller's afterwards. The first version released a lock its caller held. The
+  coordinator found that design gap, and the guard fails on that version.
+- **Release freeze** (AGENTS.md, `docs/RELEASE_RUNBOOK.md`). A release is the automatic `main`
+  prerelease. While one ships, new requests go to the next pull request, except a security fix or
+  "in this PR". A stable tag is made only when the owner says "prod release".
+
+## Measurements
+
+The one-processor repeats were measured on the 91 classes #162 and #163 changed, on an i5-10400:
+
+| Run | Five repeats | Per repeat |
+| --- | --- | --- |
+| Four workers | 1036 s | 3 min 27 s |
+| One processor (`--cpus 1`) | 1424 s | 4 min 41 s |
+
+The compile, on every processor first, took 36 s. One processor takes 1.37 times as long as four.
+On CI, Build & Test's five four-processor repeats of #162's 87 classes took 1102 s (18 min 22 s), so
+the one-processor job needs about 25 minutes for a change that size, plus setup. That runs beside
+Build & Test, which takes 34 min (#163) to 53 min (#162). Decision: the job runs on CI, and the push
+gate no longer runs the repeats (they took 23.5 of #162's 71 gate minutes). It has no class cap,
+because Build & Test's 60-minute limit binds first, at about 120 changed classes. This pull request
+changes no test class, so its own run of the job shows only the job's setup cost; the first large
+change confirms the estimate (backlog).
+
+## The gate on three real diffs
+
+Each base is this branch's head with one real change taken back out:
+- docs only: the README, WORK_PROGRESS and backlog changes of #163;
+- tests only: 24c2f6f, unit and instrumentation tests;
+- the app's tunnel code: 3a435a3's `TunnelManager.kt` and tests.
+
+Each run started with no record of earlier passes.
+
+| Step | Docs only (3 files) | Tests only (7 files) | Tunnel code (3 files) |
+| --- | --- | --- | --- |
+| secrets | 11 s | 6 s | 7 s |
+| docs | 0 s | 0 s | 0 s |
+| scripts | skipped | 20 s | 21 s |
+| allowlist | 1 s | 1 s | 1 s |
+| duplicates | skipped | skipped | 1 s |
+| tunnel (Go) | skipped | skipped | skipped |
+| vulnerabilities | 13 s | 11 s | 13 s |
+| updates (report) | 6 s | 0 s | 0 s |
+| device, API 35 | skipped | 3 min 45 s | 3 min 51 s |
+| crash-smoke | skipped (not on the branch yet) | skipped (not on the branch yet) | skipped (not on the branch yet) |
+| suites | skipped (none needed) | 10 min 56 s, 8 tunnel suites | 11 min 18 s, 8 tunnel suites and app-surfaces |
+| **total** | **31 s** | **15 min 22 s** | **15 min 53 s** |
+
+All three passed. The device step ran 144 instrumentation tests each time: 48 passed, and the 96
+E2e tests without their opt-in skipped. #162's passing gate took 71 minutes. The tests-only diff
+changes the tunnel E2e suites and `TunnelDeviceActions.kt`, so it selects the tunnel suites. Its
+JVM tests run, and are repeated, in PR Check.
+
+## Negative controls, each seen failing
+
+- **A vulnerable pin fails the gate.** `github.com/klauspost/compress` taken back to v1.20.1 in
+  `tunnel/`: the vulnerabilities step FAILED on GHSA-fpmh-frq8-7rj8 (high, fixed in 1.20.2), 2 min
+  16 s in. Nothing after it ran.
+- **An outdated pin that is not vulnerable is only reported.** This branch carries 10 updates
+  Dependabot would propose, such as golang.org/x/crypto v0.59.0 (v0.60.0 is out) and Roborazzi 1.80.0
+  (1.81.0). Every gate run listed them in `dependency-updates.txt` and passed. `--full` fails on
+  them, by design.
+- **A tunnel change selects the tunnel suites.** The tunnel diff's plan names the 8 tunnel suites and
+  the smoke set. `scripts/test-change-scope.py` pins it, shown failing against the old map, which
+  gave the app's tunnel code no smoke suites.
+- **An unchanged-input step is skipped and a changed one is not.** On the docs-only diff every build
+  step was skipped. The scans, the update report and the docs ran. The gate on this branch
+  against `main`, run twice: first 41 s with the scripts step run (20 of its inputs differ), then
+  20 s with it skipped ("its inputs are unchanged since it passed on 47d961136"), and the scans
+  still ran both times. `test-local-pr-check.sh` pins the same rule on a plan.
+- **Removing the vulnerability step fails a guard.** `scripts/test-local-pr-check.sh` builds broken
+  copies of the gate and fails each:
+  - the step left out of the push list;
+  - the step made skippable;
+  - the step left out of `--full`;
+  - govulncheck or the Go packages dropped;
+  - a scan's failure ignored;
+  - an option that could turn the scans off;
+  - a record consulted before the always-run list;
+  - the update check made blocking, or able to fail the push gate.
+
+  The same holds for the crash smoke: not a step, not right after the device tests, its failure
+  ignored, run twice, or a missing script failing the gate. It also holds for expired credentials
+  reported as FAILED.
+- **A planted failing crash smoke fails the gate.** An untracked `scripts/crash-smoke.sh` printed
+  "FATAL EXCEPTION: main (planted)" and exited 1. On the emulator, the gate's crash-smoke step ran it
+  once through `device-sweep.sh` on a clean install, showed its log tail, and FAILED. The gate stopped
+  there, 1 min 02 s in, and the suites never ran. `test-local-pr-check.sh` and
+  `test-device-sweep.sh` pin the step and the sweep. They fail on copies that drop the step, ignore
+  its failure, run it twice, or fail on a missing script.
+- **An expired Nebula CA is reported "not run", never run.** On the emulator, with a well-formed
+  Nebula configuration whose CA had expired an hour earlier, `device-sweep.sh --suite nebula`
+  exited 2 in 0 s. Its row read "not run: fixture credentials expired — run ./scripts/test-hosts.sh
+  nebula (nebula_config valid until 2026-12-07 05:14)", and logcat showed no instrumentation. The
+  real configuration was put back afterwards. `test-device-sweep.sh` and `test-change-scope.py` pin
+  the rule: an expired CA, a certificate ending mid-sweep, an expired or old tailnet key, and an
+  unreadable configuration are not run, and fresh ones are run. Both tests fail on the code before
+  the change.
+- **The gate's own snapshot no longer leaks into its self-tests.** Found by the first timing runs.
+  The gate exports `OMNITERM_GATE_SNAPSHOT`, and `test-change-scope.py` and
+  `test-local-pr-check.sh` read their scratch repositories as that snapshot. Any base that changes a
+  step input therefore failed "expected 'skip', got 'run'". Reproduced by running them with the
+  variable set, then fixed.
+- **The scans no longer read release graphs built from other files.** Found by the dogfood run after
+  merging #164. The gate reused the SBOMs in `build/` when nothing that resolves them differed from
+  the base. But `build/` is shared by every gate run whatever its record, and those SBOMs had been
+  built at 00:10 by a run with another state, before #164's catalog change. The scan passed on
+  graphs that lacked #164's new libraries. The gate now records what the SBOMs were built from next to
+  them (`build/omniterm-gate-sboms`, which a clean removes) and rebuilds them when there is no such
+  record or what resolves them changed since. `test-local-pr-check.sh` pins this on the gate's own
+  text: no record means a rebuild even with nothing differing from the base; a recorded build is
+  reused; a catalog change or `--fresh` rebuilds. It fails on three broken copies and on the gate
+  before the change.
+- **Uncommitted files no longer fail the gate's own plan test.** Found by the planted crash smoke:
+  `test-local-pr-check.sh` recorded every step but no suite before planning against the checkout, so
+  an untracked file that maps to a suite made its plan say "crash-smoke=run" and the gate stopped in
+  its scripts step. It now records the suites too, and passes with an untracked crash smoke and app
+  file in the checkout.
+
+## Device checks
+
+API 35 emulator (AVD `proc-api35`, serial `emulator-5582`), the repository's fixtures, debug build
+of this branch: `ANDROID_SERIAL=emulator-5582 ./scripts/device-sweep.sh --area tunnels`, after
+renewing the tailnet key and the Nebula lab (`test-hosts.sh tailnet-phone`, `nebula`):
+
+| Suite | Install | Executed | Failed | Time | Result |
+| --- | --- | --- | --- | --- | --- |
+| proxmox-tailnet | clean, lab host | 1 | 0 | 20 s | passed |
+| vpn | clean, lab host | 1 | 0 | 216 s | passed |
+| tailscale | clean, lab host | 1 | 0 | 27 s | passed |
+| nebula | clean, lab host | 1 | 0 | 49 s | passed |
+| share-wireguard | clean, lab host | 1 | 0 | 134 s | passed |
+| share-tailscale | clean, lab host | 1 | 0 | 22 s | passed |
+| share-nebula | clean, lab host | 1 | 0 | 12 s | passed |
+| access | clean, Access fixture library, lab host | 1 | 0 | 132 s | passed |
+
+The sweep took 678 s. The same sweep a day after the fixtures came up, before the renewal, failed
+proxmox-tailnet, tailscale and share-tailscale ("authkey expired") and nebula and share-nebula
+("Nebula CA certificate is invalid or expired"). Those failures led to the credential check above.
+`--suite paste-confirm` (newly mapped) passed in 46 s. The tests-only and tunnel-code timing runs
+above ran the same 8 suites again, all passing, after the shared Headscale moved to 0.29.8 with
+fresh tailnet keys.
+
 # The owner's 2026-12-01 fixes, and retry in Fleet (owner, 2026-12-04)
 
 The record of this pull request, from `main` at c3ab905. The owner's report of 2026-12-01 (Term,

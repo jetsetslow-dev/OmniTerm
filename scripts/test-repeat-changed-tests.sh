@@ -77,8 +77,12 @@ status=0
 if command -v taskset >/dev/null 2>&1 && [[ -r /proc/self/status ]]; then
   rm -f "$WORK/invocations" "$WORK/invocations.cpus"
   (cd "$REPO" && "$SCRIPT" --base "$BASE" --runs 2 --cpus 1) > /dev/null
-  [[ "$(sort -u "$WORK/invocations.cpus")" == "0" ]] || fail "--cpus 1 ran Gradle on $(sort -u "$WORK/invocations.cpus" | tr '\n' ' ')"
-  [[ "$(wc -l < "$WORK/invocations.cpus")" -eq 2 ]] || fail "--cpus ran $(wc -l < "$WORK/invocations.cpus") repeats, not 2"
+  # First the compile on every processor, then each repeat on processor 0 alone.
+  [[ "$(head -1 "$WORK/invocations")" == ":app:compilePlayStoreDebugUnitTestSources --no-daemon" ]] ||
+    fail "--cpus did not compile first: $(head -1 "$WORK/invocations")"
+  [[ "$(head -1 "$WORK/invocations.cpus")" != "0" ]] || fail "--cpus compiled on processor 0 alone"
+  [[ "$(tail -n +2 "$WORK/invocations.cpus" | sort -u)" == "0" ]] || fail "--cpus 1 ran the repeats on $(tail -n +2 "$WORK/invocations.cpus" | sort -u | tr '\n' ' ')"
+  [[ "$(wc -l < "$WORK/invocations.cpus")" -eq 3 ]] || fail "--cpus ran $(($(wc -l < "$WORK/invocations.cpus") - 1)) repeats, not 2"
   # A running Gradle daemon would not be held to the limit.
   [[ "$(tail -1 "$WORK/invocations")" == *" --no-daemon" ]] || fail "--cpus let Gradle use a daemon: $(tail -1 "$WORK/invocations")"
   rm -f "$WORK/invocations.cpus"

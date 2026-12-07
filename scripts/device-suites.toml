@@ -1,0 +1,461 @@
+# Which device suites a change needs, read by scripts/change-scope.py for the push gate
+# (scripts/local-pr-check.sh) and scripts/device-sweep.sh. One file, so the gate and a unit's or a
+# dependency update's own sweep always pick the same suites.
+#
+# [suite.<name>]  one run of ./scripts/test-hosts.sh suite: `run` is the class (and optionally
+#                 #method) under com.jetsetslow.omniterm, `args` its arguments exactly as that
+#                 script takes them (bare names are filled in from the fixtures, so no secret is
+#                 written here), `fixtures` the containers that must be up, `lab_host` whether it
+#                 needs the provisioned and trusted lab host ("E2E Foreground Demo"; false means it
+#                 must run BEFORE that host exists, because it saves a host at the same address and
+#                 the app refuses a second one), `seconds` about how long it took on API 35.
+#                 `tunnel_library = "access-fixture"` runs it on the Cloudflare Access fixture
+#                 library (scripts/build-tunnel.sh --access-fixture), which device-sweep.sh builds,
+#                 and the normal app is rebuilt after it.
+#                 `script` instead of `run`: a repository script, run with ANDROID_SERIAL set and
+#                 no arguments on its own clean install after every other suite; exit 0 passes.
+#                 Until the script is on the branch, the sweep and the gate say so and skip it.
+# [area.<name>]   the suites one part of the app needs. [area.smoke] is also what a path or a
+#                 library no rule matches gets.
+# [[rule]]        changed paths to areas; the FIRST rule whose glob matches a path decides it.
+#                 `areas = []` means no device suite covers it. A path no rule matches gets
+#                 [area.smoke]. `*` stays inside one folder, `**` crosses folders.
+# [[library]]     a library the version catalog (gradle/libs.versions.toml) or a build script
+#                 changes, by "group:name" or plugin id; first match wins, and one no entry
+#                 matches gets [area.smoke]. `areas = []` marks a test or build tool that never
+#                 ships: scripts/change-scope.py check fails unless .github/dependabot.yml puts
+#                 every such library in a tooling group, and nothing else there. Go modules are
+#                 not read here: tunnel/go.mod and go.sum are paths, under the tunnel rule.
+# A changed suite class (app/src/androidTest/.../E2e*.kt) or suite script always runs every suite
+# here that runs it.
+
+# Seen on API 35 runs, each fixed by waking the device and closing the dialog that took focus,
+# never by the app: device-sweep.sh reruns a suite once, labelled, only when its output has one.
+setup_failures = [
+  "No compose hierarchies found",
+  "Waited for the root of the view hierarchy to have window focus",
+  "RootViewWithoutFocusException",
+  "isn't responding",
+]
+
+# Fixture credentials that run out by design, each with the command that renews it. device-sweep.sh
+# does not run a suite that takes `arg` when the credential ends before the sweep could finish (the
+# suites' `seconds` and a build margin from now): the table says "not run: fixture credentials
+# expired" with that command, never an app failure. When it ends is read, never guessed from the
+# app's output: `env:<NAME>` is a time scripts/test-hosts/.env records (Unix seconds; without it,
+# the file's age against `fallback_hours`), `nebula:<file>` the earliest NotAfter of the CA and
+# certificate in that Nebula configuration.
+[[short_lived]]
+# The phone's Headscale key: minted for 24 hours (test-hosts.sh, TS_KEY_HOURS).
+arg = "ts_key"
+expires = "env:OMNITERM_TEST_TS_PHONE_KEY_EXPIRES"
+fallback_hours = 24
+renew = "./scripts/test-hosts.sh tailnet-phone"
+
+[[short_lived]]
+# The Nebula lab: its CA lasts 24 hours and its certificates 23 (tunnel/cmd/nebulalab).
+arg = "nebula_config"
+expires = "nebula:scripts/test-hosts/.nebula/phone.json"
+renew = "./scripts/test-hosts.sh nebula"
+
+[suite.app-surfaces]
+run = "E2eAppSurfaceStressTest"
+args = ["omniterm_e2e_surfaces=yes", "omniterm_e2e_sftp_home"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 17
+
+[suite.host-sort]
+run = "E2eHostSortTest"
+args = ["omniterm_e2e_sort=yes", "host", "port", "user", "pass", "second_port", "third_port=2206"]
+fixtures = ["omniterm-test-runtime-docker", "omniterm-test-direct", "omniterm-test-runtime-podman"]
+lab_host = false
+seconds = 13
+
+[suite.alert-pause]
+run = "E2eAlertPauseTest"
+args = ["omniterm_e2e_alert_pause=yes", "host", "port", "user", "pass", "second_port"]
+fixtures = ["omniterm-test-runtime-docker", "omniterm-test-direct"]
+lab_host = false
+seconds = 37
+
+[suite.auto-refresh]
+run = "E2eAutoRefreshTest"
+args = ["omniterm_e2e_autorefresh=yes", "host", "port", "user", "pass", "second_port"]
+fixtures = ["omniterm-test-runtime-docker", "omniterm-test-direct"]
+lab_host = false
+seconds = 47
+
+[suite.fleet-tags]
+run = "E2eFleetTagsTest"
+args = ["omniterm_e2e_fleet_tags=yes", "host"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 16
+
+[suite.applock-window]
+run = "E2eAppLockWindowTest"
+args = ["omniterm_e2e_applock_window=yes"]
+fixtures = []
+lab_host = true
+seconds = 92
+
+[suite.terminal]
+run = "E2eTerminalStressTest"
+args = ["omniterm_e2e_terminal=yes"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 79
+
+[suite.paste-confirm]
+run = "E2eTerminalPasteConfirmTest"
+args = ["omniterm_e2e_paste_confirm=yes"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 21
+
+[suite.term-hosts]
+run = "E2eTermHostErrorsTest"
+args = ["omniterm_e2e_term_hosts=yes", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 26
+
+[suite.ping]
+run = "E2ePingCountsTest"
+args = ["omniterm_e2e_ping=yes"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 39
+
+[suite.colours]
+run = "E2eLevelColoursTest"
+args = ["omniterm_e2e_colours=yes"]
+fixtures = []
+lab_host = true
+seconds = 10
+
+[suite.discovery]
+run = "E2eHostScanDiscoveryTest"
+args = ["omniterm_e2e_discovery=yes"]
+fixtures = ["omniterm-test-snmp-device", "omniterm-test-proxmox-api", "omniterm-test-direct"]
+lab_host = true
+seconds = 25
+
+[suite.snmp]
+run = "E2eSnmpDevicesTest"
+args = ["omniterm_e2e_snmp=yes", "snmp_community", "snmp_pass"]
+fixtures = ["omniterm-test-snmp-device"]
+lab_host = true
+seconds = 34
+
+[suite.proxmox]
+run = "E2eProxmoxTest"
+args = ["omniterm_e2e_proxmox=yes", "pve_token", "pve_audit_token", "pve_fingerprint"]
+fixtures = ["omniterm-test-proxmox-api"]
+lab_host = true
+seconds = 40
+
+[suite.proxmox-tailnet]
+run = "E2eProxmoxTest#aServerBehindATailnetIsReadThroughItAndNeverDirectly"
+args = ["omniterm_e2e_proxmox=yes", "omniterm_e2e_proxmox_tailnet=yes", "pve_token", "pve_fingerprint", "ts_key", "pve_behind"]
+fixtures = ["omniterm-test-proxmox-api", "omniterm-test-headscale", "omniterm-test-tailnet-router"]
+lab_host = true
+seconds = 30
+
+[suite.vpn]
+run = "E2eVpnTunnelTest"
+args = ["omniterm_e2e_vpn=yes", "wg_client_key", "wg_server_pub", "user", "pass"]
+fixtures = ["omniterm-test-wireguard", "omniterm-test-internal-a"]
+lab_host = true
+seconds = 130
+
+[suite.tailscale]
+run = "E2eTailscaleTunnelTest"
+args = ["omniterm_e2e_tailscale=yes", "ts_key", "ts_behind", "user", "pass"]
+fixtures = ["omniterm-test-headscale", "omniterm-test-tailnet-router", "omniterm-test-internal-a"]
+lab_host = true
+seconds = 27
+
+[suite.nebula]
+run = "E2eNebulaTunnelTest"
+args = ["omniterm_e2e_nebula=yes", "nebula_config", "user", "pass"]
+fixtures = ["omniterm-test-nebula", "omniterm-test-internal-a"]
+lab_host = true
+seconds = 63
+
+[suite.share-wireguard]
+run = "E2eShareTunnelTest#sharesBehindAWireGuardTunnelAreReachedOnlyThroughIt"
+args = ["omniterm_e2e_share_tunnels=yes", "wg_client_key", "wg_server_pub", "user", "pass", "network_host"]
+fixtures = ["omniterm-test-wireguard", "omniterm-test-shares", "omniterm-test-internal-a"]
+lab_host = true
+seconds = 75
+
+[suite.share-tailscale]
+run = "E2eShareTunnelTest#sharesBehindATailnetAreReachedOnlyThroughIt"
+args = ["omniterm_e2e_share_tailscale=yes", "ts_key", "shares_behind", "user", "pass"]
+fixtures = ["omniterm-test-headscale", "omniterm-test-tailnet-router", "omniterm-test-shares"]
+lab_host = true
+seconds = 22
+
+[suite.share-nebula]
+run = "E2eShareTunnelTest#sharesBehindANebulaNodeAreReachedOnlyThroughIt"
+args = ["omniterm_e2e_share_nebula=yes", "nebula_config", "user", "pass"]
+fixtures = ["omniterm-test-nebula", "omniterm-test-shares"]
+lab_host = true
+seconds = 12
+
+[suite.access]
+run = "E2eCloudflareAccessTunnelTest"
+args = ["omniterm_e2e_access=yes", "access_config", "access_ca", "user", "pass"]
+fixtures = ["omniterm-test-cloudflare-access", "omniterm-test-direct"]
+lab_host = true
+tunnel_library = "access-fixture"
+seconds = 130
+
+[suite.crash-smoke]
+# The crash sweep's smoke: fixed monkey seeds, the surface stress, predictive back, rotation, font
+# scale and process death, in at most 10 minutes; it fails on any FATAL exception or ANR. Every
+# area with screens lists it (the owner expects no crashes at all). The push gate runs it as its
+# own step right after the device tests, on the same device.
+script = "scripts/crash-smoke.sh"
+args = []
+fixtures = []
+lab_host = false
+seconds = 600
+
+# Every area with screens also runs the crash smoke; the Go library alone (tunnels) has none, and
+# the app's own tunnel screens and code get [area.smoke] beside it (the rule below).
+[area.tunnels]
+suites = ["vpn", "tailscale", "nebula", "access", "share-wireguard", "share-tailscale", "share-nebula", "proxmox-tailnet"]
+
+[area.shares]
+suites = ["share-wireguard", "share-tailscale", "share-nebula", "crash-smoke"]
+
+[area.discovery]
+suites = ["discovery", "crash-smoke"]
+
+[area.snmp]
+suites = ["snmp", "discovery", "crash-smoke"]
+
+[area.proxmox]
+suites = ["proxmox", "proxmox-tailnet", "discovery", "crash-smoke"]
+
+[area.terminal]
+suites = ["terminal", "paste-confirm", "term-hosts", "app-surfaces", "crash-smoke"]
+
+[area.ping]
+suites = ["ping", "crash-smoke"]
+
+[area.applock]
+suites = ["applock-window", "crash-smoke"]
+
+[area.theme]
+suites = ["colours", "app-surfaces", "crash-smoke"]
+
+[area.fleet]
+suites = ["fleet-tags", "host-sort", "crash-smoke"]
+
+[area.alerts]
+suites = ["alert-pause", "crash-smoke"]
+
+[area.monitor]
+suites = ["auto-refresh", "host-sort", "crash-smoke"]
+
+[area.smoke]
+suites = ["app-surfaces", "crash-smoke"]
+
+# Paths. App code lives under app/src/main/java/com/jetsetslow/omniterm/ (abbreviated below only
+# in these comments; the globs spell it out).
+
+[[rule]]
+# govulncheck's own module: a tool the CI scan builds, never shipped.
+paths = ["tunnel/tools/**"]
+areas = []
+
+[[rule]]
+# The Go tunnel library and everything that builds or fakes it; go.mod/go.sum are here too, so a
+# Dependabot update of tailscale.com, wireguard-go or Nebula runs the tunnel suites.
+paths = [
+  "tunnel/**",
+  "scripts/build-tunnel.sh",
+  "scripts/go-toolchain.sh",
+  "scripts/test-hosts/fixtures/wireguard/**",
+  "scripts/test-hosts/fixtures/tailnet*/**",
+  "scripts/test-hosts/fixtures/headscale/**",
+  "scripts/test-hosts/fixtures/nebula/**",
+  "scripts/test-hosts/fixtures/cloudflare-access/**",
+  "app/src/androidTest/java/com/jetsetslow/omniterm/TunnelDeviceActions.kt",
+]
+areas = ["tunnels"]
+
+[[rule]]
+# The app's own tunnel code and screens: the tunnel suites, and the smoke set as for any screen.
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/data/tunnel/**",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/VpnTunnelsScreen.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/NebulaConfigTest.kt",
+]
+areas = ["tunnels", "smoke"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/data/shares/**",
+  "scripts/test-hosts/fixtures/shares/**",
+]
+areas = ["shares"]
+
+[[rule]]
+# Host Scan.
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/data/LanScan.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/LanNetwork.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/AndroidLanLinks.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/PortProbe.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/SnmpDiscovery.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/LanHostnameResolver.kt",
+]
+areas = ["discovery"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/data/Snmp4jEngine.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/SnmpDevices.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/SnmpScreen.kt",
+  "scripts/test-hosts/fixtures/snmp*/**",
+]
+areas = ["snmp"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/data/Proxmox*.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/ProxmoxScreen.kt",
+  "scripts/test-hosts/fixtures/proxmox*/**",
+]
+areas = ["proxmox"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/data/ssh/**",
+  "app/src/main/java/com/jetsetslow/omniterm/data/term/**",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/Terminal*.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/Shell*.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/MultiSshLayout.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/AttachTmuxDialog.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/SavedTmuxSessions.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/TuiScrollRouter.kt",
+]
+areas = ["terminal"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/data/PingEngine.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/SystemPingEngine.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/PingRun.kt",
+]
+areas = ["ping"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/ui/AppLock*.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/BiometricCryptoGate.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/DeviceCredentialGate.kt",
+]
+areas = ["applock"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/ui/theme/**",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/HostColorPicker.kt",
+]
+areas = ["theme"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/ui/Fleet*.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/HostTags.kt",
+]
+areas = ["fleet"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/data/OpenAlerts.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/AlertForwarding.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/Alert*.kt",
+]
+areas = ["alerts"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/ui/Monitor*.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/MetricHistoryCard.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/RefreshOutcome.kt",
+]
+areas = ["monitor"]
+
+[[rule]]
+# Nothing a device suite covers: documentation, the site, CI and repository tooling, JVM-only tests,
+# the benchmark module and Gradle's checksums. The version catalog is read library by library below.
+paths = [
+  "*.md",
+  "**/*.md",
+  "LICENSE",
+  "docs/**",
+  "assets/**",
+  ".github/**",
+  ".gitignore",
+  "scripts/**",
+  "app/src/test/**",
+  "app/schemas/**",
+  "benchmark/**",
+  "gradle/verification-metadata.xml",
+  "gradle/wrapper/**",
+  "gradle/libs.versions.toml",
+]
+areas = []
+
+# Libraries. A runtime library a feature relies on runs that feature's suites; any other runtime
+# library runs [area.smoke].
+
+[[library]]
+match = ["com.hierynomus:smbj", "io.github.daveboy:smbj-rpc", "commons-net:commons-net"]
+areas = ["shares"]
+
+[[library]]
+match = ["org.snmp4j:*"]
+areas = ["snmp"]
+
+[[library]]
+match = ["com.github.mwiede:jsch", "org.bouncycastle:*"]
+areas = ["terminal", "tunnels"]
+
+[[library]]
+# Proxmox and WebDAV shares speak HTTP through OkHttp.
+match = ["com.squareup.okhttp3:*", "com.squareup.retrofit2:*", "com.squareup.moshi:*"]
+areas = ["proxmox", "shares"]
+
+[[library]]
+match = ["androidx.biometric:*"]
+areas = ["applock"]
+
+[[library]]
+# Test and build tools: never in an app users install. Each is in a tooling group in
+# .github/dependabot.yml, so its updates arrive apart from runtime libraries.
+match = [
+  "junit:junit",
+  "io.mockk:*",
+  "com.google.truth:*",
+  "androidx.test:*",
+  "androidx.test.*",
+  "org.robolectric:*",
+  "io.github.takahirom.roborazzi*",
+  "org.jetbrains.kotlinx:kotlinx-coroutines-test",
+  "androidx.room:room-testing",
+  "androidx.compose.ui:ui-test-junit4",
+  "androidx.compose.ui:ui-test-manifest",
+  "androidx.compose.ui:ui-tooling",
+  "androidx.benchmark:*",
+  "com.gradle.develocity",
+  "org.gradle.toolchains.foojay-resolver-convention",
+]
+areas = []
