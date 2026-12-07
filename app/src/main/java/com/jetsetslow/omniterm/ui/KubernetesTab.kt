@@ -37,7 +37,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,7 +78,7 @@ internal fun KubernetesTab(viewModel: AppViewModel, srv: ServerEntity) {
     val key = viewModel.kubeKey(id)
     val snapshot = viewModel.kubeSnapshots[key]
     val error = viewModel.kubeErrors[key]
-    LaunchedEffect(key) {
+    SafeLaunchedEffect(key) {
         if (viewModel.kubeSnapshots[key] == null && viewModel.kubeLoading[key] != true) viewModel.loadKubernetes(srv)
     }
     Column(Modifier.fillMaxSize()) {

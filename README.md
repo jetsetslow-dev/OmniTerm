@@ -281,6 +281,8 @@ Open **Tools → Settings**:
 
 Passwords, tokens, keys, IPv4 addresses and your home folder's name are removed from every report. If OmniTerm crashes, its next start shows the same actions. Crashes are recorded from anywhere in the app: a screen, a widget, a notification action, an automation or the AI assistant service.
 
+When something goes wrong in work running in the background (a host's unexpected reply, a failed refresh), OmniTerm keeps running and keeps your SSH sessions, tunnels and transfers open: a short message says so, and the error is in Crash history marked "kept running", ready to send like a crash. If your phone has no app that can pick or save files, OmniTerm says so instead of closing.
+
 ### AI assistants (MCP)
 Open **Tools → AI assistants** to let an AI assistant on your computer, such as Claude Code, Gemini CLI or Codex, look at your hosts and ask OmniTerm to run things on them. It uses the Model Context Protocol (MCP).
 - **Off until you turn it on.** Turning it on asks for your App Lock PIN or fingerprint, or your phone's screen lock, and shows a token once: copy it then. OmniTerm keeps only a fingerprint of it. **Make a new token** replaces it, and **Revoke** shuts every assistant out at once. While it is on, a notification says so; tap **Turn off** there or on the screen.

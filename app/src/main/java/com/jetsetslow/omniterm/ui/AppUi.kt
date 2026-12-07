@@ -166,7 +166,7 @@ fun ServerSelectorBar(
     }
     var expanded by remember { mutableStateOf(false) }
     val splitSelection = remember { mutableStateListOf<Int>() }
-    LaunchedEffect(selectableServers.map { it.id }) {
+    SafeLaunchedEffect(selectableServers.map { it.id }) {
         splitSelection.removeAll { selectedId -> selectableServers.none { it.id == selectedId } }
     }
     val accent = getServerColor(srv)
@@ -343,7 +343,7 @@ fun ActionStreamDialog(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
     if (!viewModel.actionStreamRunning && viewModel.actionStreamOutput.isBlank()) return
     // Output has started: the keyboard must not cover it, whichever screen started the action.
-    LaunchedEffect(Unit) { dismissKeyboard() }
+    SafeLaunchedEffect(Unit) { dismissKeyboard() }
     val copyToClipboard = rememberClipboardCopy()
     AlertDialog(
         onDismissRequest = {
@@ -580,7 +580,7 @@ internal fun BiometricPromptOnShow(
     onAuthenticated: () -> Unit,
 ) {
     val context = LocalContext.current
-    LaunchedEffect(Unit) {
+    SafeLaunchedEffect(Unit) {
         if (viewModel.useBiometrics) {
             context.getActivity()?.let { activity ->
                 BiometricCryptoGate.authenticate(
@@ -703,7 +703,7 @@ internal fun SensitiveActionDialog(
                 ) { onAuthenticated() }
             }
         }
-        LaunchedEffect(key) { askDevice() }
+        SafeLaunchedEffect(key) { askDevice() }
         AlertDialog(
             onDismissRequest = onCancel,
             title = { Text(stringResource(title)) },
@@ -802,12 +802,12 @@ fun MainAppScreen(viewModel: AppViewModel) {
     if (viewModel.isAppLocked && viewModel.isAppLockEnabled) {
         PinLockGateway(viewModel)
     } else {
-        LaunchedEffect(viewModel.terminalLeaveNotice) {
+        SafeLaunchedEffect(viewModel.terminalLeaveNotice) {
             viewModel.consumeTerminalLeaveNotice()?.let { message ->
                 android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
             }
         }
-        LaunchedEffect(viewModel.hostEditNotice) {
+        SafeLaunchedEffect(viewModel.hostEditNotice) {
             viewModel.consumeHostEditNotice()?.let { message ->
                 android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
             }
@@ -1197,7 +1197,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
         onPauseOrDispose { }
     }
     val licenseState by licenseController.state.collectAsStateWithLifecycle()
-    LaunchedEffect(licenseState.enabled, licenseState.unlocked) {
+    SafeLaunchedEffect(licenseState.enabled, licenseState.unlocked) {
         viewModel.updateLicenseEntitlement(licenseState.enabled, licenseState.unlocked)
     }
     // Upsell/ads gating: nothing monetization-related is shown while Billing is still resolving
@@ -1664,7 +1664,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                     // The lifecycle observer is installed after the Activity's initial ON_RESUME. React to
                     // in-app state changes too, otherwise enabling keep-alive for an already-connected
                     // session stays silent until an unrelated background/foreground cycle.
-                    LaunchedEffect(backgroundKeepAlive, activeSessionCount) { refreshPermissionNeed() }
+                    SafeLaunchedEffect(backgroundKeepAlive, activeSessionCount) { refreshPermissionNeed() }
                     DisposableEffect(lifecycleOwner, backgroundKeepAlive, activeSessionCount) {
                         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
@@ -2093,7 +2093,7 @@ fun ServersMainView(viewModel: AppViewModel) {
     var sshConfigFile by remember { mutableStateOf<SshConfigFile?>(null) }
     val pickSshConfig = rememberTextFilePicker { text -> sshConfigFile = SshConfigParser.parse(text) }
     // The "New host" static launcher shortcut lands here with a one-shot request flag.
-    LaunchedEffect(viewModel.addServerSheetRequested) {
+    SafeLaunchedEffect(viewModel.addServerSheetRequested) {
         if (viewModel.addServerSheetRequested) {
             viewModel.addServerSheetRequested = false
             showAddSheet = true
@@ -2114,7 +2114,7 @@ fun ServersMainView(viewModel: AppViewModel) {
     val copyWithConfirmation = rememberCopyWithConfirmation()
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("AppUi")
     // One dialog for deleting one host or several. It lists what goes with them, and offers to end
     // their tmux sessions only when there are some: it otherwise promises the remote machine is
     // left alone.
@@ -3195,7 +3195,7 @@ fun AddServerSheet(
     var testResultText by remember { mutableStateOf<String?>(null) }
     var confirmDuplicateHost by remember { mutableStateOf<ServerEntity?>(null) }
     var confirmUnverifiedSave by remember { mutableStateOf(false) }
-    val coroutineScope = rememberCoroutineScope()
+    val coroutineScope = rememberSafeCoroutineScope("AppUi")
 
     DisposableEffect(Unit) {
         onDispose {
@@ -3861,7 +3861,7 @@ internal fun screenHost(
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val explicitlySelected = servers.find { it.id == viewModel.selectedServerId && (!onlineOnly || viewModel.isPickableHost(it)) }
     val srv = explicitlySelected ?: servers.firstOrNull { viewModel.isPickableHost(it) }
-    LaunchedEffect(srv?.id) {
+    SafeLaunchedEffect(srv?.id) {
         if (srv != null && explicitlySelected == null && viewModel.selectedServerId != srv.id) {
             viewModel.selectedServerId = srv.id
         }

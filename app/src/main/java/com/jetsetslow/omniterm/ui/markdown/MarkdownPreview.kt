@@ -37,7 +37,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -69,6 +68,7 @@ import com.jetsetslow.omniterm.ui.HIGHLIGHT_MAX_CHARS_DEFAULT
 import com.jetsetslow.omniterm.ui.HighlightPalette
 import com.jetsetslow.omniterm.ui.highlightedText
 import com.jetsetslow.omniterm.ui.rememberHighlightPalette
+import com.jetsetslow.omniterm.ui.rememberSafeCoroutineScope
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import kotlinx.coroutines.launch
 
@@ -115,7 +115,7 @@ fun MarkdownPreview(
         value = loadMarkdownPreview(text, imageMarker, highlightMaxChars)
     }
     var question by rememberSaveable { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("MarkdownPreview")
     Surface(modifier = modifier.fillMaxSize().testTag(MARKDOWN_PREVIEW_TAG), color = MaterialTheme.colorScheme.surface) {
         when (val shown = result) {
             null -> Notice(stringResource(R.string.markdown_preparing_preview), busy = true)

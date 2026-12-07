@@ -85,7 +85,12 @@ object DeviceCredentialGate {
             launcher?.unregister()
             if (result.resultCode == Activity.RESULT_OK) onAuthenticated()
         }
-        launcher.launch(intent)
+        // No screen-lock screen to open (not seen on a phone): stay locked rather than end the app.
+        try {
+            launcher.launch(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            launcher.unregister()
+        }
     }
 
     /** True when [cipher] works, which the Keystore allows only after the unlock its key needs. */

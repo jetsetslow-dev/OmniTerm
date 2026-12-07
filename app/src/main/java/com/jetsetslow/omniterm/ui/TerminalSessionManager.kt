@@ -5,10 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.SessionService
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -16,8 +15,7 @@ import kotlinx.coroutines.launch
  * activity destruction as long as the app process is alive.
  */
 object TerminalSessionManager {
-    private val supervisor = SupervisorJob()
-    val scope = CoroutineScope(Dispatchers.Default + supervisor)
+    val scope = CrashGuard.scope("Terminal sessions", Dispatchers.Default)
     private var app: Application? = null
     var isBackgroundKeepAlive = true
 
@@ -55,21 +53,15 @@ object TerminalSessionManager {
         if (!isBackgroundKeepAlive || eligible.isEmpty()) return
         val sessionData = encodeSessionNotificationPayload(eligible)
         if (sessionData.isEmpty()) return
-        val intent = android.content.Intent(context, SessionService::class.java).apply {
-            action = SessionService.ACTION_UPDATE_SESSIONS
-            putStringArrayListExtra(SessionService.EXTRA_SESSIONS, sessionData)
-        }
         try {
-            androidx.core.content.ContextCompat.startForegroundService(context, intent)
+            SessionService.update(context, sessionData)
         } catch (e: Exception) {
             android.util.Log.w("TerminalSessions", "Unable to start keep-alive session service", e)
         }
     }
 
     fun stopKeepAliveService() {
-        val context = app ?: return
-        val intent = android.content.Intent(context, SessionService::class.java)
-        context.stopService(intent)
+        SessionService.stop(app ?: return)
     }
 
     fun cleanupSession(s: ShellSession) {

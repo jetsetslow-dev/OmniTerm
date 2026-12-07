@@ -35,11 +35,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -87,7 +85,7 @@ import com.jetsetslow.omniterm.ui.theme.readableOn
 @Composable
 fun rememberClipboardCopy(): (String) -> Unit {
     val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("OmniComponents")
     return remember(clipboard, scope) {
         { text ->
             scope.launch {
@@ -283,7 +281,7 @@ fun RefreshCountdown(
     contentDescription: String? = null,
 ) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(lastStartMs, intervalMs) {
+    SafeLaunchedEffect(lastStartMs, intervalMs) {
         while (true) {
             now = System.currentTimeMillis()
             kotlinx.coroutines.delay(250)

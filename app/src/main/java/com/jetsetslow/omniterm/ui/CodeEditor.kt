@@ -121,7 +121,7 @@ fun CodeEditor(
     var refocus by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    androidx.compose.runtime.LaunchedEffect(hidden) {
+    SafeLaunchedEffect(hidden) {
         if (hidden) {
             refocus = inputFocused
             focusManager.clearFocus(force = true)
@@ -664,7 +664,7 @@ private fun EditorBody(
     val lineCount = remember(field.text) { field.text.count { it == '\n' } + 1 }
     var textLayoutResult by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
 
-    androidx.compose.runtime.LaunchedEffect(scrollToCursorTrigger) {
+    SafeLaunchedEffect(scrollToCursorTrigger) {
         if (scrollToCursorTrigger > 0) {
             textLayoutResult?.let { layout ->
                 val startRect = layout.getCursorRect(field.selection.min)
@@ -686,9 +686,9 @@ private fun EditorBody(
     // selections come from find/replace (handled above) or user drags that manage their own view.
     val fieldPadTopPx = with(density) { 12.dp.toPx() }
     val fieldPadStartPx = with(density) { 8.dp.toPx() }
-    androidx.compose.runtime.LaunchedEffect(field.selection, textLayoutResult, wrap, verticalScroll.viewportSize) {
-        val layout = textLayoutResult ?: return@LaunchedEffect
-        if (!field.selection.collapsed) return@LaunchedEffect
+    SafeLaunchedEffect(field.selection, textLayoutResult, wrap, verticalScroll.viewportSize) {
+        val layout = textLayoutResult ?: return@SafeLaunchedEffect
+        if (!field.selection.collapsed) return@SafeLaunchedEffect
         val offset = field.selection.start.coerceIn(0, layout.layoutInput.text.length)
         val rect = layout.getCursorRect(offset)
         val margin = rect.height

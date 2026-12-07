@@ -460,7 +460,7 @@ fun ShellScreen(viewModel: AppViewModel) {
     }
     // Keep the VM selection on the host shown here so Connect / NEW / split-pane actions target
     // exactly what's displayed (the displayed host can differ when the selected one went offline).
-    LaunchedEffect(srv.id, headerSession?.id) {
+    SafeLaunchedEffect(srv.id, headerSession?.id) {
         if (headerSession == null && !viewModel.isTerminalConnecting && srv.id > 0 && viewModel.selectedServerId != srv.id) {
             viewModel.selectedServerId = srv.id
         }
@@ -817,7 +817,7 @@ fun InteractiveAuthDialog(viewModel: AppViewModel) {
     val answers = remember(pending) { prompts.map { mutableStateOf("") } }
     val firstField = remember(pending) { FocusRequester() }
     val submit = { viewModel.answerInteractiveAuth(answers.map { it.value }) }
-    LaunchedEffect(pending) { runCatching { firstField.requestFocus() } }
+    SafeLaunchedEffect(pending) { runCatching { firstField.requestFocus() } }
     AlertDialog(
         onDismissRequest = { viewModel.answerInteractiveAuth(null) },
         title = { Text(stringResource(R.string.sign_in_to, pending.hostName)) },
@@ -2045,7 +2045,7 @@ private fun PaneTerminalContent(
     val viewport = remember(sessionId) { TerminalViewportState() }
     var visibleRowCount by remember(sessionId) { mutableStateOf(1) }
 
-    LaunchedEffect(currentSession.terminalOptionsRequestGeneration) {
+    SafeLaunchedEffect(currentSession.terminalOptionsRequestGeneration) {
         if (currentSession.terminalOptionsRequestGeneration > 0L) {
             showCopyOptions = true
             currentSession.terminalOptionsRequestGeneration = 0L
@@ -2056,7 +2056,7 @@ private fun PaneTerminalContent(
     val cursorOn = true
 
     // Follow the tail only while the user is already near it; scrolling up pauses auto-follow.
-    LaunchedEffect(snapshot.totalRows, visibleRowCount) {
+    SafeLaunchedEffect(snapshot.totalRows, visibleRowCount) {
         viewport.onContentChanged(snapshot.totalRows, visibleRowCount)
     }
 
@@ -2065,7 +2065,7 @@ private fun PaneTerminalContent(
     // the view slide toward the tail ("can't scroll up while output floods"). Shift the anchor by
     // the trim delta so the rows under the user's finger stay stationary.
     var lastTrimmedRows by remember(sessionId) { mutableStateOf(snapshot.trimmedRows) }
-    LaunchedEffect(snapshot.trimmedRows) {
+    SafeLaunchedEffect(snapshot.trimmedRows) {
         val drift = (snapshot.trimmedRows - lastTrimmedRows).toInt()
         lastTrimmedRows = snapshot.trimmedRows
         if (drift > 0 && viewport.scrolledUp) {
@@ -2074,13 +2074,13 @@ private fun PaneTerminalContent(
         }
     }
 
-    LaunchedEffect(viewport.firstVisibleRow, visibleRowCount, viewport.followTail) {
+    SafeLaunchedEffect(viewport.firstVisibleRow, visibleRowCount, viewport.followTail) {
         viewModel.updateTerminalViewportFor(currentSession, viewport.firstVisibleRow, visibleRowCount, viewport.followTail)
     }
 
     // Focus the hidden input immediately so the keyboard is available — but only for the focused
     // pane. In split view the unfocused pane must not grab the keyboard.
-    LaunchedEffect(sessionId, isFocused, viewModel.terminalReadOnly) {
+    SafeLaunchedEffect(sessionId, isFocused, viewModel.terminalReadOnly) {
         if (isFocused && !viewModel.terminalReadOnly) {
             focusRequester.requestFocus()
             keyboard?.show()
@@ -2139,11 +2139,11 @@ private fun PaneTerminalContent(
             // Debounced: dragging the split handle (or an IME/layout bounce) re-measures every
             // frame, and each resize is a full scrollback reflow + a remote resize. The effect
             // restarts on every size change, so only the settled size actually lands.
-            LaunchedEffect(cols, rows) {
+            SafeLaunchedEffect(cols, rows) {
                 if (currentSession.termCols != cols || currentSession.termRows != rows) delay(120)
                 viewModel.resizeTerminalFor(currentSession, cols, rows)
             }
-            LaunchedEffect(rows) { visibleRowCount = rows.coerceAtLeast(1) }
+            SafeLaunchedEffect(rows) { visibleRowCount = rows.coerceAtLeast(1) }
             // The scroll closure outlives any single recomposition, so reading snapshot.totalRows
             // captured at creation time would clamp against a stale row count while output streams in
             // (the screen shifts under the user). rememberUpdatedState keeps these pointing at the
@@ -2151,12 +2151,12 @@ private fun PaneTerminalContent(
             val latestTotalRows by rememberUpdatedState(snapshot.totalRows)
             val latestVisibleRows by rememberUpdatedState(visibleRowCount)
             val scrolledUp = viewport.scrolledUp
-            val historySyncScope = rememberCoroutineScope()
+            val historySyncScope = rememberSafeCoroutineScope("ShellScreen")
             // Leaving the tail on a tmux session re-syncs local scrollback from the pane's real
             // history: tmux collapses output nobody viewed into a repaint, so rows that were never
             // on this screen are otherwise missing/blank in back-scroll. The returned row delta
             // re-anchors the viewport so the content in view doesn't jump when the swap lands.
-            LaunchedEffect(scrolledUp, snapshot.cols, visibleRowCount) {
+            SafeLaunchedEffect(scrolledUp, snapshot.cols, visibleRowCount) {
                 if (scrolledUp && currentSession.persistent) {
                     viewport.applyRowDelta(viewModel.resyncTmuxScrollbackFor(currentSession))
                 }
@@ -2172,9 +2172,9 @@ private fun PaneTerminalContent(
             // scroll. Routing may need a side-channel `#{alternate_on}` query; the first deltas
             // buffer until it resolves (or a short timeout falls back to local scrolling).
             val tuiRouter = remember(currentSession.id) { TuiScrollRouter() }
-            val tuiRouterScope = rememberCoroutineScope()
+            val tuiRouterScope = rememberSafeCoroutineScope("ShellScreen")
             var tuiRouterIdleGeneration by remember(currentSession.id) { mutableStateOf(0) }
-            LaunchedEffect(tuiRouterIdleGeneration, currentSession.id) {
+            SafeLaunchedEffect(tuiRouterIdleGeneration, currentSession.id) {
                 if (tuiRouterIdleGeneration > 0) {
                     delay(900)
                     tuiRouter.reset()
@@ -2303,7 +2303,7 @@ private fun PaneTerminalContent(
             // the tail; for tmux (persistent) sessions the scroll drives copy-mode instead of the
             // local viewport, so we track that separately and exit copy-mode on tap.
             if (scrolledUp) {
-                val jumpScope = rememberCoroutineScope()
+                val jumpScope = rememberSafeCoroutineScope("ShellScreen")
                 IconButton(
                     onClick = {
                         // Kill any in-flight fling first — its remaining deltas would otherwise
@@ -2339,7 +2339,7 @@ private fun PaneTerminalContent(
             // most twice a second, so the matches follow the text without a search every frame.
             val findQuery = currentSession.findQuery
             val find = currentSession.find
-            val findScope = rememberCoroutineScope()
+            val findScope = rememberSafeCoroutineScope("ShellScreen")
             val findBarRows = with(density) { ceil(56.dp.toPx() / cellHeight).toInt() }
             fun revealFindMatch(match: TerminalMatch?) {
                 match ?: return
@@ -2349,10 +2349,10 @@ private fun PaneTerminalContent(
                     viewModel.updateTerminalViewportFor(currentSession, first, visibleRowCount, viewport.followTail)
                 }
             }
-            LaunchedEffect(findQuery) {
+            SafeLaunchedEffect(findQuery) {
                 if (findQuery == null) {
                     find.clear()
-                    return@LaunchedEffect
+                    return@SafeLaunchedEffect
                 }
                 delay(150)
                 var searched = currentSession.terminalScreen
@@ -3137,7 +3137,7 @@ private fun TerminalFindBar(
     modifier: Modifier = Modifier,
 ) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    SafeLaunchedEffect(Unit) { focus.requestFocus() }
     Surface(modifier, shape = RoundedCornerShape(8.dp), tonalElevation = 6.dp, shadowElevation = 4.dp) {
         FindFieldRow(
             query = query,
@@ -3572,7 +3572,7 @@ private fun KeyCap(
     val chrome = shellChromePalette()
     val haptics = LocalHapticFeedback.current
     val currentOnClick by rememberUpdatedState(onClick)
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("ShellScreen")
     Box(
         modifier = modifier
             .padding(horizontal = 2.dp)

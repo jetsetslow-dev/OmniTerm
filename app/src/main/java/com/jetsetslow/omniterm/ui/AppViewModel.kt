@@ -13,6 +13,7 @@ import android.os.Build
 import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.MainActivity
 import com.jetsetslow.omniterm.LongOperationNotifications
 import com.jetsetslow.omniterm.R
@@ -1436,6 +1437,14 @@ class AppViewModel @JvmOverloads constructor(
 ) : AndroidViewModel(application) {
     private val db = AppDatabase.getDatabase(application)
     private val repository = AppRepository(db)
+
+    /**
+     * Every coroutine this view model starts: the view model's own scope (cancelled when it is
+     * cleared) plus the app's safety net. In a release build an error one of them did not handle is
+     * recorded in Crash history and shown in a short message instead of ending the app; debug
+     * builds and tests still crash on it. CrashGuardSourceTest keeps every launch on this scope.
+     */
+    private val safeScope = viewModelScope + CrashGuard.handler("AppViewModel", tellUser = true)
     private val freePlayStoreLimit = 1
 
     // NAVIGATION SYSTEM with full backstack history
@@ -1524,7 +1533,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun saveAppLockBackgroundTimeout(timeoutMs: Long) {
         appLockBackgroundTimeoutMs = normalizeAppLockBackgroundTimeout(timeoutMs)
-        viewModelScope.launch {
+        safeScope.launch {
             // Keep the historical key so users who configured this before its temporary removal
             // retain their choice after upgrading.
             repository.insertSetting(
@@ -1605,7 +1614,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun answerKeepAlivePrompt(grant: Boolean) {
         keepAlivePromptAnswered = true
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting(KEEP_ALIVE_PROMPT_SETTING, if (grant) "grant" else "not_now")
         }
     }
@@ -1618,9 +1627,9 @@ class AppViewModel @JvmOverloads constructor(
         private set
 
     // BACK END DATA PLUMBING
-    val servers = repository.serversFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val keys = repository.keysFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val profiles = repository.profilesFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val servers = repository.serversFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val keys = repository.keysFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val profiles = repository.profilesFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     var knownHosts by mutableStateOf<List<KnownHost>>(emptyList())
     fun refreshKnownHosts() { knownHosts = SshHostKeyTrust.listKnownHosts() }
     fun removeKnownHost(host: String) {
@@ -1629,17 +1638,17 @@ class AppViewModel @JvmOverloads constructor(
         SshHostKeyTrust.removeHost(h, port)
         refreshKnownHosts()
     }
-    val alertRules = repository.rulesFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val activeAlerts = repository.activeAlertsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val alertHistory = repository.alertHistoryFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val quickScripts = repository.scriptsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val alertRules = repository.rulesFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val activeAlerts = repository.activeAlertsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val alertHistory = repository.alertHistoryFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val quickScripts = repository.scriptsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     /** Fleet's run history, newest first (see [FleetRunHistory]). */
-    val fleetRunHistory = repository.fleetRunsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val automationGrants = repository.automationGrantsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val wolTargets = repository.wolTargetsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val portForwards = repository.portForwardsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val networkShares = repository.networkSharesFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allSettings = repository.settingsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val fleetRunHistory = repository.fleetRunsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val automationGrants = repository.automationGrantsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val wolTargets = repository.wolTargetsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val portForwards = repository.portForwardsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val networkShares = repository.networkSharesFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allSettings = repository.settingsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private var playStoreLicenseEnabled by mutableStateOf(false)
     private var playStoreUnlocked by mutableStateOf(true)
     var hostLimitReconciliationRequired by mutableStateOf(false)
@@ -1696,7 +1705,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun reconcileHostLimit(reason: String = hostLimitMessage()) {
         if (!hasHostLimit) return
-        viewModelScope.launch {
+        safeScope.launch {
             val all = repository.getAllServers()
             if (all.size > hostLimit) {
                 hostLimitReconciliationReason = reason
@@ -1713,7 +1722,7 @@ class AppViewModel @JvmOverloads constructor(
      * tmux sessions keep running on their servers unless the user ticked [endTmuxSessions].
      */
     fun keepOnlyHostAfterLimitChange(serverId: Int, endTmuxSessions: Boolean = false) {
-        viewModelScope.launch {
+        safeScope.launch {
             val all = repository.getAllServers()
             val keep = all.find { it.id == serverId } ?: all.firstOrNull() ?: return@launch
             val remove = all.filter { it.id != keep.id }
@@ -1862,13 +1871,13 @@ class AppViewModel @JvmOverloads constructor(
         )
 
     /** Fleet's saved target sets, by name. */
-    val fleetTargetSets = repository.fleetTargetSetsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val fleetTargetSets = repository.fleetTargetSetsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** Saves Broadcast's current picks as [name], replacing a set of that name. */
     fun saveFleetTargetSet(name: String) {
         val targets = broadcastTargets
         if (name.isBlank() || targets.isEmpty) return
-        viewModelScope.launch { repository.saveFleetTargetSet(targets.toSet(name)) }
+        safeScope.launch { repository.saveFleetTargetSet(targets.toSet(name)) }
     }
 
     /** Picks [set]'s targets in Broadcast, in place of the current ones. */
@@ -1885,11 +1894,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun deleteFleetTargetSet(id: Int) {
-        viewModelScope.launch { repository.deleteFleetTargetSet(id) }
+        safeScope.launch { repository.deleteFleetTargetSet(id) }
     }
 
     /** Fleet's schedules, by name. */
-    val fleetSchedules = repository.fleetSchedulesFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val fleetSchedules = repository.fleetSchedulesFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /**
      * Saves [schedule], new or edited, on [targets], and sets its next run. An edit keeps how the
@@ -1898,7 +1907,7 @@ class AppViewModel @JvmOverloads constructor(
     internal fun saveFleetSchedule(schedule: FleetScheduleEntity, targets: FleetTargets) {
         val name = schedule.name.trim().take(FleetTargets.MAX_NAME)
         if (name.isEmpty() || targets.isEmpty) return
-        viewModelScope.launch {
+        safeScope.launch {
             val now = System.currentTimeMillis()
             val previous = schedule.id.takeIf { it > 0 }?.let { repository.fleetSchedule(it) }
             val picks = targets.toSet(name)
@@ -1920,7 +1929,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun setFleetScheduleEnabled(id: Int, enabled: Boolean) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.setFleetScheduleEnabled(id, enabled)
             FleetSchedules.apply(getApplication(), repository, id)
         }
@@ -1928,7 +1937,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Deletes schedule [id]; a run of it in progress stops. */
     fun deleteFleetSchedule(id: Int) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.deleteFleetSchedule(id)
             // With the schedule gone, its jobs go, in turn with the app start's reconcile.
             FleetSchedules.apply(getApplication(), repository, id)
@@ -2033,7 +2042,7 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             networkShareScanProtocols.add(protocol)
         }
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("share_scan_protocols", networkShareScanProtocols.joinToString(","))
         }
     }
@@ -2077,7 +2086,7 @@ class AppViewModel @JvmOverloads constructor(
         private set
     fun toggleCrossPasteRecurseFolders(enabled: Boolean) {
         crossPasteRecurseFolders = enabled
-        viewModelScope.launch { repository.insertSetting("cross_paste_recurse", enabled.toString()) }
+        safeScope.launch { repository.insertSetting("cross_paste_recurse", enabled.toString()) }
     }
     /** Live progress for a running recursive paste: files done + current path (null when idle). */
     var crossPasteProgress by mutableStateOf<String?>(null); private set
@@ -2542,14 +2551,16 @@ class AppViewModel @JvmOverloads constructor(
             pings = hostScanPings.trim().toInt(),
             // SNMP4J needs Android 8.0, as the SNMP screen does.
             snmp = hostScanSnmp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
-            snmpPort = hostScanSnmpPort.trim().toInt(),
+            // Checked only while SNMP is on: switched off, its field is greyed out but keeps what was
+            // typed, and an emptied one ended the app here. Unusable, it is the default port.
+            snmpPort = hostScanSnmpPort.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: SnmpDevices.DEFAULT_PORT,
             sshPort = hostScanSshPort.trim().toInt(),
             proxmoxPort = hostScanProxmoxPort.trim().toInt(),
         )
         rememberHostScanOptions(options)
         isLanScanInProgress = true
         lanScanOutcome = null
-        val job = viewModelScope.launch(start = CoroutineStart.LAZY) { runLanScan(options) }
+        val job = safeScope.launch(start = CoroutineStart.LAZY) { runLanScan(options) }
         lanScanJob = job
         job.start()
         return job
@@ -2578,7 +2589,7 @@ class AppViewModel @JvmOverloads constructor(
         host.ip.split('.').fold(0L) { acc, part -> acc * 256 + (part.toLongOrNull() ?: 0L) }
     }
 
-    private fun rememberHostScanOptions(options: LanScan.Options) = viewModelScope.launch {
+    private fun rememberHostScanOptions(options: LanScan.Options) = safeScope.launch {
         repository.insertSetting(HOST_SCAN_PINGS_KEY, options.pings.toString())
         repository.insertSetting(HOST_SCAN_SNMP_KEY, hostScanSnmp.toString())
         repository.insertSetting(HOST_SCAN_PORTS_KEY, listOf(options.snmpPort, options.sshPort, options.proxmoxPort).joinToString(","))
@@ -2602,7 +2613,7 @@ class AppViewModel @JvmOverloads constructor(
             val done = java.util.concurrent.atomic.AtomicInteger()
             lanScanProgress = LanScanProgress(scope.cidr, 0, scope.hosts.size)
             // The live count and list, a few times a second, on the main thread.
-            val ticker = viewModelScope.launch {
+            val ticker = safeScope.launch {
                 while (isActive) {
                     delay(200)
                     if (!current()) break
@@ -2973,10 +2984,10 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun noteSuccessfulSshSession() {
         val count = ++sshSuccessCount
-        viewModelScope.launch { repository.insertSetting("ssh_success_count", count.toString()) }
+        safeScope.launch { repository.insertSetting("ssh_success_count", count.toString()) }
         if (count >= 3 && !reviewPromptShown) {
             reviewPromptShown = true
-            viewModelScope.launch { repository.insertSetting("review_prompt_shown", "true") }
+            safeScope.launch { repository.insertSetting("review_prompt_shown", "true") }
             reviewPromptDue = true
         }
     }
@@ -3055,7 +3066,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun saveSmartSwipeInput(enabled: Boolean) {
         smartSwipeInput = enabled
-        viewModelScope.launch { repository.insertSetting("terminal_smart_swipe", enabled.toString()) }
+        safeScope.launch { repository.insertSetting("terminal_smart_swipe", enabled.toString()) }
     }
 
     // Tap-to-open hyperlink detection in the terminal. Best-effort regex matching on rendered
@@ -3066,7 +3077,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun saveTerminalLinkDetection(enabled: Boolean) {
         terminalLinkDetection = enabled
-        viewModelScope.launch { repository.insertSetting("terminal_link_detection", enabled.toString()) }
+        safeScope.launch { repository.insertSetting("terminal_link_detection", enabled.toString()) }
     }
 
     // tmux CONTROL MODE for persistent sessions (experimental). Attaches with `tmux -C` so tmux
@@ -3078,7 +3089,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun saveTmuxControlMode(enabled: Boolean) {
         tmuxControlMode = enabled
-        viewModelScope.launch { repository.insertSetting("tmux_control_mode", enabled.toString()) }
+        safeScope.launch { repository.insertSetting("tmux_control_mode", enabled.toString()) }
     }
 
     /**
@@ -3098,7 +3109,7 @@ class AppViewModel @JvmOverloads constructor(
     fun rememberTmuxControlMode(server: ServerEntity, enabled: Boolean) {
         hostTmuxControlModes[server.id] = enabled
         // A Quick connect host has no row to keep it in; it lasts as long as this screen.
-        if (server.id > 0) viewModelScope.launch { repository.updateTmuxControlMode(server.id, enabled) }
+        if (server.id > 0) safeScope.launch { repository.updateTmuxControlMode(server.id, enabled) }
     }
 
     // How tapped links open: true = in-app Chrome Custom Tab (page slides over the terminal, back
@@ -3109,7 +3120,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun saveLinkOpenInApp(enabled: Boolean) {
         linkOpenInApp = enabled
-        viewModelScope.launch { repository.insertSetting("link_open_in_app", enabled.toString()) }
+        safeScope.launch { repository.insertSetting("link_open_in_app", enabled.toString()) }
     }
 
     /** Flip swipe/stream input for the current session only — runtime, NOT persisted to settings. */
@@ -3131,13 +3142,13 @@ class AppViewModel @JvmOverloads constructor(
     fun saveTerminalFontSize(sizeSp: Int) {
         val next = sizeSp.coerceIn(8, 28)
         terminalFontSize = next
-        viewModelScope.launch { repository.insertSetting("terminal_font_size", next.toString()) }
+        safeScope.launch { repository.insertSetting("terminal_font_size", next.toString()) }
     }
 
     fun saveTerminalTheme(theme: String) {
         val next = if (theme in setOf("system", "omni_dark", "solarized_dark", "matrix", "light")) theme else "system"
         terminalTheme = next
-        viewModelScope.launch { repository.insertSetting("terminal_theme", next) }
+        safeScope.launch { repository.insertSetting("terminal_theme", next) }
     }
 
     fun saveTerminalScrollbackLimit(limit: Int) {
@@ -3151,7 +3162,7 @@ class AppViewModel @JvmOverloads constructor(
             }
             TerminalSessionManager.publishTerminalSnapshot(session)
         }
-        viewModelScope.launch { repository.insertSetting("terminal_scrollback_limit", next.toString()) }
+        safeScope.launch { repository.insertSetting("terminal_scrollback_limit", next.toString()) }
     }
 
     // App-wide text scale ("small" | "normal" | "large"), applied via the typography.
@@ -3160,7 +3171,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun saveTextScale(scale: String) {
         textScale = scale
-        viewModelScope.launch { repository.insertSetting("text_scale", scale) }
+        safeScope.launch { repository.insertSetting("text_scale", scale) }
     }
 
     var isAccessibilityEnabled by mutableStateOf(false)
@@ -3168,7 +3179,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun saveAccessibilityToggle(enabled: Boolean) {
         isAccessibilityEnabled = enabled
-        viewModelScope.launch { repository.insertSetting("accessibility", enabled.toString()) }
+        safeScope.launch { repository.insertSetting("accessibility", enabled.toString()) }
     }
 
     /** Render snapshot the ShellScreen observes; replaced wholesale on each output batch. */
@@ -3310,10 +3321,10 @@ class AppViewModel @JvmOverloads constructor(
     internal var pingEngine: PingEngine = phonePingEngine()
 
     /** Tools' Ping tab. */
-    val toolPing = PingRun(viewModelScope) { pingEngine }
+    val toolPing = PingRun(safeScope) { pingEngine }
 
     /** The Hosts tab's Ping pop-up, apart from the Ping tab's: one never stops the other. */
-    val hostPing = PingRun(viewModelScope) { pingEngine }
+    val hostPing = PingRun(safeScope) { pingEngine }
 
     /** The Ping tab's count as typed, and the host pop-up's: each remembers the last one used. */
     var toolPingCount by mutableStateOf(DEFAULT_PING_COUNT.toString())
@@ -3326,7 +3337,7 @@ class AppViewModel @JvmOverloads constructor(
         TunnelManager.follow(application)
         // A tunnel may not be needed on some Wi-Fi (TunnelNetworks): as the phone joins or leaves
         // one, that tunnel's hosts leave the route they were on.
-        viewModelScope.launch {
+        safeScope.launch {
             var before = CurrentWifi.state.value.name
             CurrentWifi.state.map { it.name }.distinctUntilChanged().collect { now ->
                 val was = before
@@ -3335,7 +3346,7 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
         // The shares of a tunnel whose hosts just moved route move with them (RouteChanges).
-        viewModelScope.launch { RouteChanges.moves.collect { sharesMoved(it) } }
+        safeScope.launch { RouteChanges.moves.collect { sharesMoved(it) } }
         // A new Activity/ViewModel must never revive an interactive broadcast from kept-alive shells.
         TerminalSessionManager.terminalTyping.stop()
         TerminalSessionManager.init(application)
@@ -3347,11 +3358,11 @@ class AppViewModel @JvmOverloads constructor(
             }
             // A timed-out request must disappear from the dialog/queue even if nobody taps it.
             req.deferred.invokeOnCompletion {
-                viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                safeScope.launch(kotlinx.coroutines.Dispatchers.Main) {
                     removeCompletedHostKeyApproval(req)
                 }
             }
-            viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            safeScope.launch(kotlinx.coroutines.Dispatchers.Main) {
                 if (!acceptsHostKeyApprovals || req.deferred.isCompleted) {
                     req.deferred.complete(false)
                 } else if (pendingHostKeyApproval == null) {
@@ -3363,11 +3374,11 @@ class AppViewModel @JvmOverloads constructor(
         }
         // Reset all servers to offline on startup to avoid stale 'online' status.
         // Doing this once in init (at process/viewmodel start) avoids periodic performance hits.
-        viewModelScope.launch(Dispatchers.IO) {
+        safeScope.launch(Dispatchers.IO) {
             repository.resetAllConnectionStates()
         }
         // Force-stopping the app drops its jobs: each schedule that is on gets its job back.
-        viewModelScope.launch(Dispatchers.IO) {
+        safeScope.launch(Dispatchers.IO) {
             try {
                 FleetSchedules.reconcile(application, repository)
             } catch (e: Exception) {
@@ -3380,18 +3391,18 @@ class AppViewModel @JvmOverloads constructor(
         startTelemetryPolling()
         startNetworkShareAvailabilityProbe()
 
-        viewModelScope.launch {
+        safeScope.launch {
             restorablePersistentSessions = withContext(Dispatchers.IO) {
                 repository.getPersistentSessions()
             }
         }
-        viewModelScope.launch {
+        safeScope.launch {
             withContext(Dispatchers.IO) { repository.getLastSampleTimes() }.forEach { noteSeen(it.serverId, it.lastAt) }
         }
 
         // Auto-start is deliberately app-lifetime scoped: definitions start only after an explicit
         // opt-in, never during backup restore, and onCleared() tears every tunnel down.
-        viewModelScope.launch {
+        safeScope.launch {
             repository.getAllPortForwards().filter { it.autoStart }.forEach(::startTunnel)
         }
 
@@ -3399,7 +3410,7 @@ class AppViewModel @JvmOverloads constructor(
         // stays null on cold start while selectedServer falls back to the first host — so per-tab
         // loaders whose "host changed mid-fetch" guard compares srv.id != selectedServerId bail out
         // and leave their spinner stuck (e.g. the Docker tab) until a host is picked manually.
-        viewModelScope.launch {
+        safeScope.launch {
             servers.collect { list ->
                 if (selectedServerId == null && list.isNotEmpty()) {
                     selectedServerId = list.first().id
@@ -3441,7 +3452,7 @@ class AppViewModel @JvmOverloads constructor(
     // Ensures the cold-start lock is evaluated once, not on every settings write.
     private var coldStartLockEvaluated = false
     private fun loadSecuritySettings() {
-        viewModelScope.launch {
+        safeScope.launch {
             // Read the authoritative snapshot before allowing an external launch action to run.
             // allSettings starts with an artificial empty StateFlow value, so waiting only for its
             // collector lets a cold-start shortcut connect with saved credentials before app lock
@@ -3480,7 +3491,7 @@ class AppViewModel @JvmOverloads constructor(
             relockIfNeeded()
             drainPendingExternalLaunches()
         }
-        viewModelScope.launch {
+        safeScope.launch {
             // NOTE: allSettings is a StateFlow, so this collect body runs its first iteration
             // synchronously inside the ViewModel constructor (Main.immediate launches undispatched).
             // Every property assigned in here must be declared ABOVE the init block, or its
@@ -3742,14 +3753,14 @@ class AppViewModel @JvmOverloads constructor(
     /** Persist and apply edited health-scoring thresholds/weights. */
     fun saveHealthConfig(config: HealthScoringConfig) {
         healthConfig = config
-        viewModelScope.launch { repository.insertSetting("health_scoring", config.encode()) }
+        safeScope.launch { repository.insertSetting("health_scoring", config.encode()) }
     }
 
     fun resetHealthConfig() = saveHealthConfig(HealthScoringConfig.DEFAULT)
 
     fun saveMeasurementSystem(system: MeasurementSystem) {
         measurementSystem = system
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("measurement_system", system.settingValue)
         }
     }
@@ -3761,7 +3772,7 @@ class AppViewModel @JvmOverloads constructor(
         backupSelectionAwaitingEcho = closed
         backupSelectionSaving = true
         backupSelectionError = null
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 backupSelectionWrites.withLock {
                     repository.insertSetting("backup_export_selection", closed.encode())
@@ -3796,7 +3807,7 @@ class AppViewModel @JvmOverloads constructor(
         networkShareAvailabilityJob?.cancel()
         networkShareAvailabilityJob = null
 
-        pollingJob = viewModelScope.launch(Dispatchers.IO) {
+        pollingJob = safeScope.launch(Dispatchers.IO) {
             while (isActive) {
                 // No hosts configured → don't run the refresh cycle at all (no probes, no countdown,
                 // no pruning). Suspend until the first host is added (the in-memory servers flow
@@ -3824,11 +3835,11 @@ class AppViewModel @JvmOverloads constructor(
                         continue
                     }
                     if (activeProbes[srv.id]?.isActive != true) {
-                        // Deliberately owned by viewModelScope rather than launched as a child of
+                        // Deliberately owned by safeScope rather than launched as a child of
                         // pollingJob: `pollingJob.cancel()` above would otherwise cancel every probe
                         // on each restart no matter what the pruning does, which is exactly the
                         // starvation described there.
-                        activeProbes[srv.id] = viewModelScope.launch(Dispatchers.IO) {
+                        activeProbes[srv.id] = safeScope.launch(Dispatchers.IO) {
                             probeServer(srv)
                         }
                     }
@@ -4075,7 +4086,7 @@ class AppViewModel @JvmOverloads constructor(
             noteSeen(srv.id, timestamp)
             metricsErrorsById.remove(srv.id)
             metricsExpiryJobs.remove(srv.id)?.cancel()
-            metricsExpiryJobs[srv.id] = viewModelScope.launch {
+            metricsExpiryJobs[srv.id] = safeScope.launch {
                 delay((telemetryIntervalMs * 3).coerceAtLeast(30_000))
                 telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
                     if (sparklineTimestampCache[srv.id]?.lastOrNull() == timestamp) {
@@ -4156,7 +4167,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Reboot the selected host (sudo). Streams output; the connection drops as it goes down. */
     fun rebootSelectedServer() {
         val srv = selectedServer ?: return
-        viewModelScope.launch {
+        safeScope.launch {
             val os = hostOs(srv)
             withSudoIfUsed(srv, RemoteCommands.rebootUsesSudo(os)) { stdin ->
                 runStreamingAction("reboot · ${srv.name}", RemoteCommands.reboot(srv.sudoPassword, os), stdin = stdin, server = srv)
@@ -4234,7 +4245,7 @@ class AppViewModel @JvmOverloads constructor(
      * others, and that first check opens each paused alert again or resolves it ([applyAlertSample]).
      */
     fun setAutoRefresh(serverId: Int, on: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
+        safeScope.launch(Dispatchers.IO) {
             repository.updateAutoRefresh(serverId, on)
             if (!on) {
                 pauseAlertsOf(serverId)
@@ -4256,7 +4267,7 @@ class AppViewModel @JvmOverloads constructor(
             }
             val srv = repository.getServerById(serverId) ?: return@launch
             if (activeProbes[srv.id]?.isActive != true) {
-                activeProbes[srv.id] = viewModelScope.launch(Dispatchers.IO) { probeServer(srv) }
+                activeProbes[srv.id] = safeScope.launch(Dispatchers.IO) { probeServer(srv) }
             }
             startEndpointChecks()
         }
@@ -4308,7 +4319,7 @@ class AppViewModel @JvmOverloads constructor(
      * switched to another host on every pull.
      */
     fun refreshServer(serverId: Int, markChecking: Boolean = true) {
-        viewModelScope.launch(Dispatchers.IO) {
+        safeScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { manualRefreshError = null }
             if (markChecking) repository.getServerById(serverId)?.let { markChecking(listOf(it)) }
             val srv = repository.getAllServers().find { it.id == serverId }
@@ -4502,7 +4513,7 @@ class AppViewModel @JvmOverloads constructor(
     /** What each (rule, host) TLS or URL check last saw, for the rule list. */
     val endpointCheckResults = mutableStateMapOf<Pair<Int, Int>, EndpointChecks.Result>()
 
-    private val endpointCheckRounds = LatestRun(viewModelScope, Dispatchers.IO)
+    private val endpointCheckRounds = LatestRun(safeScope, Dispatchers.IO)
 
     /**
      * Runs every TLS and URL check that is due, from this phone. Called each telemetry cycle, so
@@ -4587,7 +4598,7 @@ class AppViewModel @JvmOverloads constructor(
         backupChecksDueAt.keys.removeIf { it.first == ruleId }
         // Host checks share one probe per host, so any rule change makes every host due again.
         hostChecksDueAt.clear()
-        viewModelScope.launch(Dispatchers.Main) {
+        safeScope.launch(Dispatchers.Main) {
             endpointCheckResults.keys.filter { it.first == ruleId }.forEach(endpointCheckResults::remove)
             hostCheckResults.keys.filter { it.first == ruleId }.forEach(hostCheckResults::remove)
         }
@@ -4620,7 +4631,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     private fun startHostChecks(srv: ServerEntity, disks: List<DiskUsage>) {
         if (!alertsEnabled || !srv.autoRefresh) return
-        hostCheckRuns.computeIfAbsent(srv.id) { LatestRun(viewModelScope, Dispatchers.IO) }.request {
+        hostCheckRuns.computeIfAbsent(srv.id) { LatestRun(safeScope, Dispatchers.IO) }.request {
             if (System.currentTimeMillis() >= (hostChecksDueAt[srv.id] ?: 0L)) runHostChecks(srv, disks)
         }
     }
@@ -4699,7 +4710,7 @@ class AppViewModel @JvmOverloads constructor(
     fun checkImageUpdates() {
         val srv = selectedServer ?: return
         if (srv.id in imageUpdatesChecking) return
-        viewModelScope.launch(Dispatchers.IO) { imageUpdateReport(srv, ImageUpdates.MANUAL_INTERVAL_MS) }
+        safeScope.launch(Dispatchers.IO) { imageUpdateReport(srv, ImageUpdates.MANUAL_INTERVAL_MS) }
     }
 
     /**
@@ -4930,7 +4941,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** When each device's rules are next read, by subject ([AlertSubjects]). */
     private val deviceChecksDueAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
-    private val deviceCheckRounds = LatestRun(viewModelScope, Dispatchers.IO)
+    private val deviceCheckRounds = LatestRun(safeScope, Dispatchers.IO)
 
     /** At most once a minute, and never more often than hosts are polled. */
     private fun deviceCheckIntervalMs() = telemetryIntervalMs.coerceAtLeast(DeviceChecks.MIN_INTERVAL_MS)
@@ -5130,7 +5141,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     private fun forwardAlert(event: AlertForwarding.Event) {
         val request = AlertForwarding.request(alertForwarding, event) ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        safeScope.launch(Dispatchers.IO) {
             var outcome = AlertForwarding.send(request)
             for (wait in ALERT_FORWARD_RETRY_DELAYS_MS) {
                 if (!AlertForwarding.isRetryable(outcome)) break
@@ -5145,7 +5156,7 @@ class AppViewModel @JvmOverloads constructor(
         val saved = config.copy(url = config.url.trim(), topic = config.topic.trim(), token = config.token.trim())
         alertForwarding = saved
         alertForwardStatus = null
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting(AlertForwarding.SETTING_KIND, saved.kind)
             repository.insertSetting(AlertForwarding.SETTING_URL, saved.url)
             repository.insertSetting(AlertForwarding.SETTING_TOPIC, saved.topic)
@@ -5160,7 +5171,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Sends one test alert through [config], which need not be saved yet, and reports how it went. */
     fun testAlertForwarding(config: AlertForwarding.Config, onResult: (AlertForwarding.Outcome) -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             val event = AlertForwarding.Event(
                 resolved = false, severity = "WARNING", host = "OmniTerm", rule = "Test",
                 title = "OmniTerm test alert", text = "Alert forwarding from OmniTerm works.",
@@ -5271,7 +5282,7 @@ class AppViewModel @JvmOverloads constructor(
         // the first pending refresh; an explicit immediate refresh supersedes it.
         if (delayMs > 0 && widgetRefreshJob?.isActive == true) return
         widgetRefreshJob?.cancel()
-        widgetRefreshJob = viewModelScope.launch {
+        widgetRefreshJob = safeScope.launch {
             if (delayMs > 0) delay(delayMs)
             runCatching { OmniTermWidgetUpdater.updateAll(getApplication()) }
                 .onFailure { failure ->
@@ -5512,7 +5523,7 @@ class AppViewModel @JvmOverloads constructor(
         // An explicit refresh while battery saver has polling paused is the user overriding the
         // saver — resume it fully rather than restarting polling behind the saver's back.
         if (batterySaverActive) resumeFromBatterySaver()
-        viewModelScope.launch(Dispatchers.IO) {
+        safeScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) {
                 isRefreshing = true
                 manualRefreshError = null
@@ -5608,7 +5619,7 @@ class AppViewModel @JvmOverloads constructor(
      * it waits for its probes to reach a verdict so it can report one.
      */
     private fun pullSpin(work: () -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             isRefreshing = true
             try {
                 work()
@@ -5643,7 +5654,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     private fun refreshNetworkSubtab() {
         when (activeNetworkTab) {
-            0 -> viewModelScope.launch {
+            0 -> safeScope.launch {
                 isRefreshing = true
                 try { refreshLanScan(force = true) } finally { isRefreshing = false }
             }
@@ -5651,7 +5662,7 @@ class AppViewModel @JvmOverloads constructor(
                 // The dots do their own async ping; just nudge them and flash the spinner briefly so
                 // the gesture feels acknowledged.
                 wolStatusRefreshTick++
-                viewModelScope.launch {
+                safeScope.launch {
                     isRefreshing = true
                     delay(600)
                     isRefreshing = false
@@ -5668,7 +5679,7 @@ class AppViewModel @JvmOverloads constructor(
 
     // PIN LOCK & SECURITY LOGIC
     private fun persistPinThrottle() {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("pin_failed_attempts", failedPinAttempts.toString())
             repository.insertSetting("pin_locked_until", pinLockedUntilMs.toString())
         }
@@ -5684,7 +5695,7 @@ class AppViewModel @JvmOverloads constructor(
         if (savedPin?.startsWith(PIN_HASH_V2_PREFIX) == true) return
         val upgraded = hashPinForStorage(pin)
         savedPin = upgraded
-        viewModelScope.launch { repository.insertSetting("app_pin", upgraded) }
+        safeScope.launch { repository.insertSetting("app_pin", upgraded) }
     }
 
     fun handlePinTyping(digit: String) {
@@ -5726,7 +5737,7 @@ class AppViewModel @JvmOverloads constructor(
             // Trigger 600ms red flashing state
             lockScreenError = if (failedPinAttempts >= PIN_MAX_ATTEMPTS) "Too many attempts — wait 30 seconds" else "Incorrect PIN — try again"
             dotsFlashRed = true
-            viewModelScope.launch {
+            safeScope.launch {
                 delay(600)
                 dotsFlashRed = false
                 currentPinInput = ""
@@ -5834,7 +5845,7 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun openIncoming(incoming: com.jetsetslow.omniterm.incoming.Incoming) {
         when (incoming) {
-            is com.jetsetslow.omniterm.incoming.Incoming.Link -> viewModelScope.launch {
+            is com.jetsetslow.omniterm.incoming.Incoming.Link -> safeScope.launch {
                 val profiles = repository.getAllProfiles()
                 sshLinkMatches = repository.getAllServers().filter { srv ->
                     incoming.link.matches(srv, HostCredentials.loginName(srv, profiles.find { it.id == srv.authProfileId }))
@@ -5911,7 +5922,7 @@ class AppViewModel @JvmOverloads constructor(
         if (keyInstallRunning || serverIds.isEmpty()) return
         keyInstallRunning = true
         keyInstallResults.clear()
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 val app = getApplication<Application>()
                 val key = repository.getAllKeys().find { it.alias == keyAlias }
@@ -5986,7 +5997,7 @@ class AppViewModel @JvmOverloads constructor(
      * leaves alone. Does nothing when the rule has no runbook (any more).
      */
     fun openRunbook(ruleId: Int, serverId: Int) {
-        viewModelScope.launch {
+        safeScope.launch {
             val rule = repository.getAllRules().find { it.id == ruleId } ?: return@launch
             val script = rule.runbookScriptId?.let { id -> repository.getAllScripts().find { it.id == id } } ?: return@launch
             if (repository.getServerById(serverId) == null) return@launch
@@ -6007,7 +6018,7 @@ class AppViewModel @JvmOverloads constructor(
 
     // CRUDS FOR SERVERS
     fun addServer(name: String, host: String, port: Int, username: String, group: String?, authType: String, notes: String, keepAlive: Int, compression: Boolean, proxy: String, password: String? = null, keyAlias: String? = null, profileId: Int? = null, createProfile: Boolean = false, serverColor: String = "Default", sudoPassword: String = "", proxyType: String = "none", proxyHost: String = "", proxyPort: Int = 0, proxyUser: String = "", proxyPassword: String = "", proxyKeyAlias: String? = null, persistentSession: Boolean = false, agentForwarding: Boolean = false, tunnelId: Int? = null, tunnelHost: String = "", tags: String = "", onResult: (String?) -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             // Username/password live on the credential profile when authType == "profile", so the
             // form leaves the username field greyed out and empty; only require it for the other
             // auth types where the user types credentials directly into this server.
@@ -6105,7 +6116,7 @@ class AppViewModel @JvmOverloads constructor(
      * gets a number, and the free build stops at its host limit. [onResult] gets a summary.
      */
     fun importSshConfigHosts(hosts: List<SshConfigHost>, defaultUser: String, onResult: (String) -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             val keyAliases = repository.getAllKeys().map { it.alias }
             fun keyFor(identityFile: String?): String? {
                 val file = identityFile?.substringAfterLast('/')?.removeSuffix(".pub") ?: return null
@@ -6187,7 +6198,7 @@ class AppViewModel @JvmOverloads constructor(
     fun consumeHostEditNotice(): String? = hostEditNotice.also { hostEditNotice = null }
 
     fun updateServer(server: ServerEntity, onResult: (String?) -> Unit = {}) {
-        viewModelScope.launch {
+        safeScope.launch {
             val previous = repository.getServerById(server.id)
             val previousCreds = previous?.let { runCatching { buildCredentials(it) }.getOrNull() }
             try {
@@ -6221,7 +6232,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (server.autoRefresh) {
                     repository.updateReachability(server.id, "connecting", 0)
                     repository.getServerById(server.id)?.let { updated ->
-                        activeProbes[server.id] = viewModelScope.launch(Dispatchers.IO) { probeServer(updated) }
+                        activeProbes[server.id] = safeScope.launch(Dispatchers.IO) { probeServer(updated) }
                     }
                 }
             }
@@ -6309,7 +6320,7 @@ class AppViewModel @JvmOverloads constructor(
      * remote machine is otherwise untouched.
      */
     fun deleteServer(server: ServerEntity, endTmuxSessions: Boolean = false) {
-        viewModelScope.launch {
+        safeScope.launch {
             val remaining = repository.getAllServers().filter { it.id != server.id }
             if (removeServer(server, endTmuxSessions, remaining)) {
                 setConnectError(null,
@@ -6323,7 +6334,7 @@ class AppViewModel @JvmOverloads constructor(
     fun deleteSelectedServers(endTmuxSessions: Boolean = false) {
         val ids = selectedServerIdsForBulk.toSet()
         clearBulkSelect()
-        viewModelScope.launch {
+        safeScope.launch {
             val all = repository.getAllServers()
             val remaining = all.filter { it.id !in ids }
             var unconfirmed = false
@@ -6472,7 +6483,7 @@ class AppViewModel @JvmOverloads constructor(
     fun generateSshKey(alias: String, type: String, onResult: (Boolean, String, String?, String?) -> Unit = { _, _, _, _ -> }) {
         if (sshKeygenRunning) return
         sshKeygenRunning = true
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 var privKey: String? = null
                 var pubKey: String? = null
@@ -6540,7 +6551,7 @@ class AppViewModel @JvmOverloads constructor(
         certificate: String = "",
         onResult: (Boolean, String) -> Unit = { _, _ -> },
     ) {
-        viewModelScope.launch {
+        safeScope.launch {
             if (repository.getAllProfiles().size + repository.getAllKeys().size >= credentialProfileLimit) {
                 onResult(false, credentialProfileLimitMessage())
                 return@launch
@@ -6590,7 +6601,7 @@ class AppViewModel @JvmOverloads constructor(
     ) {
         if (sshKeygenRunning) return
         sshKeygenRunning = true
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 val problem = withContext(Dispatchers.IO) {
                     when {
@@ -6648,7 +6659,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun addCredentialProfile(name: String, user: String, type: String, pass: String?, key: String?, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 if (repository.getAllProfiles().size + repository.getAllKeys().size >= credentialProfileLimit) {
                     onResult(false, credentialProfileLimitMessage())
@@ -6687,7 +6698,7 @@ class AppViewModel @JvmOverloads constructor(
         certificate: String? = null,
         onResult: (Boolean, String) -> Unit = { _, _ -> },
     ) {
-        viewModelScope.launch {
+        safeScope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
                     val alias = newAlias.trim()
@@ -6746,7 +6757,7 @@ class AppViewModel @JvmOverloads constructor(
         newPass: String,
         onResult: (Boolean, String) -> Unit = { _, _ -> },
     ) {
-        viewModelScope.launch {
+        safeScope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
                     val name = newName.trim()
@@ -6790,7 +6801,7 @@ class AppViewModel @JvmOverloads constructor(
         secret: String = "",
         pingCount: Int = 1,
     ) {
-        viewModelScope.launch {
+        safeScope.launch {
             val rule = AlertRuleEntity(
                 secret = secret,
                 pingCount = pingCount.takeIf { metricName == EndpointChecks.PING && EndpointChecks.pingCountProblem(it) == null } ?: 1,
@@ -6860,7 +6871,7 @@ class AppViewModel @JvmOverloads constructor(
         targetSystem: String = "Any",
         notes: String = "",
     ) {
-        viewModelScope.launch {
+        safeScope.launch {
             val script = QuickScriptEntity(
                 emoji = emoji,
                 name = name,
@@ -6881,13 +6892,13 @@ class AppViewModel @JvmOverloads constructor(
 
     // Editing reuses insert: OnConflictStrategy.REPLACE on the primary key updates the row in place.
     fun updateQuickScript(script: QuickScriptEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertScript(script)
         }
     }
 
     fun deleteQuickScript(script: QuickScriptEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.deleteScript(script)
         }
     }
@@ -6931,7 +6942,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun toggleFleetPresets(enabled: Boolean) {
         fleetPresetsEnabled = enabled
-        viewModelScope.launch {
+        safeScope.launch {
             repository.inTransaction {
                 repository.insertSetting("fleet_presets", enabled.toString())
                 if (enabled) reseedPresetScripts(builtInFleetPresets)
@@ -6955,7 +6966,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Enable/disable the homelab preset scripts. Disabling removes the (default) presets. */
     fun toggleHomelabPresets(enabled: Boolean) {
         homelabPresetsEnabled = enabled
-        viewModelScope.launch {
+        safeScope.launch {
             repository.inTransaction {
                 repository.insertSetting("homelab_presets", enabled.toString())
                 if (enabled) reseedPresetScripts(homelabPresetScripts)
@@ -6993,7 +7004,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Enable/disable the default alert rules across all current hosts. */
     fun toggleAlertPresets(enabled: Boolean) {
         alertPresetsEnabled = enabled
-        viewModelScope.launch {
+        safeScope.launch {
             alertStateMutex.withLock {
                 repository.insertSetting("alert_presets", enabled.toString())
                 // Both branches clear the previously seeded rows by presetKey, so an OFF→ON cycle
@@ -7012,7 +7023,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun addWolTarget(name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String) {
-        viewModelScope.launch {
+        safeScope.launch {
             if (name.isBlank() || !isValidMac(mac) || broadcast.isBlank() || port !in 1..65535) return@launch
             val tar = WolTargetEntity(
                 name = name.trim(),
@@ -7027,7 +7038,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun updateWolTarget(target: WolTargetEntity, name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String) {
-        viewModelScope.launch {
+        safeScope.launch {
             if (name.isBlank() || !isValidMac(mac) || broadcast.isBlank() || port !in 1..65535) return@launch
             repository.insertWolTarget(
                 target.copy(
@@ -7067,14 +7078,14 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun deleteWolTarget(target: WolTargetEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.deleteWolTarget(target)
         }
     }
 
     // ── SNMP devices (Tools → SNMP devices) ──
 
-    val snmpDevices = repository.snmpDevicesFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val snmpDevices = repository.snmpDevicesFlow.stateIn(safeScope, SharingStarted.Eagerly, emptyList())
 
     /**
      * What a device last answered, with each interface's bytes per second, and its new errors and
@@ -7096,7 +7107,7 @@ class AppViewModel @JvmOverloads constructor(
     fun saveSnmpDevice(device: SnmpDeviceEntity, onResult: (String?) -> Unit) {
         val problem = if (device.name.isBlank()) "Enter a name" else SnmpDevices.problem(device.access())
         if (problem != null) { onResult(problem); return }
-        viewModelScope.launch {
+        safeScope.launch {
             val failed = runCatching {
                 withContext(Dispatchers.IO) { repository.insertSnmpDevice(device.copy(name = device.name.trim(), host = device.host.trim())) }
             }.exceptionOrNull()
@@ -7107,7 +7118,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Deletes [device], with its alert rules, incidents and their history. */
     fun deleteSnmpDevice(device: SnmpDeviceEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             forgetAlertSubject(AlertSubjects.snmp(device.id)) { repository.deleteSnmpDevice(device.id) }
             snmpReadings.remove(device.id)
         }
@@ -7117,7 +7128,7 @@ class AppViewModel @JvmOverloads constructor(
     fun pollSnmpDevice(device: SnmpDeviceEntity) {
         if (device.id in snmpPolling) return
         snmpPolling.add(device.id)
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 readSnmpDevice(device)
             } finally {
@@ -7162,7 +7173,7 @@ class AppViewModel @JvmOverloads constructor(
 
     // ── Proxmox VE (Tools → Proxmox VE) ──
 
-    val proxmoxServers = repository.proxmoxServersFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val proxmoxServers = repository.proxmoxServersFlow.stateIn(safeScope, SharingStarted.Eagerly, emptyList())
 
     /**
      * A server's last read: its overview, or why it failed, or the certificate that needs the user's
@@ -7185,7 +7196,7 @@ class AppViewModel @JvmOverloads constructor(
     fun saveProxmoxServer(server: ProxmoxServerEntity, onResult: (Result<Int>) -> Unit) {
         val clean = server.copy(name = server.name.trim(), host = server.host.trim(), tokenId = server.tokenId.trim(), tokenSecret = server.tokenSecret.trim(), tunnelHost = server.tunnelHost.trim())
         Proxmox.problem(clean)?.let { onResult(Result.failure(IllegalArgumentException(it))); return }
-        viewModelScope.launch {
+        safeScope.launch {
             val saved = runCatching { withContext(Dispatchers.IO) { repository.insertProxmoxServer(clean).toInt() } }
             saved.onSuccess { proxmoxViews.remove(it) }
             onResult(saved)
@@ -7194,7 +7205,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Deletes [server], with its alert rules, incidents and their history. */
     fun deleteProxmoxServer(server: ProxmoxServerEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             forgetAlertSubject(AlertSubjects.proxmox(server.id)) { repository.deleteProxmoxServer(server.id) }
             proxmoxViews.remove(server.id)
         }
@@ -7220,7 +7231,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** The user compared and trusted [fingerprint] for [server]: kept with it, then read again. */
     fun trustProxmoxCertificate(server: ProxmoxServerEntity, fingerprint: String) {
-        viewModelScope.launch {
+        safeScope.launch {
             val trusted = server.copy(fingerprint = fingerprint)
             withContext(Dispatchers.IO) { repository.insertProxmoxServer(trusted) }
             refreshProxmox(trusted)
@@ -7259,7 +7270,7 @@ class AppViewModel @JvmOverloads constructor(
     fun refreshProxmox(server: ProxmoxServerEntity) {
         if (proxmoxViews[server.id]?.loading == true) return
         proxmoxViews[server.id] = (proxmoxViews[server.id] ?: ProxmoxView()).copy(loading = true)
-        viewModelScope.launch {
+        safeScope.launch {
             proxmoxViews[server.id] = try {
                 ProxmoxView(overview = readProxmoxOverview(server)).also { proxmoxReadAt[server.id] = System.currentTimeMillis() }
             } catch (e: ProxmoxUntrusted) {
@@ -7274,7 +7285,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** [guest]'s snapshots, or why they could not be read. */
     fun proxmoxSnapshots(server: ProxmoxServerEntity, guest: Proxmox.Guest, onResult: (Result<List<Proxmox.Snapshot>>) -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             onResult(runCatching { proxmoxApi(server).snapshots(guest) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it })
         }
     }
@@ -7288,7 +7299,7 @@ class AppViewModel @JvmOverloads constructor(
     fun proxmoxAction(server: ProxmoxServerEntity, busy: String, action: suspend ProxmoxApi.() -> String, onDone: (String?) -> Unit) {
         if (proxmoxBusy != null) { onDone("Another action is still running"); return }
         proxmoxBusy = busy
-        viewModelScope.launch {
+        safeScope.launch {
             val failed = try {
                 proxmoxApi(server).action()
                 null
@@ -7348,7 +7359,7 @@ class AppViewModel @JvmOverloads constructor(
     fun pingTargetFromScan(ip: String) {
         portScannerTarget = ip
         openNetworkTab(NetworkTab.PING)
-        viewModelScope.launch {
+        safeScope.launch {
             toolPing.stop()
             toolPing.join()
             toolPingCountOrNull()?.let { startPing(ip, it) }
@@ -7599,7 +7610,7 @@ class AppViewModel @JvmOverloads constructor(
     fun triggerWol(target: WolTargetEntity, onResult: ((Boolean) -> Unit)? = null) {
         if (wolSendRunning) return
         wolSendRunning = true
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 if (!isValidMac(target.macAddress) || target.port !in 1..65535 || target.broadcastIp.isBlank()) {
                     onResult?.invoke(false)
@@ -7673,7 +7684,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun assignGroupToBulk(groupName: String) {
-        viewModelScope.launch {
+        safeScope.launch {
             servers.value.forEach { srv ->
                 if (selectedServerIdsForBulk.contains(srv.id)) {
                     repository.updateServer(srv.copy(groupName = groupName.ifBlank { "Default" }))
@@ -7712,7 +7723,7 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun watchTunnel(id: Int) {
         tunnelWatchJobs.remove(id)?.cancel()
-        val watcher = viewModelScope.launch(start = CoroutineStart.LAZY) {
+        val watcher = safeScope.launch(start = CoroutineStart.LAZY) {
             try {
                 while (isActive) {
                     delay(2_000)
@@ -7739,7 +7750,7 @@ class AppViewModel @JvmOverloads constructor(
         if (pf.kind != "dynamic" && (pf.destHost.isBlank() || pf.destPort !in 1..65535)) {
             onDone("Destination host and port are required for ${pf.kind} forwards."); return
         }
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 if (pf.id == 0) repository.insertPortForward(pf) else repository.updatePortForward(pf)
                 onDone(null)
@@ -7749,7 +7760,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun deletePortForward(pf: PortForwardEntity) {
         stopTunnel(pf.id)
-        viewModelScope.launch { repository.deletePortForward(pf) }
+        safeScope.launch { repository.deletePortForward(pf) }
     }
 
     /** Start a saved tunnel over its owning server's SSH connection. */
@@ -7757,7 +7768,7 @@ class AppViewModel @JvmOverloads constructor(
         if (isTunnelActive(pf.id) || isTunnelBusy(pf.id)) return
         tunnelBusyIds.add(pf.id)
         tunnelErrors.remove(pf.id)
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 val srv = servers.value.firstOrNull { it.id == pf.serverId }
                     ?: repository.getServerById(pf.serverId)
@@ -7821,7 +7832,7 @@ class AppViewModel @JvmOverloads constructor(
         SshHostKeyTrust.allowPromptAgain(host, port)
         if (proxyHost.isNotBlank()) SshHostKeyTrust.allowPromptAgain(proxyHost, proxyPort)
         isTestingConnection = true
-        viewModelScope.launch {
+        safeScope.launch {
             // The real configured SSH route is authoritative. A preliminary direct socket failure
             // can be false on filtered/multi-address networks and is invalid for proxy/jump hosts.
             var user = username
@@ -7937,7 +7948,7 @@ class AppViewModel @JvmOverloads constructor(
      * must produce feedback instead of a silent no-op.
      */
     fun connectTerminalByServerId(id: Int) {
-        viewModelScope.launch {
+        safeScope.launch {
             val server = repository.getServerById(id)
             if (server == null) {
                 shortcutTargetMissingToast(R.string.shortcut_host_missing)
@@ -8077,7 +8088,7 @@ class AppViewModel @JvmOverloads constructor(
 
     // ── Telnet and USB serial ──
 
-    val telnetHosts = repository.telnetHostsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val telnetHosts = repository.telnetHostsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** True while the Terminal's Telnet sheet is open. */
     var telnetSheetOpen by mutableStateOf(false)
@@ -8093,7 +8104,7 @@ class AppViewModel @JvmOverloads constructor(
     private var terminalStreamRetry: (() -> Unit)? = null
 
     fun deleteTelnetHost(host: TelnetHostEntity) {
-        viewModelScope.launch { repository.deleteTelnetHost(host) }
+        safeScope.launch { repository.deleteTelnetHost(host) }
     }
 
     /**
@@ -8122,7 +8133,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         val label = name.trim().ifEmpty { if (port == TelnetSession.DEFAULT_PORT) address else "$address:$port" }
         if (save && telnetHosts.value.none { it.host.equals(address, ignoreCase = true) && it.port == port }) {
-            viewModelScope.launch { repository.insertTelnetHost(TelnetHostEntity(name = label, host = address, port = port)) }
+            safeScope.launch { repository.insertTelnetHost(TelnetHostEntity(name = label, host = address, port = port)) }
         }
         telnetSheetOpen = false
         val shown = ServerEntity(id = nextAdHocServerId--, name = label, host = address, port = port, username = "", status = "online")
@@ -8141,7 +8152,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Opens the USB serial sheet with the settings used last time. */
     fun openSerialSheet() {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.getSetting(SERIAL_SETTINGS_KEY)?.let(::parseSerialSettings)?.let { lastSerialSettings = it }
             serialSheetOpen = true
         }
@@ -8163,7 +8174,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         val manager = usbManager ?: return onValidationError("This phone cannot use USB devices.")
         lastSerialSettings = settings
-        viewModelScope.launch { repository.insertSetting(SERIAL_SETTINGS_KEY, formatSerialSettings(settings)) }
+        safeScope.launch { repository.insertSetting(SERIAL_SETTINGS_KEY, formatSerialSettings(settings)) }
         if (!manager.hasPermission(adapter.device)) {
             UsbPermissionReceiver.request(getApplication(), manager, adapter.device) { granted ->
                 if (granted) {
@@ -8207,7 +8218,7 @@ class AppViewModel @JvmOverloads constructor(
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         val attemptGeneration = ++terminalConnectGeneration
 
-        terminalConnectJob = viewModelScope.launch {
+        terminalConnectJob = safeScope.launch {
             var openedSession: TerminalSession? = null
             var setupComplete = false
             try {
@@ -8250,7 +8261,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Split-terminal shortcut entry point; same DB-first resolution as single connects. */
     fun openMultiSshByServerIds(id1: Int, id2: Int) {
-        viewModelScope.launch {
+        safeScope.launch {
             val s1 = repository.getServerById(id1)
             val s2 = repository.getServerById(id2)
             if (s1 == null || s2 == null) {
@@ -8266,7 +8277,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private fun shortcutTargetMissingToast(resId: Int) {
-        viewModelScope.launch(Dispatchers.Main) {
+        safeScope.launch(Dispatchers.Main) {
             android.widget.Toast.makeText(
                 getApplication(), getApplication<Application>().getString(resId),
                 android.widget.Toast.LENGTH_LONG,
@@ -8305,7 +8316,7 @@ class AppViewModel @JvmOverloads constructor(
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         val attemptGeneration = ++terminalConnectGeneration
 
-        terminalConnectJob = viewModelScope.launch {
+        terminalConnectJob = safeScope.launch {
             var openedSession: TerminalSession? = null
             var registeredSession: ShellSession? = null
             var setupComplete = false
@@ -8391,7 +8402,7 @@ class AppViewModel @JvmOverloads constructor(
                 // ordering matches typed keystrokes AND a control-mode session encodes it as
                 // send-keys instead of leaking shell text into the tmux command stream.
                 if (!initialCommand.isNullOrBlank()) {
-                    viewModelScope.launch {
+                    safeScope.launch {
                         delay(400)
                         sendBytesTo(shellSession, (initialCommand + "\r").toByteArray())
                     }
@@ -8840,7 +8851,7 @@ class AppViewModel @JvmOverloads constructor(
         rows: Int,
     ): TerminalSession =
         sshTransport.openShell(creds, cols, rows, interactiveAuthFor(hostName)) { phase ->
-            viewModelScope.launch(Dispatchers.Main) {
+            safeScope.launch(Dispatchers.Main) {
                 if (attemptGeneration == terminalConnectGeneration) {
                     val typedPhase = classifySshConnectionPhase(phase, creds.proxyType == "ssh")
                     terminalConnectionPhase = typedPhase.label
@@ -8916,7 +8927,7 @@ class AppViewModel @JvmOverloads constructor(
         val attemptGeneration = ++terminalConnectGeneration
 
         val revisionAtStart = sshRevision(srv.id)
-        terminalConnectJob = viewModelScope.launch {
+        terminalConnectJob = safeScope.launch {
             var openedSession: TerminalSession? = null
             var registeredSession: ShellSession? = null
             var setupComplete = false
@@ -9354,7 +9365,7 @@ class AppViewModel @JvmOverloads constructor(
         if (isEndingSavedSession) return
         savedSessionPendingRemoval = null
         savedSessionRemovalError = null
-        viewModelScope.launch { forgetPersistentSession(serverId, tmuxName) }
+        safeScope.launch { forgetPersistentSession(serverId, tmuxName) }
     }
 
     /**
@@ -9374,7 +9385,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         isEndingSavedSession = true
         savedSessionRemovalError = null
-        viewModelScope.launch {
+        safeScope.launch {
             val result = try {
                 val creds = buildCredentials(srv)
                 withContext(Dispatchers.IO) {
@@ -9423,7 +9434,7 @@ class AppViewModel @JvmOverloads constructor(
         val srv = tmuxAttachServer ?: return
         tmuxAttachJob?.cancel()
         tmuxAttachListing = tmuxAttachListing.copy(loading = true, error = null)
-        tmuxAttachJob = viewModelScope.launch {
+        tmuxAttachJob = safeScope.launch {
             var unsupported: String? = null
             if (!requireUnixShell(srv, "tmux") { unsupported = it }) {
                 if (tmuxAttachServer?.id == srv.id) tmuxAttachListing = HostTmuxListing(loading = false, error = unsupported)
@@ -9469,7 +9480,7 @@ class AppViewModel @JvmOverloads constructor(
         if (!RemoteCommands.isAttachableTmuxName(session.name)) return
         dismissAttachTmux()
         selectedServerId = srv.id
-        viewModelScope.launch { attachTmuxSessionOn(srv, session.name, session.createdAtMs) }
+        safeScope.launch { attachTmuxSessionOn(srv, session.name, session.createdAtMs) }
     }
 
     /** Attaches the tmux session [name] on [srv] by its own name (see [attachHostTmuxSession]). */
@@ -9771,7 +9782,7 @@ class AppViewModel @JvmOverloads constructor(
         if (tmuxInstalling) return
         tmuxInstalling = true
         tmuxInstallOutput = ""
-        viewModelScope.launch {
+        safeScope.launch {
             val creds = buildCredentials(srv)
             val stdin = RemoteCommands.sudoStdin(srv.sudoPassword)
             val result = runCatching {
@@ -9905,7 +9916,7 @@ class AppViewModel @JvmOverloads constructor(
         clearLocalBuffer()
         if (!s.persistent) return
 
-        viewModelScope.launch {
+        safeScope.launch {
             s.scrollbackSyncMutex.withLock {
                 if (s.controlMode) {
                     val paneId = s.activePaneId ?: return@withLock
@@ -10294,7 +10305,7 @@ class AppViewModel @JvmOverloads constructor(
         s.tmuxScrolledBack = false
         val creds = s.creds
         if (creds != null) {
-            viewModelScope.launch(Dispatchers.IO) {
+            safeScope.launch(Dispatchers.IO) {
                 runCatching { sshTransport.exec(creds, RemoteCommands.tmuxExitCopyModeCommand(s.tmuxName)) }
             }
         } else {
@@ -10315,12 +10326,8 @@ class AppViewModel @JvmOverloads constructor(
         val connected = activeSessions.filter { it.isConnected }
         if (connected.isNotEmpty()) {
             val context = getApplication<android.app.Application>()
-            val svcIntent = android.content.Intent(context, com.jetsetslow.omniterm.SessionService::class.java).apply {
-                action = com.jetsetslow.omniterm.SessionService.ACTION_UPDATE_SESSIONS
-                putStringArrayListExtra(com.jetsetslow.omniterm.SessionService.EXTRA_SESSIONS, encodeSessionNotificationPayload(connected))
-            }
             try {
-                androidx.core.content.ContextCompat.startForegroundService(context, svcIntent)
+                com.jetsetslow.omniterm.SessionService.update(context, encodeSessionNotificationPayload(connected))
             } catch (error: Exception) {
                 android.widget.Toast.makeText(
                     context,
@@ -10360,7 +10367,7 @@ class AppViewModel @JvmOverloads constructor(
         setConnectError(srv.id, null)
         val generation = ++terminalConnectGeneration
         _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
-        terminalConnectJob = viewModelScope.launch {
+        terminalConnectJob = safeScope.launch {
             try {
                 val raw = sshTransport.exec(buildCredentials(srv), RemoteCommands.tmuxHasSessionCommand(session.tmuxName))
                 ensureActive()
@@ -10455,7 +10462,7 @@ class AppViewModel @JvmOverloads constructor(
         // it, so it isn't re-offered next launch. (A drop/background does NOT do this — that's the point.)
         if (s.persistent) {
             val creds = s.creds
-            viewModelScope.launch {
+            safeScope.launch {
                 val confirmedGone = if (creds != null) {
                     withContext(Dispatchers.IO) {
                         val kill = sshTransport.exec(creds, RemoteCommands.tmuxKillCommand(s.tmuxName))
@@ -10506,7 +10513,7 @@ class AppViewModel @JvmOverloads constructor(
         val generation = ++terminalLeaveGeneration
         isLeavingTerminalSessions = true
         terminalLeaveError = null
-        terminalLeaveJob = viewModelScope.launch {
+        terminalLeaveJob = safeScope.launch {
             try {
                 rememberRestorablePersistentSessions(sessions)
                 currentCoroutineContext().ensureActive()
@@ -10581,7 +10588,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadDocker() {
         val srv = selectedServer ?: return
         dockerJob?.cancel()
-        dockerJob = viewModelScope.launch {
+        dockerJob = safeScope.launch {
             dockerLoading = true
             dockerError = null
             try {
@@ -10701,7 +10708,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** After an unforced removal: which of [rows] are still on [server], and the containers keeping them. */
     private fun askAgainForImagesInUse(rows: List<SimDockerImage>, server: ServerEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             val left = runCatching { RemoteParsers.parseImageUsers(executeSshCommand(server, RemoteCommands.dockerImageUsers(rows))) }
                 .getOrDefault(emptyMap())
                 .filterValues { it.isNotEmpty() }
@@ -10771,7 +10778,7 @@ class AppViewModel @JvmOverloads constructor(
     data class KubeScope(val context: String? = null, val namespace: String = "", val view: KubeView = KubeView.Pods)
 
     // Eager, so a cluster saved a moment ago is there when its tab first loads.
-    val kubeClusters = repository.kubeClustersFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val kubeClusters = repository.kubeClustersFlow.stateIn(safeScope, SharingStarted.Eagerly, emptyList())
 
     /** The saved cluster each host's Kubernetes tab shows instead of the host's own kubectl. */
     val kubeSources = mutableStateMapOf<Int, Int>()
@@ -10809,7 +10816,7 @@ class AppViewModel @JvmOverloads constructor(
         if (cluster == null && kubeSources.remove(srv.id) != null) return loadKubernetes(srv)
         val key = kubeKey(srv.id)
         kubeJobs[key]?.cancel()
-        kubeJobs[key] = viewModelScope.launch {
+        kubeJobs[key] = safeScope.launch {
             kubeLoading[key] = true
             try {
                 val snapshot = if (cluster != null) loadKubeDirect(key, cluster) else loadKubeViaHost(key, srv)
@@ -10947,7 +10954,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun saveKubeClusters(serverId: Int, contexts: List<KubeContextConfig>) {
         if (contexts.isEmpty()) return
-        viewModelScope.launch {
+        safeScope.launch {
             val existing = repository.getAllKubeClusters()
             val ids = contexts.map { c ->
                 val replaces = existing.firstOrNull { it.name == c.name && it.server == c.server }
@@ -10986,7 +10993,7 @@ class AppViewModel @JvmOverloads constructor(
         kubeLoading.remove(key)
         kubeScopes.remove(key)
         kubeApis.remove(clusterId)
-        viewModelScope.launch { repository.deleteKubeCluster(clusterId) }
+        safeScope.launch { repository.deleteKubeCluster(clusterId) }
         shownOn.forEach { id -> loadKubernetes(servers.value.firstOrNull { it.id == id }) }
     }
 
@@ -11137,7 +11144,7 @@ class AppViewModel @JvmOverloads constructor(
         actionStreamTitle = title
         actionStreamOutput = ""
         actionStreamRunning = true
-        actionStreamJob = viewModelScope.launch {
+        actionStreamJob = safeScope.launch {
             try {
                 val result = produce { chunk ->
                     // Chunks arrive on the IO dispatcher; apply the snapshot-state write on Main.
@@ -11245,7 +11252,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun bringUpDownedStack(stack: StackRegistryEntity) {
         val srv = selectedServer ?: return
-        viewModelScope.launch {
+        safeScope.launch {
             val probe = runCatching {
                 executeSshCommand(srv, RemoteCommands.composeConfigPresent(stack.workingDir, stack.configFiles))
             }.getOrDefault("")
@@ -11265,7 +11272,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Drop a downed stack from the registry (the containers are already gone — this is list-only). */
     fun forgetDownedStack(stack: StackRegistryEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             runCatching { repository.deleteStack(stack.serverId, stack.runtime, stack.project) }
             downedStacks = downedStacks.filter { it.id != stack.id }
         }
@@ -11332,7 +11339,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         val srv = servers.value.find { it.id == expectedServerId }
             ?: return onResult(false, "The Compose file's host is no longer available.")
-        viewModelScope.launch {
+        safeScope.launch {
             if (!requireUnixShell(srv, "Deploying a Compose stack") { onResult(false, it) }) return@launch
             val operationId = "compose-deploy-${UUID.randomUUID()}"
             LongOperationNotifications.start(
@@ -11427,7 +11434,7 @@ class AppViewModel @JvmOverloads constructor(
         if (containerId.isBlank()) return
         navigateTo(Screen.Shell)
         if (!isTerminalConnected && !isTerminalConnecting) connectTerminal()
-        viewModelScope.launch {
+        safeScope.launch {
             // Wait (up to ~6s) for the shell to connect, then send the exec command as soon as
             // it's ready. `return@repeat` only ends one iteration, so exit via return@launch.
             repeat(30) {
@@ -11444,7 +11451,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadServices() {
         val srv = selectedServer ?: return
         servicesJob?.cancel()
-        servicesJob = viewModelScope.launch {
+        servicesJob = safeScope.launch {
             servicesLoading = true
             try {
                 val output = executeSshCommand(srv, RemoteCommands.servicesFor(hostOs(srv)))
@@ -11467,7 +11474,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun runServiceCommand(serviceName: String, action: String) {
         val srv = selectedServer ?: return
-        viewModelScope.launch {
+        safeScope.launch {
             val os = hostOs(srv)
             withSudoIfUsed(srv, RemoteCommands.serviceActionUsesSudo(os)) { stdin ->
                 runStreamingAction(
@@ -11484,7 +11491,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadLogs(level: String) {
         val srv = selectedServer ?: return
         logsJob?.cancel()
-        logsJob = viewModelScope.launch {
+        logsJob = safeScope.launch {
             logsLoading = true
             try {
                 // journalctl only exists on systemd hosts; pass the probed OS so BSD/macOS/Windows
@@ -11504,7 +11511,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadHostMetrics() {
         val srv = selectedServer ?: return
         hostMetricsJob?.cancel()
-        hostMetricsJob = viewModelScope.launch {
+        hostMetricsJob = safeScope.launch {
             metricsLoading = true
             try {
                 telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
@@ -11540,7 +11547,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadProcesses() {
         val srv = selectedServer ?: return
         processesJob?.cancel()
-        processesJob = viewModelScope.launch {
+        processesJob = safeScope.launch {
             processesLoading = true
             try {
                 val output = executeSshCommand(srv, RemoteCommands.processesFor(hostOs(srv)))
@@ -11587,7 +11594,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadSystemSpecs(srv: ServerEntity, withSudo: Boolean = systemSpecs[srv.id]?.elevated == true) {
         systemSpecsJobs[srv.id]?.cancel()
         systemSpecs[srv.id] = (systemSpecs[srv.id] ?: SystemSpecsState()).copy(loading = true, error = null)
-        systemSpecsJobs[srv.id] = viewModelScope.launch {
+        systemSpecsJobs[srv.id] = safeScope.launch {
             try {
                 val os = hostOs(srv)
                 val password = if (withSudo) srv.sudoPassword else null
@@ -11624,7 +11631,7 @@ class AppViewModel @JvmOverloads constructor(
             server = srv,
         ) {
             val epoch = actionStreamEpoch
-            viewModelScope.launch {
+            safeScope.launch {
                 val installed = executeSshCommand(srv, tool.checkCommand()).trim().endsWith("yes")
                 if (epoch != actionStreamEpoch) return@launch
                 val outcome = if (installed) R.string.tool_now_installed_on else R.string.tool_still_not_installed
@@ -11645,7 +11652,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** One of the Fleet screen's quick checks on [srv], in its OS's own command. */
     fun runQuickCheck(srv: ServerEntity, check: RemoteCommands.QuickCheck) {
-        viewModelScope.launch {
+        safeScope.launch {
             runStreamingAction("${check.label} · ${srv.name}", RemoteCommands.quickCheck(check, hostOs(srv)), server = srv)
         }
     }
@@ -11689,7 +11696,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun killProcess(pid: Int, signal: Int = 15) {
         val srv = selectedServer ?: return
-        viewModelScope.launch {
+        safeScope.launch {
             val command = RemoteCommands.killProcess(pid, signal, hostOs(srv))
             runStreamingAction(command, "$command 2>&1", server = srv) { loadProcesses() }
         }
@@ -11700,7 +11707,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadCron() {
         val srv = selectedServer ?: return
         cronJob?.cancel()
-        cronJob = viewModelScope.launch {
+        cronJob = safeScope.launch {
             cronLoading = true
             try {
                 cronStatus = ""
@@ -11735,7 +11742,7 @@ class AppViewModel @JvmOverloads constructor(
         // Writing a file we were never allowed to read would replace contents nobody has seen.
         if (!cronReadable) return onResult(false, "This host's crontab could not be read, so it will not be written.")
         cronJob?.cancel()
-        cronJob = viewModelScope.launch {
+        cronJob = safeScope.launch {
             cronLoading = true
             try {
                 val normalized = text.trimEnd() + "\n"
@@ -11770,7 +11777,7 @@ class AppViewModel @JvmOverloads constructor(
     val pingRunning: Boolean get() = toolPing.running
     val pingLines: List<String> get() = toolPing.lines
 
-    private fun loadPingCounts() = viewModelScope.launch {
+    private fun loadPingCounts() = safeScope.launch {
         repository.getSetting(TOOL_PING_COUNT_KEY)?.let { toolPingCount = it }
         repository.getSetting(HOST_PING_COUNT_KEY)?.let { hostPingCount = it }
         repository.getSetting(HOST_SCAN_PINGS_KEY)?.let { hostScanPings = it }
@@ -11794,7 +11801,7 @@ class AppViewModel @JvmOverloads constructor(
     fun stopPing(why: PingStop = PingStop.User) = toolPing.stop(why)
 
     private fun rememberPingCount(key: String, count: Int) {
-        viewModelScope.launch { repository.insertSetting(key, count.toString()) }
+        safeScope.launch { repository.insertSetting(key, count.toString()) }
     }
 
     /**
@@ -11847,7 +11854,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     private fun saveSetting(key: String, value: String) {
         settingWrites.saving(key, value)
-        viewModelScope.launch {
+        safeScope.launch {
             var failed = true
             try {
                 repository.insertSetting(key, value)
@@ -11860,7 +11867,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** [sshCommandFor] with the user a credential profile signs in as, for the ⋮ menu's copy. */
     fun copySshCommand(srv: ServerEntity, onReady: (String) -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             val username = if (srv.authType == "profile") {
                 repository.getAllProfiles().find { it.id == srv.authProfileId }?.username ?: srv.username
             } else {
@@ -11897,7 +11904,7 @@ class AppViewModel @JvmOverloads constructor(
     fun runHostCheck(server: ServerEntity, kind: HostCheck, count: Int? = null) {
         val request = HostCheckRequest(server, kind)
         hostCheck = request
-        viewModelScope.launch {
+        safeScope.launch {
             when (kind) {
                 HostCheck.Ping -> {
                     hostPing.stop()
@@ -11958,7 +11965,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         tracerouteRunning = true
         tracerouteLines = emptyList()
-        tracerouteJob = viewModelScope.launch(Dispatchers.IO) {
+        tracerouteJob = safeScope.launch(Dispatchers.IO) {
             try {
                 // A trace from the phone goes direct, so a host reached only through its tunnel gets none.
                 pingRefusal(target, HostCheck.Traceroute, saved)?.let { refused ->
@@ -12133,7 +12140,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun saveNetworkShare(share: NetworkShareEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 val previous = share.id.takeIf { it != 0 }?.let { id -> repository.getAllNetworkShares().firstOrNull { it.id == id } }
                 val saved = persistNetworkShare(share) { showNetworkShareMessage(it, isError = true) } ?: return@launch
@@ -12145,7 +12152,7 @@ class AppViewModel @JvmOverloads constructor(
                     if (stopped > 0) {
                         showNetworkShareMessage("Saved ${saved.name}. Its route changed: $stopped transfer(s) stopped. Start them again to use the new route.")
                     }
-                    viewModelScope.launch(Dispatchers.IO) { recheckShares(listOf(saved)) }
+                    safeScope.launch(Dispatchers.IO) { recheckShares(listOf(saved)) }
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -12155,7 +12162,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun deleteNetworkShare(share: NetworkShareEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 repository.deleteNetworkShare(share)
             } catch (e: Exception) {
@@ -12174,7 +12181,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun testNetworkShare(share: NetworkShareEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
+        safeScope.launch(Dispatchers.IO) {
             repository.getAllNetworkShares().firstOrNull { it.id == share.id }?.let {
                 repository.updateNetworkShare(it.copy(lastStatus = "checking"))
             }
@@ -12191,7 +12198,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun refreshNetworkSharesAvailability() {
-        viewModelScope.launch(Dispatchers.IO) {
+        safeScope.launch(Dispatchers.IO) {
             val shares = repository.getAllNetworkShares()
             if (shares.isEmpty()) {
                 withContext(Dispatchers.Main) { scanNetworkShares() }
@@ -12213,7 +12220,7 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun startNetworkShareAvailabilityProbe() {
         if (networkShareAvailabilityJob != null) return
-        networkShareAvailabilityJob = viewModelScope.launch(Dispatchers.IO) {
+        networkShareAvailabilityJob = safeScope.launch(Dispatchers.IO) {
             delay(3_000)
             while (isActive) {
                 probeSavedNetworkShares(markChecking = false)
@@ -12319,7 +12326,7 @@ class AppViewModel @JvmOverloads constructor(
             val old = if (share.tunnelId in moved.tunnelled) ShareRoute.DIRECT else ShareRoute(share.tunnelId, share.tunnelHost)
             leaveShareRoute(share, old)
         }
-        viewModelScope.launch(Dispatchers.IO) { recheckShares(shares) }
+        safeScope.launch(Dispatchers.IO) { recheckShares(shares) }
     }
 
     /**
@@ -12353,7 +12360,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun addNetworkShareFromScan(hit: NetworkShareScanHit) {
-        viewModelScope.launch {
+        safeScope.launch {
             if (hit.protocol in setOf("SMB", "SFTP")) {
                 networkShareScanStatus = "${hit.protocol} needs configuration before saving."
                 return@launch
@@ -12395,7 +12402,7 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             "Scanning share services for $protocolLabel."
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        safeScope.launch(Dispatchers.IO) {
             val operationId = "share-scan-${UUID.randomUUID()}"
             LongOperationNotifications.start(
                 getApplication(),
@@ -12616,14 +12623,14 @@ class AppViewModel @JvmOverloads constructor(
         LiveRoutes.end(LiveRoutes.BROWSER)
         if (client == null) return
         // Teardown can block on socket close, so it must leave the main thread — and it can't use
-        // viewModelScope because that is already cancelled when onCleared calls this. Reuse the
+        // safeScope because that is already cancelled when onCleared calls this. Reuse the
         // process-owned session cleanup scope instead of an unstructured GlobalScope coroutine.
         TerminalSessionManager.scope.launch(Dispatchers.IO) { runCatching { client.close() } }
     }
 
     /** Shortcut entry point; DB-first so cold starts and stale shortcuts behave (see connectTerminalByServerId). */
     fun openShareBrowserById(id: Int) {
-        viewModelScope.launch {
+        safeScope.launch {
             val share = repository.getAllNetworkShares().firstOrNull { it.id == id }
             if (share == null) {
                 shortcutTargetMissingToast(R.string.shortcut_share_missing)
@@ -12668,7 +12675,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadShareDir(path: String? = null, clearError: Boolean = true) {
         val share = browsingShare ?: return
         shareJob?.cancel()
-        shareJob = viewModelScope.launch {
+        shareJob = safeScope.launch {
             shareLoading = true
             if (clearError) shareError = null
             try {
@@ -12706,7 +12713,7 @@ class AppViewModel @JvmOverloads constructor(
     private fun shareMutate(successStatus: String, op: suspend (RemoteFsClient) -> Unit) {
         val share = browsingShare ?: return
         if (shareOpRunning) return
-        viewModelScope.launch {
+        safeScope.launch {
             shareOpRunning = true
             try {
                 op(browserClient(share))
@@ -12750,7 +12757,7 @@ class AppViewModel @JvmOverloads constructor(
     fun shareDownload(remoteName: String, uri: android.net.Uri, context: android.content.Context) {
         val share = browsingShare ?: return
         val remotePath = joinPath(sharePath, remoteName)
-        viewModelScope.launch {
+        safeScope.launch {
             shareTransferRunning = true
             try {
                 shareDownloadInner(share, remoteName, remotePath, uri, context)
@@ -12802,7 +12809,7 @@ class AppViewModel @JvmOverloads constructor(
         val picked = uris.distinct()
         if (picked.isEmpty()) return
         val destDir = sharePath.ifBlank { "/" }
-        viewModelScope.launch {
+        safeScope.launch {
             shareTransferRunning = true
             var ok = 0
             var firstErr: String? = null
@@ -12906,7 +12913,7 @@ class AppViewModel @JvmOverloads constructor(
         if (shareSelected.isEmpty() || shareOpRunning) return
         val byName = shareEntries.associateBy { it.name }
         val targets = shareSelected.mapNotNull { byName[it] }
-        viewModelScope.launch {
+        safeScope.launch {
             shareOpRunning = true
             var ok = 0
             var firstErr: String? = null
@@ -12944,7 +12951,7 @@ class AppViewModel @JvmOverloads constructor(
         val byName = shareEntries.associateBy { it.name }
         val files = names.mapNotNull { byName[it] }.filter { !it.isDirectory }
         if (files.isEmpty()) return
-        viewModelScope.launch {
+        safeScope.launch {
             shareTransferRunning = true
             var ok = 0
             var firstErr: String? = null
@@ -13016,7 +13023,7 @@ class AppViewModel @JvmOverloads constructor(
         val matcher: (String) -> Boolean =
             if (shareSearchWildcard) { val rx = globToRegexVm(query); { n -> rx.matches(n) } }
             else { { n -> n.contains(query, ignoreCase = true) } }
-        shareSearchJob = viewModelScope.launch {
+        shareSearchJob = safeScope.launch {
             shareSearchRunning = true
             shareSearchResults = null
             val hits = mutableListOf<SftpSearchHit>()
@@ -13080,7 +13087,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         val remotePath = joinPath(sharePath, file.name)
-        viewModelScope.launch {
+        safeScope.launch {
             shareError = null
             try {
                 val bytes = withContext(Dispatchers.IO) {
@@ -13166,7 +13173,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         imagePreviewJob?.cancel()
         imagePreview = RemoteImagePreview(name, sizeBytes)
-        imagePreviewJob = viewModelScope.launch {
+        imagePreviewJob = safeScope.launch {
             try {
                 val bitmap = withContext(Dispatchers.IO) {
                     val out = java.io.ByteArrayOutputStream(sizeBytes.coerceIn(0, imagePreviewMaxBytes).toInt())
@@ -13232,7 +13239,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         val appContext = context.applicationContext
         openWithBusy = true
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 val target = withContext(Dispatchers.IO) {
                     val dir = java.io.File(appContext.cacheDir, "remote-previews")
@@ -13294,7 +13301,7 @@ class AppViewModel @JvmOverloads constructor(
     fun shareSaveText(file: SftpFile, text: String, onSaved: () -> Unit) {
         val share = browsingShare ?: return
         val remotePath = joinPath(sharePath, file.name)
-        viewModelScope.launch {
+        safeScope.launch {
             shareSaving = true
             shareError = null
             try {
@@ -13383,7 +13390,7 @@ class AppViewModel @JvmOverloads constructor(
         if (refs.isEmpty()) return
         val isMove = crossClipboardIsMove
         val destLabel = destServer?.name ?: destShare?.let(::shareEndpointLabel).orEmpty()
-        viewModelScope.launch {
+        safeScope.launch {
             crossPasteRunning = true
             crossPasteProgress = null
             var copiedFiles = 0
@@ -13740,7 +13747,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadPaneB(path: String?) {
         val srv = servers.value.firstOrNull { it.id == paneBServerId } ?: return
         paneBJob?.cancel()
-        paneBJob = viewModelScope.launch {
+        paneBJob = safeScope.launch {
             paneBLoading = true
             paneBError = null
             try {
@@ -13839,7 +13846,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun loadSftp(path: String? = null, clearError: Boolean = true): Job {
         sftpJob?.cancel()
-        sftpJob = viewModelScope.launch {
+        sftpJob = safeScope.launch {
             val targetServerId = selectedServerId
             val srv = selectedServer ?: return@launch
             val client = sftpClientFor(srv)
@@ -13971,7 +13978,7 @@ class AppViewModel @JvmOverloads constructor(
         val q = sftpSearchQuery.trim()
         if (q.isEmpty()) return
         sftpSearchJob?.cancel()
-        sftpSearchJob = viewModelScope.launch {
+        sftpSearchJob = safeScope.launch {
             if (!requireUnixShell(srv, "Searching files") { sftpError = it }) return@launch
             val operationId = "file-search-${UUID.randomUUID()}"
             LongOperationNotifications.start(
@@ -14034,7 +14041,7 @@ class AppViewModel @JvmOverloads constructor(
         val srv = selectedServer ?: return
         sftpBookmarksServerId = srv.id
         sftpBookmarks.clear()
-        viewModelScope.launch {
+        safeScope.launch {
             val saved = repository.getSetting("sftp_bookmarks_${srv.id}").orEmpty()
                 .split("|||").filter { it.isNotBlank() }
             if (sftpBookmarksServerId != srv.id) return@launch
@@ -14073,7 +14080,7 @@ class AppViewModel @JvmOverloads constructor(
     val shareBookmarks = mutableStateListOf<String>()
 
     fun loadAllBookmarks() {
-        viewModelScope.launch {
+        safeScope.launch {
             val result = mutableListOf<EndpointBookmark>()
             for (srv in repository.getAllServers()) {
                 val raw = repository.getSetting("sftp_bookmarks_${srv.id}") ?: continue
@@ -14091,7 +14098,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private fun loadShareBookmarks(shareId: Int) {
-        viewModelScope.launch {
+        safeScope.launch {
             val raw = repository.getSetting("share_bookmarks_$shareId")
             shareBookmarks.clear()
             shareBookmarks.addAll(raw.orEmpty().split("|||").filter { it.isNotBlank() })
@@ -14103,7 +14110,7 @@ class AppViewModel @JvmOverloads constructor(
         val normalized = path.ifBlank { "/" }
         if (normalized in shareBookmarks) return
         shareBookmarks.add(normalized)
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("share_bookmarks_${share.id}", shareBookmarks.joinToString("|||"))
         }
         shareStatus = "Bookmarked $normalized"
@@ -14112,14 +14119,14 @@ class AppViewModel @JvmOverloads constructor(
     fun removeShareBookmark(path: String) {
         val share = browsingShare ?: return
         if (!shareBookmarks.remove(path)) return
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("share_bookmarks_${share.id}", shareBookmarks.joinToString("|||"))
         }
     }
 
     /** Remove a bookmark from whichever endpoint owns it, then refresh the unified list. */
     fun removeEndpointBookmark(bookmark: EndpointBookmark) {
-        viewModelScope.launch {
+        safeScope.launch {
             val key = when {
                 bookmark.serverId != null -> "sftp_bookmarks_${bookmark.serverId}"
                 bookmark.shareId != null -> "share_bookmarks_${bookmark.shareId}"
@@ -14143,7 +14150,7 @@ class AppViewModel @JvmOverloads constructor(
     fun saveEndpointBookmark(serverId: Int?, shareId: Int?, path: String, replacing: EndpointBookmark? = null) {
         if (serverId == null && shareId == null) return
         val normalized = path.trim().ifBlank { "/" }
-        viewModelScope.launch {
+        safeScope.launch {
             replacing?.let { old ->
                 val oldKey = when {
                     old.serverId != null -> "sftp_bookmarks_${old.serverId}"
@@ -14175,7 +14182,7 @@ class AppViewModel @JvmOverloads constructor(
      * re-checked here so a stale tap can't dial an offline endpoint.
      */
     fun openEndpointBookmark(bookmark: EndpointBookmark) {
-        viewModelScope.launch {
+        safeScope.launch {
             when {
                 bookmark.serverId != null -> {
                     val online = servers.value.any { it.id == bookmark.serverId && it.status == "online" }
@@ -14213,7 +14220,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun sftpMkdir(name: String) {
         val srv = selectedServer
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 val err = if (sftpSudo && srv != null)
                     runSftpSudo(srv, "mkdir -- ${shellQuote(joinPath(sftpPath, name))}")
@@ -14243,7 +14250,7 @@ class AppViewModel @JvmOverloads constructor(
         sftpError = null
         sftpStatus = null
         sftpFileCreation = "Creating \"$name\" on ${srv.name}…"
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 // A subshell: a failed redirect on `:` would end the shell before the message.
                 val err = if (sudo)
@@ -14288,7 +14295,7 @@ class AppViewModel @JvmOverloads constructor(
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(java.util.Date())
         val base = if (names.size == 1) names.first().substringBeforeLast('.', names.first()) else "archive-$stamp"
         val archiveName = "$base.$ext"
-        viewModelScope.launch {
+        safeScope.launch {
             if (!requireUnixShell(srv, "Creating archives") { sftpError = it }) return@launch
             val operationId = "archive-${UUID.randomUUID()}"
             LongOperationNotifications.start(
@@ -14318,7 +14325,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Extract an archive file into a same-named subfolder, server-side. */
     fun sftpExtractArchive(file: SftpFile) {
         val srv = selectedServer ?: return
-        viewModelScope.launch {
+        safeScope.launch {
             if (!requireUnixShell(srv, "Extracting archives") { sftpError = it }) return@launch
             val operationId = "extract-${UUID.randomUUID()}"
             LongOperationNotifications.start(
@@ -14354,7 +14361,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun measureSftpFolderSize(file: SftpFile) {
         val srv = selectedServer ?: return
-        viewModelScope.launch {
+        safeScope.launch {
             if (!requireUnixShell(srv, "Measuring folder sizes") { sftpError = it }) return@launch
             val operationId = "measure-${UUID.randomUUID()}"
             LongOperationNotifications.start(getApplication(), operationId, "Measuring ${file.name}")
@@ -14387,7 +14394,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun sftpDelete(file: SftpFile) {
         val srv = selectedServer
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 val err = if (sftpSudo && srv != null)
                     runSftpSudo(srv, "rm -rf -- ${shellQuote(joinPath(sftpPath, file.name))}")
@@ -14402,7 +14409,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun sftpRename(file: SftpFile, newName: String) {
         val srv = selectedServer
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 val from = joinPath(sftpPath, file.name)
                 val to = joinPath(sftpPath, newName)
@@ -14422,7 +14429,7 @@ class AppViewModel @JvmOverloads constructor(
         val srv = selectedServer ?: return null
         val directory = sftpPath
         val sudo = sftpSudo
-        return viewModelScope.launch {
+        return safeScope.launch {
             if (!isSftpLocation(srv.id, directory, sudo)) return@launch
             sftpError = null
             try {
@@ -14552,7 +14559,7 @@ class AppViewModel @JvmOverloads constructor(
         clearPendingSftpPaste()
         pasteConflictScanRunning = true
         sftpError = null
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 if (!requireUnixShell(context.server, "Pasting within a host") { sftpError = it }) return@launch
                 val script = RemoteCommands.compareForConflicts(context.destDir, context.sources)
@@ -14686,7 +14693,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         val processedCount = context.sources.count { it.substringAfterLast('/') !in skip }
-        viewModelScope.launch {
+        safeScope.launch {
             sftpPasteRunning = true
             sftpError = null
             try {
@@ -14738,7 +14745,7 @@ class AppViewModel @JvmOverloads constructor(
         if (sftpSelected.isEmpty()) return
         val srv = selectedServer
         val targets = sftpEntries.filter { it.name in sftpSelected }
-        viewModelScope.launch {
+        safeScope.launch {
             if (sftpSudo && srv != null) {
                 // One elevated rm for the whole selection.
                 val script = "rm -rf -- " + targets.joinToString(" ") { shellQuote(joinPath(sftpPath, it.name)) }
@@ -14805,7 +14812,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Download [remoteName] from the current remote dir into the SAF-provided [uri]. */
     fun sftpDownload(remoteName: String, uri: android.net.Uri, context: android.content.Context) {
-        viewModelScope.launch {
+        safeScope.launch {
             val srv = selectedServer ?: return@launch
             val client = sftpClientFor(srv)
             val remoteDir = sftpPath
@@ -14836,7 +14843,7 @@ class AppViewModel @JvmOverloads constructor(
     ) {
         val names = remoteNames.distinct().filter { it.isNotBlank() }
         if (names.isEmpty()) return
-        viewModelScope.launch {
+        safeScope.launch {
             val srv = selectedServer ?: return@launch
             val client = sftpClientFor(srv)
             val remoteDir = sftpPath
@@ -14890,7 +14897,7 @@ class AppViewModel @JvmOverloads constructor(
     fun sftpUploadMany(uris: List<android.net.Uri>, context: android.content.Context) {
         val picked = uris.distinct()
         if (picked.isEmpty()) return
-        viewModelScope.launch {
+        safeScope.launch {
             val srv = selectedServer ?: run {
                 sftpError = "Select a server before uploading."
                 return@launch
@@ -15000,7 +15007,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private fun updateSftpTransferProgress(id: String, bytesTransferred: Long, totalBytes: Long) {
-        viewModelScope.launch(Dispatchers.Main.immediate) {
+        safeScope.launch(Dispatchers.Main.immediate) {
             val index = sftpTransfers.indexOfFirst { it.id == id }
             if (index >= 0) {
                 val current = sftpTransfers[index]
@@ -15062,7 +15069,7 @@ class AppViewModel @JvmOverloads constructor(
         // Retry is bound to the row's original endpoint and destination. Using selectedServer or
         // the currently browsed folder here can upload a failed file to an unrelated host after
         // the user navigates elsewhere while the first attempt is failing.
-        viewModelScope.launch {
+        safeScope.launch {
             val share = if (item.serverId < 0) {
                 repository.getAllNetworkShares().firstOrNull { it.id == -item.serverId }
             } else null
@@ -15181,7 +15188,7 @@ class AppViewModel @JvmOverloads constructor(
     fun sftpSaveText(file: SftpFile, content: String, onSaved: () -> Unit = {}) {
         val srv = selectedServer
         val sudo = sftpSudo
-        viewModelScope.launch {
+        safeScope.launch {
             val client = sftpClientOrNull() ?: return@launch
             sftpSaving = true
             sftpError = null
@@ -15291,7 +15298,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         if (FleetRetry.problem(run) != null) return
-        viewModelScope.launch {
+        safeScope.launch {
             val results = FleetRetry.latest(fleetRunResults(run.id))
             val known = repository.getAllServers().mapTo(HashSet()) { it.id }
             val ids = serverIds.filter { id -> id in known && results.any { it.serverId == id && it.didNotSucceed } }
@@ -15332,7 +15339,7 @@ class AppViewModel @JvmOverloads constructor(
         isBroadcastExecuting = true
         run.dirty = true
         val push = lastBroadcastPush
-        broadcastJob = viewModelScope.launch {
+        broadcastJob = safeScope.launch {
             val byId = repository.getAllServers().associateBy { it.id }
             // In the cards' order, which a rolling retry's batches follow.
             val selected = broadcastResults.map { it.serverId }.filter { it in attempts }.mapNotNull(byId::get)
@@ -15412,7 +15419,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun endStaleLiveRuns() {
         val note = getApplication<Application>().getString(R.string.external_run_cut_off)
-        viewModelScope.launch { repository.endStaleLiveRuns(System.currentTimeMillis(), note) }
+        safeScope.launch { repository.endStaleLiveRuns(System.currentTimeMillis(), note) }
     }
 
     /** The run Fleet's history should open, by its key: from a run's notification or a token's use. */
@@ -15431,11 +15438,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun deleteFleetRun(runId: Int) {
-        viewModelScope.launch { repository.deleteFleetRun(runId) }
+        safeScope.launch { repository.deleteFleetRun(runId) }
     }
 
     fun clearFleetRunHistory() {
-        viewModelScope.launch { repository.clearFleetRuns() }
+        safeScope.launch { repository.clearFleetRuns() }
     }
 
     /**
@@ -15446,7 +15453,7 @@ class AppViewModel @JvmOverloads constructor(
     fun loadFleetRunIntoBroadcast(run: FleetRunEntity, serverIds: List<Int>) {
         // A push's file is not kept, so it cannot be used again.
         if (isBroadcastExecuting || run.pushedFile != null) return
-        viewModelScope.launch {
+        safeScope.launch {
             val known = repository.getAllServers().map { it.id }.toSet()
             val script = run.scriptName?.let { name -> repository.getAllScripts().firstOrNull { it.name == name && it.command.trim() == run.command } }
             broadcastCommandText = run.command
@@ -15511,7 +15518,7 @@ class AppViewModel @JvmOverloads constructor(
         val app = getApplication<Application>()
         fleetPushError = null
         fleetPushReading = true
-        viewModelScope.launch {
+        safeScope.launch {
             val previous = fleetPushPick
             try {
                 val name = deviceUploadName(app, uri) ?: UploadName.from(uri.lastPathSegment) ?: "upload_${System.currentTimeMillis()}"
@@ -15554,7 +15561,7 @@ class AppViewModel @JvmOverloads constructor(
     private fun discardFleetPushFile(push: FleetPush?) {
         val file = push?.local ?: return
         if (file == fleetPushPick?.local || file == lastBroadcastPush?.local) return
-        viewModelScope.launch(Dispatchers.IO) { runCatching { file.delete() } }
+        safeScope.launch(Dispatchers.IO) { runCatching { file.delete() } }
     }
 
     /** Pushes the picked file to [serverIds] (as the confirmation listed them), as a Fleet run. */
@@ -15613,7 +15620,7 @@ class AppViewModel @JvmOverloads constructor(
         // A run a retry took every card from is saved already and is done with.
         historyRuns.values.removeAll { run -> run.runKey !in broadcastCardRun.values }
         if (saves.isEmpty()) return
-        val scope = if (viewModelScope.isActive) viewModelScope else TerminalSessionManager.scope
+        val scope = if (safeScope.isActive) safeScope else TerminalSessionManager.scope
         scope.launch {
             for ((run, hosts) in saves) {
                 try {
@@ -15691,7 +15698,7 @@ class AppViewModel @JvmOverloads constructor(
         broadcastCardRun.clear()
         historyRuns.clear()
 
-        broadcastJob = viewModelScope.launch {
+        broadcastJob = safeScope.launch {
             val allServers = repository.getAllServers()
             val selected = when {
                 // The confirmation dialog already resolved the exact target set. Cached reachability
@@ -16066,7 +16073,7 @@ class AppViewModel @JvmOverloads constructor(
         val card = broadcastResults.firstOrNull { it.serverId == serverId } ?: return
         // The host's attempt's own tmux run, as it would have started it.
         val runId = FleetRetry.tmuxRunId(broadcastCardRun[serverId] ?: lastBroadcastRunId, card.attempt)
-        viewModelScope.launch {
+        safeScope.launch {
             val srv = repository.getServerById(serverId) ?: return@launch
             installHostTool(srv, HostTool.Tmux) {
                 launchBroadcastHostJob(serverId) { host -> broadcastHostInTmux(host, cmd, runId) }
@@ -16087,7 +16094,7 @@ class AppViewModel @JvmOverloads constructor(
         broadcastStopRequested = false
         broadcastCardRun[serverId]?.let { historyRuns[it]?.dirty = true }
         updateBroadcastResult(serverId) { it.copy(output = "", truncated = false, status = BroadcastStatus.Running, note = null) }
-        val job = viewModelScope.launch {
+        val job = safeScope.launch {
             try {
                 val srv = repository.getServerById(serverId)
                 if (srv == null) {
@@ -16111,7 +16118,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Opens the run's tmux session on [serverId] in Terminal while its command runs. */
     fun attachBroadcastTmux(serverId: Int) {
         val runId = broadcastResults.firstOrNull { it.serverId == serverId }?.tmuxRunId ?: return
-        viewModelScope.launch {
+        safeScope.launch {
             val srv = repository.getServerById(serverId) ?: return@launch
             selectedServerId = srv.id
             attachTmuxSessionOn(srv, RemoteCommands.broadcastTmuxSession(runId), System.currentTimeMillis())
@@ -16204,7 +16211,7 @@ class AppViewModel @JvmOverloads constructor(
         isPortScannerScanning = true
         portScannerResults.clear()
 
-        viewModelScope.launch {
+        safeScope.launch {
             val operationId = "port-scan-${UUID.randomUUID()}"
             LongOperationNotifications.start(
                 getApplication(),
@@ -16247,7 +16254,7 @@ class AppViewModel @JvmOverloads constructor(
         dnsLookupError = null
         dnsLookupResults.clear()
 
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 val type = when (dnsLookupType.uppercase()) {
                     "A" -> 1
@@ -16381,7 +16388,7 @@ class AppViewModel @JvmOverloads constructor(
         whoisError = null
         whoisResult = ""
 
-        viewModelScope.launch {
+        safeScope.launch {
             try {
                 val initialServer = if (isIpAddress(target)) "whois.arin.net" else "whois.iana.org"
                 val firstResponse = withContext(Dispatchers.IO) {
@@ -16441,7 +16448,7 @@ class AppViewModel @JvmOverloads constructor(
         speedTestBytes = 0L
         speedTestLatencyMs = null
         val runGeneration = ++speedTestRunGeneration
-        speedTestJob = viewModelScope.launch {
+        speedTestJob = safeScope.launch {
             val operationId = "speed-test-${UUID.randomUUID()}"
             activeSpeedTestOperationId = operationId
             LongOperationNotifications.start(
@@ -16547,7 +16554,7 @@ class AppViewModel @JvmOverloads constructor(
         savedPin = stored
         isAppLockEnabled = true
         resetPinThrottle()
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("app_pin", stored)
             repository.insertSetting("app_lock_enabled", "true")
         }
@@ -16560,7 +16567,7 @@ class AppViewModel @JvmOverloads constructor(
             isAppLocked = false
             appLockGrace.close()
         }
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("app_lock_enabled", enabled.toString())
             if (!enabled) {
                 repository.insertSetting("biometrics_enabled", "false")
@@ -16569,7 +16576,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun saveBiometricsToggle(enabled: Boolean) {
-        viewModelScope.launch {
+        safeScope.launch {
             val next = enabled && isAppLockEnabled && !savedPin.isNullOrBlank()
             repository.insertSetting("biometrics_enabled", next.toString())
             useBiometrics = next
@@ -16579,14 +16586,14 @@ class AppViewModel @JvmOverloads constructor(
     /** Persist and apply the auto-refresh interval (seconds, clamped 5..300). */
     fun saveTelemetryInterval(seconds: Int) {
         val s = seconds.coerceIn(5, 300)
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("telemetry_interval", s.toString())
             telemetryIntervalMs = s * 1000L
         }
     }
 
     fun saveRetentionSetting(days: Int) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("metrics_retention", days.toString())
             metricsRetentionDays = days
         }
@@ -16594,7 +16601,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun saveAlertHistoryLimit(limit: Int) {
         val next = limit.coerceIn(10, 100)
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("alert_history_limit", next.toString())
             alertHistoryLimit = next
             repository.pruneAlertHistoryPerServer(next)
@@ -16603,7 +16610,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun saveAutomationEnabled(enabled: Boolean) {
         automationEnabled = enabled
-        viewModelScope.launch { repository.insertSetting(Automation.SETTING_ENABLED, enabled.toString()) }
+        safeScope.launch { repository.insertSetting(Automation.SETTING_ENABLED, enabled.toString()) }
     }
 
     /** Why [script] cannot be run by automation, or null when it can: Script Check's own rules. */
@@ -16616,7 +16623,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun createAutomationGrant(scriptId: Int, serverIds: List<Int>, label: String, onCreated: (String) -> Unit) {
         val token = Automation.newToken()
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertAutomationGrant(
                 AutomationGrantEntity(
                     scriptId = scriptId,
@@ -16631,7 +16638,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun revokeAutomationGrant(id: Int) {
-        viewModelScope.launch { repository.deleteAutomationGrant(id) }
+        safeScope.launch { repository.deleteAutomationGrant(id) }
     }
 
     /** Grant [grantId]'s uses, newest first. */
@@ -16639,22 +16646,22 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Whether runs with grant [id]'s token show a notification ([RunNotify]). */
     fun saveAutomationNotify(id: Int, notify: String) {
-        viewModelScope.launch { repository.setAutomationGrantNotify(id, notify) }
+        safeScope.launch { repository.setAutomationGrantNotify(id, notify) }
     }
 
     // ── AI ASSISTANTS (MCP) ──
     /** The MCP server's settings, live from the settings table. */
     val mcpConfig: StateFlow<McpConfig> = repository.settingsFlow
         .map { rows -> McpConfig.from(rows.associate { it.key to it.value }) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, McpConfig())
+        .stateIn(safeScope, SharingStarted.Eagerly, McpConfig())
     val mcpState: StateFlow<McpServerState> = McpService.state
-    val mcpCalls = repository.mcpCallsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val mcpCalls = repository.mcpCallsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val mcpApprovals: StateFlow<List<McpApprovals.Pending>> = McpApprovals.pending
 
     /** Turns the server on or off. The screen asks for the lock, and makes a token, before turning it on. */
     fun saveMcpEnabled(enabled: Boolean) {
         val app = getApplication<Application>()
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting(McpSettings.ENABLED, enabled.toString())
             if (enabled) McpService.start(app) else McpService.stop(app)
         }
@@ -16663,7 +16670,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Makes the server's token and hands it to [onCreated], the only time it is shown: only its hash is kept. */
     fun makeMcpToken(onCreated: (String) -> Unit) {
         val token = Automation.newToken()
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting(McpSettings.TOKEN_HASH, Automation.hash(token))
             withContext(Dispatchers.Main) { onCreated(token) }
         }
@@ -16671,36 +16678,36 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Revokes the token: every assistant is refused until a new one is made. */
     fun revokeMcpToken() {
-        viewModelScope.launch { repository.deleteSetting(McpSettings.TOKEN_HASH) }
+        safeScope.launch { repository.deleteSetting(McpSettings.TOKEN_HASH) }
     }
 
     fun saveMcpHosts(ids: Collection<Int>) {
-        viewModelScope.launch { repository.insertSetting(McpSettings.HOSTS, Automation.joinServerIds(ids)) }
+        safeScope.launch { repository.insertSetting(McpSettings.HOSTS, Automation.joinServerIds(ids)) }
     }
 
     fun saveMcpAnyCommand(allowed: Boolean) {
-        viewModelScope.launch { repository.insertSetting(McpSettings.ANY_COMMAND, allowed.toString()) }
+        safeScope.launch { repository.insertSetting(McpSettings.ANY_COMMAND, allowed.toString()) }
     }
 
     fun saveMcpPort(port: Int) {
-        viewModelScope.launch { repository.insertSetting(McpSettings.PORT, port.toString()) }
+        safeScope.launch { repository.insertSetting(McpSettings.PORT, port.toString()) }
     }
 
     /** The host a computer reaches the server through, and the port on it; null for this phone only. */
     fun saveMcpTunnel(hostId: Int?, port: Int) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting(McpSettings.TUNNEL_HOST, hostId?.toString().orEmpty())
             repository.insertSetting(McpSettings.TUNNEL_PORT, port.toString())
         }
     }
 
     fun clearMcpCalls() {
-        viewModelScope.launch { repository.clearMcpCalls() }
+        safeScope.launch { repository.clearMcpCalls() }
     }
 
     /** Whether runs an AI assistant starts show a notification ([RunNotify]). */
     fun saveMcpNotify(notify: String) {
-        viewModelScope.launch { repository.insertSetting(McpSettings.NOTIFY, RunNotify.of(notify)) }
+        safeScope.launch { repository.insertSetting(McpSettings.NOTIFY, RunNotify.of(notify)) }
     }
 
     /** The user's answer to an assistant's request; the dialog asks for the lock before approving. */
@@ -16708,7 +16715,7 @@ class AppViewModel @JvmOverloads constructor(
 
     // ── TUNNELS ──
     /** The tunnels hosts can go through, without their configurations. */
-    val tunnels = repository.tunnelsFlow.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val tunnels = repository.tunnelsFlow.stateIn(safeScope, SharingStarted.Eagerly, emptyList())
     val tunnelStatuses = TunnelManager.statuses
     /** Why a tunnel that last failed to start did, by id. */
     val tunnelProblems = TunnelManager.problems
@@ -16730,7 +16737,7 @@ class AppViewModel @JvmOverloads constructor(
         kind: String = TunnelKinds.WIREGUARD,
         onResult: (String?) -> Unit,
     ) {
-        viewModelScope.launch { onResult(storeTunnel(id, name, config, directWifi, kind, newNode = false)) }
+        safeScope.launch { onResult(storeTunnel(id, name, config, directWifi, kind, newNode = false)) }
     }
 
     /**
@@ -16738,7 +16745,7 @@ class AppViewModel @JvmOverloads constructor(
      * another control server makes it a new device there, which signs in again.
      */
     fun saveTailscaleTunnel(id: Int?, name: String, settings: TailscaleSettings, directWifi: List<String>, onResult: (String?) -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             val before = id?.let { withContext(Dispatchers.IO) { repository.getTunnel(it) } }?.let { TailscaleSettings.parse(it.config) }
             val merged = if (before != null && settings.authKey.isBlank()) settings.copy(authKey = before.authKey) else settings
             val config = merged.toConfig()
@@ -16750,7 +16757,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** A Tailscale tunnel's settings for its editor, without the auth key; [hasKey] says whether it has one. */
     fun loadTailscaleSettings(id: Int, onResult: (settings: TailscaleSettings?, hasKey: Boolean) -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             val settings = withContext(Dispatchers.IO) { repository.getTunnel(id) }?.let { TailscaleSettings.parse(it.config) }
             onResult(settings?.copy(authKey = ""), !settings?.authKey.isNullOrBlank())
         }
@@ -16758,7 +16765,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** The saved hostname only; both service-token fields remain off the screen. */
     fun loadAccessSettings(id: Int, onResult: (CloudflareAccessSettings?) -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             val settings = withContext(Dispatchers.IO) { repository.getTunnel(id) }
                 ?.let { CloudflareAccessSettings.parse(it.config) }
             onResult(settings?.forEditor())
@@ -16773,14 +16780,14 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun saveAccessTunnel(id: Int?, name: String, settings: CloudflareAccessSettings, directWifi: List<String>, onResult: (String?) -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             onResult(storeTunnel(id, name, accessConfig(id, settings), directWifi, TunnelKinds.CLOUDFLARE_ACCESS, newNode = false))
         }
     }
 
     /** Brings tunnel [id] up now, so a Tailscale tunnel shows its sign-in page; a failure shows on its card. */
     fun connectTunnel(id: Int) {
-        viewModelScope.launch(Dispatchers.IO) { runCatching { TunnelManager.start(id) } }
+        safeScope.launch(Dispatchers.IO) { runCatching { TunnelManager.start(id) } }
     }
 
     private suspend fun storeTunnel(id: Int?, name: String, config: String?, directWifi: List<String>?, kind: String, newNode: Boolean): String? {
@@ -16816,7 +16823,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Deletes tunnel [id], unless a host still goes through it; then says which. */
     fun deleteTunnel(id: Int, onResult: (String?) -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             val users = repository.deleteTunnel(id)
             if (users.isNotEmpty()) {
                 onResult("Still used by ${users.joinToString(", ")}. Choose another tunnel, or none, for them first.")
@@ -16848,7 +16855,7 @@ class AppViewModel @JvmOverloads constructor(
         if (moved.direct.isNotEmpty()) leaveRouteOf(moved.direct, nowDirect = true)
         if (moved.tunnelled.isNotEmpty()) leaveRouteOf(moved.tunnelled, nowDirect = false)
         RouteChanges.announce(moved)
-        viewModelScope.launch(Dispatchers.IO) { recheckHostsOf(moved.tunnels) }
+        safeScope.launch(Dispatchers.IO) { recheckHostsOf(moved.tunnels) }
     }
 
     /**
@@ -16858,9 +16865,9 @@ class AppViewModel @JvmOverloads constructor(
      */
     private suspend fun recheckTunnelDownIn(tunnelId: Int) {
         val hosts = repository.getAllServers().any { it.tunnelId == tunnelId && it.id in tunnelDownReasons }
-        if (hosts) viewModelScope.launch(Dispatchers.IO) { recheckHostsOf(setOf(tunnelId)) }
+        if (hosts) safeScope.launch(Dispatchers.IO) { recheckHostsOf(setOf(tunnelId)) }
         val shares = repository.getAllNetworkShares().filter { it.tunnelId == tunnelId && it.id in shareTunnelDownReasons }
-        for (share in shares) viewModelScope.launch(Dispatchers.IO) { updateNetworkShareAvailability(share) }
+        for (share in shares) safeScope.launch(Dispatchers.IO) { updateNetworkShareAvailability(share) }
     }
 
     /** Checks the hosts of [tunnelIds] again now, shown as being checked until each answers. */
@@ -16922,19 +16929,19 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Takes tunnel [id] down now; it starts again when a host next needs it. */
     fun stopTunnelNow(id: Int) {
-        viewModelScope.launch(Dispatchers.IO) { TunnelManager.stop(id) }
+        safeScope.launch(Dispatchers.IO) { TunnelManager.stop(id) }
     }
 
     /** The server stays on across restarts of the app while the user has it on. */
     private fun resumeMcpServer() {
-        viewModelScope.launch {
+        safeScope.launch {
             if (repository.getSetting(McpSettings.ENABLED) == "true") McpService.start(getApplication())
         }
     }
 
     fun saveAlertsEnabled(enabled: Boolean) {
         alertsEnabled = enabled
-        viewModelScope.launch {
+        safeScope.launch {
             alertStateMutex.withLock {
                 repository.insertSetting("alerts_enabled", enabled.toString())
                 val active = repository.getActiveAlerts()
@@ -16954,14 +16961,14 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun saveFlagSecureToggle(enabled: Boolean) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("flag_secure", enabled.toString())
             isFlagSecureEnabled = enabled
         }
     }
 
     fun saveHideSensitiveInfo(enabled: Boolean) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("hide_sensitive_info", enabled.toString())
             hideSensitiveInfo = enabled
             HostDisplay.hideSensitiveInfo = enabled
@@ -16974,7 +16981,7 @@ class AppViewModel @JvmOverloads constructor(
         // incorrectly turning the screen lock back on.
         defaultKeepScreenOn = enabled
         isKeepScreenOnEnabled = enabled
-        viewModelScope.launch { repository.insertSetting("keep_screen_on", enabled.toString()) }
+        safeScope.launch { repository.insertSetting("keep_screen_on", enabled.toString()) }
     }
 
     // ── Battery saver ─────────────────────────────────────────────────────────
@@ -16993,13 +17000,13 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             evaluateCachedBatterySample()
         }
-        viewModelScope.launch { repository.insertSetting("battery_saver_enabled", on.toString()) }
+        safeScope.launch { repository.insertSetting("battery_saver_enabled", on.toString()) }
     }
 
     fun saveBatterySaverThreshold(pct: Int) {
         batterySaverThresholdPct = pct.coerceIn(5, 50)
         evaluateCachedBatterySample()
-        viewModelScope.launch { repository.insertSetting("battery_saver_threshold", batterySaverThresholdPct.toString()) }
+        safeScope.launch { repository.insertSetting("battery_saver_threshold", batterySaverThresholdPct.toString()) }
     }
 
     private val batteryReceiver = object : android.content.BroadcastReceiver() {
@@ -17165,14 +17172,14 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun saveDarkModeToggle(enabled: Boolean?) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("dark_mode", enabled?.toString() ?: "")
             isDarkModeEnabled = enabled
         }
     }
 
     fun saveAmoledToggle(enabled: Boolean) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("amoled", enabled.toString())
             isAmoledEnabled = enabled
         }
@@ -17181,11 +17188,11 @@ class AppViewModel @JvmOverloads constructor(
     fun saveEditorHighlightLimit(limit: Int) {
         val clamped = clampHighlightLimit(limit)
         editorHighlightLimit = clamped
-        viewModelScope.launch { repository.insertSetting("editor_highlight_limit", clamped.toString()) }
+        safeScope.launch { repository.insertSetting("editor_highlight_limit", clamped.toString()) }
     }
 
     fun saveBackgroundKeepAliveToggle(enabled: Boolean) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("background_keep_alive", enabled.toString())
             isBackgroundKeepAlive = enabled
             TerminalSessionManager.isBackgroundKeepAlive = enabled
@@ -17200,7 +17207,7 @@ class AppViewModel @JvmOverloads constructor(
     fun saveSftpLargeBatchThresholds(fileCount: Int, bytes: Long) {
         val count = fileCount.coerceIn(1, 10_000)
         val size = bytes.coerceAtLeast(1_000_000_000L)
-        viewModelScope.launch {
+        safeScope.launch {
             repository.insertSetting("sftp_large_batch_file_threshold", count.toString())
             repository.insertSetting("sftp_large_batch_bytes_threshold", size.toString())
             sftpLargeBatchFileThreshold = count
@@ -17209,7 +17216,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun removeSecurityPin() {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.deleteSetting("app_pin")
             repository.deleteSetting("app_lock_enabled")
             repository.deleteSetting("biometrics_enabled")
@@ -17237,7 +17244,7 @@ class AppViewModel @JvmOverloads constructor(
 
     // ACTIVE ALERTS CONFLICT CORRECTION
     fun acknowledgeAlert(alertId: Int) {
-        viewModelScope.launch {
+        safeScope.launch {
             alertStateMutex.withLock {
                 repository.getActiveAlerts().find { it.id == alertId }?.let {
                     recordAlertHistory(it, "acknowledged")
@@ -17249,7 +17256,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun acknowledgeAllAlerts() {
-        viewModelScope.launch {
+        safeScope.launch {
             alertStateMutex.withLock {
                 val now = System.currentTimeMillis()
                 repository.getActiveAlerts()
@@ -17264,7 +17271,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun muteAlertForOneHour(alertId: Int) {
-        viewModelScope.launch {
+        safeScope.launch {
             alertStateMutex.withLock {
                 val mutedUntil = System.currentTimeMillis() + 60 * 60 * 1000
                 repository.getActiveAlerts().find { it.id == alertId }?.let {
@@ -17277,7 +17284,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun unmuteAlert(alertId: Int) {
-        viewModelScope.launch {
+        safeScope.launch {
             alertStateMutex.withLock {
                 val alert = repository.getActiveAlerts().find { it.id == alertId } ?: return@withLock
                 repository.muteAlert(alertId, 0L)
@@ -17314,13 +17321,13 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun clearAlertHistory() {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.clearAlertHistory()
         }
     }
 
     fun updateAlertRule(rule: AlertRuleEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             alertStateMutex.withLock {
                 val previous = repository.getAllRules().find { it.id == rule.id }
                 // Evaluation changes make the old incident stale and must reset its trigger window.
@@ -17336,7 +17343,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun deleteAlertRule(rule: AlertRuleEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             alertStateMutex.withLock {
                 closeAlertsForRule(rule.id)
                 repository.deleteRule(rule)
@@ -17358,13 +17365,13 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun deleteKey(key: SshKeyEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.deleteKey(key)
         }
     }
 
     fun deleteProfile(profile: CredentialProfileEntity) {
-        viewModelScope.launch {
+        safeScope.launch {
             repository.deleteProfile(profile)
         }
     }
@@ -18036,7 +18043,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun inspectBackupContents(backupText: String, passphrase: String, onResult: (Boolean, BackupContents?, String) -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
                     val plain = decryptBackupToJson(backupText, passphrase)
@@ -18054,7 +18061,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun inspectBackupHosts(backupText: String, passphrase: String, onResult: (Boolean, List<BackupHostOption>, String) -> Unit) {
-        viewModelScope.launch {
+        safeScope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
                     val plain = decryptBackupToJson(backupText, passphrase)
@@ -18080,7 +18087,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         if (backupExportRunning) return
         backupExportRunning = true
-        viewModelScope.launch {
+        safeScope.launch {
             val operationId = "backup-export-${UUID.randomUUID()}"
             LongOperationNotifications.start(
                 getApplication(),
@@ -18199,7 +18206,7 @@ class AppViewModel @JvmOverloads constructor(
         val closedSelection = selection.withReferentialClosure()
         if (backupRestoreRunning) return
         backupRestoreRunning = true
-        viewModelScope.launch {
+        safeScope.launch {
             val operationId = "backup-restore-${UUID.randomUUID()}"
             LongOperationNotifications.start(
                 getApplication(),

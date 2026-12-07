@@ -18,7 +18,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,10 +61,10 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
     var editing by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
     var deleting by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
     // A device Host Scan found: its Add dialog, filled in.
-    LaunchedEffect(viewModel.pendingSnmpPrefill) {
+    SafeLaunchedEffect(viewModel.pendingSnmpPrefill) {
         viewModel.pendingSnmpPrefill?.let { editing = it; viewModel.pendingSnmpPrefill = null }
     }
-    LaunchedEffect(devices.map { it.id to it.hashCode() }) {
+    SafeLaunchedEffect(devices.map { it.id to it.hashCode() }) {
         while (true) {
             devices.forEach(viewModel::pollSnmpDevice)
             delay(SNMP_SCREEN_POLL_MS)
