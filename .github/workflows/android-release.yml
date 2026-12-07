@@ -131,7 +131,10 @@ jobs:
       github.event_name == 'push' ||
       github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # The job took 36 to 45 minutes in the runs before 2026-12-07 (the unit tests and lint 22 to 26,
+    # the signed build 11 to 15), and run 47821899059 hit the old 45-minute limit while the AAB was
+    # still uploading to Play. 75 leaves room; the Play upload has its own limit below.
+    timeout-minutes: 75
     permissions:
       attestations: write
       contents: write
@@ -595,8 +598,12 @@ jobs:
               --notes-file release-notes.md
           fi
 
+      # One to two minutes normally. A hung upload fails here, by name, instead of running into the
+      # job's limit. The upload goes into a Play edit that is committed only at the end, so a cut-off
+      # upload leaves nothing on Play, and the draft above keeps this versionCode taken on GitHub.
       - name: Upload to Google Play
         if: (github.event_name == 'workflow_run' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_artifacts)) && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        timeout-minutes: 15
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}

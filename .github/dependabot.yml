@@ -116,6 +116,21 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: com.github.mwiede:jsch
         update-types: ["version-update:semver-major"]
+      # Held 2026-12-07: Kotlin 2.4.30 and later. CodeQL rejects them ("Kotlin version 2.5.0 is
+      # too recent. CodeQL currently supports versions below 2.4.30", CodeQL 2.27.6, the newest
+      # release), so the required CodeQL check fails; it did on Dependabot's #165. The catalog's
+      # `kotlin` version is the Compose compiler plugin's, and AGP's built-in Kotlin compiles with
+      # it, so any Kotlin plugin or library at 2.5.0 moves the compiler: `org.jetbrains.kotlin.*`
+      # is every Kotlin Gradle plugin id (compose, android, jvm, serialization),
+      # `org.jetbrains.kotlin:*` every Kotlin library; neither matches kotlinx. Lifted by the
+      # Monday dependency check once a CodeQL release supports Kotlin 2.5 (merged in CodeQL as
+      # github/codeql#23328, not yet released) and the github/codeql-action pin in
+      # .github/workflows/codeql.yml carries that release: remove both entries, and Dependabot
+      # proposes Kotlin again (docs/IMPROVEMENT_BACKLOG.md).
+      - dependency-name: "org.jetbrains.kotlin.*"
+        versions: [">= 2.4.30"]
+      - dependency-name: "org.jetbrains.kotlin:*"
+        versions: [">= 2.4.30"]
   - package-ecosystem: github-actions
     # Tooling: CI's own steps, never shipped. The composite setup action pins Actions too, and a
     # bare "/" covers only the workflows. A new third-party Action, as opposed to a newer commit of
