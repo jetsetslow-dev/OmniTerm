@@ -65,7 +65,39 @@ the same way against any device that has updated to 1.106.
 
 ## Validation
 
-(filled in below as the suites and gate finish)
+On the API 35 emulator (AVD `ts-api35`, `emulator-5594`), on 12efb09 (main through #169), with the
+fixtures renewed that day (Headscale 0.29.8, a new tailnet key, new Nebula certificates):
+
+- The lean push gate (`./scripts/local-pr-check.sh`, machine lock held), 2026-12-07: secrets, docs,
+  scripts (22 s), the Actions allowlist, the Go library's tests and licences (1 min 37 s), the
+  vulnerability scans (none at moderate or above; govulncheck: none reachable), and every
+  instrumentation test: 152, 49 run, 103 skipped (E2e suites without their opt-in), 0 failed
+  (7 min 59 s). The update check reports 5 for the dependency lane (compose-bom 2026.12.00,
+  biometric 1.4.0, Kotlin 2.5.0, which is held for CodeQL, KSP 2.3.15, coder/websocket 1.8.16).
+- The fixture suites the change needs, through `scripts/device-sweep.sh`:
+
+  | Suite | Run | Skipped | Failed | Time |
+  |---|---|---|---|---|
+  | app-surfaces | 1 | 0 | 0 | 17 s |
+  | proxmox | 3 | 1 (the tailnet case, run as proxmox-tailnet) | 0 | 33 s |
+  | proxmox-tailnet | 1 | 0 | 0 | 18 s |
+  | tailscale | 1 | 0 | 0 | 31 s |
+  | share-tailscale | 1 | 0 | 0 | 26 s |
+  | share-nebula | 1 | 0 | 0 | 11 s |
+  | vpn | 1 | 0 | 0 | 203 s |
+  | nebula | 1 | 0 | 0 | 49 s |
+  | share-wireguard | 1 | 0 | 0 | 133 s |
+  | access | 1 | 0 | 0 | 129 s |
+
+- In the first gate run (21 min 28 s), vpn, nebula, share-wireguard and access failed, all at the
+  same place: `TunnelDeviceActions.currentWifiName` timed out after 30 s waiting for the Wi-Fi name.
+  The emulator, freshly booted after the machine restarted, had Wi-Fi on but had not joined its own
+  network (`cmd wifi status`: "Wifi is not connected", AndroidWifi saved and in the scan). After
+  `cmd wifi connect-network AndroidWifi open`, the same code passed all four (second run, 10 min
+  18 s). The backlog row for joining Wi-Fi in the emulator preparation goes with the next pull request.
+- A third run (34 s) checked the Actions allowlist with the repository owner's token. Under the
+  reviewer account the step had passed with a warning that the allowlist could not be read, so it
+  had not really been checked.
 
 # Pull request lanes, a lean push gate and testing at the source (owner, 2026-11-30)
 
