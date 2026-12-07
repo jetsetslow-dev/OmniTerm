@@ -62,7 +62,12 @@ if [[ -z "${ANDROID_SERIAL:-}" ]]; then
   exit 2
 fi
 SERIAL="$ANDROID_SERIAL"
-dev() { "$ADB" -s "$SERIAL" "$@"; }
+# Every device command has a time limit: one that never returned once held a gate for two hours.
+dev() {
+  local limit=60
+  [[ "$1" == wait-for-device || "$1" == reboot ]] && limit=180
+  timeout "$limit" "$ADB" -s "$SERIAL" "$@"
+}
 ds() { dev shell "$@" 2>/dev/null | tr -d '\r'; }
 if ! "$ADB" devices | awk -v s="$SERIAL" 'NR > 1 && $1 == s && $2 == "device" { found = 1 } END { exit !found }'; then
   echo "crash-smoke: $SERIAL is not attached and ready (adb devices)." >&2
@@ -179,6 +184,11 @@ radios_back() {
 restore() {
   local rc=$? name setting now bad=()
   trap - EXIT
+  kill "$WATCHDOG" 2>/dev/null
+  if [[ -f "$LOGS/.watchdog" ]]; then
+    echo "crash-smoke: FAILED on $SERIAL: it did not finish within $((BUDGET_S + 120)) s; it was in: $PHASE"
+    rc=1
+  fi
   ds cmd statusbar send-disable-flag none >/dev/null
   for name in "${STATES[@]}"; do
     noted "$name" || continue
@@ -221,9 +231,14 @@ restore() {
   fi
   exit "$rc"
 }
+WATCHDOG="" PHASE="starting"
 trap restore EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+# The whole smoke ends in its ten minutes and two more: past that, a watchdog stops it and says in
+# which phase, and the device is still put back.
+( sleep $((BUDGET_S + 120)); : >"$LOGS/.watchdog"; kill -TERM $$ 2>/dev/null ) &
+WATCHDOG=$!
 
 awake() {
   ds settings put system screen_off_timeout 2147483647 >/dev/null
@@ -304,6 +319,7 @@ fresh_app
 ds settings put system font_scale 2.0 >/dev/null
 awake
 echo "crash-smoke: [$(elapsed) s] the screen walk with back gestures (font scale 2.0, predictive back: $PREDICTIVE)"
+PHASE="the screen walk"
 # Predictive back's own check only where it is on; a plain back would fail it.
 CLASSES="$WALK" TESTS=1
 [[ "$PREDICTIVE" == yes ]] && CLASSES="$WALK,$POPUP" TESTS=2
@@ -340,9 +356,12 @@ for entry in "${SEEDS[@]}"; do
   ds am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$APP/$ACTIVITY" >/dev/null
   sleep 2
   echo "crash-smoke: [$(elapsed) s] monkey seed $seed, $EVENTS events ($what)"
+  PHASE="monkey seed $seed"
+  PLANT_PID=""
   if [[ "${CRASH_SMOKE_PLANT:-}" == 1 && "$PLANTED" == false ]]; then
     PLANTED=true
     (sleep 8; dev shell am crash "$APP" >/dev/null 2>&1) &
+    PLANT_PID=$!
   fi
   # No system keys (Home or power would leave the app for the rest of the run); app switches bring
   # it back to its launcher screen now and then.
@@ -350,7 +369,8 @@ for entry in "${SEEDS[@]}"; do
     --pct-syskeys 0 --pct-appswitch 2 --pct-rotation "$rotation" -v "$EVENTS" >"$LOGS/monkey-$seed.log" 2>&1
   rc=$?
   tr -d '\r' <"$LOGS/monkey-$seed.log" >"$LOGS/monkey-$seed.txt"
-  wait 2>/dev/null
+  [[ -n "$PLANT_PID" ]] && wait "$PLANT_PID" 2>/dev/null
+  PHASE="after monkey seed $seed"
   radios_back
   if found_crashes "seed $seed ($what)"; then
     continue
@@ -369,6 +389,7 @@ for entry in "${SEEDS[@]}"; do
     continue
   fi
   # Process death where the monkey left the app: Home, kill, reopen; it restores its saved state.
+  PHASE="process death after seed $seed"
   ds input keyevent KEYCODE_HOME >/dev/null
   sleep 1
   ds am kill "$APP" >/dev/null
