@@ -1,3 +1,166 @@
+# Crash sweep (owner, 2026-12-01: "two is still too many")
+
+The record of this pull request, from main after #164: a sweep of the whole app for anything that
+can end it, the fixes, and a crash smoke any device can run in ten minutes. Lane: app fix (crash
+sweep). Review and merge remain the owner's.
+
+## User-visible changes
+
+- When work running in the background fails (a host's unexpected reply, a refresh, a screen's
+  update), OmniTerm keeps running and keeps your SSH sessions, tunnels and transfers open. A short
+  message says what went wrong, and the error is in **About OmniTerm → Crash history**, marked
+  "kept running", ready to save or report like a crash. Before, any such error ended the app.
+- A screen whose work fails keeps updating; before, one failure could leave the whole window
+  frozen.
+- A session that connected and dropped at once, or a background-session notification with no
+  session left in it, no longer ends the app.
+- On a phone with no app that can pick or save files, Fleet's push, VPN tunnel import, Files
+  upload and download, the text-file picker, backup export and restore, and the crash report's
+  **Save as file** say "No app on this device can pick files." (or "…save files.") instead of
+  closing the app.
+- Host Scan starts when SNMP is switched off and its port field was left empty; before, it
+  closed the app.
+- Ping and Proxmox backup results skip a line they cannot read instead of closing the app.
+
+## Method and coverage
+
+Four ways in, each kept as a check:
+
+- **Reading the code** for every way an exception can end the process: coroutine launches and
+  scopes without a handler, `LaunchedEffect` and `rememberCoroutineScope` in screens, foreground
+  service starts, activity and picker launches, and `toInt()`, `[i]` and `!!` on text from a host.
+  `CrashGuardSourceTest` now fails on any bare launch, scope or effect in the app's sources.
+- **Fuzzing the readers of remote output** (`RemoteParserFuzzTest`, below).
+- **Driving the app on the API 35 emulator** (AVD `audit-api35`, serial `emulator-5590`): monkey
+  with fixed seeds, every screen, subtab and theme with and without a lab host, rotation, font
+  scale 2.0, dark mode, "Don't keep activities", process death, and back gestures cancelled and
+  completed on every screen and dialog, with predictive back forced on.
+- **`scripts/crash-smoke.sh`**, which runs the device part in about six minutes on any device
+  with no lab host, for the next sweep:
+  `ANDROID_SERIAL=<serial> scripts/crash-smoke.sh` after installing the debug app and its tests.
+  It runs `E2eAppSurfaceStressTest`'s new no-host walk at font scale 2.0 (every screen, subtab and
+  theme, rotation, a back gesture cancelled and completed on every screen and on the dialogs the
+  app opens by itself) with `E2ePredictiveBackPopupTest`, then monkey seeds 1201, 4242, 777, 31337
+  and 90210 (2,000 events each) under dark mode, font scale 2.0, "Don't keep activities" and
+  rotation, each followed by process death. Exit 0 means no FATAL exception and no ANR; anything
+  else ends the log with the phase, the seed and the first trace. It never reruns itself. On API
+  35 it restarts a rootable emulator once, because Android reads the predictive back switch only
+  as it starts. `CRASH_SMOKE_PLANT=1` plants a crash.
+
+### The smoke and the push gate
+
+The lean push gate (#168, merged during this work) runs the smoke whenever a change touches a
+screen. Its first run here put it right after the device tests, and 13 fixture suites after it
+failed with "Network is unreachable": monkey had swiped open the quick settings and turned on
+airplane mode (it also turned on Do Not Disturb and dimmed the screen; seed 31337 even tried the
+brightness dialog). So:
+
+- The smoke notes the device's settings before it starts: airplane mode, Wi-Fi, mobile data,
+  Bluetooth, location, Do Not Disturb, dark mode, navigation mode, font scale, "Don't keep
+  activities", rotation, brightness, screen timeout, the animation scales and the predictive back
+  property. It keeps the notification shade shut while it runs (`cmd statusbar
+  send-disable-flag statusbar-expansion`; the same swipe from the top then no longer opens it),
+  puts the connection back after each seed, and puts everything back when it ends, however it ends
+  (exit, Ctrl-C, a timeout's TERM). Then it reads them all again: one that did not go back fails it
+  with exit 3 and a list. A copy that left the brightness changed exited 3 and named it; that run
+  also caught the predictive back property not going back, because it was set before `adb root`
+  had finished restarting adbd, and the smoke now waits for that.
+- The gate runs the smoke last, after the fixture suites (`STEPS` and `FULL_STEPS` in
+  `scripts/local-pr-check.sh`, kept so by `scripts/test-local-pr-check.sh`), so nothing it does to
+  the device can reach another suite.
+
+### Device checks
+
+| Check | Result | What it shows |
+| --- | --- | --- |
+| `SessionServiceStopTest` (new) | OK, 2 tests, 10 s | An update listing no sessions, and a stop right after a start, stop the service and the app keeps running. |
+| `scripts/crash-smoke.sh`, before main was merged | passed in 333 s | The walk, the predictive back pop-up and the five seeds at 1,500 events: no FATAL exception, no ANR. |
+| `scripts/crash-smoke.sh` on the merged build (the gate's step) | passed in 374 s | The same with 2,000 events per seed, after main's #167 and #168: no FATAL exception, no ANR. |
+| `CRASH_SMOKE_PLANT=1 scripts/crash-smoke.sh` | failed, exit 1, as it must | Named seed 1201 and printed the planted "shell-induced crash" trace. |
+| `E2eAppSurfaceStressTest` with the lab host | OK | Every screen, subtab and theme with a host online, the remote loaders (processes, services, logs, cron, containers, files), a Fleet broadcast, the navigation paths and rotation. |
+| The gate's device step (`connectedOpenSourceDebugAndroidTest`) | passed | 155 tests: 51 passed, 104 skipped (E2e suites without their opt-in), 0 failed. |
+| The gate's fixture suites | 19 of 20 passed | host-sort, auto-refresh, app-surfaces, fleet-tags, applock-window, paste-confirm, term-hosts, ping, discovery, snmp, proxmox, proxmox-tailnet, vpn, tailscale, nebula, share-wireguard, share-tailscale, share-nebula and access passed. `terminal` cannot pass in a sweep: it needs a second host, "E2E Split Persistent", that no sweep step creates (backlog row). With that host seeded by `E2eLabSeedTest`, `E2eTerminalStressTest` passed by hand (1 of 1, 105 s). |
+
+No run of any of these showed a FATAL exception or an ANR from the app other than the planted one.
+
+## Causes and fixes
+
+Each fix has a test that was seen failing before it (negative control) and passing after.
+
+- **No safety net for coroutines (the whole app).** `AppViewModel` had 286 bare
+  `viewModelScope` launches, nine long-lived scopes (`TerminalSessionManager`, `TunnelManager`,
+  `CurrentWifi`, the MCP server and service, automation runs, the widget) had no
+  `CoroutineExceptionHandler`, and about 20 screens used `rememberCoroutineScope` and
+  `LaunchedEffect` bare: any exception one of them let out ended the process. `CrashGuard` is now
+  the one net. The view model launches on `safeScope`, long-lived scopes come from
+  `CrashGuard.scope`, screens use `rememberSafeCoroutineScope` and `SafeLaunchedEffect`. In a
+  release build the error goes into Crash history through #164's `CrashRecorder` (one recorder,
+  one report format, its thread line saying "kept running: caught in …"), with a short message for
+  work someone asked for; debug builds and tests still crash, so a bug is never hidden where it
+  would be found. A screen's scope has its own `SupervisorJob` under the composition: with only a
+  handler, a failing launch still cancelled the window's effect job and froze it. What #167
+  brought (setting writes, the Fleet retry, Host Scan's abandoned name lookups) is on it too.
+  Tests: `CrashGuardSourceTest` (every coroutine in the app is on the net; it failed on one launch
+  put back on `viewModelScope`), `CrashGuardRobolectricTest` (recording, report format, loud debug,
+  cancellation), `SafeEffectsRobolectricTest` (a failing effect and a failing tap are recorded and
+  the screen keeps updating; it failed with the `SupervisorJob` removed).
+- **The background-session service could end the app.** It is started with
+  `startForegroundService`; an update listing no sessions stopped it before `startForeground`,
+  and a stop that arrived before the service had taken its start (a session that connected and
+  dropped at once) brought it down with `stopService`. Android then ends the app with "did not
+  then call Service.startForeground()", which nothing can catch. Every such start now enters the
+  foreground first, and `SessionService.update`/`stop` are the one way in.
+  Test: `SessionServiceStopTest` (device).
+- **File pickers and save dialogs with no app to answer them.** Fleet push, VPN tunnel import,
+  Files upload/download/folder, the text-file picker, backup export and restore, and the crash
+  report's Save as file threw `ActivityNotFoundException`. They go through `launchOrTell`; the
+  device-credential gate stays locked. Test: `SafeLaunchRobolectricTest` (a plain launch throws;
+  `launchOrTell` says so).
+- **Host Scan with SNMP off and an emptied SNMP port**: `NumberFormatException` in `startLanScan`
+  (the checks skip that field while SNMP is off). An unusable port is now the default.
+  Test: `HostScanRobolectricTest.anEmptySnmpPortWithSnmpOffDoesNotStopTheScan` (failed with the
+  old `toInt()`).
+- **Readers of remote output.** `RemoteParserFuzzTest` (seed 20261201, 1,500 rounds per reader
+  plus edge cases, 60+ readers: RemoteParsers, Kube and the Kubernetes API rows, image updates,
+  system specs, ssh_config, kubeconfig, backup checks, Proxmox, endpoint checks, DNS answers,
+  WHOIS, notification links, Compose files, the phone's ping) found three: a Proxmox backup log
+  with a guest ID too long for an Int, and ping output with such an `icmp_seq` or a time like
+  `1.2.3`. Such lines are now skipped. The handover's other candidates were cleared: backup
+  checks' `epochOf` reads at most two digits per field, and Host Scan's other fields are checked
+  before they are read.
+
+## Tests
+
+Each new test was seen failing against the code before its fix (negative control):
+
+| Test | Failed before the fix with |
+| --- | --- |
+| `CrashGuardSourceTest` | it named a launch put back on `viewModelScope` |
+| `CrashGuardRobolectricTest` | with recording taken out: expected 1 Crash history entry, found 0 |
+| `SafeEffectsRobolectricTest` | without the scope's own `SupervisorJob`: the screen stopped updating ("count 2" never appeared) |
+| `SafeLaunchRobolectricTest` | a plain launch throws `ActivityNotFoundException` (asserted in the test itself) |
+| `HostScanRobolectricTest.anEmptySnmpPortWithSnmpOffDoesNotStopTheScan` | `NumberFormatException: For input string: ""` |
+| `RemoteParserFuzzTest`'s new edge cases | `NumberFormatException` on the ping and Proxmox lines |
+| `SessionServiceStopTest` (device) | both tests: `ForegroundServiceDidNotStartInTimeException`, the app ended |
+
+## What could not be checked
+
+- **API 36 and 37.** The newest stable emulator is still 37.3.10 (checked with `sdkmanager` on
+  2026-12-07), and it crash-loops on every API 36 and newer image, so API 35 is the newest Android
+  this was run on.
+- **A phone without a documents app.** Checked with Robolectric (`SafeLaunchRobolectricTest`),
+  not on such a device; none is at hand.
+- **Predictive back on the main window.** The app has not opted in to predictive back
+  (`enableOnBackInvokedCallback`), so on API 35 its main window takes the swipe as a plain back
+  even with predictive back forced on. The predictive path is checked on a pop-up
+  (`E2ePredictiveBackPopupTest`), the case that crashed in v0.9.300.
+- **What comes back from other apps.** Monkey stays inside the app, so a picker, the settings or
+  another app it tried to open was refused and nothing came back from it.
+- **The empty update to the background-session service** cannot be sent by today's callers (they
+  leave empty lists out); the device test sends it directly.
+- **`TextShare`'s share sheet** was left as it is: Android's own chooser answers it on every phone,
+  and its callers already catch a failure.
+
 # Pull request lanes, a lean push gate and testing at the source (owner, 2026-11-30)
 
 The record of this pull request, from `main` after #167. Shipping #162 took 8 h 25 min from the
