@@ -1,3 +1,162 @@
+# The owner's 2026-12-01 fixes, and retry in Fleet (owner, 2026-12-04)
+
+The record of this pull request, from `main` at c3ab905. The owner's report of 2026-12-01 (Term,
+the host sort, a renamed tunnel, the control-mode "i"), one backlog row (Host Scan's name lookup),
+the Fleet ask of 2026-12-04 ("in fleet mode when a command execution fails add an option to retry
+(individually as well as retry all failed)") and one test that failed now and then. An app pull
+request; the lane is "app (owner's fixes)".
+
+## User-visible changes
+
+- **Term lists every host's sessions.** The top of Term's list has **All hosts** (the default) and
+  **This host**. All hosts lists the open and saved sessions of every host, so a session left
+  running on another host is one tap away; This host is the list as it was. The choice is
+  remembered and a backup brings it back.
+- **The host sort runs either way.** The Hosts sort menu offers each order both ways: Name (A to Z,
+  Z to A), Status (online first, offline first), Health (lowest score first, highest first),
+  Latency (fastest first, slowest first), CPU use and Memory use (highest first, lowest first).
+  Hosts without a reading stay last either way. Remembered, and in backups.
+- **A renamed tunnel shows its new name at once** on every badge (host list, host bars, Term's
+  cards and panes, Fleet, bookmarks, port forwards, Proxmox, shares) and in a "tunnel is down"
+  reason, without restarting the tunnel.
+- **The "i" next to "Attach in control mode" opens on a tap** and says what control mode does
+  first: it keeps every line of output, so scrolling back, Find in terminal and Copy all have all
+  of it. Then why, when to turn it on or leave it off, and that it is experimental, with a Close
+  button. It is a full-size button (48 dp).
+- **Host Scan gives up on a device's name after about a second** for every device without one,
+  instead of waiting several seconds on each.
+- **Retry in Fleet.** When a run ends, each host that failed or was not run has **Retry** on its
+  card, and the run has **Retry all failed (N)**. A retry, after the usual confirmation, runs the
+  same command with the same values (or pushes the same file) on those hosts only, the way the run
+  ran: with sudo (asked again), in tmux or not, in the same rolling batches stopping at the same
+  failures, within the same time limit, whatever Broadcast's switches say now. Hosts with Auto
+  refresh off are tried too, and a host behind a tunnel goes through it as always. A retry is the
+  run's next attempt on each host: its card says **Attempt 2**, the run's report and History keep
+  every attempt, and the run counts a host by its last one. It is no longer a run of its own.
+- **Retry from History**, also for runs Tasker, a schedule, an alert or an AI assistant started:
+  a run with failed hosts offers Retry on each and Retry all failed; the run comes back onto the
+  cards and retries as above. Not offered for a push (the file is not kept) or for a command whose
+  typed or AI-given `{{placeholder}}` values are not kept; the details say why.
+
+## Fixes
+
+### Term: all hosts' sessions (item 1)
+
+Term listed only the selected host's sessions, and other hosts' sessions only in the OPEN menu.
+`TermSessionScope` (`All`, the default, or `ThisHost`) decides what the list shows
+(`inTermScope`), saved as `term_session_scope` and carried by backups.
+
+### The host sort's direction (item 2), and a setting put back for a moment (item 7)
+
+`sortHosts` had one direction per order. `SortDirection` (`Natural`, `Reversed`) is saved as
+`host_sort_direction`, carried by backups; `sortedByReading` keeps hosts without a reading last
+either way, and ties keep name order. The menu is built by the shared `SortMenuItems`, which the
+Files and share-browser sort menus now use too (they already offered both directions).
+
+The flaky `FleetRollingRunRobolectricTest.aRunAllowingAShareOfFailuresGoesOnUntilMoreHaveFailed`
+had a real cause in the app: a setter shows its value at once and writes it in the background, and
+the model re-reads every setting from each list the database sends. A list read before a write
+landed (the one the batch size's write sent, while the failure share's write was still on its way)
+put the old value back, so the failure share read 0 for a moment after 25 was picked and a run
+started in that moment stopped at the first failure. `SettingWrites` keeps each saved value over
+such lists until the database holds it (a failed write lets the stored value back); every setting
+goes through it.
+
+### A renamed tunnel's name (item 3)
+
+A running tunnel kept the name it started with (`TunnelManager`'s running entry and its status),
+and every badge read that copy. Names are now looked up by tunnel ID when shown:
+`TunnelManager.names` follows the saved tunnels, `LiveRoutes.route` takes the names, and Nebula's
+messages use them too. Saving a new name rechecks the hosts and shares whose "tunnel is down"
+reason names it.
+
+### The control-mode "i" (item 4)
+
+It was a tooltip that opened only on a long press, on an 18 dp icon. The shared `InfoHint`
+(in `OmniComponents.kt`) is a 48 dp button that opens the explanation in a dialog with Close.
+
+The owner, 2026-12-07: "the control mode description is actually not meaningful, doesn't say what
+it does". It described the mechanism. The title is now the option's name, and the text leads with
+the result. Each claim was checked against the code. A regular attach takes tmux's drawn screen,
+and output faster than the connection carries is skipped (`resyncTmuxScrollbackFor`'s note).
+Scrolling back refetches the skipped lines from tmux's history, but Find in terminal and Copy all
+read the local scrollback (`terminalMatchesFor`, `terminalBufferTextFor`) and miss them until then.
+Control mode streams every line, up to the scrollback size in Settings (`terminalScrollbackLimit`).
+It follows one pane (`activePaneId`). The choice is kept per host (`tmuxControlModeFor`), and a
+resumed session keeps its own (`PersistentSessionEntity.controlMode`). The dialog was checked on
+the emulator at font scale 1.0 and 2.0.
+
+### Host Scan's reverse DNS limit (backlog)
+
+The JDK resolver takes no timeout and does not stop when interrupted, so the 1.2 s limit around it
+waited for the resolver's own give-up (seconds) on every device without a name.
+`boundedReverseDns` runs the lookup outside the caller and returns at the limit; the backlog row is
+marked done.
+
+### Retry in Fleet (owner, 2026-12-04)
+
+A retry was a new run (source "Retry") from Broadcast's current switches, and History could not
+retry. Now a retry is the run's next attempt: `fleet_run_hosts` has an `attempt` column (part of
+its key) and `fleet_runs` keeps the run's options (`inTmux`, `batchSize`, `stopOnFailure`,
+`failurePercent`, `timeoutMs`; sudo was kept already), database version 34 with a migration that
+makes every saved result attempt 1. `FleetRunOptions` carries the options, `FleetRetry` decides
+which hosts and which saved runs can be retried, and the batch loop (`runFleetHosts`) runs a first
+run and a retry alike, each attempt in tmux with its own session. Backups carry attempts and
+options. The History list counts each host by its last attempt.
+
+Found on the emulator after merging main (2026-12-07): History, asked to open a run that was not in
+its list yet (a run saved a moment earlier, as a link from Recent calls or a Tasker run can be),
+gave up at once and showed the list, so the run's Retry never appeared. It now waits up to 3 s for
+the run, and each new list restarts the wait. `E2eRollingFleetTest` asks for the Tasker run before
+saving it: on the old code it failed at that step every time, and it passes with the change.
+
+## Tests
+
+Every new test was run against the code before the fix first, in a copy of the tree with the old
+code put back, and failed there:
+
+| Test | Failed before the fix with |
+| --- | --- |
+| `TermSessionScopeTest.allHostsIsTheDefault...` | host B listed none of host A's sessions |
+| `TermHostViewRobolectricTest.underAllHostsASecondHostListsTheFirstsSession...` | host B's list never showed host A's saved session |
+| `HostListTest` (5 "the other way" tests) | the order ran the one fixed way |
+| `SettingWritesTest` (2 tests) | the failure share read 0 after 25; an older save won over a newer |
+| `TunnelRenameRobolectricTest` | badges kept the old name |
+| `InfoHintRobolectricTest` | the "i" was 14 dp wide and a tap opened nothing |
+| `ReverseDnsTimeoutTest.aLookupThatIgnoresItsInterrupt...` | gave up after 3017 ms, not at 200 ms |
+| `FleetRetryRobolectricTest` | no Retry on a failed card |
+| `FleetRunHistoryRobolectricTest.aRetryIsTheNextAttempt...` | the retry was a run of its own |
+| `FleetRunHistoryRobolectricTest.aRetryRunsTheWayItsRunRan...` | the retry ran in tmux after the switch changed |
+| `FleetRunHistoryRobolectricTest.aRunAnotherAppStarted...` | History had no retry |
+
+Three earlier `TermHostViewRobolectricTest` tests that keep one host's sessions off another's list now pick This host.
+`FleetRetryRulesTest` covers which runs and hosts can be retried; `HistoryBackupRobolectricTest`,
+`BackupCoverageTest` and the device `AppDatabaseMigrationTest` cover the new columns.
+
+## Device checks
+
+On an API 35 emulator (AVD `f1-api35`, serial `emulator-5588`) against the repository's fixture
+hosts (`./scripts/test-hosts.sh suite ...`); every screenshot was looked at.
+
+| Suite | Result | What it shows |
+| --- | --- | --- |
+| `E2eTermScopeTest` (new) | OK, 8 s | Term on a second host lists the demo host's running session under **All hosts**, and not under **This host**; the choice is saved. The "i" next to "Attach in control mode" is 48 dp and a tap opens the explanation with Close. |
+| `E2eRollingFleetTest` | OK, 20 s | A run fails on one host and leaves the other not run: each card has **Retry** and the run **Retry all failed (2)**. Retrying one host makes its card **Attempt 2**, then **Retry all failed (1)** retries the other; History keeps both attempts in one run. A failed Tasker run in History offers **Retry all failed (1)** and its retry ends as attempt 2 of that run. |
+| `E2eVpnTunnelTest` | OK, 218 s | A host's tunnel badge shows the tunnel's new name right after a rename on the VPN tunnels screen, while the tunnel keeps running. |
+| `E2eHostSortTest` | OK | CPU and memory sorts both ways, hosts without a reading last, in Light and Dark. |
+| `E2eBackupRestoreSettingsTest` | OK | A backup made with the settings changed (the host sort and its direction, Term's All hosts / This host among them) brings each back after an uninstall and a clean install. |
+| `AppDatabaseMigrationTest` | OK, 18 tests | Every older database up to version 34, with saved run results becoming attempt 1. |
+
+`android layout` on Term's connect card: the "i" button's bounds are 126 x 126 px at density 420,
+which is 48 dp, and the "Attach in control mode" row is 48 dp tall; a tap at its centre opened the
+explanation.
+
+Notes from the runs: the migration suite's version-26 test inserted a run result without the new
+`attempt` column and was updated; the host sort suite needs no other host at its fixture address
+(the demo host that earlier suites leave is one, so it ran after the app's data was cleared); a
+retried card's "Attempt 2" label got a gap before the status after the first pictures showed it
+touching.
+
 # Crash fixes: the owner's 2026-12-01 report on v0.9.300-main.1
 
 The record of this pull request, from main after #162: two crashes the owner hit on the

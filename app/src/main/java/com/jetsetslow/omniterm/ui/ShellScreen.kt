@@ -29,7 +29,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -132,21 +131,24 @@ import com.jetsetslow.omniterm.ui.theme.TerminalPalette
 import com.jetsetslow.omniterm.ui.theme.terminalPalette
 
 /**
- * [srv]'s own sessions: open in the background, and saved tmux sessions to resume, with a new
- * session (and its tmux choice) below. Other hosts' sessions are in the header's Open menu.
+ * The sessions open in the background and the saved tmux sessions to resume: every host's, or
+ * [srv]'s alone ([TermSessionScope], picked at the top), with a new session on [srv] (and its tmux
+ * choice) below.
  */
 @Composable
 private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
     val chrome = shellChromePalette()
-    val sessions = viewModel.activeSessions.filter { it.serverId == srv.id }
+    val scope = viewModel.termSessionScope
+    val sessions = viewModel.activeSessions.inTermScope(scope, srv.id) { it.serverId }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
-    val restorableSessions = viewModel.resumableSavedSessions.filter { it.serverId == srv.id }
+    val restorableSessions = viewModel.resumableSavedSessions.inTermScope(scope, srv.id) { it.serverId }
     val ageNowMs = rememberSessionAgeClock(active = true)
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text(stringResource(R.string.active_sessions), color = chrome.text, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.display, fontSize = 20.sp)
         Spacer(Modifier.height(4.dp))
         Text(stringResource(R.string.tap_a_session_to_resume_or), color = chrome.mutedText, fontSize = 12.sp)
-        Spacer(Modifier.height(12.dp))
+        TermSessionScopeChips(viewModel)
+        Spacer(Modifier.height(8.dp))
 
         if (sessions.isEmpty() && restorableSessions.isEmpty()) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -270,7 +272,6 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
  * started on a persistent host (its connect card, its session list, the Open menu's New session)
  * and remembered for that host; a host never chosen for follows Settings' default.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel, modifier: Modifier = Modifier) {
     // Only a persistent (tmux) session has a control mode to choose.
@@ -290,23 +291,33 @@ private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel,
             Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.padding(12.dp))
             Text(stringResource(R.string.attach_in_control_mode), fontSize = 11.sp, color = chrome.text)
         }
-        TooltipBox(
-            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-            tooltip = { PlainTooltip { Text(stringResource(R.string.control_mode_explanation)) } },
-            state = rememberTooltipState(),
-        ) {
-            Icon(
-                Icons.Outlined.Info,
-                contentDescription = stringResource(R.string.control_mode_explanation),
-                tint = chrome.mutedText,
-                modifier = Modifier.size(14.dp),
-            )
-        }
+        // What control mode is, when to use it, and that it is experimental, on a tap.
+        InfoHint(
+            title = stringResource(R.string.control_mode_info_title),
+            text = stringResource(R.string.control_mode_explanation),
+            tint = chrome.mutedText,
+        )
     }
 }
 
 /** The tmux control-mode choice's row, box and label together. */
 internal const val CONTROL_MODE_ROW_TAG = "term.controlMode"
+
+/** Term's choice of whose sessions its list shows: All hosts or This host ([TermSessionScope]). */
+@Composable
+private fun TermSessionScopeChips(viewModel: AppViewModel, modifier: Modifier = Modifier) {
+    val scope = viewModel.termSessionScope
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = modifier) {
+        for ((choice, label) in listOf(TermSessionScope.All to R.string.term_sessions_all_hosts, TermSessionScope.ThisHost to R.string.term_sessions_this_host)) {
+            FilterChip(
+                selected = scope == choice,
+                onClick = { viewModel.updateTermSessionScope(choice) },
+                label = { Text(stringResource(label), fontSize = 12.sp) },
+                modifier = Modifier.testTag("term.scope.${choice.settingValue}"),
+            )
+        }
+    }
+}
 
 private val TerminalTextStyle = TextStyle(
     fontFamily = OmniFonts.mono,
@@ -461,9 +472,9 @@ fun ShellScreen(viewModel: AppViewModel) {
         viewModel.isMultiSsh -> TermBody.Split
         viewModel.isTerminalConnecting -> TermBody.Connecting
         currentSession != null -> TermBody.Terminal
-        // Per host (owner, 2026-11-22): the shown host's own sessions, or its connect card when it
-        // has none, whatever other hosts have.
-        hostHasSessions(viewModel, srv) -> TermBody.Sessions
+        // Every host's sessions by default (owner, 2026-12-01); with This host picked, the shown
+        // host's own, or its connect card when it has none (as from 2026-11-22).
+        termListsSessions(viewModel, srv) -> TermBody.Sessions
         else -> TermBody.ConnectCard
     }
 
@@ -914,10 +925,12 @@ private fun TerminalHeaderAction(
 /** What the Term screen shows below its header. */
 private enum class TermBody { Split, Connecting, Terminal, Sessions, ConnectCard }
 
-/** Whether [srv] has a session open in the background or saved to resume. */
-private fun hostHasSessions(viewModel: AppViewModel, srv: ServerEntity): Boolean =
-    viewModel.activeSessions.any { it.serverId == srv.id } ||
-        viewModel.resumableSavedSessions.any { it.serverId == srv.id }
+/** Whether Term's list has a session to show for [srv], under the user's [TermSessionScope]. */
+private fun termListsSessions(viewModel: AppViewModel, srv: ServerEntity): Boolean {
+    val scope = viewModel.termSessionScope
+    return viewModel.activeSessions.inTermScope(scope, srv.id) { it.serverId }.isNotEmpty() ||
+        viewModel.resumableSavedSessions.inTermScope(scope, srv.id) { it.serverId }.isNotEmpty()
+}
 
 @Composable
 private fun rememberSessionAgeClock(active: Boolean): Long =
@@ -1188,6 +1201,10 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 )
             }
             PersistentSessionOptions(srv, viewModel, Modifier.padding(top = 6.dp))
+            // This host is picked and has no session, but others have: the way back to them all.
+            if (viewModel.activeSessions.isNotEmpty() || viewModel.resumableSavedSessions.isNotEmpty()) {
+                TermSessionScopeChips(viewModel, Modifier.padding(top = 6.dp))
+            }
             // Absent on the free build, like the other Quick connect entries: shown and refused
             // would be a button that does nothing.
             if (viewModel.isQuickConnectAvailable) {

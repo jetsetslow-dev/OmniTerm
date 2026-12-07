@@ -33,8 +33,6 @@ data class TunnelStatus(
     val addresses: String = "",
     /** What the user should know about the tunnel now, or "". */
     val problem: String = "",
-    /** The name the user gave the tunnel. */
-    val name: String = "",
 )
 
 /** What a connection through a tunnel carries. Every caller of [TunnelManager.dial] says which. */
@@ -84,7 +82,8 @@ object TunnelManager {
     private class Running(
         val tunnel: RunningTunnel,
         val fingerprint: String,
-        val name: String,
+        /** Its name when last read from its saved tunnel: on each start and dial, so a rename shows in its messages. */
+        @Volatile var name: String,
         val kind: String,
         /** What makes it one node of its network ([TunnelEngine.node]), or "". */
         val node: String,
@@ -113,6 +112,20 @@ object TunnelManager {
 
     /** Why each tunnel that last failed to start did, by id, until it starts or is stopped. */
     val problems: StateFlow<Map<Int, String>> = _problems.asStateFlow()
+
+    private val _names = MutableStateFlow<Map<Int, String>>(emptyMap())
+
+    /**
+     * The saved tunnels' names by id, as they are now. Everything that names a tunnel a connection
+     * goes through ([LiveRoutes.route]) looks its name up here by id when it shows, so a tunnel
+     * renamed while it runs shows its new name at once; the running tunnel keeps no name of its own
+     * for that (it kept the one it started with, owner's report of 2026-12-01).
+     */
+    val names: StateFlow<Map<Int, String>> = _names.asStateFlow()
+
+    /** Follows the repository's saved tunnels into [names]; the one it follows. */
+    private var namesJob: Job? = null
+    private var namesFrom: AppRepository? = null
 
     /** Where a tunnel's node state is read and kept: the database, or a test's own. */
     internal class NodeStates(
@@ -146,6 +159,13 @@ object TunnelManager {
     fun attach(repository: AppRepository) {
         source = { repository.getTunnel(it) }
         nodes = NodeStates(repository::tunnelNodeState, repository::saveTunnelNodeState)
+        if (namesFrom !== repository || namesJob?.isActive != true) {
+            namesJob?.cancel()
+            namesFrom = repository
+            namesJob = scope.launch {
+                repository.tunnelsFlow.collect { tunnels -> _names.value = tunnels.associate { it.id to it.name } }
+            }
+        }
         if (watcher?.isActive == true) return
         watcher = scope.launch {
             while (isActive) {
@@ -156,9 +176,20 @@ object TunnelManager {
         }
     }
 
+    @Synchronized
     internal fun attachSource(lookup: suspend (Int) -> TunnelEntity?, states: NodeStates = NodeStates.NONE) {
         source = lookup
         nodes = states
+        // A test's own tunnels: their names come from [lookup] as each starts, not a database.
+        namesJob?.cancel()
+        namesJob = null
+        namesFrom = null
+        _names.value = emptyMap()
+    }
+
+    /** Tunnel [id]'s [name], as it is saved now, for everything that names it by id ([names]). */
+    private fun named(id: Int, name: String) {
+        if (_names.value[id] != name) _names.value = _names.value + (id to name)
     }
 
     /** What is wrong with [config], or null when it can be used. */
@@ -215,7 +246,7 @@ object TunnelManager {
         running.entries.firstOrNull { it.value.fingerprint == fingerprint }?.let { return it.key }
         if (node.isEmpty()) return null
         holders[node]?.let {
-            throw IOException("Tunnel \"${it.name}\" is running with this certificate's Nebula address. Testing these settings as well would drop that tunnel's connections: stop it under Tools, VPN tunnels, first, or save them and use the tunnel.")
+            throw IOException("Tunnel \"${_names.value[it.id] ?: it.name}\" is running with this certificate's Nebula address. Testing these settings as well would drop that tunnel's connections: stop it under Tools, VPN tunnels, first, or save them and use the tunnel.")
         }
         return null
     }
@@ -292,9 +323,14 @@ object TunnelManager {
     private fun runningFor(id: Int, owner: TunnelOwner = TunnelOwner.HOST): Running = synchronized(locks.getOrPut(id) { Any() }) {
         val entity = runBlocking(Dispatchers.IO) { source(id) }
             ?: throw IOException(owner.gone)
+        named(id, entity.name)
         val fingerprint = fingerprint(entity.kind, entity.config)
         running[id]?.let { current ->
-            if (current.fingerprint == fingerprint) return current
+            if (current.fingerprint == fingerprint) {
+                // Renamed while running: its messages from now on use the name it has now.
+                current.name = entity.name
+                return current
+            }
             running.remove(id)
             release(current.node, id)
             current.tunnel.close()
@@ -302,7 +338,8 @@ object TunnelManager {
         // Two nodes with one Nebula address would take each other's place at their peers.
         val identity = engine.node(entity.kind, entity.config)
         claim(identity, id, entity.name)?.let { holder ->
-            val message = "Tunnel \"${entity.name}\" could not start: tunnel \"${holder.name}\" is running with this certificate's Nebula address. Running both would drop each other's connections: stop \"${holder.name}\" under Tools, VPN tunnels, first."
+            val held = _names.value[holder.id] ?: holder.name
+            val message = "Tunnel \"${entity.name}\" could not start: tunnel \"$held\" is running with this certificate's Nebula address. Running both would drop each other's connections: stop \"$held\" under Tools, VPN tunnels, first."
             _problems.value = _problems.value + (id to message)
             throw IOException(message)
         }
@@ -368,7 +405,7 @@ object TunnelManager {
 
     private fun status(run: Running): TunnelStatus {
         val t = run.tunnel
-        return TunnelStatus(t.connections, t.lastHandshake, t.bytesIn, t.bytesOut, t.state, t.authUrl, t.addresses, t.problem, run.name)
+        return TunnelStatus(t.connections, t.lastHandshake, t.bytesIn, t.bytesOut, t.state, t.authUrl, t.addresses, t.problem)
     }
 
     private fun fingerprint(kind: String, config: String): String =

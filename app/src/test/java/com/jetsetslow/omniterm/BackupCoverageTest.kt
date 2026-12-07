@@ -125,7 +125,7 @@ class BackupCoverageTest {
         // The scan finds the settings: a few the backup must carry, the fix round's among them.
         assertTrue(
             "settings found: $keys",
-            keys.containsAll(listOf("host_sort", "ping_count_tools", "ping_count_host", "host_scan_pings", "host_scan_ports", "background_keep_alive_prompt", "tmux_control_mode")),
+            keys.containsAll(listOf("host_sort", "host_sort_direction", "term_session_scope", "ping_count_tools", "ping_count_host", "host_scan_pings", "host_scan_ports", "background_keep_alive_prompt", "tmux_control_mode")),
         )
         val problems = mutableListOf<String>()
         for (key in keys.sorted()) {
@@ -156,7 +156,7 @@ class BackupCoverageTest {
         val sources = code.walkTopDown().filter { it.extension == "kt" }.map { it.readText() }.toList()
         val constants = sources.flatMap { Regex("""const val (\w+)\s*=\s*"([\w.]+)"""").findAll(it).map { m -> m.groupValues[1] to m.groupValues[2] } }
             .groupBy({ it.first }, { it.second })
-        val uses = Regex("""(?:insertSetting|getSetting)\(\s*([\w."]+)\s*[,)]|\bit\.key == ([\w."]+)""")
+        val uses = Regex("""(?:insertSetting|getSetting|saveSetting)\(\s*([\w."]+)\s*[,)]|\bit\.key == ([\w."]+)""")
         return sources.flatMap { text ->
             uses.findAll(text).mapNotNull { m ->
                 val arg = m.groupValues[1].ifEmpty { m.groupValues[2] }

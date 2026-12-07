@@ -21,6 +21,8 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnLock
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -393,8 +396,37 @@ fun TunnelDownNotice(reason: String, reasonTag: String, onOpenTunnels: () -> Uni
 fun rememberLiveRoute(subject: String, use: String? = null): LiveRoute? {
     val through by LiveRoutes.through.collectAsStateWithLifecycle()
     val tunnels by TunnelManager.statuses.collectAsStateWithLifecycle()
-    return LiveRoutes.route(through, tunnels, subject, use)
+    // The tunnel's name as it is saved now, looked up by id: a rename shows at once.
+    val names by TunnelManager.names.collectAsStateWithLifecycle()
+    return LiveRoutes.route(through, tunnels, names, subject, use)
 }
+
+/**
+ * An "i" that explains something when tapped (owner, 2026-12-01: "tapping it does nothing ideally
+ * it should give the expansion of what it does"): a 48 dp button that opens [text] under [title] in
+ * a dialog. A tooltip opened only on a long press or a mouse hover, which nobody tries on a phone.
+ * A screen reader reads [title] and opens the same dialog.
+ */
+@Composable
+fun InfoHint(title: String, text: String, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    // A full 48 dp button, as the layout reports it: an icon button's own is 40 dp.
+    IconButton(onClick = { open = true }, modifier = modifier.testTag(INFO_HINT_TAG).size(48.dp)) {
+        Icon(Icons.Outlined.Info, contentDescription = title, tint = tint, modifier = Modifier.size(18.dp))
+    }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(title) },
+            text = { Text(text, modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()).testTag(INFO_HINT_TEXT_TAG)) },
+            confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.close)) } },
+        )
+    }
+}
+
+/** Every [InfoHint]'s button, and the explanation it opens. */
+const val INFO_HINT_TAG = "info.hint"
+const val INFO_HINT_TEXT_TAG = "info.hint.text"
 
 /** The tunnel badge's colour: the theme's neutral accent, readable as text on every surface. */
 fun tunnelBadgeColor(scheme: ColorScheme): Color = scheme.primary
