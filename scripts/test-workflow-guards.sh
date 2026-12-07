@@ -8,8 +8,14 @@
 # pull request: govulncheck and the advisory check in Dependency review's job, after the pinned Go
 # toolchain, and the advisory check on both release graphs in PR Check's SBOM job, after they are
 # built. In the release workflow, both scans run on every trigger in a job with no environment,
-# secret or write permission that every publishing step waits for. Each rule is also shown failing
-# on a copy of the workflow broken the way it guards against.
+# secret or write permission that every publishing step waits for. PR Check repeats the changed
+# test classes on one processor in a job of its own that waits for nothing but the change filter,
+# beside Build & Test's repeats on every processor (the push gate no longer runs them). No workflow
+# triggers on pull_request_target, which GitHub blocks in public repositories by default since
+# 2026-12-02 (startup_failure: no job and no check, as on #164). The Dependabot checksum fixup runs on
+# pull_request for Dependabot's own Gradle branches only, checks out main and never the pull
+# request's ref. Each rule is also shown failing on a copy of the workflow broken the way it guards
+# against.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,6 +23,7 @@ WORKFLOW="$ROOT/.github/workflows/codeql.yml"
 RELEASE="$ROOT/.github/workflows/android-release.yml"
 REVIEW="$ROOT/.github/workflows/dependency-review.yml"
 PR_CHECK="$ROOT/.github/workflows/android-pr-check.yml"
+FIXUP="$ROOT/.github/workflows/dependabot-verification-metadata.yml"
 
 check() {
   python3 -I - "$1" <<'PY'
@@ -235,7 +242,81 @@ sys.exit(1 if problems else 0)
 PY
 }
 
+# check_repeats <android-pr-check.yml>: the one-processor repeats run on every code change, in
+# parallel with Build & Test, and Build & Test keeps its own.
+check_repeats() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+def job(name):
+    start = next((i for i, l in enumerate(lines) if l == f"  {name}:"), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [\w-]+:\s*$", lines[i])), len(lines))
+    return [l for l in lines[start:end] if not l.lstrip().startswith("#")]
+problems = []
+one = job("repeat-one-cpu")
+if one is None:
+    problems.append("no repeat-one-cpu job")
+else:
+    if not any(re.match(r"^    needs: changes\s*$", l) for l in one):
+        problems.append("repeat-one-cpu must need only the change filter, so it runs beside Build & Test")
+    if not any(l.strip() == "if: needs.changes.outputs.code == 'true'" for l in one):
+        problems.append("repeat-one-cpu does not run on every code change")
+    body = "\n".join(one)
+    step = re.search(r"- name: Repeat changed unit tests on one processor\n(.*?)(?=\n      - name: |\Z)", body, re.S)
+    if step is None:
+        problems.append("repeat-one-cpu has no repeat step")
+    else:
+        text = step.group(1)
+        for needle in ("scripts/repeat-changed-tests.sh", '--base "$BASE_SHA"', "--runs 5", "--cpus 1"):
+            if needle not in text:
+                problems.append(f"the one-processor repeat step does not pass {needle}")
+        if re.search(r"^        if:", text, re.M):
+            problems.append("the one-processor repeat step has a condition")
+both = job("build-and-test")
+if both is None or not any("scripts/repeat-changed-tests.sh" in l for l in both):
+    problems.append("Build & Test no longer repeats the changed tests on every processor")
+for p in problems:
+    print(f"android-pr-check.yml: {p}")
+sys.exit(1 if problems else 0)
+PY
+}
+
+check_triggers() { # check_triggers <fixup workflow> [other workflows...]
+  python3 -I - "$@" <<'PY'
+import re, sys
+problems = []
+for path in sys.argv[1:]:
+    text = "\n".join(l for l in open(path).read().splitlines() if not l.lstrip().startswith("#"))
+    if re.search(r"\bpull_request_target\b", text):
+        problems.append(f"{path.rsplit('/', 1)[-1]} triggers on pull_request_target, which GitHub blocks in public "
+                        "repositories by default (startup_failure, no check)")
+lines = [l for l in open(sys.argv[1]).read().splitlines() if not l.lstrip().startswith("#")]
+body = "\n".join(lines)
+trigger = re.search(r"^on:\n((?:  .*\n|\n)*)", body + "\n", re.M)
+if not trigger or not re.match(r"  pull_request:\s*$", trigger.group(1).splitlines()[0]):
+    problems.append("the checksum fixup does not run on pull_request")
+condition = re.search(r"^    if: >-\n((?:      .*\n)+)", body + "\n", re.M)
+needed = ("github.actor == 'dependabot[bot]'", "github.event.pull_request.head.repo.full_name == github.repository",
+          "startsWith(github.event.pull_request.head.ref, 'dependabot/gradle/')")
+if not condition or any(n not in condition.group(1) for n in needed) or "||" in condition.group(1):
+    problems.append("the checksum fixup's job is not limited to Dependabot's own Gradle branches in this repository")
+refs = re.findall(r"^\s+ref:\s*(\S+)", body, re.M)
+if refs != ["main"] or "actions/checkout@" not in body:
+    problems.append(f"the checksum fixup checks out something other than main: {refs}")
+if re.search(r"github\.event\.pull_request\.head\.(ref|sha)\b[^\n]*\n?[^\n]*\bgit (fetch|checkout|switch)", body) or \
+        re.search(r"git (fetch|checkout|switch)[^\n]*(HEAD_SHA|PR_HEAD_REF|pull_request\.head)", body):
+    problems.append("the checksum fixup fetches or checks out the pull request's code")
+for p in problems:
+    print(f"workflow triggers: {p}")
+sys.exit(1 if problems else 0)
+PY
+}
+
 check "$WORKFLOW"
+check_repeats "$PR_CHECK"
+check_triggers "$FIXUP" "$ROOT"/.github/workflows/*.yml
 check_release "$RELEASE"
 check_release_scan "$RELEASE"
 check_scans "$REVIEW" "$PR_CHECK"
@@ -251,6 +332,8 @@ expect_failure() {
     --release-scan) checker=check_release_scan source="$RELEASE"; shift ;;
     --review) checker=check_scans source="$REVIEW"; shift ;;
     --pr-check) checker=check_scans source="$PR_CHECK"; shift ;;
+    --repeats) checker=check_repeats source="$PR_CHECK"; shift ;;
+    --triggers) checker=check_triggers source="$FIXUP"; shift ;;
   esac
   local name="$1" broken="$work/$1.yml"
   python3 -I -c "$2" "$source" "$broken"
@@ -260,7 +343,7 @@ expect_failure() {
   fi
   local args=("$broken")
   if [[ "$source" == "$REVIEW" ]]; then args=("$broken" "$PR_CHECK"); fi
-  if [[ "$source" == "$PR_CHECK" ]]; then args=("$REVIEW" "$broken"); fi
+  if [[ "$source" == "$PR_CHECK" && "$checker" == check_scans ]]; then args=("$REVIEW" "$broken"); fi
   if "$checker" "${args[@]}" >/dev/null; then
     echo "test-workflow-guards: '$name' passed the check" >&2
     exit 1
@@ -378,5 +461,48 @@ s = open(sys.argv[1]).read()
 job = $SCAN_JOB
 broken = job.replace('          --cyclonedx build/reports/cyclonedx/playStoreReleaseRuntimeClasspath.bom.json\n', '')
 open(sys.argv[2], 'w').write(s.replace(job, broken))"
+
+# The one-processor repeats: gone, on every processor, waiting for Build & Test, or skippable.
+REPEAT_EDIT='import sys
+s = open(sys.argv[1]).read()
+assert OLD in s, "the repeat job changed; update this test: " + OLD
+open(sys.argv[2], "w").write(s.replace(OLD, NEW, 1))'
+expect_failure --repeats repeats-dropped "OLD = '      - name: Repeat changed unit tests on one processor\n'
+NEW = '      - name: Repeat changed unit tests\n'
+$REPEAT_EDIT"
+expect_failure --repeats repeats-every-processor "OLD = ' --runs 5 --cpus 1 -- '
+NEW = ' --runs 5 -- '
+$REPEAT_EDIT"
+expect_failure --repeats repeats-after-build "OLD = '    name: Repeat changed tests on one processor\n    needs: changes\n'
+NEW = '    name: Repeat changed tests on one processor\n    needs: [changes, build-and-test]\n'
+$REPEAT_EDIT"
+expect_failure --repeats repeats-skippable "OLD = '      - name: Repeat changed unit tests on one processor\n'
+NEW = '      - name: Repeat changed unit tests on one processor\n        if: github.event.pull_request.draft == false\n'
+$REPEAT_EDIT"
+
+# The triggers: pull_request_target back (GitHub refuses to start it), the fixup open to anyone's
+# pull request, or checking out the pull request's own code.
+TRIGGER_EDIT='import sys
+s = open(sys.argv[1]).read()
+assert OLD in s, "the fixup workflow changed; update this test: " + OLD
+open(sys.argv[2], "w").write(s.replace(OLD, NEW, 1))'
+expect_failure --triggers pull-request-target "OLD = 'on:\n  pull_request:\n'
+NEW = 'on:\n  pull_request_target:\n'
+$TRIGGER_EDIT"
+expect_failure --triggers extra-pull-request-target "OLD = 'on:\n  pull_request:\n'
+NEW = 'on:\n  pull_request_target:\n    types: [labeled]\n  pull_request:\n'
+$TRIGGER_EDIT"
+expect_failure --triggers any-actor "OLD = \"github.actor == 'dependabot[bot]' &&\n      \"
+NEW = ''
+$TRIGGER_EDIT"
+expect_failure --triggers or-condition "OLD = \"github.actor == 'dependabot[bot]' &&\"
+NEW = \"github.actor == 'dependabot[bot]' ||\"
+$TRIGGER_EDIT"
+expect_failure --triggers checkout-pr-head "OLD = '          ref: main\n'
+NEW = '          ref: \${{ github.event.pull_request.head.sha }}\n'
+$TRIGGER_EDIT"
+expect_failure --triggers fetch-pr-head "OLD = '          set -euo pipefail\n          gh api'
+NEW = '          set -euo pipefail\n          git fetch origin \"\$HEAD_SHA\" && git checkout FETCH_HEAD -- gradle\n          gh api'
+$TRIGGER_EDIT"
 
 echo "test-workflow-guards: workflow wiring checks passed"

@@ -12,7 +12,8 @@
 #               A race between a test and a thread it starts can lose there and never here: the
 #               tunnel test that read an accept count before its server thread had run (PR #147)
 #               passed every local repeat and failed on its first CI run; on one processor it
-#               failed 3 of 13 runs, on two none of 5.
+#               failed 3 of 13 runs, on two none of 5. The app and its tests are compiled first on
+#               every processor; only the test runs are held to N.
 #   --worktree  also count uncommitted and untracked test files (the local preflight)
 #   --list      print the classes and stop
 set -euo pipefail
@@ -100,6 +101,11 @@ if [[ -n "$CPUS" ]]; then
 fi
 echo "Repeating ${#CLASSES[@]} changed test class(es) $RUNS more times$WHERE:"
 printf '  %s\n' "${CLASSES[@]}"
+if [[ ${#PIN[@]} -gt 0 ]]; then
+  # Compiling on one processor would take longer than the repeats and prove nothing.
+  echo "Compiling the unit tests on every processor first"
+  "$GRADLEW" :app:compilePlayStoreDebugUnitTestSources ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"}
+fi
 for ((run = 1; run <= RUNS; run++)); do
   echo "Repeat $run of $RUNS"
   if ! ${PIN[@]+"${PIN[@]}"} "$GRADLEW" :app:testPlayStoreDebugUnitTest "${FILTERS[@]}" --rerun ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"}; then

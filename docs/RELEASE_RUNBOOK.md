@@ -26,6 +26,14 @@ The public Git history was intentionally reset after `v0.9.239` to remove creden
 
 For an explicit version use `./scripts/release.sh --tag vMAJOR.MINOR.PATCH[-SUFFIX]`. For an additional prerelease line use `./scripts/release.sh --prerelease rc.2`. The helper refuses non-increasing versions and existing tags.
 
+## Release freeze
+
+A release, in this project's day-to-day sense, is the automatic `main` prerelease: a pull request is gated, merged, and its `main` commit becomes the prerelease (step 1 above). While that pull request is being shipped:
+
+- New requests go to the next pull request. Two exceptions: a security fix (which ships as its own pull request, ahead of everything), or when the owner says "in this PR".
+- The release re-confirms; it is not where testing starts. Each unit and each dependency update already ran its own device and fixture suites (`scripts/device-sweep.sh`, see [AGENTS.md](../AGENTS.md#test-at-the-source)). The release runs the push gate on the final head and, where its units' areas meet, the sweep for those areas once more.
+- A stable (production) tag (step 3 above, `./scripts/release.sh`) is made only when the owner says "prod release".
+
 ## What a release publishes
 
 Google Play gets the bundle. The GitHub release gets the open-source app as one APK per architecture, `OmniTerm-OpenSource-<tag>-arm64-v8a.apk`, `-armeabi-v7a.apk` and `-x86_64.apk`, next to the universal `OmniTerm-OpenSource-<tag>.apk` (the build passes `-Pomniterm.abiSplits=true`; 32-bit x86 is not built). Every APK carries the release's own versionCode, the same as the bundle's: Play never receives these APKs, so per-architecture offsets buy nothing, and equal codes let a phone move between the universal and its own APK in either direction. Before anything is hashed, attested or uploaded, `scripts/verify-release-apks.py` checks each file's package, version name and code, that it holds native code for exactly the architectures its name says, and that every APK is signed by one certificate; `scripts/test-workflow-guards.sh` keeps that step ahead of the uploads.
