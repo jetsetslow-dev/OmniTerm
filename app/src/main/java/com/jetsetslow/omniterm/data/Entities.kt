@@ -491,13 +491,26 @@ data class FleetRunEntity(
     val pushedFile: String? = null,
     // Whether it ran as root, with sudo.
     val sudo: Boolean = false,
+    // How it ran, so a retry of its failed hosts runs the same way whatever Broadcast's switches
+    // say by then: in tmux, how many hosts at a time (0: all at once), whether a failure stops the
+    // hosts still waiting and after what share of failures, and how long a batch may take (0:
+    // Broadcast's own limit). A run saved before these were kept reads as a plain run at once.
+    val inTmux: Boolean = false,
+    val batchSize: Int = 0,
+    val stopOnFailure: Boolean = false,
+    val failurePercent: Int = 0,
+    val timeoutMs: Long = 0,
 )
 
-/** One host's result in a [FleetRunEntity]. */
-@Entity(tableName = "fleet_run_hosts", primaryKeys = ["runId", "serverId"])
+/**
+ * One host's result in a [FleetRunEntity]: its [attempt]th. A retry of a host that did not succeed
+ * is its next attempt in the same run; the earlier ones are kept beside it.
+ */
+@Entity(tableName = "fleet_run_hosts", primaryKeys = ["runId", "serverId", "attempt"])
 data class FleetRunHostEntity(
     val runId: Int,
     val serverId: Int,
+    val attempt: Int = 1,
     // As named when it ran, so the history still reads after the host is renamed or deleted.
     val serverName: String,
     // A BroadcastStatus name.
@@ -509,9 +522,10 @@ data class FleetRunHostEntity(
 )
 
 /**
- * A [FleetRunEntity] with how many of its hosts succeeded, for the history list. [running] counts
- * the hosts still running: a run another app or an AI assistant started is saved when it starts
- * and updated as each host finishes, so it can be watched from the history.
+ * A [FleetRunEntity] with how many of its hosts succeeded, for the history list, each host by its
+ * last attempt. [running] counts the hosts still running: a run another app or an AI assistant
+ * started is saved when it starts and updated as each host finishes, so it can be watched from the
+ * history.
  */
 data class FleetRunSummary(
     @androidx.room.Embedded val run: FleetRunEntity,
@@ -545,10 +559,11 @@ object FleetRunHistory {
     const val STALE_RUNNING_MS = Automation.RUN_TIMEOUT_MS + 2 * 60_000L
 
     /** [output]'s end, at most [OUTPUT_CHARS], as one host's row; [runId] is set when the run is saved. */
-    fun host(serverId: Int, serverName: String, status: String, note: String?, output: String, truncated: Boolean) =
+    fun host(serverId: Int, serverName: String, status: String, note: String?, output: String, truncated: Boolean, attempt: Int = 1) =
         FleetRunHostEntity(
             runId = 0,
             serverId = serverId,
+            attempt = attempt,
             serverName = serverName,
             status = status,
             note = note,

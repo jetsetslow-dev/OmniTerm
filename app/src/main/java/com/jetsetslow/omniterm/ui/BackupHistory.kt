@@ -108,12 +108,14 @@ internal object BackupHistory {
                     .put("command", run.command).put("scriptName", run.scriptName ?: JSONObject.NULL).put("source", run.source)
                     .put("pushedFile", run.pushedFile ?: JSONObject.NULL)
                     .put("sudo", run.sudo)
+                    .put("inTmux", run.inTmux).put("batchSize", run.batchSize).put("stopOnFailure", run.stopOnFailure)
+                    .put("failurePercent", run.failurePercent).put("timeoutMs", run.timeoutMs)
                     .put(
                         "hosts",
                         JSONArray().apply {
                             for (h in hosts) {
                                 put(
-                                    JSONObject().put("serverId", h.serverId).put("serverName", h.serverName).put("status", h.status)
+                                    JSONObject().put("serverId", h.serverId).put("attempt", h.attempt).put("serverName", h.serverName).put("status", h.status)
                                         .put("note", h.note ?: JSONObject.NULL).put("output", h.output).put("truncated", h.truncated),
                                 )
                             }
@@ -136,6 +138,11 @@ internal object BackupHistory {
             source = o.optString("source").takeIf { it in FleetRunHistory.SOURCES } ?: FleetRunHistory.SOURCE_FLEET,
             pushedFile = UploadName.from(nullableString(o, "pushedFile")),
             sudo = o.optBoolean("sudo", false),
+            inTmux = o.optBoolean("inTmux", false),
+            batchSize = o.optInt("batchSize", 0).coerceIn(0, 1_000),
+            stopOnFailure = o.optBoolean("stopOnFailure", false),
+            failurePercent = o.optInt("failurePercent", 0).coerceIn(0, 100),
+            timeoutMs = o.optLong("timeoutMs", 0L).coerceIn(0L, 24 * 60 * 60_000L),
         )
         val statuses = BroadcastStatus.entries.mapTo(mutableSetOf()) { it.name }
         val hosts = objects(o.optJSONArray("hosts")).mapNotNull { h ->
@@ -147,8 +154,10 @@ internal object BackupHistory {
                 note = nullableString(h, "note"),
                 output = h.optString("output"),
                 truncated = h.optBoolean("truncated", false),
+                // A backup made before retries were attempts has one result per host: its first.
+                attempt = h.optInt("attempt", 1).coerceIn(1, 1_000),
             )
-        }.distinctBy { it.serverId }
+        }.distinctBy { it.serverId to it.attempt }
         run to hosts
     }
 
