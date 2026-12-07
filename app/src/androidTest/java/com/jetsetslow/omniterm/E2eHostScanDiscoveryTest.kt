@@ -19,6 +19,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.AppViewModel.LanScanOutcome
 import com.jetsetslow.omniterm.ui.Screen
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -62,12 +63,13 @@ class E2eHostScanDiscoveryTest {
         val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
         try {
             forgetAdded(vm)
-            // SNMP devices' "Find devices" opens Host Scan.
+            // SNMP devices' "Find devices" opens Host Scan over SNMP devices (owner, 2026-12-08: no
+            // jump to Network tools), without the network tools a found device offers there.
             composeRule.runOnUiThread { vm.navigateTo(Screen.Snmp) }
             composeRule.waitUntil(15_000) { has("snmp.find") }
             composeRule.onNodeWithTag("snmp.find").performClick()
-            composeRule.waitUntil(15_000) { has("hostScan.pings") }
-            assertEquals(Screen.Network, onUi({ currentScreen }, vm))
+            composeRule.waitUntil(15_000) { has("hostScan.pings") && has("snmp.findPopup") }
+            assertEquals(Screen.Snmp, onUi({ currentScreen }, vm))
 
             // A scan has to finish: 0 pings is refused.
             composeRule.onNodeWithTag("hostScan.pings").performTextReplacement("0")
@@ -121,20 +123,21 @@ class E2eHostScanDiscoveryTest {
             assertTrue(has("hostScan.engine.$HOST"))
             composeRule.saveScreen("hostscan-found")
 
-            // Proxmox VE: its dialog, filled in; left without saving.
+            // Proxmox VE: its dialog, filled in, over the scan; left without saving.
             tap("hostScan.host.$HOST")
             composeRule.waitUntil(10_000) { has("hostScan.add.proxmox") }
+            assertFalse("no network tools over SNMP devices", has("hostScan.tool.ping"))
             composeRule.saveScreen("hostscan-actions")
             tap("hostScan.add.proxmox")
             composeRule.waitUntil(15_000) { has("proxmox.field.host") }
             composeRule.onNodeWithTag("proxmox.field.host").assert(hasText(HOST))
             composeRule.onNodeWithTag("proxmox.field.port").assert(hasText("8006"))
             composeRule.saveScreen("hostscan-proxmox-prefilled")
+            assertEquals("still on SNMP devices", Screen.Snmp, onUi({ currentScreen }, vm))
             composeRule.onNodeWithText("Cancel").performClick()
             assertTrue("nothing saved", onUi({ proxmoxServers.value.none { it.host == HOST && it.port == 8006 && it.name == HOST } }, vm))
 
-            // SNMP: its dialog, filled in, saved by the user, and polled with "public".
-            composeRule.runOnUiThread { vm.openHostScan() }
+            // SNMP: its dialog, filled in over the same scan, saved by the user, and polled with "public".
             composeRule.waitUntil(15_000) { has("hostScan.list") }
             composeRule.onNodeWithTag("hostScan.list").performScrollToNode(hasTestTag("hostScan.host.$HOST"))
             tap("hostScan.host.$HOST")
@@ -154,6 +157,7 @@ class E2eHostScanDiscoveryTest {
             composeRule.waitUntil(30_000) { onUi({ snmpReadings[device.id]?.outcome }, vm) is SnmpDevices.Outcome.Answered }
             val read = (onUi({ snmpReadings.getValue(device.id).outcome }, vm) as SnmpDevices.Outcome.Answered).snapshot
             assertEquals(NAME, read.name)
+            assertEquals("still on SNMP devices", Screen.Snmp, onUi({ currentScreen }, vm))
             composeRule.saveScreen("hostscan-snmp-added")
         } finally {
             composeRule.runOnUiThread {

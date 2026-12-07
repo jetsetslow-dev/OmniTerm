@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -235,8 +236,9 @@ class HostCheckAlertsRobolectricTest {
             withContext(main) { model.openRunbook(rule.id, hostId) }
             waitWhileOnMain(main) { !model.pendingRunbookConfirm }
             withContext(main) {
-                assertEquals(Screen.Fleet, model.currentScreen)
-                assertEquals(1, model.fleetTabIndex)
+                // It opens over the current screen, in Fleet's Broadcast popup, not on Fleet.
+                assertNotEquals(Screen.Fleet, model.currentScreen)
+                assertEquals(hostId, model.runbookHostId)
                 assertEquals(FleetTargetMode.Servers, model.broadcastTargetMode)
                 assertEquals(listOf(hostId), model.broadcastTargetServerIds.toList())
                 assertEquals("systemctl restart backup.service", model.broadcastCommandText)

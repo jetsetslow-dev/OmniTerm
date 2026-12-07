@@ -42,7 +42,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     // against the exact prior shape. Versions ≤7 predate schema export (several v5 builds shipped
     // with differing schemas), so upgrades from those still fall back to a destructive wipe — but
     // from v8 on, a version bump without a Migration must fail loudly instead of deleting data.
-    version = 34,
+    version = 35,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -383,6 +383,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Every host saved before is in Fleet, as it was, until the user leaves it out. */
+        private val MIGRATION_34_35 = object : Migration(34, 35) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `servers` ADD COLUMN `inFleet` INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         /**
          * A Fleet retry is the run's next attempt on the hosts it runs again, kept beside the
          * earlier ones, so a host's results are told apart by their attempt too: every result saved
@@ -582,6 +589,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_31_32,
             MIGRATION_32_33,
             MIGRATION_33_34,
+            MIGRATION_34_35,
         )
 
         fun getDatabase(context: Context): AppDatabase {

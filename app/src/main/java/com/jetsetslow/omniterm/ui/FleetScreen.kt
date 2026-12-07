@@ -6,12 +6,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.border
@@ -67,7 +65,9 @@ internal enum class FleetTab(@StringRes val label: Int, val testTag: String) {
 
 @Composable
 fun FleetScreen(viewModel: AppViewModel) {
-    val srvList by viewModel.servers.collectAsStateWithLifecycle()
+    // Hosts left out of Fleet (their server form) are in none of its lists, counts or picks.
+    val allServers by viewModel.servers.collectAsStateWithLifecycle()
+    val srvList = remember(allServers) { fleetHosts(allServers) }
     val onlineSrvList = srvList.filter { viewModel.isPickableHost(it) }
     // Broadcast picks survive a host going offline, which is skipped until it is back; dropping it
     // meant a brief drop silently shrank the next run. Only a removed host, group or tag leaves the picks.
@@ -1156,7 +1156,7 @@ private fun SavedTargetsDialog(viewModel: AppViewModel, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.saved_targets_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScrollWithIndicators(rememberScrollState())) {
                 if (sets.isEmpty()) {
                     Text(stringResource(R.string.saved_targets_empty), fontSize = 12.sp, modifier = Modifier.testTag("saved_targets.empty"))
                 }
@@ -1237,7 +1237,7 @@ private fun FleetPushDialog(viewModel: AppViewModel, targetCount: Int, onPush: (
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.fleet_push_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScrollWithIndicators(rememberScrollState())) {
                 OutlinedButton(
                     onClick = { picker.launch(arrayOf("*/*")) },
                     enabled = !viewModel.fleetPushReading,
@@ -1683,18 +1683,23 @@ private fun fleetRunLine(summary: FleetRunSummary): String = listOfNotNull(
  * straight away.
  */
 @Composable
-private fun FleetRunHistoryDialog(
+internal fun FleetRunHistoryDialog(
     viewModel: AppViewModel,
     allHosts: List<ServerEntity>,
     onDismiss: () -> Unit,
-    onRetry: (FleetRunEntity, List<Int>) -> Unit,
+    // Null where Fleet's own Run confirmation is not at hand (an alert's run, opened from the
+    // alerts popup): the run's details show without Retry, which Fleet offers.
+    onRetry: ((FleetRunEntity, List<Int>) -> Unit)?,
+    // The run to open at once, and what to do once it is open: Fleet's own request by default.
+    openRunKey: String? = viewModel.openFleetRunKey,
+    onOpened: () -> Unit = viewModel::consumeOpenFleetRun,
 ) {
     val runs by viewModel.fleetRunHistory.collectAsStateWithLifecycle()
     var openRunId by remember { mutableStateOf<Int?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { viewModel.endStaleLiveRuns() }
-    val wanted = viewModel.openFleetRunKey
+    val wanted = openRunKey
     LaunchedEffect(wanted, runs) {
         if (wanted == null || runs.isEmpty()) return@LaunchedEffect
         val match = runs.firstOrNull { it.run.runKey == wanted }
@@ -1706,7 +1711,7 @@ private fun FleetRunHistoryDialog(
             // list stays, for a run that is gone. Without it the list opened in the run's place.
             delay(OPEN_RUN_WAIT_MS)
         }
-        viewModel.consumeOpenFleetRun()
+        onOpened()
     }
     val open = openRunId?.let { id -> runs.firstOrNull { it.run.id == id } }
     if (open != null) {
@@ -1819,7 +1824,7 @@ private fun FleetRunDetailsDialog(
     allHosts: List<ServerEntity>,
     onBack: () -> Unit,
     onDone: () -> Unit,
-    onRetry: (FleetRunEntity, List<Int>) -> Unit,
+    onRetry: ((FleetRunEntity, List<Int>) -> Unit)?,
 ) {
     val run = summary.run
     val context = LocalContext.current
@@ -1829,7 +1834,7 @@ private fun FleetRunDetailsDialog(
     // A result by its host and attempt: a retried host has one for each.
     val expanded = remember(run.id) { mutableStateMapOf<String, Boolean>() }
     val retryProblem = if (viewModel.isOnBroadcastCards(run.runKey)) null else FleetRetry.problem(run)
-    val canRetry = !running && !viewModel.isBroadcastExecuting && retryProblem == null
+    val canRetry = onRetry != null && !running && !viewModel.isBroadcastExecuting && retryProblem == null
     var filter by remember(run.id) { mutableStateOf(FleetOutputFilter()) }
     var confirmDelete by remember { mutableStateOf(false) }
     AlertDialog(
@@ -1873,7 +1878,16 @@ private fun FleetRunDetailsDialog(
                         )
                     }
                     val retryable = hosts?.let(FleetRetry::retryable).orEmpty()
-                    if (retryable.isNotEmpty() && !running) {
+                    if (onRetry == null && retryable.isNotEmpty() && !running) {
+                        // Opened over the alerts: a retry needs Fleet's Run confirmation.
+                        Text(
+                            stringResource(R.string.fleet_history_retry_in_fleet),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp).testTag("fleet.history.retry.inFleet"),
+                        )
+                    }
+                    if (onRetry != null && retryable.isNotEmpty() && !running) {
                         if (retryProblem != null) {
                             Text(
                                 stringResource(retryProblem),
@@ -1918,7 +1932,7 @@ private fun FleetRunDetailsDialog(
                             val again = same.filter { it.didNotSucceed && FleetRetry.isLatest(it, loaded) }
                             if (canRetry && again.isNotEmpty()) {
                                 FleetRetryButton(again.size, accent, Modifier.testTag("fleet.history.output.${item.serverId}.retry")) {
-                                    onRetry(run, again.map { it.serverId })
+                                    onRetry?.invoke(run, again.map { it.serverId })
                                 }
                             }
                         }

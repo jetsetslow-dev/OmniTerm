@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -37,7 +36,7 @@ internal fun SshLinkDialog(viewModel: AppViewModel) {
         modifier = Modifier.testTag("sshLink.dialog"),
         title = { Text(stringResource(R.string.ssh_link_title)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(link.label, fontFamily = FontFamily.Monospace, modifier = Modifier.testTag("sshLink.address"))
                 Text(
                     stringResource(if (matches.isEmpty()) R.string.ssh_link_no_match else R.string.ssh_link_matches),

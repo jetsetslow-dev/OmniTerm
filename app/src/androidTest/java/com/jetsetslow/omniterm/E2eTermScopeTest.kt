@@ -101,10 +101,11 @@ class E2eTermScopeTest {
             composeRule.onNodeWithText("Close").performClick()
             composeRule.waitUntil(5_000) { !composeRule.showsNode(hasTestTag(INFO_HINT_TEXT_TAG)) }
 
-            // This host: the other host has no session of its own, so its connect card, with the
-            // way back to every host's sessions.
+            // This host: the other host has no session of its own, so the same list, empty, with
+            // the way back to every host's sessions (owner, 2026-12-08); it was the connect card.
             composeRule.onNodeWithTag("term.scope.${TermSessionScope.ThisHost.settingValue}").performClick()
             composeRule.waitUntil(10_000) { !composeRule.showsNode(hasText(HOST)) }
+            composeRule.waitUntil(10_000) { composeRule.showsNode(hasTestTag("term.sessions.empty")) }
             composeRule.onNodeWithTag("term.scope.${TermSessionScope.ThisHost.settingValue}").assertIsSelected()
             composeRule.saveScreen("term-scope-3-this-host")
             composeRule.waitUntil(10_000) { runBlocking { repository.getSetting("term_session_scope") } == TermSessionScope.ThisHost.settingValue }

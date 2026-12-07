@@ -7,9 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -970,19 +968,23 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // The sort chips: one per reading, an arrow on the one in use; a second tap turns it round.
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOfNotNull(
-                    ProcessSort.Cpu to R.string.cpu,
-                    ProcessSort.Mem to R.string.mem,
-                    (ProcessSort.Disk to R.string.sort_disk).takeIf { viewModel.processDiskReported },
-                    (ProcessSort.Gpu to R.string.sort_gpu).takeIf { viewModel.processGpuReported },
-                ).forEach { (sort, label) ->
-                    FilterChip(
-                        selected = viewModel.processSort == sort,
-                        onClick = { viewModel.sortProcessesBy(sort) },
-                        label = { Text(stringResource(label)) }
-                    )
-                }
+                SortChips(
+                    SortFields(
+                        fields = listOfNotNull(
+                            ProcessSort.Cpu,
+                            ProcessSort.Mem,
+                            ProcessSort.Disk.takeIf { viewModel.processDiskReported },
+                            ProcessSort.Gpu.takeIf { viewModel.processGpuReported },
+                        ),
+                        choice = SortChoice(viewModel.shownProcessSort, viewModel.processSortDirection),
+                        naturalUp = { false },
+                        label = { stringResource(it.label) },
+                        onChoose = viewModel::sortProcessesBy,
+                        tag = { "processes.sort.${it.settingValue}" },
+                    ),
+                )
             }
             Text(stringResource(R.string.procs, simProcesses.size), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

@@ -10,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -22,7 +21,6 @@ import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -89,8 +87,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.semantics.Role
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -152,7 +148,13 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
 
         if (sessions.isEmpty() && restorableSessions.isEmpty()) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.no_active_sessions), color = chrome.disabledText)
+                // This host with none of its own (the list is still the same list, owner 2026-12-08).
+                Text(
+                    if (scope == TermSessionScope.ThisHost) stringResource(R.string.term_no_sessions_on_host, srv.name) else stringResource(R.string.no_active_sessions),
+                    color = chrome.disabledText,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("term.sessions.empty"),
+                )
             }
         } else {
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
@@ -186,10 +188,10 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                 val ended = s.endedExitStatus
                                 Text(
                                     when {
-                                        s.isConnected -> "Connected"
-                                        s.reconnecting -> "Reconnecting…"
+                                        s.isConnected -> stringResource(R.string.session_connected)
+                                        s.reconnecting -> stringResource(R.string.session_reconnecting)
                                         ended != null -> stringResource(R.string.session_ended_exit, ended)
-                                        else -> "Disconnected${s.disconnectError?.let { " · $it" } ?: ""}"
+                                        else -> s.disconnectError?.let { stringResource(R.string.session_disconnected_because, it) } ?: stringResource(R.string.session_disconnected)
                                     },
                                     fontSize = 12.sp,
                                     color = when {
@@ -278,20 +280,12 @@ private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel,
     if (!srv.persistentSession) return
     val chrome = shellChromePalette()
     val checked = viewModel.tmuxControlModeFor(srv)
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
-        // The box and its label are one control: a tap on either toggles it, and a screen reader
-        // reads one checkbox named by the label.
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .testTag(CONTROL_MODE_ROW_TAG)
-                .toggleable(value = checked, role = Role.Checkbox, onValueChange = { viewModel.rememberTmuxControlMode(srv, it) })
-                .padding(end = 4.dp),
-        ) {
-            Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.padding(12.dp))
-            Text(stringResource(R.string.attach_in_control_mode), fontSize = 11.sp, color = chrome.text)
-        }
-        // What control mode is, when to use it, and that it is experimental, on a tap.
+    // The box and its label are one control (CheckboxRow); what control mode is, when to use it,
+    // and that it is experimental, on a tap of the "i".
+    CheckboxRow(
+        checked, { viewModel.rememberTmuxControlMode(srv, it) }, stringResource(R.string.attach_in_control_mode),
+        modifier = modifier, tag = CONTROL_MODE_ROW_TAG, fontSize = 11.sp, labelColor = chrome.text,
+    ) {
         InfoHint(
             title = stringResource(R.string.control_mode_info_title),
             text = stringResource(R.string.control_mode_explanation),
@@ -472,9 +466,10 @@ fun ShellScreen(viewModel: AppViewModel) {
         viewModel.isMultiSsh -> TermBody.Split
         viewModel.isTerminalConnecting -> TermBody.Connecting
         currentSession != null -> TermBody.Terminal
-        // Every host's sessions by default (owner, 2026-12-01); with This host picked, the shown
-        // host's own, or its connect card when it has none (as from 2026-11-22).
-        termListsSessions(viewModel, srv) -> TermBody.Sessions
+        // Every host's sessions by default (owner, 2026-12-01); with This host picked, the same list
+        // with the shown host's own, even none (owner, 2026-12-08: "should be replicated when
+        // selecting this host"). The connect card is for when no host has a session.
+        termHasSessions(viewModel) -> TermBody.Sessions
         else -> TermBody.ConnectCard
     }
 
@@ -925,12 +920,9 @@ private fun TerminalHeaderAction(
 /** What the Term screen shows below its header. */
 private enum class TermBody { Split, Connecting, Terminal, Sessions, ConnectCard }
 
-/** Whether Term's list has a session to show for [srv], under the user's [TermSessionScope]. */
-private fun termListsSessions(viewModel: AppViewModel, srv: ServerEntity): Boolean {
-    val scope = viewModel.termSessionScope
-    return viewModel.activeSessions.inTermScope(scope, srv.id) { it.serverId }.isNotEmpty() ||
-        viewModel.resumableSavedSessions.inTermScope(scope, srv.id) { it.serverId }.isNotEmpty()
-}
+/** Whether any host has a session for Term's list, which then shows under either [TermSessionScope]. */
+private fun termHasSessions(viewModel: AppViewModel): Boolean =
+    viewModel.activeSessions.isNotEmpty() || viewModel.resumableSavedSessions.isNotEmpty()
 
 @Composable
 private fun rememberSessionAgeClock(active: Boolean): Long =
@@ -1201,10 +1193,6 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 )
             }
             PersistentSessionOptions(srv, viewModel, Modifier.padding(top = 6.dp))
-            // This host is picked and has no session, but others have: the way back to them all.
-            if (viewModel.activeSessions.isNotEmpty() || viewModel.resumableSavedSessions.isNotEmpty()) {
-                TermSessionScopeChips(viewModel, Modifier.padding(top = 6.dp))
-            }
             // Absent on the free build, like the other Quick connect entries: shown and refused
             // would be a button that does nothing.
             if (viewModel.isQuickConnectAvailable) {

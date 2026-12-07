@@ -1,3 +1,41 @@
+# Same-screen actions, simpler sort menus and leaving hosts out of Fleet (owner, 2026-12-08)
+
+The owner's UI-consistency asks of 2026-12-08, from `main` at `c58737f` (Lane: app). The owner:
+"for the sort can't we just keep the sort items and add an arrow which says up or down instead of
+calling everything out? … the active sessions in ssh for all hosts should be replicated when
+selecting this host as well … snmp device scan jumps to network tools, it can reuse code but it
+should not jump screens (applies to all features and functionality it should happen in a popup or
+same screen) … investigate recent fixes for half baked solutions and fix them all … also add an
+option in server config to exclude servers from fleet mode".
+
+## User-visible changes
+
+- **Sort menus** (Hosts, Files, network shares, Monitor's processes) list each field once, with an
+  arrow on the one in use; tapping it again turns it round. The process sort and its direction are
+  now remembered and backed up.
+- **Term → This host** shows the same session list as All hosts, for that host only, with the same
+  actions; with no session it says so and offers a new one.
+- **No screen jumps**: SNMP's Find devices runs Host Scan in a window over SNMP; Host Scan's "Add
+  as…" opens the form over the scan; an alert's runbook (from Alerts or its notification) opens
+  Fleet's Broadcast in a window with its confirmation; a runbook's run opens over Alerts; Open VPN
+  tunnels from a host or share whose tunnel is down opens the tunnels in a window.
+- **Include in Fleet** in a host's settings (on by default): off, the host is left out of all of
+  Fleet, Schedules, and Tasker's and AI assistants' runs (listed as skipped). Backed up.
+- **Auto refresh** is also in a host's settings, not only its ⋮ menu.
+- Labelled checkboxes toggle on their words too; every scrolling list and popup shows when more is
+  above or below; Containers keeps Images, Volumes and Networks on screen while it reloads.
+
+## What changed
+
+- `ui/SortChoices.kt`: one `SortChoice`/`SortFields`/`SortMenu`/`SortChips`/`SortArrow` for every
+  sort; the `sort_by_*` strings are gone, the saved values are unchanged.
+- `ui/InPlaceTools.kt`: `ToolPopup`, `ScanAdd`/`ScanAddForm`, `RunbookPopup`; Host Scan became
+  `HostScanPanel`; `ToolScaffold(header = false)` for a tool in a popup.
+- `ui/CheckboxRow.kt`: the one labelled checkbox.
+- Room 34 → 35: `servers.inFleet` (default 1); `fleetHosts()` is applied where Fleet starts
+  (Fleet's screen, schedules, broadcasts and retries, Tasker, MCP); an alert's runbook is exempt.
+- Half-baked audit: `internal-docs/docs/HALF_BAKED_AUDIT_2026-12-08.md`.
+
 # Pull request lanes, a lean push gate and testing at the source (owner, 2026-11-30)
 
 The record of this pull request, from `main` after #167. Shipping #162 took 8 h 25 min from the

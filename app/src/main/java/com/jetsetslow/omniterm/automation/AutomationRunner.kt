@@ -27,6 +27,7 @@ import com.jetsetslow.omniterm.data.ssh.sshCommandOutput
 import com.jetsetslow.omniterm.ui.BroadcastStatus
 import com.jetsetslow.omniterm.ui.builtInPresetCommandFor
 import com.jetsetslow.omniterm.ui.commandDangerHits
+import com.jetsetslow.omniterm.ui.fleetHosts
 import com.jetsetslow.omniterm.ui.scriptTargetLabel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -126,9 +127,10 @@ class AutomationRunner(
         UnattendedScripts.problem(script, script?.let { commandDangerHits(it.command) }.orEmpty(), UnattendedScripts.Runner.AUTOMATION)
             ?.let { return refused(it) }
         script!!
-        val servers = Automation.parseServerIds(grant.serverIds).mapNotNull { repository.getServerById(it) }
-        if (servers.isEmpty()) return refused(context.getString(R.string.automation_no_hosts))
-        return runScript(script, servers, emptyMap(), FleetRunHistory.SOURCE_AUTOMATION, RunNotify.of(grant.notify), grant.label, runKey)
+        val named = Automation.parseServerIds(grant.serverIds).mapNotNull { repository.getServerById(it) }
+        if (named.isEmpty()) return refused(context.getString(R.string.automation_no_hosts))
+        val (servers, skipped) = inFleetOnly(context, named)
+        return runScript(script, servers, emptyMap(), FleetRunHistory.SOURCE_AUTOMATION, RunNotify.of(grant.notify), grant.label, runKey, skipped = skipped)
     }
 
     /**
@@ -201,6 +203,21 @@ class AutomationRunner(
     }
 
     private fun refused(reason: String) = Automation.RunResult(emptyList(), reason)
+
+    companion object {
+        /**
+         * [servers] a Tasker or AI assistant run names, split: those in Fleet run, and each host left
+         * out of Fleet (its server form) is skipped, saying so in the run and its history.
+         */
+        internal fun inFleetOnly(context: Context, servers: List<ServerEntity>) =
+            inFleetOnly(servers, context.getString(R.string.run_skipped_not_in_fleet))
+
+        /** [inFleetOnly], each skipped host saying [note]. */
+        internal fun inFleetOnly(servers: List<ServerEntity>, note: String): Pair<List<ServerEntity>, List<Automation.HostResult>> {
+            val inFleet = fleetHosts(servers)
+            return inFleet to (servers - inFleet.toSet()).map { Automation.HostResult(it.id, it.name, exit = null, output = "", note = note, skipped = true) }
+        }
+    }
 
     private suspend fun runOn(script: QuickScriptEntity, srv: ServerEntity, values: Map<String, String>?, deadline: Long): Automation.HostResult =
         withTimeoutOrNull((deadline - clock()).coerceAtLeast(1)) { attempt(script, srv, values) }

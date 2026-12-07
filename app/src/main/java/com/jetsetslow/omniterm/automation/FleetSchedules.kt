@@ -19,6 +19,7 @@ import com.jetsetslow.omniterm.data.UseOutcome
 import com.jetsetslow.omniterm.data.ssh.JschSshTransport
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.ui.FleetTargets
+import com.jetsetslow.omniterm.ui.fleetHosts
 import com.jetsetslow.omniterm.ui.NotificationLinks
 import com.jetsetslow.omniterm.ui.commandDangerHits
 import kotlinx.coroutines.NonCancellable
@@ -216,7 +217,7 @@ class FleetScheduleRunner(
         val by = context.getString(R.string.fleet_schedule_by, schedule.name)
         val script = repository.getAllScripts().find { it.id == schedule.scriptId }
         val problem = UnattendedScripts.problem(script, script?.let { commandDangerHits(it.command) }.orEmpty(), UnattendedScripts.Runner.SCHEDULE)
-        val (servers, paused) = (if (problem == null) repository.getAllServers().filter(FleetTargets.of(schedule)::matches) else emptyList())
+        val (servers, paused) = (if (problem == null) fleetHosts(repository.getAllServers()).filter(FleetTargets.of(schedule)::matches) else emptyList())
             .partition { it.autoRefresh }
         val note = context.getString(R.string.check_skipped_auto_refresh_off)
         val skipped = paused.map { Automation.HostResult(it.id, it.name, exit = null, output = "", note = note, skipped = true) }

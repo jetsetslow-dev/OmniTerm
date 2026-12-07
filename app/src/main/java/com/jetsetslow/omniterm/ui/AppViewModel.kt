@@ -411,45 +411,61 @@ private const val HOST_SCAN_SNMP_KEY = "host_scan_snmp"
 private const val HOST_SCAN_PORTS_KEY = "host_scan_ports"
 private const val HOST_SORT_DIRECTION_KEY = "host_sort_direction"
 private const val TERM_SESSION_SCOPE_KEY = "term_session_scope"
+private const val PROCESS_SORT_KEY = "process_sort"
+private const val PROCESS_SORT_DIRECTION_KEY = "process_sort_direction"
 
-/** Orders for Monitor → Processes. Disk and GPU apply only when the host reports them. */
-enum class ProcessSort { Cpu, Mem, Disk, Gpu }
+/**
+ * Orders for Monitor → Processes, each highest first by its own way and lowest first the other
+ * ([SortDirection]). Disk and GPU apply only when the host reports them.
+ */
+enum class ProcessSort(val settingValue: String, @androidx.annotation.StringRes val label: Int) {
+    Cpu("cpu", R.string.cpu),
+    Mem("mem", R.string.mem),
+    Disk("disk", R.string.sort_disk),
+    Gpu("gpu", R.string.sort_gpu);
 
-/** [list] busiest first by [sort]; processes without a reading sort last. */
-internal fun sortProcesses(list: List<SimProcess>, sort: ProcessSort): List<SimProcess> = when (sort) {
-    ProcessSort.Cpu -> list.sortedByDescending { it.cpu }
-    ProcessSort.Mem -> list.sortedByDescending { it.mem }
-    ProcessSort.Disk -> list.sortedByDescending { it.disk?.totalBytesPerSecond ?: -1L }
-    ProcessSort.Gpu -> list.sortedByDescending { it.gpu ?: -1f }
+    companion object {
+        fun fromSetting(value: String?): ProcessSort = entries.firstOrNull { it.settingValue == value } ?: Cpu
+    }
 }
+
+/**
+ * [list] by [sort]: busiest first ([SortDirection.Natural]) or idlest first. Processes without a
+ * reading sort last either way.
+ */
+internal fun sortProcesses(list: List<SimProcess>, sort: ProcessSort, direction: SortDirection = SortDirection.Natural): List<SimProcess> =
+    list.sortedByReading(direction, highestFirst = true) { p ->
+        when (sort) {
+            ProcessSort.Cpu -> p.cpu.toDouble()
+            ProcessSort.Mem -> p.mem.toDouble()
+            ProcessSort.Disk -> p.disk?.totalBytesPerSecond?.toDouble()
+            ProcessSort.Gpu -> p.gpu?.toDouble()
+        }
+    }
 
 /** A device-side check the Hosts tab can run against a host. */
 enum class HostCheck { Ping, Traceroute }
 
 /**
  * Orders for the Hosts list, each also offered the other way round ([SortDirection]). Ties keep
- * the name order the list is loaded in.
+ * the name order the list is loaded in. [naturalUp]: whether its own way runs upwards (A to Z,
+ * lowest first), for the arrow its sort menu entry shows.
  */
-enum class HostSort(val settingValue: String) {
-    Name("name"),
-    Status("status"),
-    Health("health"),
-    Latency("latency"),
-    Cpu("cpu"),
-    Memory("memory");
+enum class HostSort(val settingValue: String, @androidx.annotation.StringRes val label: Int, val naturalUp: Boolean) {
+    Name("name", R.string.sort_field_name, true),
+    Status("status", R.string.sort_field_status, true),
+    Health("health", R.string.sort_field_health, true),
+    Latency("latency", R.string.sort_field_latency, true),
+    Cpu("cpu", R.string.sort_field_cpu, false),
+    Memory("memory", R.string.sort_field_memory, false);
 
     companion object {
         fun fromSetting(value: String?): HostSort = entries.firstOrNull { it.settingValue == value } ?: Name
     }
 }
 
-/** One entry of the Hosts sort menu: an order and its direction. */
-data class HostOrder(val sort: HostSort, val direction: SortDirection) {
-    companion object {
-        /** The menu's entries: each order its own way first, then the other way. */
-        val ALL: List<HostOrder> = HostSort.entries.flatMap { sort -> SortDirection.entries.map { HostOrder(sort, it) } }
-    }
-}
+/** The Hosts list's order: a sort and its direction, together for a re-sort's animation key. */
+data class HostOrder(val sort: HostSort, val direction: SortDirection)
 
 /** The notification of [ruleId]'s alert on [serverId]: posted, updated and cleared under this id. */
 internal fun alertNotificationId(ruleId: Int, serverId: Int) = "alert_${ruleId}_$serverId".hashCode()
@@ -880,15 +896,34 @@ internal fun terminalGeometryMatches(
 
 enum class SftpTransferStatus { InProgress, Success, Failure }
 
-enum class SftpSortOption(val label: String) {
-    NameAsc("Name A-Z"),
-    NameDesc("Name Z-A"),
-    ModifiedAsc("Modified oldest"),
-    ModifiedDesc("Modified newest"),
-    SizeAsc("Size smallest"),
-    SizeDesc("Size largest"),
-    TypeFoldersFirst("Folders first"),
-    TypeFilesFirst("Files first"),
+/** A Files or share listing's order, saved by name (`sftp_sort`); each is one [FileSortField], one way. */
+enum class SftpSortOption {
+    NameAsc,
+    NameDesc,
+    ModifiedAsc,
+    ModifiedDesc,
+    SizeAsc,
+    SizeDesc,
+    TypeFoldersFirst,
+    TypeFilesFirst;
+
+    /** This order as its field and direction, for the sort menu. */
+    val choice: SortChoice<FileSortField>
+        get() = FileSortField.entries.first { this == it.natural || this == it.reversed }
+            .let { SortChoice(it, if (this == it.natural) SortDirection.Natural else SortDirection.Reversed) }
+}
+
+/**
+ * The fields Files and shares sort by: Name A to Z, Modified newest first, Size largest first and
+ * Type folders first, each its own way first ([natural]) and then the other ([reversed]).
+ */
+enum class FileSortField(@androidx.annotation.StringRes val label: Int, val natural: SftpSortOption, val reversed: SftpSortOption, val naturalUp: Boolean) {
+    Name(R.string.sort_field_name, SftpSortOption.NameAsc, SftpSortOption.NameDesc, true),
+    Modified(R.string.sort_field_modified, SftpSortOption.ModifiedDesc, SftpSortOption.ModifiedAsc, false),
+    Size(R.string.sort_field_size, SftpSortOption.SizeDesc, SftpSortOption.SizeAsc, false),
+    Type(R.string.sort_field_type, SftpSortOption.TypeFoldersFirst, SftpSortOption.TypeFilesFirst, true);
+
+    fun option(direction: SortDirection): SftpSortOption = if (direction == SortDirection.Natural) natural else reversed
 }
 
 data class SftpTransferItem(
@@ -1837,7 +1872,16 @@ class AppViewModel @JvmOverloads constructor(
     // MONITOR SCREEN METRIC HISTORY & EXPANSION STATE
     /** Index into [MonitorTab.entries]. */
     var activeMonitorTab by mutableStateOf(0)
-    var processSort by mutableStateOf(ProcessSort.Cpu)
+    /** The Processes sort the user chose, and its direction; both saved (`process_sort`, `process_sort_direction`). */
+    var processSort by mutableStateOf(ProcessSort.Cpu); private set
+    var processSortDirection by mutableStateOf(SortDirection.Natural); private set
+
+    /**
+     * The sort the Processes list shows: [processSort], or CPU on a host that does not report the
+     * disk or GPU use it sorts by. The choice stays saved for the hosts that do.
+     */
+    val shownProcessSort: ProcessSort
+        get() = if ((processSort == ProcessSort.Disk && !processDiskReported) || (processSort == ProcessSort.Gpu && !processGpuReported)) ProcessSort.Cpu else processSort
     var expandedProcessPid by mutableStateOf<Int?>(null)
     var logFilterType by mutableStateOf("ALL")
     var isLogsLive by mutableStateOf(true)
@@ -3611,6 +3655,8 @@ class AppViewModel @JvmOverloads constructor(
                 hostSort = HostSort.fromSetting(list.find { it.key == "host_sort" }?.value)
                 hostSortDirection = SortDirection.fromSetting(list.find { it.key == HOST_SORT_DIRECTION_KEY }?.value)
                 termSessionScope = TermSessionScope.fromSetting(list.find { it.key == TERM_SESSION_SCOPE_KEY }?.value)
+                processSort = ProcessSort.fromSetting(list.find { it.key == PROCESS_SORT_KEY }?.value)
+                processSortDirection = SortDirection.fromSetting(list.find { it.key == PROCESS_SORT_DIRECTION_KEY }?.value)
                 broadcastInTmux = list.find { it.key == "broadcast_in_tmux" }?.value?.toBooleanStrictOrNull() ?: false
                 broadcastBatchSize = list.find { it.key == "broadcast_batch_size" }?.value?.toIntOrNull()
                     ?.takeIf { it in BROADCAST_BATCH_SIZES } ?: 0
@@ -5981,32 +6027,47 @@ class AppViewModel @JvmOverloads constructor(
     var pendingRunbookConfirm by mutableStateOf(false)
 
     /**
-     * Opens Fleet → Broadcast with [ruleId]'s runbook as the command and [serverId] as the only
-     * target, then asks to run it. While another broadcast runs, it only shows that one, which it
-     * leaves alone. Does nothing when the rule has no runbook (any more).
+     * The host whose alert's runbook is open in Fleet's Broadcast, in a popup over the current
+     * screen ([openRunbook]); null when none is.
+     */
+    var runbookHostId by mutableStateOf<Int?>(null)
+        private set
+
+    /**
+     * VPN tunnels, opened over the host or share whose tunnel is down so it is fixed where it was
+     * found (owner, 2026-12-08: no screen jumps).
+     */
+    var tunnelsPopupOpen by mutableStateOf(false)
+
+    fun closeRunbook() {
+        runbookHostId = null
+        pendingRunbookConfirm = false
+    }
+
+    /**
+     * Opens Fleet's Broadcast in a popup over the current screen (owner, 2026-12-08: no screen
+     * jumps) with [ruleId]'s runbook as the command and [serverId] as the only target, then asks to
+     * run it. While another broadcast runs, it only shows that one, which it leaves alone. Does
+     * nothing when the rule has no runbook (any more).
      */
     fun openRunbook(ruleId: Int, serverId: Int) {
         viewModelScope.launch {
             val rule = repository.getAllRules().find { it.id == ruleId } ?: return@launch
             val script = rule.runbookScriptId?.let { id -> repository.getAllScripts().find { it.id == id } } ?: return@launch
             if (repository.getServerById(serverId) == null) return@launch
-            fleetTabIndex = FleetTab.Broadcast.ordinal
-            if (isBroadcastExecuting) {
-                navigateTo(Screen.Fleet)
-                return@launch
-            }
+            runbookHostId = serverId
+            if (isBroadcastExecuting) return@launch
             broadcastTargetMode = FleetTargetMode.Servers
             broadcastTargetServerIds.clear()
             broadcastTargetServerIds.add(serverId)
             broadcastCommandText = script.command
             broadcastPreset = script
-            navigateTo(Screen.Fleet)
             pendingRunbookConfirm = true
         }
     }
 
     // CRUDS FOR SERVERS
-    fun addServer(name: String, host: String, port: Int, username: String, group: String?, authType: String, notes: String, keepAlive: Int, compression: Boolean, proxy: String, password: String? = null, keyAlias: String? = null, profileId: Int? = null, createProfile: Boolean = false, serverColor: String = "Default", sudoPassword: String = "", proxyType: String = "none", proxyHost: String = "", proxyPort: Int = 0, proxyUser: String = "", proxyPassword: String = "", proxyKeyAlias: String? = null, persistentSession: Boolean = false, agentForwarding: Boolean = false, tunnelId: Int? = null, tunnelHost: String = "", tags: String = "", onResult: (String?) -> Unit) {
+    fun addServer(name: String, host: String, port: Int, username: String, group: String?, authType: String, notes: String, keepAlive: Int, compression: Boolean, proxy: String, password: String? = null, keyAlias: String? = null, profileId: Int? = null, createProfile: Boolean = false, serverColor: String = "Default", sudoPassword: String = "", proxyType: String = "none", proxyHost: String = "", proxyPort: Int = 0, proxyUser: String = "", proxyPassword: String = "", proxyKeyAlias: String? = null, persistentSession: Boolean = false, agentForwarding: Boolean = false, tunnelId: Int? = null, tunnelHost: String = "", tags: String = "", inFleet: Boolean = true, autoRefresh: Boolean = true, onResult: (String?) -> Unit) {
         viewModelScope.launch {
             // Username/password live on the credential profile when authType == "profile", so the
             // form leaves the username field greyed out and empty; only require it for the other
@@ -6078,6 +6139,8 @@ class AppViewModel @JvmOverloads constructor(
                 tunnelId = tunnelId,
                 tunnelHost = tunnelHost.trim(),
                 tags = HostTags.format(HostTags.parse(tags)),
+                inFleet = inFleet,
+                autoRefresh = autoRefresh,
             )
             val newId = try {
                 repository.saveUniqueServer(server)
@@ -7426,49 +7489,27 @@ class AppViewModel @JvmOverloads constructor(
     var pendingNewServerPrefill by mutableStateOf<NewServerPrefill?>(null)
         private set
 
-    /** Open the Add-server sheet for a discovered host, addressed by IP on the SSH port the scan found open (22 otherwise). */
-    fun addServerFromScan(host: ScannedHost) {
-        pendingNewServerPrefill = NewServerPrefill(
-            host = host.ip,
-            suggestedName = host.displayName,
-            port = host.sshPort ?: LanScan.SSH_PORT,
-        )
-        requestAddServerFromShortcut()
-    }
-
     /**
-     * One-shot prefills for the SNMP and Proxmox VE screens' Add dialogs, from a scan result: the
-     * dialog opens filled in, and nothing is saved until the user saves it there.
+     * What Host Scan's "Add as …" opens for [host], where the scan is (owner, 2026-12-08: no jump to
+     * another screen): the Add-server form addressed by IP on the SSH port the scan found open (22
+     * otherwise); the SNMP device form with "public" over v2c when that answered, else v3 for its
+     * user; or the Proxmox VE form for its API token. Null when the scan found no such service.
      */
-    var pendingSnmpPrefill by mutableStateOf<SnmpDeviceEntity?>(null)
-    var pendingProxmoxPrefill by mutableStateOf<ProxmoxServerEntity?>(null)
-
-    /** Opens Tools › SNMP devices with a device found by the scan in its Add dialog: "public" over v2c when that answered, else v3 for its user. */
-    fun addSnmpDeviceFromScan(host: ScannedHost) {
-        val snmp = host.snmp ?: return
-        val port = hostScanSnmpPort.trim().toIntOrNull() ?: SnmpDevices.DEFAULT_PORT
-        pendingSnmpPrefill = SnmpDeviceEntity(
-            name = snmp.system?.name?.takeIf { it.isNotBlank() } ?: host.displayName,
-            host = host.ip,
-            port = port,
-            version = if (snmp.v2c) 2 else 3,
-            community = if (snmp.v2c) SnmpDiscovery.COMMUNITY else "",
-        )
-        navigateTo(Screen.Snmp)
-    }
-
-    /** Opens Tools › Proxmox VE with a server found by the scan in its Add dialog, for its API token. */
-    fun addProxmoxFromScan(host: ScannedHost) {
-        val port = host.proxmoxPort ?: return
-        pendingProxmoxPrefill = ProxmoxServerEntity(name = host.displayName, host = host.ip, port = port)
-        navigateTo(Screen.Proxmox)
-    }
-
-    /** Tools › SNMP devices' "Find devices": Host Scan, where a scan the user starts looks for them. */
-    fun openHostScan() {
-        hostScanSnmp = true
-        openNetworkTab(NetworkTab.HOST_SCAN)
-    }
+    fun scanAdds(host: ScannedHost): List<ScanAdd> = listOfNotNull(
+        ScanAdd.Host(NewServerPrefill(host = host.ip, suggestedName = host.displayName, port = host.sshPort ?: LanScan.SSH_PORT)),
+        host.snmp?.let { snmp ->
+            ScanAdd.Snmp(
+                SnmpDeviceEntity(
+                    name = snmp.system?.name?.takeIf { it.isNotBlank() } ?: host.displayName,
+                    host = host.ip,
+                    port = hostScanSnmpPort.trim().toIntOrNull() ?: SnmpDevices.DEFAULT_PORT,
+                    version = if (snmp.v2c) 2 else 3,
+                    community = if (snmp.v2c) SnmpDiscovery.COMMUNITY else "",
+                ),
+            )
+        },
+        host.proxmoxPort?.let { port -> ScanAdd.Proxmox(ProxmoxServerEntity(name = host.displayName, host = host.ip, port = port)) },
+    )
 
     fun consumeNewServerPrefill() {
         pendingNewServerPrefill = null
@@ -11552,11 +11593,8 @@ class AppViewModel @JvmOverloads constructor(
                 processDiskReported = usage.disk.isNotEmpty()
                 processGpuReported = usage.gpuReported
                 processMissingTool = usage.missingTool
-                // A Disk or GPU sort chosen on another host may not apply to this one.
-                if ((processSort == ProcessSort.Disk && !processDiskReported) || (processSort == ProcessSort.Gpu && !processGpuReported)) {
-                    processSort = ProcessSort.Cpu
-                }
-                processes = sortProcesses(list, processSort)
+                // A Disk or GPU sort chosen on another host may not apply to this one (shownProcessSort).
+                processes = sortProcesses(list, shownProcessSort, processSortDirection)
             } finally {
                 if (processesJob == coroutineContext[Job]) processesLoading = false
             }
@@ -11564,9 +11602,12 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Re-sorts the loaded list; sampling disk and GPU again would cost another second for nothing. */
-    fun sortProcessesBy(sort: ProcessSort) {
-        processSort = sort
-        processes = sortProcesses(processes, sort)
+    fun sortProcessesBy(choice: SortChoice<ProcessSort>) {
+        processSort = choice.field
+        processSortDirection = choice.direction
+        saveSetting(PROCESS_SORT_KEY, choice.field.settingValue)
+        saveSetting(PROCESS_SORT_DIRECTION_KEY, choice.direction.settingValue)
+        processes = sortProcesses(processes, shownProcessSort, processSortDirection)
     }
 
     // ── SYSTEM SPECS (Monitor › Specs and the Hosts ⋮ menu) ──
@@ -15650,7 +15691,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         // One answer covers this run's hosts; the next run with sudo asks again.
-        val hosts = resolvedIds?.let { ids -> servers.value.filter { it.id in ids } } ?: servers.value.filter { broadcastTargets.matches(it) }
+        val hosts = resolvedIds?.let { ids -> servers.value.filter { it.id in ids } } ?: fleetHosts(servers.value).filter { broadcastTargets.matches(it) }
         askSudoForFleet(hosts) { startFleetBroadcast(command, resolvedIds, paramValues, source, push, sudo = true) }
     }
 
@@ -15699,9 +15740,12 @@ class AppViewModel @JvmOverloads constructor(
                 // so do not silently drop an explicitly confirmed host here; attempt it and surface
                 // the real SSH result for that row.
                 // In the confirmed order, which a rolling run's batches follow.
-                resolvedIds != null -> allServers.associateBy { it.id }.let { byId -> resolvedIds.distinct().mapNotNull(byId::get) }
+                // A host left out of Fleet since (a retry of an older run) is not run on, except
+                // by its own alert's runbook.
+                resolvedIds != null -> (if (source == FleetRunHistory.SOURCE_RUNBOOK) allServers else fleetHosts(allServers))
+                    .associateBy { it.id }.let { byId -> resolvedIds.distinct().mapNotNull(byId::get) }
                 // Online hosts, and hosts with auto refresh off only when picked by name.
-                else -> fleetRunHosts(targets, allServers)
+                else -> fleetRunHosts(targets, fleetHosts(allServers))
             }
             if (selected.isEmpty()) {
                 isBroadcastExecuting = false
@@ -17431,6 +17475,7 @@ class AppViewModel @JvmOverloads constructor(
                 put("tags", s.tags)
                 s.tmuxControlMode?.let { put("tmuxControlMode", it) }
                 put("autoRefresh", s.autoRefresh)
+                put("inFleet", s.inFleet)
             })
         }
         val keyArr = org.json.JSONArray()
@@ -18486,6 +18531,7 @@ class AppViewModel @JvmOverloads constructor(
                                     tmuxControlMode = jsonNullableBoolean(o, "tmuxControlMode"),
                                     // Backups from before it was a choice: checked by itself, as then.
                                     autoRefresh = o.optBoolean("autoRefresh", true),
+                                    inFleet = o.optBoolean("inFleet", true),
                                 )
                             ).toInt()
                             if (oldId != 0) serverIdMap[oldId] = newId

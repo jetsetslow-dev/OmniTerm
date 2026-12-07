@@ -24,8 +24,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -265,7 +263,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                         },
                         browsable = viewModel.isShareBrowsable(share),
                         tunnelDown = viewModel.shareTunnelDownReasons[share.id],
-                        onOpenTunnels = { viewModel.navigateTo(Screen.VpnTunnels) },
+                        onOpenTunnels = { viewModel.tunnelsPopupOpen = true },
                         onBrowse = { viewModel.openShareBrowser(share) },
                         onTest = {
                             dismissKeyboard()
@@ -625,7 +623,6 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     var renameTarget by remember { mutableStateOf<SftpFile?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var menuForName by remember { mutableStateOf<String?>(null) }
-    var sortMenuExpanded by remember { mutableStateOf(false) }
     val copyToClipboard = rememberClipboardCopy()
     val selectionMode = viewModel.shareSelectionMode
     val selectedShareFiles = viewModel.shareEntries.filter { it.name in viewModel.shareSelected && !it.isDirectory }
@@ -782,25 +779,12 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                     tint = if (viewModel.shareSearchActive) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            // Sort menu.
-            Box {
-                IconButton(onClick = { sortMenuExpanded = true }) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Sort,
-                        contentDescription = stringResource(R.string.sort),
-                        tint = if (viewModel.shareSortOption != SftpSortOption.NameAsc) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                OverflowDropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
-                    SortMenuItems(
-                        choices = SftpSortOption.entries,
-                        selected = viewModel.shareSortOption,
-                        label = { it.label },
-                        onPick = { viewModel.chooseShareSortOption(it); sortMenuExpanded = false },
-                        fontSize = 13.sp,
-                    )
-                }
-            }
+            SortMenu(
+                fields = fileSortFields(viewModel.shareSortOption, "share.sort") { viewModel.chooseShareSortOption(it) },
+                contentDescription = stringResource(R.string.sort),
+                changed = viewModel.shareSortOption != SftpSortOption.NameAsc,
+                fontSize = 13.sp,
+            )
             IconButton(
                 onClick = { viewModel.loadShareDir(viewModel.sharePath.ifBlank { null }) },
                 enabled = !viewModel.shareLoading,
@@ -1653,7 +1637,6 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showNewFileDialog by remember { mutableStateOf(false) }
     var showSudoConfirmDialog by remember { mutableStateOf(false) }
-    var sortMenuExpanded by remember { mutableStateOf(false) }
     val copyToClipboard = rememberClipboardCopy()
 
     // Editable path bar: tap the path to type a destination and jump straight there.
@@ -1939,30 +1922,13 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 tint = if (viewModel.sftpSearchActive) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Box {
-                            CompactSftpIconButton(onClick = { sortMenuExpanded = true }) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.Sort,
-                                    contentDescription = stringResource(R.string.sort_files),
-                                    tint = if (viewModel.sftpSortOption != SftpSortOption.NameAsc) OmniTheme.status.info else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            OverflowDropdownMenu(
-                                expanded = sortMenuExpanded,
-                                onDismissRequest = { sortMenuExpanded = false },
-                            ) {
-                                SortMenuItems(
-                                    choices = SftpSortOption.entries,
-                                    selected = viewModel.sftpSortOption,
-                                    label = { it.label },
-                                    onPick = {
-                                        viewModel.chooseSftpSortOption(it)
-                                        sortMenuExpanded = false
-                                    },
-                                    fontSize = 13.sp,
-                                )
-                            }
-                        }
+                        SortMenu(
+                            fields = fileSortFields(viewModel.sftpSortOption, "sftp.sort") { viewModel.chooseSftpSortOption(it) },
+                            contentDescription = stringResource(R.string.sort_files),
+                            changed = viewModel.sftpSortOption != SftpSortOption.NameAsc,
+                            fontSize = 13.sp,
+                            button = { onClick, icon -> CompactSftpIconButton(onClick = onClick) { icon() } },
+                        )
                         CompactSftpIconToggleButton(checked = viewModel.showSftpHidden, onCheckedChange = { viewModel.toggleSftpHidden() }) {
                             Icon(
                                 if (viewModel.showSftpHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
@@ -2707,11 +2673,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                     Column {
                         Text(stringResource(R.string.all_file_operations_will_run_as))
                         Spacer(Modifier.height(12.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = dontShowAgain, onCheckedChange = { dontShowAgain = it })
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.don_t_show_again), fontSize = 13.sp)
-                        }
+                        CheckboxRow(dontShowAgain, { dontShowAgain = it }, stringResource(R.string.don_t_show_again), fontSize = 13.sp)
                     }
                 },
                 confirmButton = {
@@ -3651,3 +3613,13 @@ private fun NewNameDialog(@StringRes title: Int, @StringRes label: Int, onDismis
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }
+
+/** A Files or share listing's sort fields ([SortMenu]) for [current], tagged [tagPrefix]. */
+private fun fileSortFields(current: SftpSortOption, tagPrefix: String, onChoose: (SftpSortOption) -> Unit) = SortFields(
+    fields = FileSortField.entries,
+    choice = current.choice,
+    naturalUp = FileSortField::naturalUp,
+    label = { stringResource(it.label) },
+    onChoose = { onChoose(it.field.option(it.direction)) },
+    tag = { "$tagPrefix.${it.name.lowercase()}" },
+)

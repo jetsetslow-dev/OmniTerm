@@ -12,12 +12,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
@@ -1400,6 +1398,14 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         )
                     }
 
+                    // An alert's runbook, in Fleet's Broadcast over whatever screen asked for it.
+                    RunbookPopup(viewModel)
+                    if (viewModel.tunnelsPopupOpen) {
+                        ToolPopup(stringResource(R.string.vpn_title), "vpn.popup", onDismiss = { viewModel.tunnelsPopupOpen = false }) {
+                            Box(Modifier.fillMaxWidth().fillMaxHeight()) { VpnTunnelsToolView(viewModel, inPopup = true) }
+                        }
+                    }
+
                     // Biometric/PIN gate for privileged (sudo) actions, shown when one is staged.
                     SudoAuthDialog(viewModel)
 
@@ -2108,7 +2114,6 @@ fun ServersMainView(viewModel: AppViewModel) {
     var showBulkGroupDialog by remember { mutableStateOf(false) }
     var bulkGroupName by remember { mutableStateOf("") }
     var scoreDialogServer by remember { mutableStateOf<ServerEntity?>(null) }
-    var showSortMenu by remember { mutableStateOf(false) }
     val hostLimitReached = viewModel.hasHostLimit && srvList.size >= viewModel.hostLimit
     val wolTargets by viewModel.wolTargets.collectAsStateWithLifecycle()
     val copyWithConfirmation = rememberCopyWithConfirmation()
@@ -2188,32 +2193,12 @@ fun ServersMainView(viewModel: AppViewModel) {
                 // Compact auto-refresh countdown lives inline in the toolbar (no dedicated row).
                 RefreshCountdown(viewModel.lastTelemetryStartMs, viewModel.telemetryIntervalMs, size = 26.dp)
                 Spacer(modifier = Modifier.width(4.dp))
-                Box {
-                    IconButton(onClick = { showSortMenu = true }) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Sort,
-                            contentDescription = stringResource(R.string.sort_hosts),
-                            tint = if (viewModel.hostSort != HostSort.Name || viewModel.hostSortDirection != SortDirection.Natural) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                OmniTheme.status.muted
-                            },
-                        )
-                    }
-                    // Each order both ways (owner, 2026-12-01): online or offline first, CPU high or low first, ...
-                    OverflowDropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                        SortMenuItems(
-                            choices = HostOrder.ALL,
-                            selected = HostOrder(viewModel.hostSort, viewModel.hostSortDirection),
-                            label = { stringResource(hostOrderLabel(it)) },
-                            onPick = { order ->
-                                showSortMenu = false
-                                viewModel.updateHostSort(order.sort, order.direction)
-                            },
-                            tag = { "hosts.sort.${it.sort.settingValue}.${it.direction.settingValue}" },
-                        )
-                    }
-                }
+                // One entry per order, with an arrow on the one in use; a second tap turns it round (owner, 2026-12-08).
+                SortMenu(
+                    fields = hostSortFields(viewModel),
+                    contentDescription = stringResource(R.string.sort_hosts),
+                    changed = viewModel.hostSort != HostSort.Name || viewModel.hostSortDirection != SortDirection.Natural,
+                )
                 IconButton(
                     onClick = {
                         viewModel.isMultiSelectMode = !viewModel.isMultiSelectMode
@@ -2700,7 +2685,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 val tunnelDown = viewModel.tunnelDownReasons[server.id]
                                                 if (tunnelDown != null) {
                                                     // The host was not tried: its tunnel carries nothing. Say why, and where to fix it.
-                                                    TunnelDownNotice(tunnelDown, "server.tunnelDown.${server.id}") { viewModel.navigateTo(Screen.VpnTunnels) }
+                                                    TunnelDownNotice(tunnelDown, "server.tunnelDown.${server.id}") { viewModel.tunnelsPopupOpen = true }
                                                 } else {
                                                 Text(stringResource(R.string.automatic_ssh_check_failed), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = OmniTheme.status.error)
                                                 Text(
@@ -3147,6 +3132,8 @@ fun AddServerSheet(
     var user by remember { mutableStateOf(src?.username ?: prefillAddress?.username ?: "") }
     var group by remember { mutableStateOf(src?.groupName ?: "Default") }
     var tags by remember { mutableStateOf(src?.tags.orEmpty()) }
+    var inFleet by remember { mutableStateOf(src?.inFleet ?: true) }
+    var autoRefresh by remember { mutableStateOf(src?.autoRefresh ?: true) }
     var serverColor by remember { mutableStateOf(OmniColors.hostColorName(src?.serverColor ?: "Default")) }
 
     // Existing group labels (so a typo can't silently fork a new label).
@@ -3335,9 +3322,12 @@ fun AddServerSheet(
                     proxyKeyAlias = proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
                     tunnelId = tunnelId,
                     tunnelHost = tunnelHost.trim().takeIf { tunnelId != null }.orEmpty(),
+                    inFleet = inFleet,
                 )
             ) { error ->
                 savingServer = false
+                // Through the host's own switch, which pauses or resumes its checks and alerts.
+                if (error == null && autoRefresh != serverToEdit.autoRefresh) viewModel.setAutoRefresh(serverToEdit.id, autoRefresh)
                 if (error == null) onDismiss() else errorText = error
             }
         } else {
@@ -3374,6 +3364,8 @@ fun AddServerSheet(
                 tunnelId = tunnelId,
                 tunnelHost = tunnelHost.trim().takeIf { tunnelId != null }.orEmpty(),
                 tags = tags,
+                inFleet = inFleet,
+                autoRefresh = autoRefresh,
             ) { err ->
                 savingServer = false
                 if (err != null) {
@@ -3541,6 +3533,17 @@ fun AddServerSheet(
                                 }
                             }
                         }
+                        // Fleet's group, tag and All online picks, its lists and its runs include this
+                        // host unless it is left out here (owner, 2026-12-08).
+                        CheckboxRow(
+                            inFleet, { inFleet = it }, stringResource(R.string.server_in_fleet),
+                            detail = stringResource(R.string.server_in_fleet_detail), tag = "server.inFleet",
+                        )
+                        // Auto refresh was only in the host's ⋮ menu; the form shows it too.
+                        CheckboxRow(
+                            autoRefresh, { autoRefresh = it }, stringResource(R.string.server_auto_refresh),
+                            detail = stringResource(R.string.server_auto_refresh_detail), tag = "server.autoRefresh",
+                        )
 
                         HostColorPicker(selectedColor = serverColor, onColorSelected = { serverColor = it })
                     }
@@ -3587,10 +3590,10 @@ fun AddServerSheet(
                                 onForgetStoredChange = { forgetPassword = it },
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = saveProfile, onCheckedChange = { saveProfile = it })
-                                Text(stringResource(R.string.save_securely_to_credential_store), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            CheckboxRow(
+                                saveProfile, { saveProfile = it }, stringResource(R.string.save_securely_to_credential_store),
+                                fontSize = 12.sp, labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             if (saveProfile) {
                                 Text(stringResource(R.string.a_new_credentials_profile_will_be), fontSize = 11.sp, color = OmniTheme.status.ok, modifier = Modifier.padding(start = 12.dp))
                             } else {
@@ -3660,32 +3663,15 @@ fun AddServerSheet(
                                 )
                             }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = compression, onCheckedChange = { compression = it })
-                            Text(stringResource(R.string.use_ssh_payload_compression))
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = persistentSession, onCheckedChange = { persistentSession = it })
-                            Column {
-                                Text(stringResource(R.string.persistent_session_tmux))
-                                Text(
-                                    stringResource(R.string.runs_shells_inside_tmux_so_a),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = agentForwarding, onCheckedChange = { agentForwarding = it })
-                            Column {
-                                Text(stringResource(R.string.forward_ssh_agent_ssh_a))
-                                Text(
-                                    stringResource(R.string.lets_onward_ssh_hops_from_this),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+                        CheckboxRow(compression, { compression = it }, stringResource(R.string.use_ssh_payload_compression), tag = "server.compression")
+                        CheckboxRow(
+                            persistentSession, { persistentSession = it }, stringResource(R.string.persistent_session_tmux),
+                            detail = stringResource(R.string.runs_shells_inside_tmux_so_a), tag = "server.persistent",
+                        )
+                        CheckboxRow(
+                            agentForwarding, { agentForwarding = it }, stringResource(R.string.forward_ssh_agent_ssh_a),
+                            detail = stringResource(R.string.lets_onward_ssh_hops_from_this), tag = "server.agentForwarding",
+                        )
                         StoredSecretField(
                             value = sudoPassword,
                             onValueChange = { sudoPassword = it },
@@ -3895,16 +3881,12 @@ private fun AutoRefreshOffLine(viewModel: AppViewModel, server: ServerEntity) {
     )
 }
 
-/** The Hosts sort menu's name for [order], saying which way it runs. */
-@androidx.annotation.StringRes
-internal fun hostOrderLabel(order: HostOrder): Int {
-    val natural = order.direction == SortDirection.Natural
-    return when (order.sort) {
-        HostSort.Name -> if (natural) R.string.sort_by_name else R.string.sort_by_name_reversed
-        HostSort.Status -> if (natural) R.string.sort_by_status else R.string.sort_by_status_reversed
-        HostSort.Health -> if (natural) R.string.sort_by_health else R.string.sort_by_health_reversed
-        HostSort.Latency -> if (natural) R.string.sort_by_latency else R.string.sort_by_latency_reversed
-        HostSort.Cpu -> if (natural) R.string.sort_by_cpu else R.string.sort_by_cpu_reversed
-        HostSort.Memory -> if (natural) R.string.sort_by_memory else R.string.sort_by_memory_reversed
-    }
-}
+/** The Hosts list's sort fields ([SortMenu]): each order's own way is the one it always had. */
+internal fun hostSortFields(viewModel: AppViewModel) = SortFields(
+    fields = HostSort.entries,
+    choice = SortChoice(viewModel.hostSort, viewModel.hostSortDirection),
+    naturalUp = HostSort::naturalUp,
+    label = { stringResource(it.label) },
+    onChoose = { viewModel.updateHostSort(it.field, it.direction) },
+    tag = { "hosts.sort.${it.settingValue}" },
+)
