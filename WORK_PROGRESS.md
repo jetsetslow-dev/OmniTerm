@@ -1,3 +1,36 @@
+# A note on Tailscale tunnels whose Headscale is older than 0.29.8 (app lane, 2026-12-07)
+
+The record of this pull request, from `main` after #174. Lane: app. The owner's decision for users
+on older Headscale, after the Tailscale 1.106.4 pull request found why 1.106 could not reach older
+devices: README plus a note on the tunnel. Merge it after that pull request: its device test expects
+the repository's Headscale fixture at 0.29.8, which that pull request brings.
+
+## User-visible changes
+
+- A Tailscale tunnel whose control server is a Headscale older than 0.29.8 shows a note in orange on
+  its card under **Tools → VPN tunnels**: the version the server reports, why devices on Tailscale
+  1.106 or newer and devices on older versions cannot reach each other through it, and the fix
+  (Headscale 0.29.8 or newer). The note never stops the tunnel and stays while it runs.
+- To know, the tunnel asks the server for its public `/version` page once each time it starts,
+  without delaying the start. Tailscale's own control server is never asked; a server without that
+  page, or one that does not answer within 5 seconds, gets no note. README and PRIVACY.md say so.
+
+## Changes
+
+- `tunnel/omnitunnel/headscale.go`: `headscaleAdvice` reads `/version` (5 s, at most 4 KiB, no
+  proxy or cookies, redirects only on the same host), takes it as Headscale's only when it has
+  Headscale's fields (`version`, `commit`, `go`), and compares x.y.z with 0.29.8
+  (headscale#3724). `tailscale.go` runs it once beside the start and keeps the answer apart from
+  the start's notes, which a running node clears; `Tunnel.Advice()` gives it to the app ("" for
+  WireGuard, Nebula and Cloudflare Access).
+- App: `RunningTunnel.advice`, `TunnelStatus.advice`, and the tunnel card's note
+  (`vpn.advice.<id>`, 12 sp, the theme's warning colour, as other notes). No new setting, so
+  nothing new to back up.
+
+## Validation
+
+(filled in when the tests and the gate finish)
+
 # Pull request lanes, a lean push gate and testing at the source (owner, 2026-11-30)
 
 The record of this pull request, from `main` after #167. Shipping #162 took 8 h 25 min from the

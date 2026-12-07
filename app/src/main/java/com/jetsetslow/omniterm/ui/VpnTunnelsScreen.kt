@@ -159,7 +159,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun TunnelCard(
+internal fun TunnelCard(
     tunnel: TunnelEntity,
     status: TunnelStatus?,
     problem: String?,
@@ -198,6 +198,9 @@ private fun TunnelCard(
             )
             (problem ?: status?.problem?.takeIf { it.isNotEmpty() })?.let {
                 Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.problem.${tunnel.id}"))
+            }
+            status?.advice?.takeIf { it.isNotEmpty() }?.let {
+                Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("vpn.advice.${tunnel.id}"))
             }
             Text(
                 if (users.isEmpty()) stringResource(R.string.vpn_used_by_none) else stringResource(R.string.vpn_used_by, users.joinToString(", ")),

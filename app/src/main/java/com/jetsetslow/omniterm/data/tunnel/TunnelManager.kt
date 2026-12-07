@@ -34,6 +34,8 @@ data class TunnelStatus(
     val addresses: String = "",
     /** What the user should know about the tunnel now, or "". */
     val problem: String = "",
+    /** What the user should know that does not stop the tunnel (an old Headscale), or "". */
+    val advice: String = "",
 )
 
 /** What a connection through a tunnel carries. Every caller of [TunnelManager.dial] says which. */
@@ -406,7 +408,7 @@ object TunnelManager {
 
     private fun status(run: Running): TunnelStatus {
         val t = run.tunnel
-        return TunnelStatus(t.connections, t.lastHandshake, t.bytesIn, t.bytesOut, t.state, t.authUrl, t.addresses, t.problem)
+        return TunnelStatus(t.connections, t.lastHandshake, t.bytesIn, t.bytesOut, t.state, t.authUrl, t.addresses, t.problem, t.advice)
     }
 
     private fun fingerprint(kind: String, config: String): String =
