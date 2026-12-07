@@ -86,6 +86,13 @@ None in the app. For contributors (CONTRIBUTING.md):
   list, so the step died in 12 s with UnsupportedOperationException and 0 tests. The
   disassembled task shows the `List.remove` on the `ListProperty`'s value. Found by the timing
   runs, guarded in `test-local-pr-check.sh`.
+- **The gate can take the machine lock itself.** On a shared machine it is heavy work that needs
+  the lock, and it relied on its caller to hold it. With `OMNITERM_MACHINE_LOCK` (a lock command
+  taking `try` and `release`) and `OMNITERM_MACHINE_LOCK_OWNER` set, it takes the lock before its
+  first step, stops with "nothing ran" while it is busy, and releases it when it ends, however it
+  ends. Without them it takes no lock, and AGENTS.md says the caller must hold one.
+  `test-local-pr-check.sh` runs the gate against a busy stand-in lock and checks the lock is given
+  back after a passing and a failing run.
 - **Release freeze** (AGENTS.md, `docs/RELEASE_RUNBOOK.md`). A release is the automatic `main`
   prerelease. While one ships, new requests go to the next pull request, except a security fix or
   "in this PR". A stable tag is made only when the owner says "prod release".
