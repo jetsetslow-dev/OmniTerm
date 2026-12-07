@@ -274,7 +274,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
-                items(items, key = { it.id }) { script ->
+                uniqueItems(items, key = { it.id }) { script ->
                     OmniCard(
                         modifier = Modifier
                             .fillMaxWidth()

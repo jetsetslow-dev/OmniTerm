@@ -6,6 +6,7 @@
     <string name="crash_clear_retry">Clear and try again</string>
     <string name="crash_report_github">Report on GitHub</string>
     <string name="crash_share_full">Share full report</string>
+    <string name="crash_save_file">Save report as file</string>
     <string name="crash_copy">Copy report</string>
     <string name="ad_debug_load_failed">[ads: failed code=%1$d — %2$s]</string>
     <string name="shortcut_new_host_short">New host</string>
@@ -1054,7 +1055,12 @@
     <string name="via">"via %1$s"</string>
     <string name="select_servers_for_widget">"Select Servers for Widget"</string>
     <!-- Moved from inline Compose parameters, conditional labels and Toasts. -->
-    <string name="no_browser_found_issue_link_copied">"No browser found — issue link copied to clipboard."</string>
+    <string name="crash_no_browser_report_copied">"No app here can open web links, so the full report was copied. Paste it into a new issue at github.com/jetsetslow-dev/OmniTerm/issues."</string>
+    <string name="crash_save_as_file">"Save as file"</string>
+    <string name="crash_report_saving">"Saving the report…"</string>
+    <string name="crash_report_saved">"Crash report saved."</string>
+    <string name="crash_report_not_saved">"Couldn't save the report: %1$s"</string>
+    <string name="no_app_saves_files">"No app on this device can save files."</string>
     <string name="couldn_t_share_the_report">"Couldn't share the report: %1$s"</string>
     <string name="crash_report_copied_to_clipboard">"Crash report copied to clipboard."</string>
     <string name="no_online_hosts_available_right_now">"No online hosts available right now."</string>
@@ -1377,12 +1383,18 @@
     <string name="forget_2">"Forget %1$s?"</string>
     <string name="remove_this_stack_from_omniterm_s">"Remove this stack from OmniTerm's list only. Nothing on the host is touched — the compose file stays where it is."</string>
     <string name="remove_images">"Remove Images?"</string>
-    <string name="permanently_remove_images">"Permanently remove %1$s images?"</string>
+    <string name="permanently_remove_images">"Remove the %1$s picked images? Each picked tag is removed, and an image goes with its last tag."</string>
     <string name="prune_unused_images">"Prune Unused Images?"</string>
     <string name="remove_all_images_not_currently_used">"Remove ALL images not currently used by a container (docker image prune -a). This may reclaim significant disk space and cannot be undone."</string>
     <string name="prune">"Prune"</string>
     <string name="remove_image">"Remove Image?"</string>
-    <string name="permanently_remove_image">"Permanently remove image %1$s:%2$s?"</string>
+    <string name="remove_image_tag">"Remove %1$s? Only this tag is removed; the image goes with its last tag."</string>
+    <string name="remove_untagged_image">"Permanently remove the untagged image %1$s?"</string>
+    <string name="image_in_use">"Image in use"</string>
+    <string name="image_in_use_message">"Containers use %1$s: %2$s. Remove it anyway? That forces the removal (rmi -f)."</string>
+    <string name="image_in_use_docker">"Docker keeps these containers."</string>
+    <string name="image_in_use_podman">"Podman deletes these containers too."</string>
+    <string name="remove_anyway">"Remove anyway"</string>
     <string name="remove_volumes">"Remove Volumes?"</string>
     <string name="permanently_remove_volumes">"Permanently remove %1$s volumes?"</string>
     <string name="prune_unused_volumes">"Prune Unused Volumes?"</string>

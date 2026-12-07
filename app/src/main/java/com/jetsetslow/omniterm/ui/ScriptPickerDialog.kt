@@ -83,7 +83,7 @@ fun ScriptPickerDialog(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        items(shown, key = { it.id }) { script ->
+                        uniqueItems(shown, key = { it.id }) { script ->
                             ListItem(
                                 content = { Text("${script.emoji} ${script.name}", fontWeight = FontWeight.Bold) },
                                 trailingContent = if (scriptTargetsAnyHost(script)) null else {

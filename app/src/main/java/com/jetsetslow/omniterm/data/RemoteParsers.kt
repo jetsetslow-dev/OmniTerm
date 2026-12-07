@@ -1007,14 +1007,40 @@ object RemoteCommands {
         return "${runtimeCommand(runtime)} $verb ${targets.joinToString(" ", transform = ::shellQuote)} 2>&1"
     }
 
-    fun dockerImageAction(id: String, action: String, runtime: String = ""): String {
-        val cr = runtimeCommand(runtime)
-        val verb = when (action) {
-            "remove" -> "rmi -f"
-            else -> action
-        }
-        return "$cr $verb ${shellQuote(id)} 2>&1"
+    /**
+     * What Remove on one Containers → Images row removes: that row's `repository:tag` only, so an
+     * image goes only with its last tag. A row with no tag (`<none>`) names its image by ID.
+     */
+    fun dockerImageRemoveTarget(image: SimDockerImage): String =
+        if (image.repository == "<none>" || image.tag == "<none>") image.id else "${image.repository}:${image.tag}"
+
+    /**
+     * Removes [images] (Images rows, Docker or Podman) as [dockerImageRemoveTarget] names each, in
+     * one command. Not forced: Docker and Podman refuse to remove an image a container uses, and the
+     * app then names those containers ([dockerImageUsers]) and asks again before [force].
+     */
+    fun dockerImagesRemove(images: List<SimDockerImage>, force: Boolean = false): String {
+        val rows = images.distinctBy { it.runtime to dockerImageRemoveTarget(it) }
+        require(rows.isNotEmpty()) { "No images" }
+        val verb = if (force) "rmi -f" else "rmi"
+        return rows.joinToString("; ") { "${runtimeCommand(it.runtime)} $verb ${shellQuote(dockerImageRemoveTarget(it))} 2>&1" }
     }
+
+    /** Marks each of [dockerImageUsers]'s rows still on the host; see [RemoteParsers.parseImageUsers]. */
+    const val IMAGE_LEFT_MARK = "---OMNITERM-IMAGE-LEFT---"
+
+    /**
+     * After a removal, for each of [images] whose target is still on the host: [IMAGE_LEFT_MARK]
+     * with the row's index, then each container made from its image, as `name (state)`.
+     */
+    fun dockerImageUsers(images: List<SimDockerImage>): String = images.mapIndexed { index, image ->
+        val cr = runtimeCommand(image.runtime)
+        // By the image's full ID, without `sha256:`: the list holds 12 characters of it, which
+        // Docker's `ancestor` filter resolves and Podman's compares whole.
+        "if ot_id=\$($cr image inspect --format '{{.Id}}' ${shellQuote(dockerImageRemoveTarget(image))} 2>/dev/null); then " +
+            "printf '%s\\n' '$IMAGE_LEFT_MARK$index'; " +
+            "$cr ps -a --filter \"ancestor=\${ot_id#sha256:}\" --format '{{.Names}} ({{.State}})' 2>/dev/null; fi"
+    }.joinToString("; ")
 
     fun dockerVolumeAction(name: String, action: String, runtime: String = ""): String {
         val cr = runtimeCommand(runtime)
@@ -1684,6 +1710,24 @@ object RemoteCommands {
 
 /** Pure parsers — deterministic, no I/O — so they can be unit-tested with captured output. */
 object RemoteParsers {
+    /**
+     * [RemoteCommands.dockerImageUsers]'s output: the index of each row whose removal left it on
+     * the host, with the containers made from its image (none when something else stopped it).
+     */
+    fun parseImageUsers(output: String): Map<Int, List<String>> {
+        val left = linkedMapOf<Int, MutableList<String>>()
+        var current: MutableList<String>? = null
+        for (raw in output.lineSequence()) {
+            val line = raw.trim()
+            when {
+                line.startsWith(RemoteCommands.IMAGE_LEFT_MARK) ->
+                    current = line.removePrefix(RemoteCommands.IMAGE_LEFT_MARK).toIntOrNull()?.let { left.getOrPut(it) { mutableListOf() } }
+                line.isNotEmpty() -> current?.add(line)
+            }
+        }
+        return left
+    }
+
 
     /**
      * What [RemoteCommands.folderSize] reported. [complete] is false when `du` could not read part

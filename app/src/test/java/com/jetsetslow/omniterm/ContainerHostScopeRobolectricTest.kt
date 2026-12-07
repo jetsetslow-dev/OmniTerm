@@ -114,15 +114,55 @@ class ContainerHostScopeRobolectricTest {
 
     @Test
     fun aBulkImageRemovalNamesEveryPickedImage() = withHosts { model, transport, a, _ ->
-        val images = listOf("sha256:1", "sha256:2").map {
-            SimDockerImage(id = it, repository = "nginx", tag = "latest", size = "", created = "")
+        val images = listOf("sha256:1" to "latest", "sha256:2" to "stable").map { (id, tag) ->
+            SimDockerImage(id = id, repository = "nginx", tag = tag, size = "", created = "", runtime = "podman")
         }
         withContext(main) { model.removeDockerImages(images, model.servers.value.single { it.id == a }) }
         withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        assertEquals("podman rmi 'nginx:latest' 2>&1; podman rmi 'nginx:stable' 2>&1", transport.streamed.single().second)
+    }
+
+    /**
+     * The owner's rule (2026-12-01): Remove on an Images row removes that tag only, and an image
+     * goes with its last tag; an untagged row is removed by its ID. Never forced at first: v0.9.300
+     * ran `rmi -f <image ID>`, which deleted every tag, and a container's image with them.
+     */
+    @Test
+    fun aRowRemovesItsOwnTagAndAnUntaggedRowItsImage() = withHosts { model, transport, a, _ ->
+        val oneImage = SimDockerImage(id = "38ed9b1a652d", repository = "ot/app", tag = "one", size = "", created = "")
+        val rows = listOf(oneImage, oneImage.copy(tag = "two"), SimDockerImage(id = "e4a62ba8eb89", repository = "<none>", tag = "<none>", size = "", created = ""))
+        withContext(main) { model.removeDockerImages(listOf(rows[0]), model.servers.value.single { it.id == a }) }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        assertEquals("docker rmi 'ot/app:one' 2>&1", transport.streamed.last().second)
+
+        withContext(main) { model.removeDockerImages(rows, model.servers.value.single { it.id == a }) }
+        withTimeout(5_000) { while (transport.streamed.size < 2) delay(10) }
         assertEquals(
-            images.joinToString("; ") { RemoteCommands.dockerImageAction(it.id, "remove", it.runtime) },
-            transport.streamed.single().second,
+            "docker rmi 'ot/app:one' 2>&1; docker rmi 'ot/app:two' 2>&1; docker rmi 'e4a62ba8eb89' 2>&1",
+            transport.streamed.last().second,
         )
+    }
+
+    /** A removal a container blocks is refused; the app names the containers, and forces only when asked again. */
+    @Test
+    fun anImageAContainerUsesIsForcedOnlyAfterNamingTheContainers() = withHosts { model, transport, a, _ ->
+        val hostA = model.servers.value.single { it.id == a }
+        val used = SimDockerImage(id = "38ed9b1a652d", repository = "ot/app", tag = "one", size = "", created = "", runtime = "podman")
+        val free = used.copy(tag = "two")
+        // The runtime refused ot/app:one (a container uses it) and removed ot/app:two.
+        transport.imageUsers = "${RemoteCommands.IMAGE_LEFT_MARK}0\nweb (exited)\nworker (running)\n"
+        withContext(main) { model.removeDockerImages(listOf(used, free), hostA) }
+        waitWhileOnMain(main) { model.imagesInUse == null }
+
+        val refused = checkNotNull(model.imagesInUse)
+        assertEquals(listOf(used), refused.images)
+        assertEquals(listOf("web (exited)", "worker (running)"), refused.containers)
+        assertEquals(a, refused.server.id)
+        assertEquals("nothing forced before the second answer", listOf("podman rmi 'ot/app:one' 2>&1; podman rmi 'ot/app:two' 2>&1"), transport.streamed.map { it.second })
+
+        withContext(main) { model.removeDockerImages(refused.images, refused.server, force = true) }
+        withTimeout(5_000) { while (transport.streamed.size < 2) delay(10) }
+        assertEquals("podman rmi -f 'ot/app:one' 2>&1", transport.streamed.last().second)
     }
 
     @Test
@@ -174,10 +214,15 @@ class ContainerHostScopeRobolectricTest {
     /** Answers the container probes, and records each streamed action with the host it ran on. */
     private class HostTransport : SshTransport {
         @Volatile var volumes = ""
+        /** What the host answers when asked which removed images are left and who uses them. */
+        @Volatile var imageUsers = ""
         val streamed = CopyOnWriteArrayList<Pair<String, String>>()
 
-        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String =
-            if (command == RemoteCommands.DOCKER_VOLUMES) volumes else ""
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = when {
+            command == RemoteCommands.DOCKER_VOLUMES -> volumes
+            RemoteCommands.IMAGE_LEFT_MARK in command -> imageUsers
+            else -> ""
+        }
 
         override suspend fun execStream(
             creds: SshCredentials,
