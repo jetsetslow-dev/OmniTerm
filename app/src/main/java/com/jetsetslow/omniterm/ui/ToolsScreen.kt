@@ -472,7 +472,7 @@ fun AlertPopupIncidentList(
         modifier = modifier.testTag("alerts-popup-list"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        items(active, key = { "active-${it.id}" }) { alert ->
+        uniqueItems(active, key = { "active-${it.id}" }) { alert ->
             AlertPopupIncidentCard(
                 alert = alert,
                 server = servers.find { it.id == alert.serverId },
@@ -494,7 +494,7 @@ fun AlertPopupIncidentList(
                 )
             }
         }
-        items(muted, key = { "muted-${it.id}" }) { alert ->
+        uniqueItems(muted, key = { "muted-${it.id}" }) { alert ->
             AlertPopupIncidentCard(
                 alert = alert,
                 server = servers.find { it.id == alert.serverId },
@@ -530,7 +530,7 @@ internal fun LazyListScope.pausedIncidents(
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
         )
     }
-    items(paused, key = { "paused-${it.id}" }) { alert ->
+    uniqueItems(paused, key = { "paused-${it.id}" }) { alert ->
         val server = servers.find { it.id == alert.serverId }
         OmniCard(modifier = Modifier.fillMaxWidth().testTag("alert.paused.${alert.id}"), leftAccent = OmniTheme.status.muted) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -5179,7 +5179,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                 }
             }
 
-            CrashHistoryCard()
+            CrashHistoryCard(viewModel.linkOpenInApp, MaterialTheme.colorScheme.surface.toArgb())
         }
     }
 }
@@ -5187,16 +5187,39 @@ fun AboutToolView(viewModel: AppViewModel) {
 /**
  * About → Crash history. Lists past crashes recorded on-device (see [com.jetsetslow.omniterm.data.CrashLog])
  * so a crash that didn't recur at startup can still be reviewed and sent to GitHub. Each entry can be
- * opened to view its full trace, reported as a prefilled GitHub issue, shared (full report attached),
- * or copied. Nothing leaves the device unless the user picks a destination.
+ * opened to view its full trace, saved as a text file wherever the user picks, reported as a
+ * prefilled GitHub issue in the browser, shared (full report attached), or copied. Nothing leaves
+ * the device unless the user picks a destination.
  */
 @Composable
-private fun CrashHistoryCard() {
+private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val copyToClipboard = rememberClipboardCopy()
+    val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf(com.jetsetslow.omniterm.data.CrashLog.all(context)) }
     var expandedIndex by remember { mutableStateOf(-1) }
     var feedback by remember { mutableStateOf("") }
+    // The crash the save dialog is open for, by its time: it survives the screen being rebuilt.
+    var savingTime by rememberSaveable { mutableStateOf<Long?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val saveFile = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        val report = entries.firstOrNull { it.timeMs == savingTime }?.report
+        savingTime = null
+        if (uri == null || report == null) return@rememberLauncherForActivityResult
+        saving = true
+        feedback = resources.getString(R.string.crash_report_saving)
+        scope.launch {
+            val failure = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { com.jetsetslow.omniterm.data.CrashLog.saveReport(context, uri, report) }.exceptionOrNull()
+            }
+            saving = false
+            feedback = if (failure == null) resources.getString(R.string.crash_report_saved)
+            else resources.getString(R.string.crash_report_not_saved, failure.message ?: failure.javaClass.simpleName)
+        }
+    }
 
     OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.error) {
         Column(
@@ -5263,12 +5286,31 @@ private fun CrashHistoryCard() {
                                 fontFamily = OmniFonts.mono,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            OutlinedButton(
+                                onClick = {
+                                    savingTime = entry.timeMs
+                                    try {
+                                        saveFile.launch(com.jetsetslow.omniterm.data.CrashLog.reportFileName(entry.timeMs))
+                                    } catch (_: android.content.ActivityNotFoundException) {
+                                        savingTime = null
+                                        feedback = resources.getString(R.string.no_app_saves_files)
+                                    }
+                                },
+                                enabled = !saving,
+                                modifier = Modifier.fillMaxWidth().testTag("crashHistory.save"),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            ) {
+                                Icon(Icons.Filled.Download, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.crash_save_as_file), fontSize = 12.sp)
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = {
-                                        if (!com.jetsetslow.omniterm.data.CrashLog.openGitHubIssue(context, entry.report)) {
+                                        val url = com.jetsetslow.omniterm.data.CrashLog.issueUrl(entry.report)
+                                        if (!openLink(context, url, linkOpenInApp, toolbarColor)) {
                                             copyToClipboard(entry.report)
-                                            feedback = "No browser found — report copied instead."
+                                            feedback = resources.getString(R.string.crash_no_browser_report_copied)
                                         }
                                     },
                                     modifier = Modifier.weight(1f),
@@ -5824,7 +5866,7 @@ private fun TunnelsTab(viewModel: AppViewModel) {
             }
         } else {
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                items(tunnels, key = { it.id }) { pf ->
+                uniqueItems(tunnels, key = { it.id }) { pf ->
                     val active = viewModel.isTunnelActive(pf.id)
                     val busy = viewModel.isTunnelBusy(pf.id)
                     val srvName = servers.find { it.id == pf.serverId }?.name ?: "(missing host)"

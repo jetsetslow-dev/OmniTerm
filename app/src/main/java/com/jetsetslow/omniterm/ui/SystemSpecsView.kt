@@ -151,7 +151,7 @@ fun SystemSpecsContent(
                     if (specs.wouldGainFromSudo || specs.sudoError != null) {
                         item { SudoBanner(viewModel, srv, specs.sudoError) }
                     }
-                    items(specs.sections, key = { it.kind }) { section ->
+                    uniqueItems(specs.sections, key = { it.kind }) { section ->
                         val extra = if (section.kind == SpecKind.System) {
                             listOfNotNull(specs.uptimeSeconds?.let { SpecField(stringResource(R.string.uptime_label), formatUptime(it)) })
                         } else {

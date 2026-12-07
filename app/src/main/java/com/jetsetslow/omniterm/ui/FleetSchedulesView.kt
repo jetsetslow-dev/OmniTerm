@@ -87,7 +87,7 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
                 }
             }
         }
-        items(schedules, key = { it.id }) { schedule ->
+        uniqueItems(schedules, key = { it.id }) { schedule ->
             FleetScheduleCard(
                 viewModel, schedule, scripts.firstOrNull { it.id == schedule.scriptId }, allHosts,
                 onRunNow = { notice = if (viewModel.runFleetScheduleNow(schedule.id)) started else notStarted },

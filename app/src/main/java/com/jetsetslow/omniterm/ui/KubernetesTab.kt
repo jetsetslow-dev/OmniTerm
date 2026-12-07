@@ -446,7 +446,7 @@ private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>,
     ConfirmHost(confirm)
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (pods.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_pods)) }
-        items(pods, key = { "${it.namespace}/${it.name}" }) { pod ->
+        uniqueItems(pods, key = { "${it.namespace}/${it.name}" }) { pod ->
             val color = healthColor(pod.health)
             OmniCard(modifier = Modifier.fillMaxWidth().testTag("kube.pod.${pod.namespace}.${pod.name}"), leftAccent = color) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -531,7 +531,7 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
     }
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (deployments.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_deployments)) }
-        items(deployments, key = { "${it.namespace}/${it.name}" }) { deployment ->
+        uniqueItems(deployments, key = { "${it.namespace}/${it.name}" }) { deployment ->
             val color = healthColor(deployment.health)
             OmniCard(modifier = Modifier.fillMaxWidth().testTag("kube.deployment.${deployment.namespace}.${deployment.name}"), leftAccent = color) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -620,7 +620,7 @@ private fun ScaleDialog(deployment: KubeDeployment, onDismiss: () -> Unit, onSca
 private fun ServiceList(viewModel: AppViewModel, serverId: Int, services: List<KubeService>) {
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (services.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_services)) }
-        items(services, key = { "${it.namespace}/${it.name}" }) { service ->
+        uniqueItems(services, key = { "${it.namespace}/${it.name}" }) { service ->
             OmniCard(modifier = Modifier.fillMaxWidth().testTag("kube.service.${service.namespace}.${service.name}"), leftAccent = OmniTheme.status.info) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
                     KubeCardHeader(name = service.name, detail = service.namespace, state = service.type, stateColor = OmniTheme.status.info)
@@ -644,7 +644,7 @@ private fun NodeList(viewModel: AppViewModel, serverId: Int, nodes: List<KubeNod
     ConfirmHost(confirm)
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (nodes.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_nodes)) }
-        items(nodes, key = { it.name }) { node ->
+        uniqueItems(nodes, key = { it.name }) { node ->
             val color = healthColor(node.health)
             OmniCard(modifier = Modifier.fillMaxWidth().testTag("kube.node.${node.name}"), leftAccent = color) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {

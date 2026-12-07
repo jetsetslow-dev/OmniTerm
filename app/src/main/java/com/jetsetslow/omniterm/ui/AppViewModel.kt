@@ -6414,6 +6414,7 @@ class AppViewModel @JvmOverloads constructor(
         activeProbes.remove(serverId)?.cancel()
         // A deleted host, or one now pointing at another machine, keeps nothing picked.
         imageSelection.clear(serverId)
+        if (imagesInUse?.server?.id == serverId) imagesInUse = null
         volumeSelection.clear(serverId)
         expandedStacks.clear(serverId)
     }
@@ -10658,26 +10659,57 @@ class AppViewModel @JvmOverloads constructor(
         runStreamingAction("container $action", RemoteCommands.dockerAction(containerId, action, runtime)) { loadDocker() }
     }
 
-    fun dockerImageAction(imageId: String, action: String, runtime: String = "") {
-        runStreamingAction("image $action", RemoteCommands.dockerImageAction(imageId, action, runtime)) { loadDocker() }
-    }
-
     fun dockerVolumeAction(volumeName: String, action: String, runtime: String = "") {
         runStreamingAction("volume $action", RemoteCommands.dockerVolumeAction(volumeName, action, runtime)) { loadDocker() }
     }
 
     /**
-     * Removes [images] from [server], the host they were picked on, in one command.
+     * Images rows whose removal Docker or Podman refused because containers use them: the host, the
+     * rows and those containers. Containers → Images on that host names them and asks again before
+     * forcing; see [removeDockerImages].
+     */
+    data class ImagesInUse(val server: ServerEntity, val images: List<SimDockerImage>, val containers: List<String>)
+
+    var imagesInUse by mutableStateOf<ImagesInUse?>(null)
+
+    /**
+     * Removes [images], Images rows picked or tapped on [server], in one command: each row's tag
+     * only (an image goes with its last tag), an untagged row by its image ID; see
+     * [RemoteCommands.dockerImagesRemove]. Not forced: when a container keeps one, [imagesInUse]
+     * names the containers, and only the second, explicit answer removes it with [force]. A batch of
+     * picks ends picking ([endPicking]); a row's own Remove leaves the picks as they are.
      *
      * One action per image did not work: each streaming action cancels the one before it, so all
      * but the last could be dropped before they ran. One command also keeps the whole batch on the
      * host it was confirmed for, whichever host is selected meanwhile.
      */
-    fun removeDockerImages(images: List<SimDockerImage>, server: ServerEntity? = selectedServer) {
+    fun removeDockerImages(
+        images: List<SimDockerImage>,
+        server: ServerEntity? = selectedServer,
+        force: Boolean = false,
+        endPicking: Boolean = true,
+    ) {
         if (images.isEmpty() || server == null) return
-        imageSelection.clear(server.id)
-        val command = images.joinToString("; ") { RemoteCommands.dockerImageAction(it.id, "remove", it.runtime) }
-        runStreamingAction("image remove", command, server = server) { loadDocker() }
+        if (endPicking) imageSelection.clear(server.id)
+        imagesInUse = null
+        val rows = images.distinctBy { it.runtime to RemoteCommands.dockerImageRemoveTarget(it) }
+        val command = RemoteCommands.dockerImagesRemove(rows, force)
+        runStreamingAction(if (force) "image remove (forced)" else "image remove", command, server = server) {
+            if (force) loadDocker() else askAgainForImagesInUse(rows, server)
+        }
+    }
+
+    /** After an unforced removal: which of [rows] are still on [server], and the containers keeping them. */
+    private fun askAgainForImagesInUse(rows: List<SimDockerImage>, server: ServerEntity) {
+        viewModelScope.launch {
+            val left = runCatching { RemoteParsers.parseImageUsers(executeSshCommand(server, RemoteCommands.dockerImageUsers(rows))) }
+                .getOrDefault(emptyMap())
+                .filterValues { it.isNotEmpty() }
+            if (left.isNotEmpty()) {
+                imagesInUse = ImagesInUse(server, left.keys.mapNotNull(rows::getOrNull), left.values.flatten().distinct())
+            }
+            loadDocker()
+        }
     }
 
     /** [removeDockerImages] for volumes, where a shared name (`data`, `db`) is the common case. */

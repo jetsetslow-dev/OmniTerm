@@ -253,7 +253,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                 modifier = Modifier.fillMaxWidth().weight(1f).testTag("shares.list"),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(shares, key = { it.id }) { share ->
+                uniqueItems(shares, key = { it.id }) { share ->
                     val authProfile = share.authProfileId?.let { credentialProfilesById[it] }
                     NetworkShareCard(
                         share = share,
@@ -1026,7 +1026,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                     }
                 } else {
                     OverflowLazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(recursiveResults, key = { it.path }) { hit ->
+                        uniqueItems(recursiveResults, key = { it.path }) { hit ->
                             OmniCard(
                                 modifier = Modifier.fillMaxWidth().clickable {
                                     val target = if (hit.isDirectory) hit.path else hit.path.substringBeforeLast('/').ifEmpty { "/" }
@@ -1084,7 +1084,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
             }
             else -> {
                 OverflowLazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), state = listState) {
-                    items(displayedFiles, key = { it.name }) { file ->
+                    uniqueItems(displayedFiles, key = { it.name }) { file ->
                         val isSelected = file.name in viewModel.shareSelected
                         Row(
                             modifier = Modifier
@@ -1531,7 +1531,7 @@ internal fun NetworkShareDialog(
                                 label = { Text(stringResource(R.string.new_profile)) },
                             )
                         }
-                        items(credentialProfiles, key = { it.id }) { profile ->
+                        uniqueItems(credentialProfiles, key = { it.id }) { profile ->
                             FilterChip(
                                 selected = authProfileId == profile.id,
                                 onClick = { authProfileId = profile.id },
@@ -2331,7 +2331,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         .weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(searchResults, key = { it.path }) { hit ->
+                    uniqueItems(searchResults, key = { it.path }) { hit ->
                         OmniCard(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2396,7 +2396,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                     .weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(displayedFiles, key = { it.name }) { file ->
+                uniqueItems(displayedFiles, key = { it.name }) { file ->
                     val isSelected = file.name in viewModel.sftpSelected
                     OmniCard(
                         leftAccent = if (isSelected) OmniTheme.status.info else null,
@@ -2867,7 +2867,7 @@ private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, 
                 Text(stringResource(R.string.empty_folder), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
             }
             else -> OverflowLazyColumn(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                items(viewModel.paneBEntries, key = { it.name }) { file ->
+                uniqueItems(viewModel.paneBEntries, key = { it.name }) { file ->
                     var menu by remember(file.name) { mutableStateOf(false) }
                     Row(
                         modifier = Modifier
@@ -2999,7 +2999,7 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(viewModel.sftpTransfers, key = { it.id }) { item ->
+                uniqueItems(viewModel.sftpTransfers, key = { it.id }) { item ->
                     val cancelled = item.status == SftpTransferStatus.Failure && item.message == TRANSFER_CANCELLED_MESSAGE
                     val accent = when {
                         cancelled -> OmniTheme.status.warn
@@ -3362,7 +3362,7 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(viewModel.allBookmarks, key = { "${it.serverId}|${it.shareId}|${it.path}" }) { bmk ->
+            uniqueItems(viewModel.allBookmarks, key = { "${it.serverId}|${it.shareId}|${it.path}" }) { bmk ->
                 val share = bmk.shareId?.let { id -> shares.firstOrNull { it.id == id } }
                 // A host must be probed online; a share is selectable unless its last test failed
                 // (an untested share is still worth attempting — browsing dials it anyway).
@@ -3571,7 +3571,7 @@ fun PasteConflictDialog(viewModel: AppViewModel) {
                     modifier = Modifier.heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(conflicts, key = { it.name }) { c ->
+                    uniqueItems(conflicts, key = { it.name }) { c ->
                         Column {
                             Text(c.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(

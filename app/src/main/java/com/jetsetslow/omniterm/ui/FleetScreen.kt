@@ -172,7 +172,7 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             }
         }
 
-        items(srvList, key = { it.id }) { s ->
+        uniqueItems(srvList, key = { it.id }) { s ->
             val accentColor = getServerColor(s)
             OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = accentColor) {
                     Row(
@@ -720,7 +720,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             modifier = modifier.fillMaxWidth().padding(top = 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(FleetOutputGroups.group(shownResults), key = { it.first().serverId }) { same ->
+            uniqueItems(FleetOutputGroups.group(shownResults), key = { it.first().serverId }) { same ->
                 val item = same.first()
                 BroadcastResultCard(
                     hosts = same,
@@ -1743,7 +1743,7 @@ private fun FleetRunHistoryDialog(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).testTag("fleet.history.list"),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(shown, key = { it.run.id }) { summary ->
+                    uniqueItems(shown, key = { it.run.id }) { summary ->
                         val accent = when {
                             summary.running > 0 -> OmniTheme.status.info
                             summary.hosts > 0 && summary.succeeded == summary.hosts -> OmniTheme.status.ok
@@ -1894,7 +1894,7 @@ private fun FleetRunDetailsDialog(
                     if (loaded.size > 1) {
                         item { FleetOutputFilterBar(filter, { filter = it }, shown = shown.size, total = loaded.size) }
                     }
-                    items(FleetOutputGroups.group(shown), key = { "${it.first().serverId}.${it.first().attempt}" }) { same ->
+                    uniqueItems(FleetOutputGroups.group(shown), key = { "${it.first().serverId}.${it.first().attempt}" }) { same ->
                         val item = same.first()
                         val key = "${item.serverId}.${item.attempt}"
                         BroadcastResultCard(
