@@ -216,8 +216,10 @@ rc=0; out="$(suites_step "$SUITES_TREE" "")" || rc=$?
 [[ $rc -ne 0 && "$out" == *"a fixture is down?"* && "$out" == *"STOP_RESULT=FAILED "* && "$out" != *"credentials expired"* ]] ||
   { echo "test-local-pr-check: a fixture that is down (exit $rc): $out" >&2; exit 1; }
 
-# Behaviour: with every step recorded as passed on the files as they are, a plan skips each step
-# that may skip and still runs the scans; a changed input reruns its step and only that one.
+# Behaviour: with every step and suite recorded as passed on the files as they are, a plan skips
+# each step that may skip and still runs the scans; a changed input reruns its step and only that
+# one. The suites are recorded too, so files the checkout has not committed yet (a change being
+# gated, a planted crash smoke) cannot make the plan differ.
 STATE="$WORK/state"
 (
   cd "$ROOT"
@@ -226,6 +228,8 @@ STATE="$WORK/state"
     read -r -a g <<<"${INPUTS[$step]}"
     python3 -I -B scripts/change-scope.py step record "$step" --state "$STATE" -- "${g[@]}"
   done
+  mapfile -t all < <(python3 -I -B scripts/change-scope.py suites --all | cut -f1)
+  python3 -I -B scripts/change-scope.py step record-suites --state "$STATE" "${all[@]}"
 )
 plan() { (cd "$ROOT" && OMNITERM_GATE_STATE="$STATE" "$GATE" --plan --base HEAD "$@" 2>/dev/null) | awk -F'\t' 'NF == 3 { print $1 "=" $2 }' | paste -sd' ' -; }
 got="$(plan)"
