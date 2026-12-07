@@ -85,6 +85,16 @@ if re.search(r"\|\|\s*(true|:)\b", crash) or "set +e" in crash:
     problems.append("step_crash-smoke can pass when the crash smoke fails")
 if not re.search(r'if \[\[ ! -f "\$CRASH_SMOKE" \]\]; then\n\s*echo "note: [^"]*"\n\s*NOTE=[^\n]*SKIPPED=true\n\s*return 0', crash):
     problems.append("a missing crash smoke script is not skipped with a printed note")
+take = function("take_machine_lock") or ""
+if not re.search(r'if ! "\$OMNITERM_MACHINE_LOCK" try "\$OMNITERM_MACHINE_LOCK_OWNER"; then\n[^\n]*\n\s*exit 1\n', take):
+    problems.append("take_machine_lock does not stop the gate when the machine lock is busy")
+if "release_machine_lock" not in (function("summary") or ""):
+    problems.append("the summary does not release the machine lock when the gate ends")
+lock_at = text.find('[[ "$PLAN" == true ]] || take_machine_lock\n')
+trap_at = text.find("\ntrap summary EXIT\n")
+first_step = text.find('do run_step "$step"; done')
+if lock_at < 0 or trap_at < 0 or first_step < 0 or not lock_at < trap_at < first_step:
+    problems.append("the gate does not take the machine lock before its summary trap and its first step")
 device = function("step_device") or ""
 if 'ANDROID_SERIAL="$ANDROID_SERIAL" ./gradlew connectedOpenSourceDebugAndroidTest' not in device or "--serial" in device:
     problems.append("step_device does not pick the device by ANDROID_SERIAL alone (AGP's --serial fails on a match)")
@@ -135,6 +145,9 @@ broken crash-smoke-before-device "'updates device crash-smoke suites)'" "'update
 broken crash-smoke-failure-ignored "'./scripts/device-sweep.sh --suite \"\$CRASH_SUITE\" \"\${build[@]}\"'" "'./scripts/device-sweep.sh --suite \"\$CRASH_SUITE\" \"\${build[@]}\" || true'"
 broken crash-smoke-missing-fails "'    echo \"note: \$CRASH_SMOKE is not on this branch yet; the crash smoke is skipped.\"\n'" "'    echo \"\$CRASH_SMOKE is missing\" >&2; exit 1\n'"
 broken crash-smoke-run-twice "'grep -v \"^\$CRASH_SUITE\"'" "'grep -v \"^nothing\"'"
+broken lock-never-released "'  release_machine_lock\n  [[ \"\$PLAN\" == true ]] && return'" "'  [[ \"\$PLAN\" == true ]] && return'"
+broken lock-after-steps "'[[ \"\$PLAN\" == true ]] || take_machine_lock\ntrap summary EXIT'" "'trap summary EXIT'"
+broken busy-lock-ignored "'nothing ran. Run the gate again once it is free.\" >&2\n    exit 1'" "'nothing ran. Run the gate again once it is free.\" >&2\n    return 0'"
 broken device-serial-option "'connectedOpenSourceDebugAndroidTest \"\${GRADLE_ARGS[@]}\"'" "'connectedOpenSourceDebugAndroidTest --serial \"\$ANDROID_SERIAL\" \"\${GRADLE_ARGS[@]}\"'"
 broken expired-credentials-as-failure "'STOP_RESULT=\"not run\"'" "'STOP_RESULT=FAILED'"
 broken expired-credentials-summary "'| \$CURRENT_STEP | \$STOP_RESULT |'" "'| \$CURRENT_STEP | FAILED |'"
@@ -215,6 +228,49 @@ rc=0; out="$(suites_step "$SUITES_TREE" $'nebula_config\t./scripts/test-hosts.sh
 rc=0; out="$(suites_step "$SUITES_TREE" "")" || rc=$?
 [[ $rc -ne 0 && "$out" == *"a fixture is down?"* && "$out" == *"STOP_RESULT=FAILED "* && "$out" != *"credentials expired"* ]] ||
   { echo "test-local-pr-check: a fixture that is down (exit $rc): $out" >&2; exit 1; }
+
+# Behaviour of the machine lock: a busy lock stops the gate before anything runs; a free one is taken
+# for the owner named and given back when the gate ends, however it ends; without the setting no
+# lock is asked for, and a lock without an owner is refused.
+LOCKS="$WORK/locks"
+mkdir -p "$LOCKS"
+cat >"$LOCKS/lock" <<'EOF'
+#!/usr/bin/env bash
+echo "$1 $2" >>"$LOCK_LOG"
+[[ "$1" == try && -n "${LOCK_BUSY:-}" ]] && { echo "busy: held by someone else"; exit 1; }
+exit 0
+EOF
+chmod +x "$LOCKS/lock"
+export LOCK_LOG="$LOCKS/log"
+: >"$LOCK_LOG"
+rc=0; out="$(cd "$ROOT" && LOCK_BUSY=1 OMNITERM_MACHINE_LOCK="$LOCKS/lock" OMNITERM_MACHINE_LOCK_OWNER=unit \
+  OMNITERM_GATE_STATE="$LOCKS/state" "$GATE" --base HEAD 2>&1)" || rc=$?
+[[ $rc -eq 1 && "$out" == *"The machine lock is busy (above): nothing ran."* && "$out" != *"== secrets"* &&
+  "$out" != *"| total |"* && "$(cat "$LOCK_LOG")" == "try unit" ]] ||
+  { echo "test-local-pr-check: a busy machine lock did not stop the gate before its steps (exit $rc): $out" >&2; exit 1; }
+lock_run() { # lock_run <exit status of the stand-in run>: the gate's lock handling around a run
+  {
+    echo 'set -euo pipefail'
+    echo 'PLAN=false'
+    sed -n '/^LOCKED=false$/p; /^take_machine_lock() {/,/^}/p; /^release_machine_lock() {/,/^}/p' "$GATE"
+    echo 'summary() { local rc=$?; release_machine_lock; echo "summary rc=$rc"; }'
+    sed -n '/^\[\[ "\$PLAN" == true \]\] || take_machine_lock$/p; /^trap summary EXIT$/p' "$GATE"
+    echo "echo ran; exit $1"
+  } >"$LOCKS/run.sh"
+  bash "$LOCKS/run.sh" 2>&1
+}
+for status in 0 1; do
+  : >"$LOCK_LOG"
+  rc=0; out="$(OMNITERM_MACHINE_LOCK="$LOCKS/lock" OMNITERM_MACHINE_LOCK_OWNER=unit lock_run $status)" || rc=$?
+  [[ $rc -eq $status && "$out" == *ran*"summary rc=$status"* && "$(paste -sd, "$LOCK_LOG")" == "try unit,release unit" ]] ||
+    { echo "test-local-pr-check: the lock around a run ending $status: $(paste -sd, "$LOCK_LOG"); $out" >&2; exit 1; }
+done
+: >"$LOCK_LOG"
+out="$(unset OMNITERM_MACHINE_LOCK; lock_run 0)"
+[[ "$out" == *ran* && ! -s "$LOCK_LOG" ]] || { echo "test-local-pr-check: a lock was asked for without the setting: $out" >&2; exit 1; }
+rc=0; out="$(OMNITERM_MACHINE_LOCK="$LOCKS/lock" OMNITERM_MACHINE_LOCK_OWNER= lock_run 0)" || rc=$?
+[[ $rc -eq 2 && "$out" == *"whose lock is it?"* && "$out" != *ran* ]] ||
+  { echo "test-local-pr-check: a lock without an owner (exit $rc): $out" >&2; exit 1; }
 
 # Behaviour: with every step and suite recorded as passed on the files as they are, a plan skips
 # each step that may skip and still runs the scans; a changed input reruns its step and only that

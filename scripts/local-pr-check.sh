@@ -29,6 +29,10 @@
 #   lives in $(git rev-parse --git-path omniterm-gate), never committed. Nothing can skip step 2.
 #   --fresh ignores earlier passes; --no-suites leaves step 5 out (say so in the pull request);
 #   --plan prints what would run and why, and runs nothing.
+#   On a machine several people or agents share, OMNITERM_MACHINE_LOCK (a lock command: `try <owner>`
+#   exits 0 once the lock is the owner's, `release <owner>` gives it back) and
+#   OMNITERM_MACHINE_LOCK_OWNER make the gate take that lock before its first step, stop without
+#   running anything while it is busy, and release it when it ends, however it ends.
 #
 #   ./scripts/local-pr-check.sh --full
 #     everything, nothing skipped: the update check first and blocking, the checks above, the unit
@@ -44,7 +48,7 @@ cd "$ROOT"
 # text differently, which once let a check pass here and fail in CI, so the gate runs in CI's.
 export LC_ALL=C.UTF-8
 
-usage() { sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 MODE=push PLAN=false FRESH=false SUITES=true
 BASE="${OMNITERM_BASE_REF:-origin/main}"
 while [[ $# -gt 0 ]]; do
@@ -427,6 +431,28 @@ step_codeql() {
   ./scripts/local-codeql.sh
 }
 
+# --- The machine lock (optional; see the header). Without OMNITERM_MACHINE_LOCK the gate takes no
+# lock, and whoever runs it on a shared machine must hold one. device-sweep.sh takes none either: the
+# gate's lock covers the sweeps it runs, and a sweep run on its own is its caller's to cover.
+LOCKED=false
+take_machine_lock() {
+  [[ -n "${OMNITERM_MACHINE_LOCK:-}" ]] || return 0
+  if [[ -z "${OMNITERM_MACHINE_LOCK_OWNER:-}" ]]; then
+    echo "OMNITERM_MACHINE_LOCK is set but OMNITERM_MACHINE_LOCK_OWNER is not: whose lock is it?" >&2
+    exit 2
+  fi
+  if ! "$OMNITERM_MACHINE_LOCK" try "$OMNITERM_MACHINE_LOCK_OWNER"; then
+    echo "The machine lock is busy (above): nothing ran. Run the gate again once it is free." >&2
+    exit 1
+  fi
+  LOCKED=true
+}
+release_machine_lock() {
+  [[ "$LOCKED" == true ]] || return 0
+  LOCKED=false
+  "$OMNITERM_MACHINE_LOCK" release "$OMNITERM_MACHINE_LOCK_OWNER" || true
+}
+
 # --- The run.
 SUMMARY=()
 # STOP_RESULT: what the step that stopped the gate is called in the summary (FAILED unless it set
@@ -436,6 +462,7 @@ GATE_START=$(date +%s)
 fmt() { local s=$1; ((s >= 60)) && printf '%dm %02ds' $((s / 60)) $((s % 60)) || printf '%ds' "$s"; }
 summary() {
   local rc=$? total=$(($(date +%s) - GATE_START)) line
+  release_machine_lock
   [[ "$PLAN" == true ]] && return
   if [[ -n "$CURRENT_STEP" ]]; then
     SUMMARY+=("| $CURRENT_STEP | $STOP_RESULT | $(fmt $(($(date +%s) - STEP_START))) | $NOTE |")
@@ -451,6 +478,8 @@ summary() {
     echo "| total | $([[ $rc -eq 0 ]] && echo passed || echo "$STOP_RESULT") | $(fmt $total) | |"
   } | tee "$STATE/last-run.md"
 }
+# The lock first: a busy lock stops the gate before the summary trap, so nothing is reported as run.
+[[ "$PLAN" == true ]] || take_machine_lock
 trap summary EXIT
 
 run_step() {
