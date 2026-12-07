@@ -1633,7 +1633,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
     // A host with exactly one usable runtime has no runtime picker. Pin new drafts to that runtime
     // once discovery completes so Podman-only controls are not accidentally hidden behind a blank
     // auto-resolver value.
-    LaunchedEffect(seedKey, viewModel.availableContainerRuntimes) {
+    SafeLaunchedEffect(seedKey, viewModel.availableContainerRuntimes) {
         if (active == null && draft.runtime.isBlank() &&
             viewModel.availableContainerRuntimes.size == 1
         ) {
@@ -1646,7 +1646,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
     }
 
     // Mirror local edits back to the ViewModel so switching tabs doesn't lose them.
-    LaunchedEffect(draft) {
+    SafeLaunchedEffect(draft) {
         if (active == null) {
             viewModel.beginComposeDraft(draft)
         } else if (viewModel.activeComposeDraft !== draft) {

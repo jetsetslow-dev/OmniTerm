@@ -12,7 +12,6 @@ import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -60,7 +59,7 @@ internal fun rememberValueFieldState(value: String, onValueChange: (String) -> U
             }
         }
     }
-    LaunchedEffect(state) {
+    SafeLaunchedEffect(state) {
         snapshotFlow { state.text.toString() }.collect { typed ->
             if (typed == currentValue) return@collect
             sent[0] = typed
@@ -72,7 +71,7 @@ internal fun rememberValueFieldState(value: String, onValueChange: (String) -> U
             if (kept != typed && state.text.toString() == typed) state.setTextAndPlaceCursorAtEnd(kept)
         }
     }
-    LaunchedEffect(value) {
+    SafeLaunchedEffect(value) {
         if (value != sent[0] && state.text.toString() != value) state.setTextAndPlaceCursorAtEnd(value)
         sent[0] = value
     }

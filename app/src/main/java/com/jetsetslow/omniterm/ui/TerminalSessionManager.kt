@@ -5,10 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.SessionService
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -16,8 +15,7 @@ import kotlinx.coroutines.launch
  * activity destruction as long as the app process is alive.
  */
 object TerminalSessionManager {
-    private val supervisor = SupervisorJob()
-    val scope = CoroutineScope(Dispatchers.Default + supervisor)
+    val scope = CrashGuard.scope("Terminal sessions", Dispatchers.Default)
     private var app: Application? = null
     var isBackgroundKeepAlive = true
 

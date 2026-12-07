@@ -70,7 +70,7 @@ fun FleetScreen(viewModel: AppViewModel) {
     val onlineSrvList = srvList.filter { viewModel.isPickableHost(it) }
     // Broadcast picks survive a host going offline, which is skipped until it is back; dropping it
     // meant a brief drop silently shrank the next run. Only a removed host, group or tag leaves the picks.
-    LaunchedEffect(srvList.map { Triple(it.id, it.groupName, it.tags) }) {
+    SafeLaunchedEffect(srvList.map { Triple(it.id, it.groupName, it.tags) }) {
         val ids = srvList.mapTo(HashSet()) { it.id }
         viewModel.broadcastTargetServerIds.removeAll { it !in ids }
         viewModel.broadcastTargetGroups.removeAll { group ->
@@ -277,7 +277,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     var showRunHistory by remember { mutableStateOf(false) }
     var showPush by remember { mutableStateOf(false) }
     // A run's notification, or a token's use, opens it in the history.
-    LaunchedEffect(viewModel.openFleetRunKey) { if (viewModel.openFleetRunKey != null) showRunHistory = true }
+    SafeLaunchedEffect(viewModel.openFleetRunKey) { if (viewModel.openFleetRunKey != null) showRunHistory = true }
     var showPresetPicker by remember { mutableStateOf(false) }
     var showPresetEditor by remember { mutableStateOf(false) }
     val commandPresets = quickScripts
@@ -298,7 +298,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     val dismissKeyboard = rememberDismissKeyboard()
     var controlsExpanded by remember { mutableStateOf(true) }
 
-    LaunchedEffect(viewModel.broadcastResults.size) {
+    SafeLaunchedEffect(viewModel.broadcastResults.size) {
         if (viewModel.broadcastResults.isNotEmpty()) controlsExpanded = false
     }
 
@@ -314,7 +314,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     val shownResults by remember { derivedStateOf { outputFilter.apply(viewModel.broadcastResults) } }
 
     // A new broadcast, or cleared outputs, starts every card collapsed again, and shows every host.
-    LaunchedEffect(viewModel.isBroadcastExecuting, viewModel.broadcastResults.isEmpty()) {
+    SafeLaunchedEffect(viewModel.isBroadcastExecuting, viewModel.broadcastResults.isEmpty()) {
         if (viewModel.isBroadcastExecuting || viewModel.broadcastResults.isEmpty()) {
             expandedOutputs.clear()
             outputFilter = FleetOutputFilter()
@@ -738,9 +738,9 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     // An alert's runbook (AppViewModel.openRunbook) asks to run through the Run button's own
     // confirmation once the hosts have loaded. A host that is offline stays picked with the
     // command filled in, for Run once it is back, rather than asking later out of the blue.
-    LaunchedEffect(viewModel.pendingRunbookConfirm, allHosts, srvList) {
-        if (!viewModel.pendingRunbookConfirm) return@LaunchedEffect
-        if (allHosts.none { it.id in viewModel.broadcastTargetServerIds }) return@LaunchedEffect
+    SafeLaunchedEffect(viewModel.pendingRunbookConfirm, allHosts, srvList) {
+        if (!viewModel.pendingRunbookConfirm) return@SafeLaunchedEffect
+        if (allHosts.none { it.id in viewModel.broadcastTargetServerIds }) return@SafeLaunchedEffect
         viewModel.pendingRunbookConfirm = false
         if (srvList.any { it.id in viewModel.broadcastTargetServerIds }) confirmAndRunBroadcast(FleetRunHistory.SOURCE_RUNBOOK)
     }
@@ -1611,10 +1611,10 @@ private fun FleetRunHistoryDialog(viewModel: AppViewModel, allHosts: List<Server
     var openRunId by remember { mutableStateOf<Int?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { viewModel.endStaleLiveRuns() }
+    SafeLaunchedEffect(Unit) { viewModel.endStaleLiveRuns() }
     val wanted = viewModel.openFleetRunKey
-    LaunchedEffect(wanted, runs) {
-        if (wanted == null || runs.isEmpty()) return@LaunchedEffect
+    SafeLaunchedEffect(wanted, runs) {
+        if (wanted == null || runs.isEmpty()) return@SafeLaunchedEffect
         runs.firstOrNull { it.run.runKey == wanted }?.let { openRunId = it.run.id }
         viewModel.consumeOpenFleetRun()
     }

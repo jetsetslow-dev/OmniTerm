@@ -18,9 +18,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.ui.SafeLaunchedEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -57,7 +59,7 @@ class OmniTermWidgetConfigActivity : ComponentActivity() {
             var loadAttempt by remember { mutableIntStateOf(0) }
             var saving by remember { mutableStateOf(false) }
 
-            LaunchedEffect(loadAttempt) {
+            SafeLaunchedEffect(loadAttempt) {
                 loading = true
                 loadError = null
                 try {
@@ -149,7 +151,7 @@ class OmniTermWidgetConfigActivity : ComponentActivity() {
     }
 
     private fun saveConfigAndFinish(selectedIds: List<Int>, onFailure: () -> Unit) {
-        lifecycleScope.launch {
+        lifecycleScope.launch(CrashGuard.handler("Widget setup", tellUser = true)) {
             // No getAppWidgetInfo() guard here: during initial placement the widget is not bound
             // yet, so it returns null and would abort the very first save (leaving RESULT_CANCELED
             // and making the launcher drop the widget). The system only starts this activity with

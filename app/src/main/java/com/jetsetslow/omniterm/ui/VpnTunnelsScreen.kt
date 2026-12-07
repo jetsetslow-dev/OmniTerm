@@ -26,11 +26,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -301,14 +299,14 @@ private fun TunnelEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, k
             if (text == null) problem = importFailed else config = text
         }
     }
-    LaunchedEffect(config) {
+    SafeLaunchedEffect(config) {
         checkMessage = if (config.isBlank()) null else withContext(Dispatchers.Default) { viewModel.checkTunnelConfig(config, kind) }
     }
     // Nebula can test the pasted configuration; WireGuard has no test before it is saved.
     val nebulaTarget = remember { NebulaTestTarget() }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember(config, nebulaTarget.host, nebulaTarget.port) { mutableStateOf<Pair<Boolean, String>?>(null) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("VpnTunnelsScreen")
     val nebulaOk = stringResource(R.string.vpn_nebula_test_ok)
     val nebulaOkRunning = stringResource(R.string.vpn_nebula_test_ok_running)
     TunnelEditorFrame(
@@ -389,8 +387,8 @@ private fun TailscaleEditDialog(viewModel: AppViewModel, existing: TunnelEntity?
     var checkMessage by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var directWifi by remember { mutableStateOf(TunnelNetworks.names(existing?.directWifi.orEmpty())) }
-    LaunchedEffect(existing?.id) {
-        val id = existing?.id ?: return@LaunchedEffect
+    SafeLaunchedEffect(existing?.id) {
+        val id = existing?.id ?: return@SafeLaunchedEffect
         viewModel.loadTailscaleSettings(id) { settings, key ->
             settings?.let {
                 control = it.controlUrl
@@ -402,7 +400,7 @@ private fun TailscaleEditDialog(viewModel: AppViewModel, existing: TunnelEntity?
         }
     }
     val settings = TailscaleSettings(control, authKey, device)
-    LaunchedEffect(control, authKey, device) {
+    SafeLaunchedEffect(control, authKey, device) {
         checkMessage = withContext(Dispatchers.Default) { viewModel.checkTunnelConfig(settings.toConfig(), TunnelKinds.TAILSCALE) }
     }
     TunnelEditorFrame(
@@ -473,9 +471,9 @@ private fun AccessEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, o
     var problem by remember { mutableStateOf<String?>(null) }
     var result by remember(hostname, clientId, secret) { mutableStateOf<Pair<Boolean, String>?>(null) }
     var directWifi by remember { mutableStateOf(TunnelNetworks.names(existing?.directWifi.orEmpty())) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("VpnTunnelsScreen")
     val success = stringResource(R.string.vpn_access_test_ok)
-    LaunchedEffect(existing?.id) {
+    SafeLaunchedEffect(existing?.id) {
         existing?.let { viewModel.loadAccessSettings(it.id) { saved -> hostname = saved?.hostname.orEmpty(); loaded = true } }
     }
     val settings = CloudflareAccessSettings(hostname, clientId, secret)
@@ -590,7 +588,7 @@ private fun TunnelEditorFrame(
 @Composable
 private fun TunnelDirectWifiEditor(names: List<String>, onChange: (List<String>) -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("VpnTunnelsScreen")
     var typed by remember { mutableStateOf("") }
     var note by remember { mutableStateOf<String?>(null) }
     var mayRead by remember { mutableStateOf(CurrentWifi.mayReadName(context)) }

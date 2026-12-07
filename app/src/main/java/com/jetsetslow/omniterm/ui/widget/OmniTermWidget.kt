@@ -10,6 +10,7 @@ import android.os.Looper
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
+import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.MainActivity
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AppDatabase
@@ -19,9 +20,7 @@ import com.jetsetslow.omniterm.ui.MeasurementSystem
 import com.jetsetslow.omniterm.ui.OperationGeneration
 import com.jetsetslow.omniterm.ui.formatTemperature
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -287,7 +286,7 @@ private class OmniTermWidgetRowFactory(
     @Volatile
     private var measurementSystem = MeasurementSystem.Metric
 
-    private val loadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val loadScope = CrashGuard.scope("Widget rows", Dispatchers.IO)
 
     override fun onCreate() = Unit
 
@@ -454,7 +453,7 @@ class OmniTermWidgetReceiver : AppWidgetProvider() {
         val generations = refreshGenerations.begin(appWidgetIds.toList())
         OmniTermWidgetUpdater.showLoading(context, appWidgetIds)
         val pendingResult = goAsync()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        CrashGuard.scope("Widget refresh", Dispatchers.IO).launch {
             try {
                 OmniTermWidgetUpdater.update(context, appWidgetIds) { id, publish ->
                     refreshGenerations.publishIfCurrent(id, generations.getValue(id), publish)

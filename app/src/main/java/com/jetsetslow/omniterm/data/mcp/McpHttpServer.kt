@@ -1,9 +1,8 @@
 package com.jetsetslow.omniterm.data.mcp
 
+import com.jetsetslow.omniterm.CrashGuard
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -36,7 +35,7 @@ class McpHttpServer(
     private val onRefused: (status: Int) -> Unit = {},
     private val onError: (Throwable) -> Unit = {},
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CrashGuard.scope("MCP server connections", Dispatchers.IO)
     private val slots = Semaphore(MAX_CONNECTIONS)
     @Volatile private var socket: ServerSocket? = null
 

@@ -50,14 +50,14 @@ fun rememberTailFollowingScrollState(): ScrollState {
     // the extent has moved on: unknown before the first layout, or grown again by newer output. Read
     // as the user's, either stopped following at the top, where nothing moved the box again.
     var followedTo by remember { mutableIntStateOf(0) }
-    LaunchedEffect(scroll) {
+    SafeLaunchedEffect(scroll) {
         snapshotFlow { scroll.value }.collect { position ->
             following = position >= scroll.maxValue || (following && position == followedTo)
         }
     }
-    LaunchedEffect(scroll.maxValue) {
+    SafeLaunchedEffect(scroll.maxValue) {
         val end = scroll.maxValue
-        if (end == Int.MAX_VALUE) return@LaunchedEffect // Not laid out yet.
+        if (end == Int.MAX_VALUE) return@SafeLaunchedEffect // Not laid out yet.
         // Output that fits (a host's card cleared for a new run) has nothing to scroll back from.
         if (following || scroll.value >= end) {
             following = true
@@ -77,7 +77,7 @@ fun rememberTailFollowingScrollState(): ScrollState {
 fun rememberTailFollowingLazyListState(items: List<*>): LazyListState {
     val state = rememberLazyListState()
     var previousCount by remember { mutableIntStateOf(0) }
-    LaunchedEffect(items) {
+    SafeLaunchedEffect(items) {
         // The layout still describes the previous list here, which is the one the user was reading.
         val lastVisible = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index
         val wasAtEnd = previousCount == 0 || lastVisible == null || lastVisible >= previousCount - 1

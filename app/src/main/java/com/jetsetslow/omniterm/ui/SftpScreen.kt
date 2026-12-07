@@ -688,7 +688,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
 
     // Auto-clear the transient success banner, mirroring the SFTP Files tab.
     viewModel.shareStatus?.let { msg ->
-        LaunchedEffect(msg) {
+        SafeLaunchedEffect(msg) {
             delay(4000)
             if (viewModel.shareStatus == msg) viewModel.shareStatus = null
         }
@@ -706,7 +706,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     }
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(viewModel.sharePath) { listState.scrollToItem(0) }
+    SafeLaunchedEffect(viewModel.sharePath) { listState.scrollToItem(0) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (selectionMode) {
@@ -1666,7 +1666,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     // Compose reuses the prior scroll offset because common entry names (bin, etc, var…) collide
     // across folders, leaving the new listing scrolled partway down.
     val fileListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(viewModel.sftpPath) { fileListState.scrollToItem(0) }
+    SafeLaunchedEffect(viewModel.sftpPath) { fileListState.scrollToItem(0) }
 
     var showRenameDialog by remember { mutableStateOf<SftpFile?>(null) }
     var renameInput by remember { mutableStateOf("") }
@@ -1677,12 +1677,12 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     PasteConflictDialog(viewModel)
-    val coroutineScope = rememberCoroutineScope()
+    val coroutineScope = rememberSafeCoroutineScope("SftpScreen")
     val context = androidx.compose.ui.platform.LocalContext.current
 
     // Auto-clear transient status banners (save confirmed, copied, moved…) after a few seconds.
     viewModel.sftpStatus?.let { msg ->
-        LaunchedEffect(msg) {
+        SafeLaunchedEffect(msg) {
             delay(4000)
             if (viewModel.sftpStatus == msg) viewModel.sftpStatus = null
         }
@@ -1889,7 +1889,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             // auto-scroll to the end so the current (deepest) folder — the part that
                             // matters — is what's visible by default. Tap anywhere to edit the full path.
                             val pathScroll = rememberScrollState()
-                            LaunchedEffect(currentPath) { pathScroll.scrollTo(pathScroll.maxValue) }
+                            SafeLaunchedEffect(currentPath) { pathScroll.scrollTo(pathScroll.maxValue) }
                             Text(
                                 text = currentPath,
                                 fontFamily = OmniFonts.mono,
@@ -3325,7 +3325,7 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     // Bookmarks span every host and share; reload on entry so stars set elsewhere show up.
-    LaunchedEffect(Unit) { viewModel.loadAllBookmarks() }
+    SafeLaunchedEffect(Unit) { viewModel.loadAllBookmarks() }
     var editor by remember { mutableStateOf<BookmarkEditorState?>(null) }
 
     editor?.let { state ->
@@ -3636,7 +3636,7 @@ private fun conflictDetail(c: TransferConflict): String = when (c.verdict) {
 private fun NewNameDialog(@StringRes title: Int, @StringRes label: Int, onDismiss: () -> Unit, onCreate: (String) -> Unit) {
     var name by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    SafeLaunchedEffect(Unit) { focus.requestFocus() }
     val valid = name.isNotBlank() && !name.contains('/')
     AlertDialog(
         onDismissRequest = onDismiss,
