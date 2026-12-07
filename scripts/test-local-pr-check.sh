@@ -9,7 +9,10 @@
 #   (--plan, against a record made for the purpose);
 # - the crash smoke (scripts/crash-smoke.sh, the map's crash-smoke suite) runs right after the
 #   device tests in both modes, through device-sweep.sh, and its failure fails the gate; a missing
-#   script is skipped with a printed note. A planted failing script is shown failing the step.
+#   script is skipped with a printed note. A planted failing script is shown failing the step;
+# - the release graphs' SBOMs the scans read are reused only when a record kept with them in build/
+#   shows what resolves them unchanged since they were built; never because nothing differs from
+#   the base, since the files on disk may have been built from other ones.
 # Each rule is also shown failing on a copy of the gate broken the way it guards against.
 set -euo pipefail
 
@@ -95,6 +98,18 @@ trap_at = text.find("\ntrap summary EXIT\n")
 first_step = text.find('do run_step "$step"; done')
 if lock_at < 0 or trap_at < 0 or first_step < 0 or not lock_at < trap_at < first_step:
     problems.append("the gate does not take the machine lock before its summary trap and its first step")
+vulns = function("step_vulnerabilities") or ""
+if "< <(decide_sboms)" not in vulns or "record_sboms" not in vulns or "decide sboms" in vulns:
+    problems.append("step_vulnerabilities does not decide on the SBOMs from the record kept with them")
+decide_sboms = function("decide_sboms") or ""
+if '--state "$SBOM_STATE"' not in decide_sboms or "--base" in decide_sboms:
+    problems.append("decide_sboms reuses SBOMs because nothing differs from the base, or without their own record")
+if '--state "$SBOM_STATE"' not in (function("record_sboms") or ""):
+    problems.append("record_sboms does not record next to the SBOMs")
+if not re.search(r'^SBOM_STATE="\$ROOT/build/[^"/]+"$', text, re.M):
+    problems.append("SBOM_STATE is not kept in build/ with the SBOMs")
+if "record_sboms" not in (function("step_metadata") or ""):
+    problems.append("step_metadata builds the SBOMs without recording them")
 device = function("step_device") or ""
 if 'ANDROID_SERIAL="$ANDROID_SERIAL" ./gradlew connectedOpenSourceDebugAndroidTest' not in device or "--serial" in device:
     problems.append("step_device does not pick the device by ANDROID_SERIAL alone (AGP's --serial fails on a match)")
@@ -148,6 +163,9 @@ broken crash-smoke-run-twice "'grep -v \"^\$CRASH_SUITE\"'" "'grep -v \"^nothing
 broken lock-never-released "'  release_machine_lock\n  [[ \"\$PLAN\" == true ]] && return'" "'  [[ \"\$PLAN\" == true ]] && return'"
 broken lock-after-steps "'[[ \"\$PLAN\" == true ]] || take_machine_lock\ntrap summary EXIT'" "'trap summary EXIT'"
 broken busy-lock-ignored "'nothing ran. Run the gate again once it is free.\" >&2\n    exit 1'" "'nothing ran. Run the gate again once it is free.\" >&2\n    return 0'"
+broken sboms-base-fallback "'step decide sboms --state \"\$SBOM_STATE\"'" "'step decide sboms --state \"\$SBOM_STATE\" --base \"\$BASE\"'"
+broken sboms-gate-state "'SBOM_STATE=\"\$ROOT/build/omniterm-gate-sboms\"'" "'SBOM_STATE=\"\$STATE\"'"
+broken sboms-old-decide "'< <(decide_sboms)'" "'< <(decide sboms)'"
 broken device-serial-option "'connectedOpenSourceDebugAndroidTest \"\${GRADLE_ARGS[@]}\"'" "'connectedOpenSourceDebugAndroidTest --serial \"\$ANDROID_SERIAL\" \"\${GRADLE_ARGS[@]}\"'"
 broken expired-credentials-as-failure "'STOP_RESULT=\"not run\"'" "'STOP_RESULT=FAILED'"
 broken expired-credentials-summary "'| \$CURRENT_STEP | \$STOP_RESULT |'" "'| \$CURRENT_STEP | FAILED |'"
@@ -194,6 +212,41 @@ printf '#!/usr/bin/env bash\necho "seed 7: FATAL EXCEPTION: main"\nexit 1\n' >"$
 rc=0; out="$(crash_step "$CRASH_TREE")" || rc=$?
 [[ $rc -ne 0 && "$out" == *"FATAL EXCEPTION"* && "$out" != *recorded* && "$out" != *NOTE=* ]] ||
   { echo "test-local-pr-check: a planted failing crash smoke did not fail the step (exit $rc): $out" >&2; exit 1; }
+
+# Behaviour of the SBOM decision, from the gate's own text on the files as they are: with no record
+# the SBOMs are rebuilt even though nothing differs from the base (HEAD); after a build is recorded
+# they are reused; a change to what resolves them since, or --fresh, rebuilds them.
+sbom_decide() { # sbom_decide <FRESH> <record first: yes|no>: prints the decision
+  (
+    cd "$ROOT"
+    set -euo pipefail
+    eval "$(sed -n '/^BUILD_LOGIC=/,/^)$/p' "$GATE")"
+    SCOPE=(python3 -I -B "$ROOT/scripts/change-scope.py") FRESH=$1 BASE=HEAD
+    eval "$(sed -n '/^globs() {/p; /^decide_sboms() {/,/^}/p; /^record_sboms() {/,/^}/p' "$GATE")"
+    SBOM_STATE="$WORK/sboms"
+    [[ "$2" == no ]] || record_sboms
+    decide_sboms | cut -f1
+  )
+}
+rm -rf "$WORK/sboms"
+got="$(sbom_decide false no)"
+[[ "$got" == run ]] || { echo "test-local-pr-check: SBOMs with no record of their build: $got" >&2; exit 1; }
+got="$(sbom_decide false yes)"
+[[ "$got" == skip ]] || { echo "test-local-pr-check: SBOMs built from the files as they are: $got" >&2; exit 1; }
+got="$(sbom_decide true no)"
+[[ "$got" == run ]] || { echo "test-local-pr-check: SBOMs with --fresh: $got" >&2; exit 1; }
+python3 -I - "$WORK/sboms" <<'PY'
+import json, pathlib, sys
+state = pathlib.Path(sys.argv[1])
+passes = json.loads((state / "passes.json").read_text())
+manifest = json.loads((state / "manifests" / (passes["step:sboms"]["manifest"] + ".json")).read_text())
+manifest["gradle/libs.versions.toml"] = "0" * 40
+(state / "manifests" / "edited.json").write_text(json.dumps(manifest))
+passes["step:sboms"]["manifest"] = "edited"
+(state / "passes.json").write_text(json.dumps(passes))
+PY
+got="$(sbom_decide false no)"
+[[ "$got" == run ]] || { echo "test-local-pr-check: SBOMs after the catalog changed: $got" >&2; exit 1; }
 
 # Behaviour of the suites step when the sweep could not run some suites (its exit 2): expired
 # fixture credentials stop the gate as "not run" with the command that renews them, never as an

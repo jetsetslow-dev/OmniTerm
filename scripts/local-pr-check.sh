@@ -202,17 +202,33 @@ step_tunnel() {
     python3 -I ./scripts/check-licenses.py --module tunnel/tools)
 }
 
+# The release graphs' SBOMs live in build/, which every gate run shares whatever its state and which
+# a clean removes. So the files they were built from are recorded next to them, in SBOM_STATE, and
+# they are reused only when that record shows what resolves them unchanged since. With no record
+# they are rebuilt, even when nothing differs from the base: files on disk may come from other ones.
+SBOM_STATE="$ROOT/build/omniterm-gate-sboms"
+decide_sboms() {
+  local -a g fresh=()
+  mapfile -t g < <(globs sboms)
+  [[ "$FRESH" == false ]] || fresh=(--fresh)
+  "${SCOPE[@]}" step decide sboms --state "$SBOM_STATE" ${fresh[@]+"${fresh[@]}"} -- "${g[@]}"
+}
+record_sboms() {
+  local -a g
+  mapfile -t g < <(globs sboms)
+  "${SCOPE[@]}" step record sboms --state "$SBOM_STATE" -- "${g[@]}"
+}
 BOMS_BUILT=false
 step_vulnerabilities() {
-  # The release graphs' SBOMs are rebuilt only when what resolves them changed since they were last
-  # built here; the scans themselves run on every gate, as advisories are published every day.
+  # The SBOMs are rebuilt only when what resolves them changed since they were built (above); the
+  # scans themselves run on every gate, as advisories are published every day.
   local decision why
-  IFS=$'\t' read -r decision why < <(decide sboms)
+  IFS=$'\t' read -r decision why < <(decide_sboms)
   if [[ "$BOMS_BUILT" == false && ( "$decision" == run ||
         ! -s build/reports/cyclonedx/playStoreReleaseRuntimeClasspath.bom.json ||
         ! -s build/reports/cyclonedx/openSourceReleaseRuntimeClasspath.bom.json ) ]]; then
     ./scripts/generate-release-sboms.sh "${GRADLE_ARGS[@]}"
-    record sboms
+    record_sboms
     NOTE="release graphs built"
   else
     NOTE="release graphs reused ($why)"
@@ -406,6 +422,7 @@ step_metadata() {
     ./scripts/refresh-verification-metadata.sh --verify
   fi
   BOMS_BUILT=true
+  record_sboms
 }
 
 step_release() {

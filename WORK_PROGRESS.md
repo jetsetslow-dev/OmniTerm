@@ -194,6 +194,16 @@ JVM tests run, and are repeated, in PR Check.
   `test-local-pr-check.sh` read their scratch repositories as that snapshot. Any base that changes a
   step input therefore failed "expected 'skip', got 'run'". Reproduced by running them with the
   variable set, then fixed.
+- **The scans no longer read release graphs built from other files.** Found by the dogfood run after
+  merging #164. The gate reused the SBOMs in `build/` when nothing that resolves them differed from
+  the base. But `build/` is shared by every gate run whatever its record, and those SBOMs had been
+  built at 00:10 by a run with another state, before #164's catalog change. The scan passed on
+  graphs that lacked #164's new libraries. The gate now records what the SBOMs were built from next to
+  them (`build/omniterm-gate-sboms`, which a clean removes) and rebuilds them when there is no such
+  record or what resolves them changed since. `test-local-pr-check.sh` pins this on the gate's own
+  text: no record means a rebuild even with nothing differing from the base; a recorded build is
+  reused; a catalog change or `--fresh` rebuilds. It fails on three broken copies and on the gate
+  before the change.
 - **Uncommitted files no longer fail the gate's own plan test.** Found by the planted crash smoke:
   `test-local-pr-check.sh` recorded every step but no suite before planning against the checkout, so
   an untracked file that maps to a suite made its plan say "crash-smoke=run" and the gate stopped in
