@@ -7,7 +7,7 @@ the repository's Headscale fixture at 0.29.8, which that pull request brings.
 
 ## User-visible changes
 
-- A Tailscale tunnel whose control server is a Headscale older than 0.29.8 shows a note in orange on
+- A Tailscale tunnel whose control server is a Headscale older than 0.29.8 shows a note on
   its card under **Tools → VPN tunnels**: the version the server reports, why devices on Tailscale
   1.106 or newer and devices on older versions cannot reach each other through it, and the fix
   (Headscale 0.29.8 or newer). The note never stops the tunnel and stays while it runs.

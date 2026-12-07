@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"tailscale.com/version"
 )
 
 // minHeadscale is the first Headscale that tells each device the other devices' own Tailscale
@@ -67,10 +65,12 @@ func headscaleAdvice(ctx context.Context, control string, client *http.Client) s
 	if !ok || !older(got, minHeadscale) {
 		return ""
 	}
+	// Only the server's release is named: the app's own build reports its Tailscale version as
+	// "1.104.7-ERR-BuildInfo" (no build information in a gomobile library).
 	return fmt.Sprintf("This Headscale server is version %d.%d.%d. Before 0.29.8, Headscale tells each device the "+
 		"wrong Tailscale version for the others, so devices on Tailscale 1.106 or newer and devices on "+
-		"older versions cannot reach each other through it (this app has Tailscale %s). Update Headscale "+
-		"to 0.29.8 or newer.", got[0], got[1], got[2], version.Short())
+		"older versions cannot reach each other through it. Update Headscale to 0.29.8 or newer.",
+		got[0], got[1], got[2])
 }
 
 // controlCheckClient asks the control server directly over the phone's network, as the node does:

@@ -36,11 +36,15 @@ func adviceFrom(t *testing.T, h http.Handler) string {
 func TestHeadscaleAdviceForOldVersionsOnly(t *testing.T) {
 	for _, v := range []string{"v0.27.1+dirty", "0.27.1", "v0.29.7", "0.28.0-beta.2", "v0.9.9"} {
 		got := adviceFrom(t, versionPage(v))
-		want, _ := releaseVersion(v)
-		shown := fmt.Sprintf("%d.%d.%d", want[0], want[1], want[2])
-		if !strings.Contains(got, "This Headscale server is version "+shown+".") || !strings.Contains(got, "0.29.8 or newer") ||
-			!strings.Contains(got, "1.106") {
-			t.Errorf("%s: want the note naming %s, got %q", v, shown, got)
+		release, _ := releaseVersion(v)
+		shown := fmt.Sprintf("%d.%d.%d", release[0], release[1], release[2])
+		// The whole note, pinned: it names the server's release and nothing the app's own build
+		// reports (whose version reads "1.104.7-ERR-BuildInfo" in the app, 2026-12-08).
+		want := "This Headscale server is version " + shown + ". Before 0.29.8, Headscale tells each device the " +
+			"wrong Tailscale version for the others, so devices on Tailscale 1.106 or newer and devices on " +
+			"older versions cannot reach each other through it. Update Headscale to 0.29.8 or newer."
+		if got != want {
+			t.Errorf("%s:\n got %q\nwant %q", v, got, want)
 		}
 	}
 	for _, v := range []string{"v0.29.8", "0.29.8-beta.1", "v0.29.9", "0.30.0", "v1.0.0", "dev", "", "0.29", "v0.x.1"} {
