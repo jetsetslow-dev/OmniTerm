@@ -2533,7 +2533,9 @@ class AppViewModel @JvmOverloads constructor(
             pings = hostScanPings.trim().toInt(),
             // SNMP4J needs Android 8.0, as the SNMP screen does.
             snmp = hostScanSnmp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
-            snmpPort = hostScanSnmpPort.trim().toInt(),
+            // Checked only while SNMP is on: switched off, its field is greyed out but keeps what was
+            // typed, and an emptied one ended the app here. Unusable, it is the default port.
+            snmpPort = hostScanSnmpPort.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: SnmpDevices.DEFAULT_PORT,
             sshPort = hostScanSshPort.trim().toInt(),
             proxmoxPort = hostScanProxmoxPort.trim().toInt(),
         )

@@ -146,6 +146,25 @@ class HostScanRobolectricTest {
         assertTrue("nothing was pinged: ${pings.asked}", pings.asked.isEmpty())
     }
 
+    /**
+     * Switching SNMP off greys its port field out but keeps what was typed there. An emptied one
+     * passed the checks (they skip SNMP when it is off) and then ended the app as the scan started.
+     */
+    @Test
+    fun anEmptySnmpPortWithSnmpOffDoesNotStopTheScan() = scanTest { model, main ->
+        val pings = Pings(answering = setOf("192.0.2.10"))
+        withContext(main) {
+            model.pingEngine = pings
+            model.portProbe = PortProbe { _, _, _ -> false }
+            model.lanLinks = { listOf(LanNetwork.Link(LanNetwork.Kind.WIFI, "192.0.2.9", 29, active = true)) }
+            model.hostScanSnmp = false
+            model.hostScanSnmpPort = ""
+            model.startLanScan()
+        }
+        assertTrue(waitUntil(main, check = { !isLanScanInProgress && lanScanOutcome != null }, model = model))
+        withContext(main) { assertEquals(LanScanOutcome.Found(1, "192.0.2.8/29"), model.lanScanOutcome) }
+    }
+
     /** Answers v2c with "public" and v3 discovery at [agent]; counts the sessions opened. */
     private class Discovery(val agent: String) : SnmpDiscoveryEngine {
         val opened = AtomicInteger()
