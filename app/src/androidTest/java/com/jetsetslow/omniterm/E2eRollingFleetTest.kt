@@ -207,6 +207,10 @@ class E2eRollingFleetTest {
             // is retried from History: the run comes onto the cards and the host's second attempt
             // is added to it (owner: "offered for Tasker/MCP-started runs in History too").
             val tasker = "e2e-tasker-${UUID.randomUUID().toString().take(8)}"
+            // Asked for before History's list has it, as a link to a run saved a moment ago is:
+            // the list opens first, and the run opens once it arrives (it opened the list instead).
+            composeRule.runOnUiThread { vm.openFleetRun(tasker) }
+            composeRule.waitUntil(10_000) { runCatching { composeRule.onNodeWithTag("fleet.history.list").assertExists() }.isSuccess }
             repository.recordFleetRun(
                 com.jetsetslow.omniterm.data.FleetRunEntity(
                     runKey = tasker, startedAt = System.currentTimeMillis(), finishedAt = System.currentTimeMillis(),
@@ -216,7 +220,6 @@ class E2eRollingFleetTest {
                 listOf(com.jetsetslow.omniterm.data.FleetRunHistory.host(host.id, host.name, BroadcastStatus.Failure.name, "Exited with status 1.", "", truncated = false)),
             )
             val taskerRun = repository.fleetRunsFlow.first { runs -> runs.any { it.run.runKey == tasker } }.single { it.run.runKey == tasker }.run
-            composeRule.runOnUiThread { vm.openFleetRun(tasker) }
             composeRule.waitUntil(10_000) { runCatching { composeRule.onNodeWithTag("fleet.history.retry").assertExists() }.isSuccess }
             composeRule.onNodeWithTag("fleet.history.retry").assertTextEquals("Retry all failed (1)")
             composeRule.saveScreen("fleet-retry-6-history-tasker-run")

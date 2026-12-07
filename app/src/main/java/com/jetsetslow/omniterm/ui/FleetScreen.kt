@@ -56,6 +56,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.annotation.StringRes
 import com.jetsetslow.omniterm.R
+import kotlinx.coroutines.delay
 
 /** Fleet's tabs, in order: the tab bar and swiping between them both walk this list. */
 internal enum class FleetTab(@StringRes val label: Int, val testTag: String) {
@@ -1696,7 +1697,15 @@ private fun FleetRunHistoryDialog(
     val wanted = viewModel.openFleetRunKey
     LaunchedEffect(wanted, runs) {
         if (wanted == null || runs.isEmpty()) return@LaunchedEffect
-        runs.firstOrNull { it.run.runKey == wanted }?.let { openRunId = it.run.id }
+        val match = runs.firstOrNull { it.run.runKey == wanted }
+        if (match != null) {
+            openRunId = match.run.id
+        } else {
+            // A run saved a moment ago can reach this list just after it opens. Each new list
+            // restarts this wait, so the run opens when it arrives; it ends at the limit, and the
+            // list stays, for a run that is gone. Without it the list opened in the run's place.
+            delay(OPEN_RUN_WAIT_MS)
+        }
         viewModel.consumeOpenFleetRun()
     }
     val open = openRunId?.let { id -> runs.firstOrNull { it.run.id == id } }
@@ -2018,3 +2027,6 @@ internal fun commandDangerHits(command: String): List<String> {
     )
     return patterns.mapNotNull { (re, label) -> label.takeIf { re.containsMatchIn(command) } }.distinct()
 }
+
+/** How long History waits for a run it was asked to open that is not in its list yet. */
+private const val OPEN_RUN_WAIT_MS = 3_000L
