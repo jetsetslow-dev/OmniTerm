@@ -19,8 +19,10 @@ request; the lane is "app (owner's fixes)".
 - **A renamed tunnel shows its new name at once** on every badge (host list, host bars, Term's
   cards and panes, Fleet, bookmarks, port forwards, Proxmox, shares) and in a "tunnel is down"
   reason, without restarting the tunnel.
-- **The "i" next to "Attach in control mode" opens on a tap** and explains what control mode does,
-  when to use it and what it changes, with a Close button. It is a full-size button (48 dp).
+- **The "i" next to "Attach in control mode" opens on a tap** and says what control mode does
+  first: it keeps every line of output, so scrolling back, Find in terminal and Copy all have all
+  of it. Then why, when to turn it on or leave it off, and that it is experimental, with a Close
+  button. It is a full-size button (48 dp).
 - **Host Scan gives up on a device's name after about a second** for every device without one,
   instead of waiting several seconds on each.
 - **Retry in Fleet.** When a run ends, each host that failed or was not run has **Retry** on its
@@ -73,6 +75,17 @@ reason names it.
 It was a tooltip that opened only on a long press, on an 18 dp icon. The shared `InfoHint`
 (in `OmniComponents.kt`) is a 48 dp button that opens the explanation in a dialog with Close.
 
+The owner, 2026-12-07: "the control mode description is actually not meaningful, doesn't say what
+it does". It described the mechanism. The title is now the option's name, and the text leads with
+the result. Each claim was checked against the code. A regular attach takes tmux's drawn screen,
+and output faster than the connection carries is skipped (`resyncTmuxScrollbackFor`'s note).
+Scrolling back refetches the skipped lines from tmux's history, but Find in terminal and Copy all
+read the local scrollback (`terminalMatchesFor`, `terminalBufferTextFor`) and miss them until then.
+Control mode streams every line, up to the scrollback size in Settings (`terminalScrollbackLimit`).
+It follows one pane (`activePaneId`). The choice is kept per host (`tmuxControlModeFor`), and a
+resumed session keeps its own (`PersistentSessionEntity.controlMode`). The dialog was checked on
+the emulator at font scale 1.0 and 2.0.
+
 ### Host Scan's reverse DNS limit (backlog)
 
 The JDK resolver takes no timeout and does not stop when interrupted, so the 1.2 s limit around it
@@ -90,6 +103,12 @@ makes every saved result attempt 1. `FleetRunOptions` carries the options, `Flee
 which hosts and which saved runs can be retried, and the batch loop (`runFleetHosts`) runs a first
 run and a retry alike, each attempt in tmux with its own session. Backups carry attempts and
 options. The History list counts each host by its last attempt.
+
+Found on the emulator after merging main (2026-12-07): History, asked to open a run that was not in
+its list yet (a run saved a moment earlier, as a link from Recent calls or a Tasker run can be),
+gave up at once and showed the list, so the run's Retry never appeared. It now waits up to 3 s for
+the run, and each new list restarts the wait. `E2eRollingFleetTest` asks for the Tasker run before
+saving it: on the old code it failed at that step every time, and it passes with the change.
 
 ## Tests
 
