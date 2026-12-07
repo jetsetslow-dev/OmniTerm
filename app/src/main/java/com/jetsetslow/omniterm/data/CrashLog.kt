@@ -1,17 +1,20 @@
 package com.jetsetslow.omniterm.data
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * On-device crash history. The global uncaught-exception handler appends every crash here so users
- * can review past crashes from About → Crash history and send them to GitHub long after the fact —
- * not only when the app happens to crash again at startup.
+ * can review past crashes from About → Crash history, save or share the full report as a file and
+ * send it to GitHub long after the fact — not only when the app happens to crash again at startup.
  *
  * Stored as a small JSON array in private SharedPreferences (no network, no third party). Capped at
  * [MAX_ENTRIES] newest-first so it can never grow unbounded, and entries older than [TTL_MS] are
@@ -27,12 +30,18 @@ object CrashLog {
     data class Entry(val timeMs: Long, val report: String) {
         /** First non-blank line that isn't an environment/thread/frame line — the exception itself. */
         val headline: String
-            get() = report.lineSequence()
-                .map { it.trim() }
-                .firstOrNull { it.isNotEmpty() && !it.startsWith("at ") && !it.startsWith("App version") && !it.startsWith("Device:") && !it.startsWith("ABI:") && !it.startsWith("Thread:") }
-                ?.take(200)
-                ?: "Crash"
+            get() = headlineOf(report)
     }
+
+    /** [report]'s exception line: its first line that isn't the environment, the thread or a frame. */
+    fun headlineOf(report: String): String = report.lineSequence()
+        .map { it.trim() }
+        .firstOrNull { it.isNotEmpty() && !it.startsWith("at ") && !environmentLine(it) && !it.startsWith("Thread:") }
+        ?.take(200)
+        ?: "Crash"
+
+    private fun environmentLine(line: String) =
+        line.startsWith("App version") || line.startsWith("Device:") || line.startsWith("ABI:")
 
     // record() runs on the crashing thread (any thread) while merge()/all() run on IO/main. They all
     // read-modify-write the same prefs key, so guard every mutation to avoid lost updates.
@@ -99,27 +108,44 @@ object CrashLog {
     private const val ISSUES_URL = "https://github.com/jetsetslow-dev/OmniTerm/issues/new"
 
     /**
-     * Open a prefilled GitHub "new issue" form for [report]. Nothing is submitted automatically — the
-     * user lands on GitHub's editor and can review/redact before posting. GitHub's URL form can't
-     * carry attachments, so the body keeps a short headline; the full trace goes via [shareReport].
-     * Returns false if no app can open the link (caller can fall back to copying).
+     * A prefilled GitHub "new issue" form for [report], for the browser. Nothing is submitted
+     * automatically: the user lands on GitHub's editor and can review it before posting. A link
+     * can't carry the whole trace, so the form names the crash and the build, and asks for the
+     * saved or shared report file. Open it with `openLink` (no `resolveActivity` check: on Android
+     * 11+ that answers null for browsers the app is not allowed to see, and the button then only
+     * copied the link).
      */
-    fun openGitHubIssue(context: Context, report: String): Boolean {
-        val headline = report.lineSequence().firstOrNull { it.isNotBlank() }?.take(160).orEmpty()
+    fun issueUrl(report: String): String {
+        val headline = headlineOf(report)
+        val environment = report.lineSequence().map { it.trim() }.filter(::environmentLine).toList()
         val body = buildString {
             append("**Describe what you were doing when this happened:**\n\n\n")
             append("---\n")
-            append("Crash:\n```\n").append(headline).append("\n```\n\n")
-            append("_Attach the full report via \"Share\" on the crash history screen._\n")
+            environment.forEach { append(it).append("\n") }
+            append("\nCrash:\n```\n").append(headline).append("\n```\n\n")
+            append("_Attach the full report: \"Save as file\" or \"Share\" in About → Crash history, ")
+            append("or on the crash screen. Drop the file into this box._\n")
         }
-        val uri = Uri.parse(ISSUES_URL).buildUpon()
+        return Uri.parse(ISSUES_URL).buildUpon()
             .appendQueryParameter("title", "Crash: ${headline.take(120)}")
             .appendQueryParameter("body", body)
             .build()
-        val intent = Intent(Intent.ACTION_VIEW, uri)
-        return if (intent.resolveActivity(context.packageManager) != null) {
-            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
-        } else false
+            .toString()
+    }
+
+    /** The file name a saved report is offered under: the crash's own date and time. */
+    fun reportFileName(timeMs: Long): String =
+        "omniterm-crash-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(timeMs)) + ".txt"
+
+    /**
+     * Writes the whole [report] to [uri], a file the user picked in Android's save dialog (no
+     * storage permission needed). Same text as [shareReport] sends: build, device, thread and the
+     * full trace with every cause, nothing cut. Runs blocking I/O: call it off the main thread.
+     */
+    fun saveReport(context: Context, uri: Uri, report: String) {
+        val stream = context.contentResolver.openOutputStream(uri, "wt")
+            ?: throw IOException("The chosen file could not be opened for writing.")
+        stream.use { it.write(sharePayload(report).toByteArray(Charsets.UTF_8)) }
     }
 
     /**

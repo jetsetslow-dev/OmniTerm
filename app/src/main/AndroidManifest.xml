@@ -67,6 +67,7 @@
          logo. Third-party apps cannot call PromptInfo.Builder.setLogoRes/setLogoBitmap because those
          APIs require the privileged SET_BIOMETRIC_DIALOG_ADVANCED permission. -->
     <application
+        android:name=".OmniTermApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"

@@ -2400,7 +2400,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                 ) {
                     // Stable keys: only the cards whose host actually changed recompose on the
                     // 15-second telemetry ticks.
-                    items(filteredList, key = { it.id }) { server ->
+                    uniqueItems(filteredList, key = { it.id }) { server ->
                         val identityColor = getServerColor(server)
                         // Live metrics for THIS host — populated for every reachable host by
                         // the concurrent telemetry loop, so all cards show real host measurements.

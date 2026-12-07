@@ -2189,7 +2189,7 @@ fun VisualEditor(draft: ComposeStackDraft, onChange: (ComposeStackDraft) -> Unit
                 modifier = Modifier.fillMaxWidth().height(560.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                itemsIndexed(draft.services, key = { _, service -> service.id }) { index, svc ->
+                uniqueItemsIndexed(draft.services, key = { _, service -> service.id }) { index, svc ->
                     ComposeServiceEditorCard(
                         index = index,
                         svc = svc,

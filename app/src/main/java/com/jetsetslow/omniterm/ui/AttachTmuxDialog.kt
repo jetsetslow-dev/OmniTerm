@@ -72,7 +72,7 @@ fun AttachTmuxDialog(viewModel: AppViewModel) {
                     else -> {
                         Text(stringResource(R.string.attaching_joins_the_session_itself), fontSize = OmniTextSize.Meta)
                         LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(sessions, key = { it.name }) { session -> TmuxSessionRow(viewModel, srv, session) }
+                            uniqueItems(sessions, key = { it.name }) { session -> TmuxSessionRow(viewModel, srv, session) }
                         }
                     }
                 }
