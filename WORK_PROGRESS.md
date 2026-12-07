@@ -68,6 +68,30 @@ brightness dialog). So:
 - The gate runs the smoke last, after the fixture suites (`STEPS` and `FULL_STEPS` in
   `scripts/local-pr-check.sh`, kept so by `scripts/test-local-pr-check.sh`), so nothing it does to
   the device can reach another suite.
+- The next gate's smoke stood still after seed 4242 for two hours, until the gate's own time limit
+  ended it. Every device command in the smoke now has a time limit (60 s; 180 s to wait for the
+  device or restart it), and a watchdog stops it two minutes after its ten, names the phase it was
+  in and still puts the device back. Negative control: a copy whose device commands never return
+  stopped after 231 s with "did not finish within 180 s; it was in: the screen walk".
+- That gate's summary then said "total | passed" with the smoke's row FAILED. Its exit was not 0
+  (the timeout's TERM, 143), but bash runs the summary with the last command's status, 0. Worse, a
+  step that ends the gate with `exit 0` gave exit 0 and "passed" too. The gate now ends FAILED with
+  a non-zero exit, in the summary and in `last-run.md`, when a timeout or a signal stops it
+  ("stopped by SIGTERM"), when it ends inside a step, and when a sweep leaves no passing result for
+  a suite it ran (results from an earlier run are cleared first, so they never count). A step that
+  was not run is named in the total ("not run: suites; the rest passed"), not counted as passed.
+  `scripts/test-local-pr-check.sh` checks each case; on the old gate every one of them failed (a
+  step whose command is killed was already FAILED and is kept as a check).
+- The run after that failed on seed 31337 because Android's own launcher (Pixel Launcher) crashed
+  on a rotation (`NullPointerException` in `BaseContainerInterface.calculateTaskSizeInternal`), and
+  monkey stops at any app's crash. Monkey now goes on past crashes and ANRs
+  (`--ignore-crashes --ignore-timeouts`); the app's own still fail the smoke through its logcat
+  check and monkey's `// CRASH:` line for the app, and another app's is printed as a note, so a
+  launcher that keeps crashing is seen. Negative controls with these flags, 300 events per seed:
+  a planted crash of the app (`CRASH_SMOKE_PLANT=1`) still failed it, exit 1 after 224 s, naming
+  seed 1201 and printing the app's "FATAL EXCEPTION" trace from logcat; a planted crash of the
+  launcher instead passed, exit 0 after 230 s, with "note: during seed 1201 another app, not this
+  one: CRASH: com.google.android.apps.nexuslauncher".
 
 ### Device checks
 

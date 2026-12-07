@@ -44,6 +44,7 @@ WALK=com.jetsetslow.omniterm.E2eAppSurfaceStressTest#withNoHostEveryScreenSurviv
 POPUP=com.jetsetslow.omniterm.E2ePredictiveBackPopupTest
 BUDGET_S=600
 EVENTS="${CRASH_SMOKE_EVENTS:-2000}"
+MONKEY_FLAGS="--throttle 50 --pct-syskeys 0 --pct-appswitch 2 --ignore-crashes --ignore-timeouts"
 # seed|what it runs under (font scale, night mode, Don't keep activities, rotation events %)
 SEEDS=(
   "1201|portrait, light, font 1.0|1.0|no|0|0"
@@ -364,9 +365,11 @@ for entry in "${SEEDS[@]}"; do
     PLANT_PID=$!
   fi
   # No system keys (Home or power would leave the app for the rest of the run); app switches bring
-  # it back to its launcher screen now and then.
-  timeout $(( $(left) - 20 )) "$ADB" -s "$SERIAL" shell monkey -p "$APP" -s "$seed" --throttle 50 \
-    --pct-syskeys 0 --pct-appswitch 2 --pct-rotation "$rotation" -v "$EVENTS" >"$LOGS/monkey-$seed.log" 2>&1
+  # it back to its launcher screen now and then. Monkey goes on past a crash or ANR (the launcher
+  # once crashed on a rotation and ended seed 31337 early): the app's own are read from the logs
+  # below, and another app's is only noted.
+  timeout $(( $(left) - 20 )) "$ADB" -s "$SERIAL" shell monkey -p "$APP" -s "$seed" $MONKEY_FLAGS \
+    --pct-rotation "$rotation" -v "$EVENTS" >"$LOGS/monkey-$seed.log" 2>&1
   rc=$?
   tr -d '\r' <"$LOGS/monkey-$seed.log" >"$LOGS/monkey-$seed.txt"
   [[ -n "$PLANT_PID" ]] && wait "$PLANT_PID" 2>/dev/null
@@ -376,10 +379,13 @@ for entry in "${SEEDS[@]}"; do
     continue
   fi
   if grep -qE '^// (CRASH|NOT RESPONDING): '"$APP"'\b' "$LOGS/monkey-$seed.txt"; then
-    FAILURES+=("seed $seed ($what): $(grep -m1 -E '^// (CRASH|NOT RESPONDING): ' "$LOGS/monkey-$seed.txt")")
-    grep -A 30 -E '^// (CRASH|NOT RESPONDING): ' "$LOGS/monkey-$seed.txt" | sed "1i === seed $seed (monkey)" >>"$TRACES"
+    FAILURES+=("seed $seed ($what): $(grep -m1 -E '^// (CRASH|NOT RESPONDING): '"$APP"'\b' "$LOGS/monkey-$seed.txt")")
+    grep -A 30 -E '^// (CRASH|NOT RESPONDING): '"$APP"'\b' "$LOGS/monkey-$seed.txt" | sed "1i === seed $seed (monkey)" >>"$TRACES"
     continue
   fi
+  grep -E '^// (CRASH|NOT RESPONDING): ' "$LOGS/monkey-$seed.txt" | sort -u | while read -r other; do
+    echo "crash-smoke: note: during seed $seed another app, not this one: ${other#// } (log: ${LOGS#"$ROOT"/}/monkey-$seed.txt)"
+  done
   if [[ $rc -eq 124 ]]; then
     FAILURES+=("seed $seed ($what): monkey did not finish in time (log: ${LOGS#"$ROOT"/}/monkey-$seed.txt)")
     continue
@@ -412,7 +418,7 @@ if [[ ${#FAILURES[@]} -eq 0 ]]; then
 fi
 echo "crash-smoke: FAILED on $SERIAL (API $API) after $(elapsed) s (logs: ${LOGS#"$ROOT"/}):"
 printf '  %s\n' "${FAILURES[@]}"
-echo "Replay a seed: adb shell monkey -p $APP -s <seed> --throttle 50 --pct-syskeys 0 --pct-appswitch 2 -v $EVENTS"
+echo "Replay a seed: adb shell monkey -p $APP -s <seed> $MONKEY_FLAGS -v $EVENTS"
 if [[ -s "$TRACES" ]]; then
   echo "First trace:"
   awk '/^=== / { n++ } n == 1' "$TRACES" | head -n 30
