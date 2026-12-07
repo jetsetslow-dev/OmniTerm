@@ -402,6 +402,16 @@ for entry in "${SEEDS[@]}"; do
   sleep 1
   ds am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$APP/$ACTIVITY" >/dev/null
   sleep 4
+  # Monkey can leave another app's screen on top of the app's task (seed 4242 opens the file
+  # picker): reopening shows that screen, and the app's process starts only once it is left. Back
+  # out of it, so the app is recreated under it and gets the picker's cancelled result.
+  for _ in 1 2 3; do
+    top="$(ds dumpsys activity activities | grep -m1 topResumedActivity | grep -o 'u0 [^/ ]*' | cut -d' ' -f2 || true)"
+    [[ -z "$top" || "$top" == "$APP" ]] && break
+    echo "crash-smoke: note: after seed $seed, $top was on top of the app; going back to the app"
+    ds input keyevent KEYCODE_BACK >/dev/null
+    sleep 3
+  done
   found_crashes "seed $seed, reopened after process death" && continue
   if [[ -z "$(ds pidof "$APP")" ]]; then
     FAILURES+=("seed $seed: the app was not running after it was reopened following process death")

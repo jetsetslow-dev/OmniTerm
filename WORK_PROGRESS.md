@@ -92,6 +92,13 @@ brightness dialog). So:
   seed 1201 and printing the app's "FATAL EXCEPTION" trace from logcat; a planted crash of the
   launcher instead passed, exit 0 after 230 s, with "note: during seed 1201 another app, not this
   one: CRASH: com.google.android.apps.nexuslauncher".
+- The run after that failed on seed 4242: "the app was not running after it was reopened following
+  process death", with no crash (none in logcat or the dropbox). Replayed by hand: that seed opens
+  the file picker, which sits on top of the app's task, so reopening shows the picker and the
+  app's process starts only once it is left. After the reopen the smoke now backs out of another
+  app's screen (and says so), so the app is recreated under it and gets the picker's cancelled
+  result; by hand that came up with no FATAL exception and no ANR. This is likely where the
+  two-hour hang above stood too (an `am start -W` waiting on that screen).
 
 ### Device checks
 
