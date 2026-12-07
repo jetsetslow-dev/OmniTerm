@@ -56,13 +56,6 @@ updates:
       time: "05:00"
       timezone: Asia/Kolkata
     open-pull-requests-limit: 1
-    ignore:
-      # Held 2026-11-30: with 1.106.1 the phone sent nothing to the repository's subnet router
-      # (E2eTailscaleTunnelTest failed 4 of 4; 1.104.7 passed). Only the 1.106 releases are held,
-      # so 1.107 and later are still proposed; lifted by a release whose tailnet device suites
-      # pass (E2eTailscaleTunnelTest, E2eShareTunnelTest's tailnet case).
-      - dependency-name: tailscale.com
-        versions: [">= 1.106.0, < 1.107.0"]
     groups:
       go-tunnel:
         patterns: ["*"]
