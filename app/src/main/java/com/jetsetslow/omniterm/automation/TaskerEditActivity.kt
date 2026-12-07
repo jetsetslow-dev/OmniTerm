@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -36,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import com.jetsetslow.omniterm.ui.verticalScrollWithIndicators
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -117,7 +117,7 @@ class TaskerEditActivity : ComponentActivity() {
             checked = true
         }
         Column(
-            modifier = Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+            modifier = Modifier.fillMaxSize().safeDrawingPadding().verticalScrollWithIndicators(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(stringResource(R.string.automation_plugin_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)

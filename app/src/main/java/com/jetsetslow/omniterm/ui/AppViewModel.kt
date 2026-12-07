@@ -908,7 +908,7 @@ enum class SftpSortOption {
     TypeFilesFirst;
 
     /** This order as its field and direction, for the sort menu. */
-    val choice: SortChoice<FileSortField>
+    internal val choice: SortChoice<FileSortField>
         get() = FileSortField.entries.first { this == it.natural || this == it.reversed }
             .let { SortChoice(it, if (this == it.natural) SortDirection.Natural else SortDirection.Reversed) }
 }
@@ -7495,7 +7495,7 @@ class AppViewModel @JvmOverloads constructor(
      * otherwise); the SNMP device form with "public" over v2c when that answered, else v3 for its
      * user; or the Proxmox VE form for its API token. Null when the scan found no such service.
      */
-    fun scanAdds(host: ScannedHost): List<ScanAdd> = listOfNotNull(
+    internal fun scanAdds(host: ScannedHost): List<ScanAdd> = listOfNotNull(
         ScanAdd.Host(NewServerPrefill(host = host.ip, suggestedName = host.displayName, port = host.sshPort ?: LanScan.SSH_PORT)),
         host.snmp?.let { snmp ->
             ScanAdd.Snmp(
@@ -11602,7 +11602,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Re-sorts the loaded list; sampling disk and GPU again would cost another second for nothing. */
-    fun sortProcessesBy(choice: SortChoice<ProcessSort>) {
+    internal fun sortProcessesBy(choice: SortChoice<ProcessSort>) {
         processSort = choice.field
         processSortDirection = choice.direction
         saveSetting(PROCESS_SORT_KEY, choice.field.settingValue)

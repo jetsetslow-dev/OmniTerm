@@ -1,11 +1,14 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
@@ -18,6 +21,7 @@ import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ProcessesTab
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -36,7 +40,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.util.concurrent.Executors
 
 /**
  * Processes shows its sort chips only once the first read lands. Before then nobody knows whether
@@ -78,15 +81,19 @@ class ProcessesFirstReadRobolectricTest {
             composeTestRule.waitUntil(10_000) {
                 composeTestRule.onAllNodesWithText("Reading the process list…").fetchSemanticsNodes().isNotEmpty()
             }
-            composeTestRule.onNodeWithText("CPU").assertDoesNotExist()
-            composeTestRule.onNodeWithText("MEM").assertDoesNotExist()
+            // The chips are tagged by field (and direction, on the one in use); a process row
+            // also says CPU and MEM, so they are found by tag.
+            fun chips() = composeTestRule.onAllNodes(
+                SemanticsMatcher("a sort chip") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("processes.sort.") == true },
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().map { it.config[SemanticsProperties.TestTag] }
+            assertEquals(emptyList<String>(), chips())
 
             transport.answer.complete(PROCESSES_WITH_DISK_USE)
             composeTestRule.waitUntil(10_000) {
                 composeTestRule.onAllNodesWithText("DISK").fetchSemanticsNodes().isNotEmpty()
             }
-            composeTestRule.onNodeWithText("CPU").assertExists()
-            composeTestRule.onNodeWithText("MEM").assertExists()
+            assertEquals(listOf("processes.sort.cpu.down", "processes.sort.mem", "processes.sort.disk"), chips())
             composeTestRule.onNodeWithText("Reading the process list…").assertDoesNotExist()
 
             // The sort runs either way (owner, 2026-12-08: an arrow, not words): CPU, busiest
