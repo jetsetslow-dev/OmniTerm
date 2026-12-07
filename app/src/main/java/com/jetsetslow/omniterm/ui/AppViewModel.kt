@@ -10294,12 +10294,8 @@ class AppViewModel @JvmOverloads constructor(
         val connected = activeSessions.filter { it.isConnected }
         if (connected.isNotEmpty()) {
             val context = getApplication<android.app.Application>()
-            val svcIntent = android.content.Intent(context, com.jetsetslow.omniterm.SessionService::class.java).apply {
-                action = com.jetsetslow.omniterm.SessionService.ACTION_UPDATE_SESSIONS
-                putStringArrayListExtra(com.jetsetslow.omniterm.SessionService.EXTRA_SESSIONS, encodeSessionNotificationPayload(connected))
-            }
             try {
-                androidx.core.content.ContextCompat.startForegroundService(context, svcIntent)
+                com.jetsetslow.omniterm.SessionService.update(context, encodeSessionNotificationPayload(connected))
             } catch (error: Exception) {
                 android.widget.Toast.makeText(
                     context,
