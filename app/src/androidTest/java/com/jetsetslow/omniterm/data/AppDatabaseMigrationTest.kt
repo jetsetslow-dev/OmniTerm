@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 class AppDatabaseMigrationTest {
     private companion object {
         /** Keep in step with AppDatabase's @Database(version = …). */
-        const val CURRENT_VERSION = 33
+        const val CURRENT_VERSION = 34
     }
 
     @get:Rule
@@ -354,7 +354,7 @@ class AppDatabaseMigrationTest {
                 assertEquals(0, cursor.getInt(0))
             }
             db.execSQL("INSERT INTO fleet_runs (runKey, startedAt, finishedAt, command, scriptName, source) VALUES ('abc', 1, 2, 'uptime', NULL, 'fleet')")
-            db.execSQL("INSERT INTO fleet_run_hosts (runId, serverId, serverName, status, note, output, truncated) VALUES (1, 3, 'nas', 'Success', NULL, 'up', 0)")
+            db.execSQL("INSERT INTO fleet_run_hosts (runId, serverId, attempt, serverName, status, note, output, truncated) VALUES (1, 3, 1, 'nas', 'Success', NULL, 'up', 0)")
             db.query("SELECT r.command, h.serverName, h.output FROM fleet_runs r JOIN fleet_run_hosts h ON h.runId = r.id").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals("uptime", cursor.getString(0))
@@ -715,6 +715,49 @@ class AppDatabaseMigrationTest {
             db.query("SELECT pingCount FROM alert_rules WHERE id = 9").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals(5, cursor.getInt(0))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /**
+     * One upgrade to 34, with a Fleet run saved before: each host's result is its first attempt, the
+     * run ran plainly with every host at once, and a retry can then add a host's second attempt
+     * beside its first (owner, 2026-12-04).
+     */
+    @Test
+    fun migrationToThirtyFourMakesEverySavedResultTheFirstAttempt() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-33-fleet-attempts"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 33).use { db ->
+            db.execSQL(
+                "INSERT INTO fleet_runs (id, runKey, startedAt, finishedAt, command, scriptName, source, pushedFile, sudo) " +
+                    "VALUES (3, 'run-a', 1000, 2000, 'uptime', NULL, 'automation', NULL, 0)"
+            )
+            db.execSQL(
+                "INSERT INTO fleet_run_hosts (runId, serverId, serverName, status, note, output, truncated) VALUES " +
+                    "(3, 7, 'nas', 'Success', NULL, 'up', 0), (3, 8, 'pi', 'Failure', 'Exited with status 1.', '', 0)"
+            )
+        }
+        helper.runMigrationsAndValidate(databaseName, 34, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            db.query("SELECT serverId, attempt, status, note, output FROM fleet_run_hosts WHERE runId = 3 ORDER BY serverId").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(listOf("7", "1", "Success", null, "up"), (0..4).map { cursor.getString(it) })
+                assertTrue(cursor.moveToNext())
+                assertEquals(listOf("8", "1", "Failure", "Exited with status 1.", ""), (0..4).map { cursor.getString(it) })
+            }
+            db.query("SELECT source, inTmux, batchSize, stopOnFailure, failurePercent, timeoutMs FROM fleet_runs WHERE id = 3").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("automation", cursor.getString(0))
+                assertEquals("a saved run ran plainly, every host at once", listOf(0L, 0L, 0L, 0L, 0L), (1..5).map { cursor.getLong(it) })
+            }
+            db.execSQL(
+                "INSERT INTO fleet_run_hosts (runId, serverId, attempt, serverName, status, note, output, truncated) " +
+                    "VALUES (3, 8, 2, 'pi', 'Success', NULL, 'ok', 0)"
+            )
+            db.query("SELECT attempt, status FROM fleet_run_hosts WHERE runId = 3 AND serverId = 8 ORDER BY attempt").use { cursor ->
+                assertEquals("the retry is kept beside the first attempt", 2, cursor.count)
             }
         }
         context.deleteDatabase(databaseName)

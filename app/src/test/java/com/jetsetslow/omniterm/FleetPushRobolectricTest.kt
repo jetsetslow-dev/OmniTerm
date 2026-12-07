@@ -109,10 +109,13 @@ class FleetPushRobolectricTest {
             assertEquals(CONTENT, String(b.files.getValue("/home/b/conf/app.conf")))
             assertEquals(CONTENT, String(c.files.getValue("/home/c/conf/app.conf")))
             assertTrue("a was not pushed to again", aBefore === a.files.getValue("/home/a/conf/app.conf"))
-            val retry = withTimeoutRun {
-                repo.fleetRunsFlow.first { runs -> runs.any { it.run.source == FleetRunHistory.SOURCE_RETRY } }
-            }.single { it.run.source == FleetRunHistory.SOURCE_RETRY }
-            assertEquals("app.conf", retry.run.pushedFile)
+            // The same run, with b's and c's second attempt beside their first.
+            val retried = withTimeoutRun { repo.fleetRunsFlow.first { runs -> runs.size == 1 && runs.single().succeeded == 3 } }.single()
+            assertEquals("app.conf", retried.run.pushedFile)
+            assertEquals(
+                listOf("b" to 1, "b" to 2, "c" to 1, "c" to 2),
+                repo.fleetRunHosts(retried.run.id).filter { it.serverName != "a" }.map { it.serverName to it.attempt },
+            )
 
             // Clearing the cards ends what a retry could need, and the phone's copy goes.
             withContext(main) { model.clearBroadcastOutputs() }

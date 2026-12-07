@@ -99,8 +99,13 @@ class FleetRunHistoryRobolectricTest {
         assertTrue(report, report.contains("== nas · complete\nnginx is running\n\n== pi · complete\nnginx is stopped\n"))
     }
 
+    /**
+     * Owner, 2026-12-04: "in fleet mode when a command execution fails add an option to retry". A
+     * retry is the run's next attempt on the hosts it runs again, in the same run in the history,
+     * which keeps the first attempt's result too; it was a run of its own.
+     */
     @Test
-    fun aRetryIsItsOwnRunAndLeavesTheFirstResultsAlone() = withFleet { model, main, transport ->
+    fun aRetryIsTheNextAttemptInTheSameRunAndKeepsTheFirstResult() = withFleet { model, main, transport ->
         transport.replies[NAS] = "ok\n"
         transport.replies[PI] = "SSH Error: command failed (1): busy\n"
         withContext(main) {
@@ -108,18 +113,125 @@ class FleetRunHistoryRobolectricTest {
             model.runFleetBroadcast("apt-get update", listOf(nasId, piId))
         }
         val first = awaitRuns(1).single()
+        waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting }
         transport.replies[PI] = "done\n"
         withContext(main) { model.retryFailedBroadcastHosts() }
-        val runs = awaitRuns(2)
-        val retry = runs.first()
-        assertEquals(FleetRunHistory.SOURCE_RETRY, retry.run.source)
-        assertEquals("apt-get update", retry.run.command)
-        assertEquals("a retry keeps only the hosts it ran", listOf("pi"), model.fleetRunResults(retry.run.id).map { it.serverName })
-        assertEquals(BroadcastStatus.Success, model.fleetRunResults(retry.run.id).single().status)
+        waitWhileOnMain(main, 10_000) {
+            model.isBroadcastExecuting || model.broadcastResults.single { it.serverId == piId }.status != BroadcastStatus.Success
+        }
+        // Saved: once as a second run, now as the run's second attempt on pi.
+        withTimeout(10_000) {
+            while (repository.fleetRunsFlow.first().size < 2 && repository.fleetRunHosts(first.run.id).count { it.serverId == piId } < 2) {
+                kotlinx.coroutines.delay(20)
+            }
+        }
+        val runs = repository.fleetRunsFlow.first()
+        assertEquals("the retry is not a run of its own", listOf(first.run.runKey), runs.map { it.run.runKey })
+        assertEquals(FleetRunHistory.SOURCE_FLEET, runs.single().run.source)
+        val pi = repository.fleetRunHosts(first.run.id).filter { it.serverId == piId }
+        assertEquals("the first attempt's failure stays, then the retry's result", listOf("Failure", "Success"), pi.map { it.status })
+        assertEquals(listOf(1, 2), pi.map { it.attempt })
+        assertEquals("the card says which attempt it is", 2, withContext(main) { model.broadcastResults.single { it.serverId == piId }.attempt })
+        val report = model.fleetRunReport(runs.single().run, model.fleetRunResults(first.run.id))
+        assertTrue(report, report.contains("== pi · failed · Exited with status 1.\n") && report.contains("== pi · Attempt 2 · complete\ndone\n"))
+        assertEquals("the run counts each host once, by its last attempt", 2, runs.single().hosts)
+        assertEquals(2, runs.single().succeeded)
+        assertEquals("nas keeps its one result", 1, repository.fleetRunHosts(first.run.id).count { it.serverId == nasId })
+    }
 
-        val firstHosts = model.fleetRunResults(first.run.id).associateBy { it.serverName }
-        assertEquals("the first run still says the host failed", BroadcastStatus.Failure, firstHosts.getValue("pi").status)
-        assertEquals(BroadcastStatus.Success, firstHosts.getValue("nas").status)
+    /**
+     * A retry runs as its run did (owner: "re-runs same command with same options"): not in tmux,
+     * one host at a time stopping at a failure, though Broadcast's switches say otherwise by then.
+     */
+    @Test
+    fun aRetryRunsTheWayItsRunRanWhateverTheSwitchesSayNow() = withFleet { model, main, transport ->
+        transport.replies[NAS] = "SSH Error: command failed (1): busy\n"
+        transport.replies[PI] = "ok\n"
+        try {
+            withContext(main) {
+                model.updateBroadcastInTmux(false)
+                model.updateBroadcastBatchSize(1)
+                model.updateBroadcastStopOnFailure(true)
+                model.updateBroadcastFailurePercent(0)
+                model.runFleetBroadcast("apt-get update", listOf(nasId, piId))
+            }
+            waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting }
+            fun statuses() = listOf(nasId, piId).map { id -> model.broadcastResults.single { it.serverId == id }.status }
+            assertEquals(listOf(BroadcastStatus.Failure, BroadcastStatus.NotRun), withContext(main) { statuses() })
+
+            withContext(main) {
+                model.updateBroadcastInTmux(true)
+                model.updateBroadcastBatchSize(0)
+                model.updateBroadcastStopOnFailure(false)
+            }
+            val before = transport.commands.size
+            withContext(main) { model.retryFailedBroadcastHosts() }
+            waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting }
+            val retried = transport.commands.drop(before)
+            assertTrue("the retry ran in tmux: $retried", retried.none { it.contains("omniterm-bc-") })
+            assertEquals(
+                "one host at a time, stopping at nas's failure again: pi waits",
+                listOf(BroadcastStatus.Failure, BroadcastStatus.NotRun),
+                withContext(main) { statuses() },
+            )
+        } finally {
+            withContext(main) {
+                model.updateBroadcastBatchSize(0)
+                model.updateBroadcastStopOnFailure(false)
+                model.updateBroadcastInTmux(false)
+            }
+        }
+    }
+
+    /**
+     * A run Tasker started, from the history (owner: "offered for Tasker/MCP-started runs in History
+     * too"): its failed host is retried as the run's second attempt there, in the same run, which
+     * comes onto the cards; the host that succeeded is not run again.
+     */
+    @Test
+    fun aRunAnotherAppStartedRetriesItsFailedHostFromTheHistory() = withFleet { model, main, transport ->
+        repository.recordFleetRun(
+            FleetRunEntity(runKey = "tasker-run", startedAt = 1_000, finishedAt = 2_000, command = "uptime", source = FleetRunHistory.SOURCE_AUTOMATION),
+            listOf(
+                FleetRunHistory.host(nasId, "nas", BroadcastStatus.Success.name, null, "up\n", truncated = false),
+                FleetRunHistory.host(piId, "pi", BroadcastStatus.Failure.name, "Exited with status 1.", "", truncated = false),
+            ),
+        )
+        val run = awaitRuns(1).single().run
+        transport.replies[PI] = "up 2 days\n"
+        withContext(main) { model.retryFleetRunHosts(run, listOf(piId)) }
+        withTimeout(10_000) {
+            while (repository.fleetRunHosts(run.id).count { it.serverId == piId } < 2) kotlinx.coroutines.delay(20)
+        }
+        waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting }
+        val runs = repository.fleetRunsFlow.first()
+        assertEquals("Tasker's run, not a new one", listOf("tasker-run"), runs.map { it.run.runKey })
+        assertEquals(FleetRunHistory.SOURCE_AUTOMATION, runs.single().run.source)
+        assertEquals(2, runs.single().succeeded)
+        assertEquals(
+            listOf("Failure" to 1, "Success" to 2),
+            repository.fleetRunHosts(run.id).filter { it.serverId == piId }.map { it.status to it.attempt },
+        )
+        assertEquals("nas, which succeeded, was not run again", 1, transport.commands.count { it == "uptime" })
+        assertEquals(
+            "the run is on the cards",
+            listOf(Triple("nas", BroadcastStatus.Success, 1), Triple("pi", BroadcastStatus.Success, 2)),
+            withContext(main) { model.broadcastResults.map { Triple(it.serverName, it.status, it.attempt) } },
+        )
+    }
+
+    /** A run whose command took values nobody kept is not run again from the history with others. */
+    @Test
+    fun aRunWhoseValuesAreNotKeptIsNotRetriedFromTheHistory() = withFleet { model, main, transport ->
+        repository.recordFleetRun(
+            FleetRunEntity(runKey = "assistant-run", startedAt = 1_000, finishedAt = 2_000, command = "ping -c 1 {{target}}", source = FleetRunHistory.SOURCE_MCP),
+            listOf(FleetRunHistory.host(piId, "pi", BroadcastStatus.Failure.name, "Exited with status 1.", "", truncated = false)),
+        )
+        val run = awaitRuns(1).single().run
+        withContext(main) { model.retryFleetRunHosts(run, listOf(piId)) }
+        kotlinx.coroutines.delay(500)
+        assertTrue("nothing ran", transport.commands.isEmpty())
+        assertEquals(1, repository.fleetRunHosts(run.id).size)
     }
 
     @Test

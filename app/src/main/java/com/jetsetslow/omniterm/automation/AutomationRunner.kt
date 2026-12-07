@@ -159,6 +159,8 @@ class AutomationRunner(
             command = script.command,
             scriptName = script.name,
             source = source,
+            // Its limit, for a retry from the history: no sudo, no tmux, every host at once, as here.
+            timeoutMs = runTimeoutMs,
         )
         val notice = RunNotifications(context, runKey, script.name, by, notify, channel)
         val done = ConcurrentHashMap<Int, Automation.HostResult>()

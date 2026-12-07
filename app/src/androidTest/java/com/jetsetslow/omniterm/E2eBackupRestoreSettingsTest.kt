@@ -32,6 +32,8 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BackupSelection
 import com.jetsetslow.omniterm.ui.CONTROL_MODE_ROW_TAG
 import com.jetsetslow.omniterm.ui.HostSort
+import com.jetsetslow.omniterm.ui.SortDirection
+import com.jetsetslow.omniterm.ui.TermSessionScope
 import com.jetsetslow.omniterm.ui.KEEP_ALIVE_PROMPT_SETTING
 import com.jetsetslow.omniterm.ui.NetworkTab
 import com.jetsetslow.omniterm.ui.Screen
@@ -94,7 +96,8 @@ class E2eBackupRestoreSettingsTest {
             vm.hostScanSnmpPort = "1161"
             vm.hostScanSshPort = "2222"
             vm.hostScanProxmoxPort = "8007"
-            vm.updateHostSort(HostSort.Memory)
+            vm.updateHostSort(HostSort.Memory, SortDirection.Reversed)
+            vm.updateTermSessionScope(TermSessionScope.ThisHost)
             vm.answerKeepAlivePrompt(grant = false)
         }
         composeRule.waitUntil(15_000) { vm.servers.value.any { it.id == host } }
@@ -159,7 +162,10 @@ class E2eBackupRestoreSettingsTest {
         assertEquals("the share's tunnel", tunnel.id to TUNNEL_HOST, share.tunnelId to share.tunnelHost)
         val rule = repo.getAllRules().single { it.notes == RULE }
         assertEquals("the Ping rule's count, on its host", 5 to host.id, rule.pingCount to rule.serverId)
-        composeRule.waitUntil(15_000) { vm.hostSort == HostSort.Memory && vm.toolPingCount == "0" && vm.hostScanPings == "3" }
+        composeRule.waitUntil(15_000) {
+            vm.hostSort == HostSort.Memory && vm.hostSortDirection == SortDirection.Reversed &&
+                vm.termSessionScope == TermSessionScope.ThisHost && vm.toolPingCount == "0" && vm.hostScanPings == "3"
+        }
         assertEquals("9", composeRule.runOnIdle { vm.hostPingCount })
 
         // Hosts: the sort, and the host's Auto refresh off.
@@ -168,9 +174,9 @@ class E2eBackupRestoreSettingsTest {
         composeRule.onNodeWithTag("server.autoRefresh.${host.id}", useUnmergedTree = true).assertContentDescriptionEquals("Auto refresh off")
         composeRule.saveScreen("$prefix-1a-host-auto-refresh-off")
         composeRule.onNodeWithContentDescription("Sort hosts").performClick()
-        composeRule.waitUntil(5_000) { composeRule.showsNode(hasText("Memory use (highest first)")) }
-        composeRule.saveScreen("$prefix-1b-hosts-sort-memory")
-        composeRule.onNodeWithText("Memory use (highest first)").performClick()
+        composeRule.waitUntil(5_000) { composeRule.showsNode(hasText("Memory use (lowest first)")) }
+        composeRule.saveScreen("$prefix-1b-hosts-sort-memory-lowest-first")
+        composeRule.onNodeWithText("Memory use (lowest first)").performScrollTo().performClick()
 
         // The host's connect card: control mode ticked for this host. The Term tab offers only a host
         // found online, and nothing checks this one (Auto refresh off, an address that never answers):
@@ -237,7 +243,8 @@ class E2eBackupRestoreSettingsTest {
         const val RULE = "E2E Backup ping rule"
         val SAVED = mapOf(
             "ping_count_tools" to "0", "ping_count_host" to "9", "host_scan_pings" to "3", "host_scan_snmp" to "false",
-            "host_scan_ports" to "1161,2222,8007", "host_sort" to "memory",
+            "host_scan_ports" to "1161,2222,8007", "host_sort" to "memory", "host_sort_direction" to "reversed",
+            "term_session_scope" to "host",
         )
     }
 }
