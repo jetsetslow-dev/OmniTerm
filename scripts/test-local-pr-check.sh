@@ -197,13 +197,15 @@ crash_step() { # crash_step <tree>: prints what the step did; exits as the step 
   (cd "$tree" && bash step.sh 2>&1)
 }
 CRASH_TREE="$WORK/crash-tree"
-mkdir -p "$CRASH_TREE/scripts"
+mkdir -p "$CRASH_TREE/scripts" "$CRASH_TREE/state"
 # The sweep's own handling of the script is pinned by scripts/test-device-sweep.sh; this stand-in
-# runs it as the sweep does.
+# runs it as the sweep does and writes its result line, unless NO_RESULT is set.
 cat >"$CRASH_TREE/scripts/device-sweep.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "sweep $*"
-ANDROID_SERIAL="$ANDROID_SERIAL" ./scripts/crash-smoke.sh
+if ANDROID_SERIAL="$ANDROID_SERIAL" ./scripts/crash-smoke.sh; then result=passed; else result=failed; fi
+[[ -n "${NO_RESULT:-}" ]] || printf 'crash-smoke\t%s\n' "$result" >"${*: -1}"
+[[ "$result" == passed ]]
 EOF
 chmod +x "$CRASH_TREE/scripts/device-sweep.sh"
 out="$(crash_step "$CRASH_TREE")" || { echo "test-local-pr-check: a missing crash smoke failed the step: $out" >&2; exit 1; }
@@ -214,6 +216,12 @@ chmod +x "$CRASH_TREE/scripts/crash-smoke.sh"
 out="$(crash_step "$CRASH_TREE")" || { echo "test-local-pr-check: a passing crash smoke failed the step: $out" >&2; exit 1; }
 [[ "$out" == *"sweep --suite crash-smoke --no-build"*"smoke on emulator-5582"*"recorded crash-smoke"*"SKIPPED=false"* ]] ||
   { echo "test-local-pr-check: a passing crash smoke: $out" >&2; exit 1; }
+# A sweep that says it passed but left no result for the smoke has not shown that it passed.
+export NO_RESULT=1
+rc=0; out="$(crash_step "$CRASH_TREE")" || rc=$?
+unset NO_RESULT
+[[ $rc -ne 0 && "$out" == *"left no passing result for crash-smoke"* && "$out" != *recorded* ]] ||
+  { echo "test-local-pr-check: a crash smoke with no result did not fail the step (exit $rc): $out" >&2; exit 1; }
 printf '#!/usr/bin/env bash\necho "seed 7: FATAL EXCEPTION: main"\nexit 1\n' >"$CRASH_TREE/scripts/crash-smoke.sh"
 rc=0; out="$(crash_step "$CRASH_TREE")" || rc=$?
 [[ $rc -ne 0 && "$out" == *"FATAL EXCEPTION"* && "$out" != *recorded* && "$out" != *NOTE=* ]] ||
@@ -287,6 +295,77 @@ rc=0; out="$(suites_step "$SUITES_TREE" $'nebula_config\t./scripts/test-hosts.sh
 rc=0; out="$(suites_step "$SUITES_TREE" "")" || rc=$?
 [[ $rc -ne 0 && "$out" == *"a fixture is down?"* && "$out" == *"STOP_RESULT=FAILED "* && "$out" != *"credentials expired"* ]] ||
   { echo "test-local-pr-check: a fixture that is down (exit $rc): $out" >&2; exit 1; }
+# A sweep that says it passed but left no result for a suite asked for has not passed.
+cat >"$SUITES_TREE/scripts/device-sweep.sh" <<'EOF'
+#!/usr/bin/env bash
+: >"${*: -1}"
+exit 0
+EOF
+rc=0; out="$(suites_step "$SUITES_TREE" "")" || rc=$?
+[[ $rc -ne 0 && "$out" == *"left no passing result for: nebula"* && "$out" == *"STOP_RESULT=FAILED "*"no result for nebula"* ]] ||
+  { echo "test-local-pr-check: a suite with no result did not fail the step (exit $rc): $out" >&2; exit 1; }
+
+# Behaviour of the gate's end, from its own run and summary text, in a stand-in gate of three steps
+# whose second runs until it is stopped: a gate that a timeout or a signal stops in a step, a step
+# whose command is killed, or a step that ends the gate itself, is FAILED with a non-zero exit, in
+# the summary and in last-run.md, never "passed"; a step that was not run is named in the total.
+STOP_TREE="$WORK/stop-tree"
+mkdir -p "$STOP_TREE"
+{
+  echo 'set -euo pipefail'
+  echo 'MODE=push BASE=HEAD FROM=0000000000 STATE="$STOP_TREE" PLAN=false CREATED_THROWAWAY_KEYSTORE=false UPDATES_PID=""'
+  echo 'STEPS=(first second third) NOTE="" NOT_RUN=false SKIPPED=false'
+  echo 'declare -A INPUTS=()'
+  echo 'is_always() { true; }; take_machine_lock() { :; }; release_machine_lock() { :; }'
+  echo 'step_first() { :; }'
+  echo 'step_second() {'
+  echo '  case "$STOP_CASE" in'
+  echo '    exit0) exit 0 ;;'
+  echo '    killed) bash -c '"'"'kill -KILL $$'"'"' ;;'
+  echo '    notrun) NOTE="left out" NOT_RUN=true; return 0 ;;'
+  echo '  esac'
+  echo '  for _ in $(seq 300); do sleep 0.1; done'
+  echo '}'
+  echo 'step_third() { :; }'
+  sed -n '/^# --- The run\.$/,/^run_step() {/{/^run_step() {/!p}' "$GATE"
+  sed -n '/^run_step() {/,/^}/p' "$GATE"
+  echo 'for step in "${STEPS[@]}"; do run_step "$step"; done'
+} >"$STOP_TREE/gate.sh"
+export STOP_TREE
+stop_run() { # stop_run <case> <plain|timeout|hup>: prints the exit status, then the gate's output
+  local rc=0 pid out="$STOP_TREE/out"
+  rm -f "$STOP_TREE/last-run.md"
+  case $2 in
+    plain) (cd "$ROOT" && STOP_CASE=$1 bash "$STOP_TREE/gate.sh") >"$out" 2>&1 || rc=$? ;;
+    timeout) (cd "$ROOT" && STOP_CASE=$1 timeout --preserve-status 2 bash "$STOP_TREE/gate.sh") >"$out" 2>&1 || rc=$? ;;
+    hup)
+      (cd "$ROOT" && STOP_CASE=$1 exec bash "$STOP_TREE/gate.sh") >"$out" 2>&1 &
+      pid=$!
+      for _ in $(seq 50); do grep -q '^== second' "$out" 2>/dev/null && break; sleep 0.1; done
+      kill -HUP "$pid"
+      wait "$pid" || rc=$? ;;
+  esac
+  echo "exit $rc"
+  cat "$out"
+  echo "last-run: $(grep '^| total |' "$STOP_TREE/last-run.md" 2>/dev/null)"
+}
+STOP_PROBLEMS=()
+for c in "running timeout SIGTERM" "running hup SIGHUP" "killed plain -" "exit0 plain -"; do
+  read -r what how signal <<<"$c"
+  out="$(stop_run "$what" "$how")"
+  [[ "$out" != "exit 0"* && "$out" == *"| second | FAILED |"* && "$out" == *"| total | FAILED |"* &&
+    "$out" == *"last-run: | total | FAILED |"* && "$out" != *"| total | passed"* && "$out" != *"| third |"* ]] &&
+    { [[ "$signal" == - ]] || [[ "$out" == *"stopped by $signal"* ]]; } ||
+    STOP_PROBLEMS+=("a gate whose second step was stopped ($what, $how) did not end FAILED with a non-zero exit: $out")
+done
+out="$(stop_run notrun plain)"
+[[ "$out" == "exit 0"* && "$out" == *"| second | not run |"* && "$out" == *"| total | not run: second; the rest passed |"* &&
+  "$out" == *"last-run: | total | not run: second; the rest passed |"* ]] ||
+  STOP_PROBLEMS+=("a gate with a step not run did not name it in the total: $out")
+if [[ ${#STOP_PROBLEMS[@]} -gt 0 ]]; then
+  printf 'test-local-pr-check: %s\n' "${STOP_PROBLEMS[@]}" >&2
+  exit 1
+fi
 
 # Behaviour of the machine lock, on a stand-in lock that keeps its holder in a file: a lock another
 # owner holds stops the gate before anything runs; a free one is taken for the owner named and given

@@ -95,6 +95,12 @@ These rules apply to every contributor and automation tool working in this repos
   files, the catalog, `tunnel/go.mod` and `go.sum`) reruns every step that builds. The record of
   passes lives under `.git/`, never committed; `--fresh` ignores it, `--plan` shows what would run
   and why, `--no-suites` leaves step 5 out (say so in the pull request).
+- Only a gate whose every step passed, or was skipped with its reason, ends "total | passed" with
+  exit 0. A step that fails, a gate that a timeout or a signal stops ("stopped by SIGTERM"), a step
+  that ends the gate itself, and a sweep that leaves no passing result for a suite it ran all end
+  FAILED with a non-zero exit, in the summary and in `last-run.md`. A step that was not run (no
+  device, `--no-suites`) is named in the total ("not run: suites; the rest passed"), never counted
+  as passed. `scripts/test-local-pr-check.sh` checks each of these.
 - On a machine several agents share, the heavy work (Gradle, an emulator, device suites, a Go build,
   CodeQL, the gate) needs the machine lock. Run the gate with `OMNITERM_MACHINE_LOCK=<lock command>`
   and `OMNITERM_MACHINE_LOCK_OWNER=<your lock name>`. A lock you already hold is used and left
