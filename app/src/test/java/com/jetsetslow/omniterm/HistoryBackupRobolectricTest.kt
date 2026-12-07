@@ -79,10 +79,16 @@ class HistoryBackupRobolectricTest {
         val dbHost = repo.insertServer(host("db")).toInt()
         repo.recordFleetRun(
             // A push, written with sudo: the file by name, where it went as the command.
-            FleetRunEntity(runKey = "run-1", startedAt = minute, finishedAt = minute + 5_000, command = "~/conf/", pushedFile = "app.conf", sudo = true),
+            // Run one host at a time, stopping after a quarter of them failed, within 5 minutes.
+            FleetRunEntity(
+                runKey = "run-1", startedAt = minute, finishedAt = minute + 5_000, command = "~/conf/", pushedFile = "app.conf", sudo = true,
+                batchSize = 1, stopOnFailure = true, failurePercent = 25, timeoutMs = 300_000,
+            ),
             listOf(
                 FleetRunHistory.host(web, "web", "Success", null, "up 3 days", false),
-                FleetRunHistory.host(dbHost, "db", "Success", null, "up 9 days", false),
+                // db failed, and its retry, the run's second attempt there, succeeded.
+                FleetRunHistory.host(dbHost, "db", "Failure", "Exited with status 1.", "", false),
+                FleetRunHistory.host(dbHost, "db", "Success", null, "up 9 days", false, attempt = 2),
                 // A host deleted since: the run still names it.
                 FleetRunHistory.host(999, "retired", "Failure", "SSH Error", "", false),
             ),
@@ -126,6 +132,16 @@ class HistoryBackupRobolectricTest {
         assertEquals("a push comes back as a push", "app.conf" to "~/conf/", push.pushedFile to push.command)
         assertEquals(null, repo.fleetRunsForBackup().single { it.first.runKey == "run-2" }.first.pushedFile)
         assertEquals("a run with sudo comes back as one, and only that run", true to false, push.sudo to repo.fleetRunsForBackup().single { it.first.runKey == "run-2" }.first.sudo)
+        assertEquals(
+            "it comes back to run the way it ran, for a retry",
+            listOf<Any>(false, 1, true, 25, 300_000L),
+            listOf<Any>(push.inTmux, push.batchSize, push.stopOnFailure, push.failurePercent, push.timeoutMs),
+        )
+        assertEquals(
+            "db's both attempts come back",
+            listOf("Failure" to 1, "Success" to 2),
+            runs.getValue("run-1").filter { it.serverName == "db" }.map { it.status to it.attempt },
+        )
         val hosts = runs.getValue("run-1").associateBy { it.serverName }
         assertEquals(webHere, hosts.getValue("web").serverId)
         assertEquals(dbHere, hosts.getValue("db").serverId)
@@ -259,7 +275,8 @@ class HistoryBackupRobolectricTest {
 
     /**
      * The fix round's remembered choices come back with the settings, and show at once: each
-     * ping count, Host Scan's pings, SNMP and ports, the host sort, and a Ping rule's count. The
+     * ping count, Host Scan's pings, SNMP and ports, the host sort and its direction, Term's
+     * session list choice, and a Ping rule's count. The
      * ping counts and Host Scan's are read when the app starts, so a restore reads them again.
      */
     @Test
@@ -267,6 +284,8 @@ class HistoryBackupRobolectricTest {
         val restored = mapOf(
             "ping_count_tools" to "0", "ping_count_host" to "9", "host_scan_pings" to "3",
             "host_scan_snmp" to "false", "host_scan_ports" to "1161,2222,8007", "host_sort" to "memory",
+            // Owner, 2026-12-01: the sort's direction and Term's session list choice.
+            "host_sort_direction" to "reversed", "term_session_scope" to "host",
         )
         restored.forEach { (key, value) -> repo.insertSetting(key, value) }
         repo.insertRule(
@@ -281,7 +300,8 @@ class HistoryBackupRobolectricTest {
         try {
             waitWhileOnMain(main) { fresh.hostSort != HostSort.Name }
             fun shown() = listOf(fresh.toolPingCount, fresh.hostPingCount, fresh.hostScanPings, fresh.hostScanSnmp.toString(),
-                listOf(fresh.hostScanSnmpPort, fresh.hostScanSshPort, fresh.hostScanProxmoxPort).joinToString(","), fresh.hostSort.settingValue)
+                listOf(fresh.hostScanSnmpPort, fresh.hostScanSshPort, fresh.hostScanProxmoxPort).joinToString(","), fresh.hostSort.settingValue,
+                fresh.hostSortDirection.settingValue, fresh.termSessionScope.settingValue)
             val defaults = withContext(main) { shown() }
             assertTrue("the fresh phone starts at its defaults: $defaults", restored.values.toList() != defaults)
 

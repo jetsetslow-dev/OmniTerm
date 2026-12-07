@@ -501,15 +501,19 @@ interface FleetRunDao {
     @Query(
         "SELECT r.*, COUNT(h.serverId) AS hosts, COALESCE(SUM(h.status = 'Success'), 0) AS succeeded, " +
             "COALESCE(SUM(h.status = 'Running'), 0) AS running " +
-            "FROM fleet_runs r LEFT JOIN fleet_run_hosts h ON h.runId = r.id GROUP BY r.id ORDER BY r.startedAt DESC, r.id DESC"
+            // Each host by its last attempt: a retried host counts once, as its retry ended.
+            "FROM fleet_runs r LEFT JOIN fleet_run_hosts h ON h.runId = r.id AND h.attempt = " +
+            "(SELECT MAX(l.attempt) FROM fleet_run_hosts l WHERE l.runId = h.runId AND l.serverId = h.serverId) " +
+            "GROUP BY r.id ORDER BY r.startedAt DESC, r.id DESC"
     )
     fun summariesFlow(): Flow<List<FleetRunSummary>>
 
-    @Query("SELECT * FROM fleet_run_hosts WHERE runId = :runId ORDER BY serverName COLLATE NOCASE")
+    /** The run's hosts by name, each host's attempts in order. */
+    @Query("SELECT * FROM fleet_run_hosts WHERE runId = :runId ORDER BY serverName COLLATE NOCASE, serverId, attempt")
     suspend fun hostsFor(runId: Int): List<FleetRunHostEntity>
 
     /** [hostsFor], following the run as its hosts finish. */
-    @Query("SELECT * FROM fleet_run_hosts WHERE runId = :runId ORDER BY serverName COLLATE NOCASE")
+    @Query("SELECT * FROM fleet_run_hosts WHERE runId = :runId ORDER BY serverName COLLATE NOCASE, serverId, attempt")
     fun hostsFlow(runId: Int): Flow<List<FleetRunHostEntity>>
 
     /**
@@ -528,7 +532,7 @@ interface FleetRunDao {
     @Query("SELECT * FROM fleet_runs ORDER BY startedAt DESC, id DESC")
     suspend fun allRuns(): List<FleetRunEntity>
 
-    @Query("SELECT * FROM fleet_run_hosts ORDER BY runId, serverName COLLATE NOCASE")
+    @Query("SELECT * FROM fleet_run_hosts ORDER BY runId, serverName COLLATE NOCASE, serverId, attempt")
     suspend fun allHosts(): List<FleetRunHostEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

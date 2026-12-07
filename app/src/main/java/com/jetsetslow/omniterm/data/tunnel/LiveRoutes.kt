@@ -5,7 +5,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-/** A live connection's way through a tunnel: the tunnel's id and the name the user gave it. */
+/**
+ * A live connection's way through a tunnel: the tunnel's id, and its name as it is saved when the
+ * route is shown ([LiveRoutes.route] looks it up by id, so a renamed tunnel shows its new name).
+ */
 data class LiveRoute(val tunnelId: Int, val tunnelName: String)
 
 /**
@@ -90,18 +93,20 @@ object LiveRoutes {
     /**
      * The tunnel [subject]'s connection [use] goes through now; with no [use], the tunnel any of
      * its connections goes through. Null when they go direct, when there are none, and when their
-     * tunnel is not up and running in [tunnels] (signing in, stopped, or never started).
+     * tunnel is not up and running in [tunnels] (signing in, stopped, or never started). Named by
+     * [names], the saved tunnels' names now ([TunnelManager.names]).
      */
     fun route(
         through: Map<String, Map<String, Int>>,
         tunnels: Map<Int, TunnelStatus>,
+        names: Map<Int, String>,
         subject: String,
         use: String? = null,
     ): LiveRoute? {
         val mine = through[subject] ?: return null
         val ids = if (use != null) listOfNotNull(mine[use]) else mine.values.distinct().sorted()
         return ids.firstNotNullOfOrNull { id ->
-            tunnels[id]?.takeIf { it.state == TunnelStates.RUNNING }?.let { LiveRoute(id, it.name) }
+            tunnels[id]?.takeIf { it.state == TunnelStates.RUNNING }?.let { LiveRoute(id, names[id] ?: "#$id") }
         }
     }
 }

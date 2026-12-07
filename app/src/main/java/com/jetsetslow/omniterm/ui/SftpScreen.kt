@@ -792,15 +792,13 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                     )
                 }
                 OverflowDropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
-                    SftpSortOption.entries.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option.label, fontSize = 13.sp) },
-                            leadingIcon = {
-                                if (viewModel.shareSortOption == option) Icon(Icons.Filled.Check, null, tint = OmniTheme.status.info)
-                            },
-                            onClick = { viewModel.chooseShareSortOption(option); sortMenuExpanded = false },
-                        )
-                    }
+                    SortMenuItems(
+                        choices = SftpSortOption.entries,
+                        selected = viewModel.shareSortOption,
+                        label = { it.label },
+                        onPick = { viewModel.chooseShareSortOption(it); sortMenuExpanded = false },
+                        fontSize = 13.sp,
+                    )
                 }
             }
             IconButton(
@@ -1953,20 +1951,16 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 expanded = sortMenuExpanded,
                                 onDismissRequest = { sortMenuExpanded = false },
                             ) {
-                                SftpSortOption.entries.forEach { option ->
-                                    DropdownMenuItem(
-                                        text = { Text(option.label, fontSize = 13.sp) },
-                                        leadingIcon = {
-                                            if (viewModel.sftpSortOption == option) {
-                                                Icon(Icons.Filled.Check, contentDescription = null, tint = OmniTheme.status.info)
-                                            }
-                                        },
-                                        onClick = {
-                                            viewModel.chooseSftpSortOption(option)
-                                            sortMenuExpanded = false
-                                        },
-                                    )
-                                }
+                                SortMenuItems(
+                                    choices = SftpSortOption.entries,
+                                    selected = viewModel.sftpSortOption,
+                                    label = { it.label },
+                                    onPick = {
+                                        viewModel.chooseSftpSortOption(it)
+                                        sortMenuExpanded = false
+                                    },
+                                    fontSize = 13.sp,
+                                )
                             }
                         }
                         CompactSftpIconToggleButton(checked = viewModel.showSftpHidden, onCheckedChange = { viewModel.toggleSftpHidden() }) {
