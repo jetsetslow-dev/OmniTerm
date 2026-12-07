@@ -1,8 +1,8 @@
 package com.jetsetslow.omniterm
 
 import androidx.compose.ui.test.assertHeightIsAtLeast
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -95,7 +95,8 @@ class E2eTermScopeTest {
             composeRule.onNodeWithTag(INFO_HINT_TAG).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
             composeRule.onNodeWithTag(INFO_HINT_TAG).performClick()
             composeRule.waitUntil(5_000) { composeRule.showsNode(hasTestTag(INFO_HINT_TEXT_TAG)) }
-            composeRule.onNodeWithText("tmux control mode (experimental)").assertIsDisplayed()
+            // The title is the checkbox's own words, so the dialog is told apart by its text.
+            composeRule.onNodeWithTag(INFO_HINT_TEXT_TAG).assertTextContains("Keeps every line of output", substring = true)
             composeRule.saveScreen("term-scope-2-control-mode-explained")
             composeRule.onNodeWithText("Close").performClick()
             composeRule.waitUntil(5_000) { !composeRule.showsNode(hasTestTag(INFO_HINT_TEXT_TAG)) }

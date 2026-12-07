@@ -54,7 +54,7 @@ class InfoHintRobolectricTest {
     }
 
     private companion object {
-        const val TITLE = "tmux control mode (experimental)"
-        const val TEXT = "In control mode tmux sends OmniTerm each piece of output as it happens."
+        const val TITLE = "Attach in control mode"
+        const val TEXT = "Keeps every line of output, so you can scroll back, search and copy all of it in OmniTerm."
     }
 }
