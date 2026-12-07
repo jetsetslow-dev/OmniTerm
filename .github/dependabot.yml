@@ -1,3 +1,11 @@
+# Dependency updates are their own lane (AGENTS.md, "Pull request lanes"): each group below opens its
+# own pull request, merged on its own once CI passes, never folded into a feature or fix. Runtime
+# groups hold what ships in the app; their pull requests also run scripts/device-sweep.sh --changed,
+# the device suites of the features those libraries serve (scripts/device-suites.toml), before the
+# merge. Tooling groups hold test and build tools that never ship; CI is their whole check, and
+# nothing waits for them. scripts/change-scope.py check keeps the tooling patterns equal to the
+# libraries device-suites.toml calls tools. A security update is not batched: Dependabot opens it
+# at once and it ships alone, the same day (the security lane).
 version: 2
 updates:
   - package-ecosystem: gradle
@@ -7,18 +15,93 @@ updates:
       day: monday
       time: "04:00"
       timezone: Asia/Kolkata
-    open-pull-requests-limit: 2
+    # One pull request per group below.
+    open-pull-requests-limit: 4
     groups:
-      android-dependencies:
-        patterns: ["*"]
+      gradle-tooling:
+        patterns:
+          - "junit:junit"
+          - "io.mockk:*"
+          - "com.google.truth:*"
+          - "androidx.test:*"
+          - "androidx.test.*"
+          - "org.robolectric:*"
+          - "io.github.takahirom.roborazzi*"
+          - "org.jetbrains.kotlinx:kotlinx-coroutines-test"
+          - "androidx.room:room-testing"
+          - "androidx.compose.ui:ui-test-junit4"
+          - "androidx.compose.ui:ui-test-manifest"
+          - "androidx.compose.ui:ui-tooling"
+          - "androidx.benchmark:*"
+          - "com.gradle.develocity"
+          - "org.gradle.toolchains.foojay-resolver-convention"
         update-types: ["minor", "patch"]
-      android-major-upgrades:
+      gradle-tooling-major:
+        patterns:
+          - "junit:junit"
+          - "io.mockk:*"
+          - "com.google.truth:*"
+          - "androidx.test:*"
+          - "androidx.test.*"
+          - "org.robolectric:*"
+          - "io.github.takahirom.roborazzi*"
+          - "org.jetbrains.kotlinx:kotlinx-coroutines-test"
+          - "androidx.room:room-testing"
+          - "androidx.compose.ui:ui-test-junit4"
+          - "androidx.compose.ui:ui-test-manifest"
+          - "androidx.compose.ui:ui-tooling"
+          - "androidx.benchmark:*"
+          - "com.gradle.develocity"
+          - "org.gradle.toolchains.foojay-resolver-convention"
+        update-types: ["major"]
+      # Everything else ships, the Android Gradle Plugin, Kotlin and KSP included: they compile and
+      # shrink the shipped code, so their updates run the smoke suite on a device as well.
+      gradle-runtime:
         patterns: ["*"]
+        exclude-patterns:
+          - "junit:junit"
+          - "io.mockk:*"
+          - "com.google.truth:*"
+          - "androidx.test:*"
+          - "androidx.test.*"
+          - "org.robolectric:*"
+          - "io.github.takahirom.roborazzi*"
+          - "org.jetbrains.kotlinx:kotlinx-coroutines-test"
+          - "androidx.room:room-testing"
+          - "androidx.compose.ui:ui-test-junit4"
+          - "androidx.compose.ui:ui-test-manifest"
+          - "androidx.compose.ui:ui-tooling"
+          - "androidx.benchmark:*"
+          - "com.gradle.develocity"
+          - "org.gradle.toolchains.foojay-resolver-convention"
+        update-types: ["minor", "patch"]
+      gradle-runtime-major:
+        patterns: ["*"]
+        exclude-patterns:
+          - "junit:junit"
+          - "io.mockk:*"
+          - "com.google.truth:*"
+          - "androidx.test:*"
+          - "androidx.test.*"
+          - "org.robolectric:*"
+          - "io.github.takahirom.roborazzi*"
+          - "org.jetbrains.kotlinx:kotlinx-coroutines-test"
+          - "androidx.room:room-testing"
+          - "androidx.compose.ui:ui-test-junit4"
+          - "androidx.compose.ui:ui-test-manifest"
+          - "androidx.compose.ui:ui-tooling"
+          - "androidx.benchmark:*"
+          - "com.gradle.develocity"
+          - "org.gradle.toolchains.foojay-resolver-convention"
         update-types: ["major"]
     ignore:
       # Network, SSH, ads, and consent majors have user-visible protocol/policy implications.
       # Keep patch/minor security updates automated; migrate these majors with dedicated server,
       # proxy, SFTP, ad-sandbox, and consent regression coverage instead of a blind grouped bump.
+      # Lifted per library by the pull request that migrates it: its own regression tests and the
+      # device suites for that area (Proxmox and WebDAV for OkHttp/Retrofit, the terminal and
+      # tunnel suites for JSch, the Play Store build's ad and consent screens for the ads SDK and
+      # the User Messaging Platform) pass on the new major, and the hold is removed in that PR.
       - dependency-name: com.squareup.retrofit2:retrofit
         update-types: ["version-update:semver-major"]
       - dependency-name: com.squareup.retrofit2:converter-moshi
@@ -34,7 +117,10 @@ updates:
       - dependency-name: com.github.mwiede:jsch
         update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
-    # The composite setup action pins Actions too, and a bare "/" covers only the workflows.
+    # Tooling: CI's own steps, never shipped. The composite setup action pins Actions too, and a
+    # bare "/" covers only the workflows. A new third-party Action, as opposed to a newer commit of
+    # one already allowed, needs the maintainer to add it to the repository's Actions allowlist
+    # first (scripts/check-actions-allowlist.py).
     directories: ["/", "/.github/actions/*"]
     schedule:
       interval: weekly
@@ -47,8 +133,9 @@ updates:
         patterns: ["*"]
         update-types: ["major", "minor", "patch"]
   - package-ecosystem: gomod
-    # The VPN tunnel library (wireguard-go, gVisor, gomobile); the Go toolchain itself is pinned in
-    # scripts/go-toolchain.sh with its checksums.
+    # Runtime: the VPN tunnel library (Tailscale, wireguard-go, Nebula, gVisor, gomobile) ships in
+    # the app, so its pull request runs the tunnel suites (device-sweep.sh --changed picks them from
+    # tunnel/go.mod). The Go toolchain itself is pinned in scripts/go-toolchain.sh with its checksums.
     directory: "/tunnel"
     schedule:
       interval: weekly
@@ -60,7 +147,7 @@ updates:
       go-tunnel:
         patterns: ["*"]
   - package-ecosystem: gomod
-    # govulncheck (golang.org/x/vuln), which the CI vulnerability scan builds; a tool, never shipped.
+    # Tooling: govulncheck (golang.org/x/vuln), which the CI vulnerability scan builds; never shipped.
     directory: "/tunnel/tools"
     schedule:
       interval: weekly

@@ -79,3 +79,7 @@ test.txt
 # Cloudflare Access contract fake TLS and generated token/config.
 /scripts/test-hosts/.cloudflare-access/
 /scripts/test-hosts/fixtures/cloudflare-access/.build/
+
+# Python bytecode the repository scripts leave behind. Untracked, it would count as a changed input
+# of the push gate's steps (scripts/change-scope.py) and rerun them for nothing.
+__pycache__/
