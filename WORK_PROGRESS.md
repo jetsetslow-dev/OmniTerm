@@ -86,13 +86,19 @@ None in the app. For contributors (CONTRIBUTING.md):
   list, so the step died in 12 s with UnsupportedOperationException and 0 tests. The
   disassembled task shows the `List.remove` on the `ListProperty`'s value. Found by the timing
   runs, guarded in `test-local-pr-check.sh`.
-- **The gate can take the machine lock itself.** On a shared machine it is heavy work that needs
-  the lock, and it relied on its caller to hold it. With `OMNITERM_MACHINE_LOCK` (a lock command
-  taking `try` and `release`) and `OMNITERM_MACHINE_LOCK_OWNER` set, it takes the lock before its
-  first step, stops with "nothing ran" while it is busy, and releases it when it ends, however it
-  ends. Without them it takes no lock, and AGENTS.md says the caller must hold one.
-  `test-local-pr-check.sh` runs the gate against a busy stand-in lock and checks the lock is given
-  back after a passing and a failing run.
+- **The gate can run under the machine lock itself.** On a shared machine it is heavy work that
+  needs the lock, and it relied on its caller to hold it. With `OMNITERM_MACHINE_LOCK` (a lock
+  command taking `status`, `try` and `release`) and `OMNITERM_MACHINE_LOCK_OWNER` set:
+  - a lock the owner already holds is used and left held, so no one can take it between the gate
+    and the caller's next job;
+  - a free one is taken before the first step and released when the gate ends, however it ends;
+  - one another owner holds stops the gate with "nothing ran".
+
+  Without them it takes no lock, and AGENTS.md says the caller must hold one.
+  `test-local-pr-check.sh` runs the gate against a stand-in lock another owner holds. On passing and
+  failing runs it checks that a free lock is taken and given back, and that a lock the caller held
+  is still the caller's afterwards. The first version released a lock its caller held. The
+  coordinator found that design gap, and the guard fails on that version.
 - **Release freeze** (AGENTS.md, `docs/RELEASE_RUNBOOK.md`). A release is the automatic `main`
   prerelease. While one ships, new requests go to the next pull request, except a security fix or
   "in this PR". A stable tag is made only when the owner says "prod release".

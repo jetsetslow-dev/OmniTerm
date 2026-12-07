@@ -29,10 +29,11 @@
 #   lives in $(git rev-parse --git-path omniterm-gate), never committed. Nothing can skip step 2.
 #   --fresh ignores earlier passes; --no-suites leaves step 5 out (say so in the pull request);
 #   --plan prints what would run and why, and runs nothing.
-#   On a machine several people or agents share, OMNITERM_MACHINE_LOCK (a lock command: `try <owner>`
-#   exits 0 once the lock is the owner's, `release <owner>` gives it back) and
-#   OMNITERM_MACHINE_LOCK_OWNER make the gate take that lock before its first step, stop without
-#   running anything while it is busy, and release it when it ends, however it ends.
+#   On a machine several people or agents share, OMNITERM_MACHINE_LOCK (a lock command: `status`
+#   prints "held by <owner> for ..." first while held, `try <owner>` exits 0 once the lock is the
+#   owner's, `release <owner>` gives it back) and OMNITERM_MACHINE_LOCK_OWNER make the gate run under
+#   that lock: one the owner already holds is used and left held; a free one is taken before the
+#   first step and released when the gate ends, however it ends; a busy one stops it before anything.
 #
 #   ./scripts/local-pr-check.sh --full
 #     everything, nothing skipped: the update check first and blocking, the checks above, the unit
@@ -48,7 +49,7 @@ cd "$ROOT"
 # text differently, which once let a check pass here and fail in CI, so the gate runs in CI's.
 export LC_ALL=C.UTF-8
 
-usage() { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 MODE=push PLAN=false FRESH=false SUITES=true
 BASE="${OMNITERM_BASE_REF:-origin/main}"
 while [[ $# -gt 0 ]]; do
@@ -457,6 +458,15 @@ take_machine_lock() {
   if [[ -z "${OMNITERM_MACHINE_LOCK_OWNER:-}" ]]; then
     echo "OMNITERM_MACHINE_LOCK is set but OMNITERM_MACHINE_LOCK_OWNER is not: whose lock is it?" >&2
     exit 2
+  fi
+  # Already the owner's: the caller holds it across several jobs. Run under it and leave it held, so
+  # no one else can take it between the gate and the caller's next job. Only a lock taken here is
+  # released at the end.
+  local held
+  held="$("$OMNITERM_MACHINE_LOCK" status 2>/dev/null | head -n 1)" || true
+  if [[ "$held" == "held by $OMNITERM_MACHINE_LOCK_OWNER for "* ]]; then
+    echo "The machine lock is already $OMNITERM_MACHINE_LOCK_OWNER's: the gate runs under it and leaves it held."
+    return 0
   fi
   if ! "$OMNITERM_MACHINE_LOCK" try "$OMNITERM_MACHINE_LOCK_OWNER"; then
     echo "The machine lock is busy (above): nothing ran. Run the gate again once it is free." >&2

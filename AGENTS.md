@@ -94,13 +94,15 @@ These rules apply to every contributor and automation tool working in this repos
   and why, `--no-suites` leaves step 5 out (say so in the pull request).
 - On a machine several agents share, the heavy work (Gradle, an emulator, device suites, a Go build,
   CodeQL, the gate) needs the machine lock. Run the gate with `OMNITERM_MACHINE_LOCK=<lock command>`
-  and `OMNITERM_MACHINE_LOCK_OWNER=<your lock name>`: it takes the lock before its first step, stops
-  with "nothing ran" while it is busy, and releases it when it ends, however it ends (also when you
-  held it before; take it again for your next heavy job). The command takes `try <owner>` (exit 0
-  once the lock is yours) and `release <owner>`. Without those variables the gate takes no lock and
-  you must hold it yourself for the whole run. `scripts/device-sweep.sh` never takes one: the gate's
+  and `OMNITERM_MACHINE_LOCK_OWNER=<your lock name>`. A lock you already hold is used and left
+  held, so you keep it for your next heavy job. A free one is taken before the first step and
+  released when the gate ends, however it ends. A busy one stops the gate with "nothing ran". The
+  command takes `status` (its first line "held by <owner> for ..." while held), `try <owner>` (exit
+  0 once the lock is yours) and `release <owner>`. Without those variables the gate takes no lock
+  and you must hold it yourself for the whole run. `scripts/device-sweep.sh` never takes one: the gate's
   covers the sweeps it runs, and a sweep you run on its own is yours to cover.
-  `scripts/test-local-pr-check.sh` fails if the gate stops taking the lock first or releasing it.
+  `scripts/test-local-pr-check.sh` fails if the gate stops taking a free lock first, stops
+  releasing what it took, or releases a lock its caller held.
 - A deliberate choice: a change to JVM unit tests alone (`app/src/test/`) does not rerun the device
   tests, since the device never runs that code; PR Check runs and repeats those tests. A change to
   the instrumentation tests (`app/src/androidTest/`) does rerun them.

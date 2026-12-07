@@ -91,6 +91,11 @@ if not re.search(r'if \[\[ ! -f "\$CRASH_SMOKE" \]\]; then\n\s*echo "note: [^"]*
 take = function("take_machine_lock") or ""
 if not re.search(r'if ! "\$OMNITERM_MACHINE_LOCK" try "\$OMNITERM_MACHINE_LOCK_OWNER"; then\n[^\n]*\n\s*exit 1\n', take):
     problems.append("take_machine_lock does not stop the gate when the machine lock is busy")
+held_at = take.find('"$OMNITERM_MACHINE_LOCK" status')
+try_at = take.find('"$OMNITERM_MACHINE_LOCK" try')
+held_branch = take[held_at:try_at] if 0 <= held_at < try_at else ""
+if 'held by $OMNITERM_MACHINE_LOCK_OWNER for ' not in held_branch or "return 0" not in held_branch or "LOCKED=true" in held_branch:
+    problems.append("take_machine_lock does not leave a lock its caller already holds held (it would release it at the end)")
 if "release_machine_lock" not in (function("summary") or ""):
     problems.append("the summary does not release the machine lock when the gate ends")
 lock_at = text.find('[[ "$PLAN" == true ]] || take_machine_lock\n')
@@ -162,6 +167,7 @@ broken crash-smoke-missing-fails "'    echo \"note: \$CRASH_SMOKE is not on this
 broken crash-smoke-run-twice "'grep -v \"^\$CRASH_SUITE\"'" "'grep -v \"^nothing\"'"
 broken lock-never-released "'  release_machine_lock\n  [[ \"\$PLAN\" == true ]] && return'" "'  [[ \"\$PLAN\" == true ]] && return'"
 broken lock-after-steps "'[[ \"\$PLAN\" == true ]] || take_machine_lock\ntrap summary EXIT'" "'trap summary EXIT'"
+broken held-lock-released "'  if [[ \"\$held\" == \"held by \$OMNITERM_MACHINE_LOCK_OWNER for \"* ]]; then'" "'  if false; then'"
 broken busy-lock-ignored "'nothing ran. Run the gate again once it is free.\" >&2\n    exit 1'" "'nothing ran. Run the gate again once it is free.\" >&2\n    return 0'"
 broken sboms-base-fallback "'step decide sboms --state \"\$SBOM_STATE\"'" "'step decide sboms --state \"\$SBOM_STATE\" --base \"\$BASE\"'"
 broken sboms-gate-state "'SBOM_STATE=\"\$ROOT/build/omniterm-gate-sboms\"'" "'SBOM_STATE=\"\$STATE\"'"
@@ -282,25 +288,33 @@ rc=0; out="$(suites_step "$SUITES_TREE" "")" || rc=$?
 [[ $rc -ne 0 && "$out" == *"a fixture is down?"* && "$out" == *"STOP_RESULT=FAILED "* && "$out" != *"credentials expired"* ]] ||
   { echo "test-local-pr-check: a fixture that is down (exit $rc): $out" >&2; exit 1; }
 
-# Behaviour of the machine lock: a busy lock stops the gate before anything runs; a free one is taken
-# for the owner named and given back when the gate ends, however it ends; without the setting no
-# lock is asked for, and a lock without an owner is refused.
+# Behaviour of the machine lock, on a stand-in lock that keeps its holder in a file: a lock another
+# owner holds stops the gate before anything runs; a free one is taken for the owner named and given
+# back when the gate ends, however it ends; one the caller already holds is used and is still the
+# caller's afterwards; without the setting no lock is asked for, and a lock without an owner is
+# refused.
 LOCKS="$WORK/locks"
 mkdir -p "$LOCKS"
 cat >"$LOCKS/lock" <<'EOF'
 #!/usr/bin/env bash
 echo "$1 $2" >>"$LOCK_LOG"
-[[ "$1" == try && -n "${LOCK_BUSY:-}" ]] && { echo "busy: held by someone else"; exit 1; }
-exit 0
+holder="$(cat "$LOCK_HOLDER" 2>/dev/null)"
+case "$1" in
+  status) [[ -n "$holder" ]] && echo "held by $holder for 5 s" || echo free; echo "nothing heavy running" ;;
+  try) [[ -z "$holder" || "$holder" == "$2" ]] || { echo "busy: held by $holder for 5 s"; exit 1; }
+       echo "$2" >"$LOCK_HOLDER"; echo "lock held by $2" ;;
+  release) [[ "$holder" == "$2" ]] && rm -f "$LOCK_HOLDER"; echo "released by $2" ;;
+esac
 EOF
 chmod +x "$LOCKS/lock"
-export LOCK_LOG="$LOCKS/log"
-: >"$LOCK_LOG"
-rc=0; out="$(cd "$ROOT" && LOCK_BUSY=1 OMNITERM_MACHINE_LOCK="$LOCKS/lock" OMNITERM_MACHINE_LOCK_OWNER=unit \
+export LOCK_LOG="$LOCKS/log" LOCK_HOLDER="$LOCKS/holder"
+holder() { cat "$LOCK_HOLDER" 2>/dev/null || echo free; }
+: >"$LOCK_LOG"; echo other >"$LOCK_HOLDER"
+rc=0; out="$(cd "$ROOT" && OMNITERM_MACHINE_LOCK="$LOCKS/lock" OMNITERM_MACHINE_LOCK_OWNER=unit \
   OMNITERM_GATE_STATE="$LOCKS/state" "$GATE" --base HEAD 2>&1)" || rc=$?
 [[ $rc -eq 1 && "$out" == *"The machine lock is busy (above): nothing ran."* && "$out" != *"== secrets"* &&
-  "$out" != *"| total |"* && "$(cat "$LOCK_LOG")" == "try unit" ]] ||
-  { echo "test-local-pr-check: a busy machine lock did not stop the gate before its steps (exit $rc): $out" >&2; exit 1; }
+  "$out" != *"| total |"* && "$(holder)" == other && "$(paste -sd, "$LOCK_LOG")" == "status ,try unit" ]] ||
+  { echo "test-local-pr-check: a lock another owner holds did not stop the gate before its steps (exit $rc, holder $(holder)): $out" >&2; exit 1; }
 lock_run() { # lock_run <exit status of the stand-in run>: the gate's lock handling around a run
   {
     echo 'set -euo pipefail'
@@ -308,17 +322,26 @@ lock_run() { # lock_run <exit status of the stand-in run>: the gate's lock handl
     sed -n '/^LOCKED=false$/p; /^take_machine_lock() {/,/^}/p; /^release_machine_lock() {/,/^}/p' "$GATE"
     echo 'summary() { local rc=$?; release_machine_lock; echo "summary rc=$rc"; }'
     sed -n '/^\[\[ "\$PLAN" == true \]\] || take_machine_lock$/p; /^trap summary EXIT$/p' "$GATE"
-    echo "echo ran; exit $1"
+    echo 'echo "ran holding $(cat "$LOCK_HOLDER" 2>/dev/null)"'
+    echo "exit $1"
   } >"$LOCKS/run.sh"
   bash "$LOCKS/run.sh" 2>&1
 }
 for status in 0 1; do
-  : >"$LOCK_LOG"
+  # Free: taken for the run, released after it.
+  : >"$LOCK_LOG"; rm -f "$LOCK_HOLDER"
   rc=0; out="$(OMNITERM_MACHINE_LOCK="$LOCKS/lock" OMNITERM_MACHINE_LOCK_OWNER=unit lock_run $status)" || rc=$?
-  [[ $rc -eq $status && "$out" == *ran*"summary rc=$status"* && "$(paste -sd, "$LOCK_LOG")" == "try unit,release unit" ]] ||
-    { echo "test-local-pr-check: the lock around a run ending $status: $(paste -sd, "$LOCK_LOG"); $out" >&2; exit 1; }
+  [[ $rc -eq $status && "$out" == *"ran holding unit"*"summary rc=$status"* && "$(holder)" == free &&
+    "$(paste -sd, "$LOCK_LOG")" == "status ,try unit,release unit" ]] ||
+    { echo "test-local-pr-check: a free lock around a run ending $status: $(paste -sd, "$LOCK_LOG"); holder $(holder); $out" >&2; exit 1; }
+  # Already the caller's: used, never taken again or released; still the caller's afterwards.
+  : >"$LOCK_LOG"; echo unit >"$LOCK_HOLDER"
+  rc=0; out="$(OMNITERM_MACHINE_LOCK="$LOCKS/lock" OMNITERM_MACHINE_LOCK_OWNER=unit lock_run $status)" || rc=$?
+  [[ $rc -eq $status && "$out" == *"already unit's"*"ran holding unit"*"summary rc=$status"* && "$(holder)" == unit &&
+    "$(paste -sd, "$LOCK_LOG")" == "status " ]] ||
+    { echo "test-local-pr-check: a lock the caller held around a run ending $status: $(paste -sd, "$LOCK_LOG"); holder $(holder); $out" >&2; exit 1; }
 done
-: >"$LOCK_LOG"
+: >"$LOCK_LOG"; rm -f "$LOCK_HOLDER"
 out="$(unset OMNITERM_MACHINE_LOCK; lock_run 0)"
 [[ "$out" == *ran* && ! -s "$LOCK_LOG" ]] || { echo "test-local-pr-check: a lock was asked for without the setting: $out" >&2; exit 1; }
 rc=0; out="$(OMNITERM_MACHINE_LOCK="$LOCKS/lock" OMNITERM_MACHINE_LOCK_OWNER= lock_run 0)" || rc=$?
