@@ -88,6 +88,16 @@ state that a screen reads.
   Run it with `./scripts/test-hosts.sh suite E2eAppSurfaceStressTest omniterm_e2e_surfaces=yes
   omniterm_e2e_sftp_home` (the lab host's home, read from its fixture; a physical lab passes
   `omniterm_e2e_sftp_home=<path>`).
+- `scripts/crash-smoke.sh` is the crash smoke, with no lab host: `ANDROID_SERIAL=<serial>
+  scripts/crash-smoke.sh` (no arguments) after installing the debug app and its tests. In at most 10
+  minutes (about 6 on the API 35 emulator) it runs `E2eAppSurfaceStressTest`'s no-host walk at font
+  scale 2.0 with a back gesture on every screen and dialog, `E2ePredictiveBackPopupTest`, then
+  monkey seeds 1201, 4242, 777, 31337 and 90210 under dark mode, font scale 2.0, "Don't keep
+  activities" and rotation, each followed by process death. Exit 0 means no FATAL exception and no
+  ANR; anything else ends the log with the phase, the seed and the trace. It never reruns itself.
+  On a rootable device without predictive back forced on it restarts the device once to turn it
+  on. `CRASH_SMOKE_PLANT=1` plants a crash (its negative control). The push gate's device sweep
+  runs it last, on its own clean install.
 - Run device suites with `./scripts/test-hosts.sh suite <Suite> <opt-in>=yes <name>...`: it fills in
   the fixtures' addresses and secrets by name and sends the `am instrument` line on adb's standard
   input, so no password, key or token is on a command line where `ps` shows it. Never pass a
