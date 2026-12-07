@@ -140,6 +140,10 @@ class E2eHostScanDiscoveryTest {
             // SNMP: its dialog, filled in over the same scan, saved by the user, and polled with "public".
             composeRule.waitUntil(15_000) { has("hostScan.list") }
             composeRule.onNodeWithTag("hostScan.list").performScrollToNode(hasTestTag("hostScan.host.$HOST"))
+            // The card is the same one tapped before (the scan stays open now); the test's taps carry
+            // its clock's times, and two taps close together on the card's copyable text are a
+            // double tap, which selects a word instead of opening the actions.
+            composeRule.mainClock.advanceTimeBy(1_000)
             tap("hostScan.host.$HOST")
             composeRule.waitUntil(10_000) { has("hostScan.add.snmp") }
             tap("hostScan.add.snmp")
