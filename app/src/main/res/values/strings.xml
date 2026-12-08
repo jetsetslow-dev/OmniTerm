@@ -499,8 +499,9 @@
     <string name="enter_your_app_pin_to_apply">"Enter your app PIN to apply these changes."</string>
     <string name="omniterm_terminal_console">"OmniTerm Terminal Console"</string>
     <string name="source_code_contributions">"Source code &amp; contributions"</string>
-    <string name="build_from_source_for_noncommercial_use">"Build from source, file issues, or contribute on GitHub."</string>
+    <string name="build_from_source_for_noncommercial_use">"Build from source, file issues, or contribute on GitHub or Codeberg."</string>
     <string name="view_on_github">"View on GitHub"</string>
+    <string name="view_on_codeberg">"View on Codeberg"</string>
     <string name="privacy_policy">"Privacy Policy"</string>
     <string name="copy_diagnostics">"Copy diagnostics"</string>
     <string name="no_crashes_recorded_reports_appear_here">"No crashes recorded. Reports appear here automatically if the app crashes."</string>
@@ -2146,6 +2147,7 @@
     <string name="vpn_direct_wifi_header">"Not needed on these Wi-Fi networks"</string>
     <string name="vpn_direct_wifi_help">"On a Wi-Fi listed here, such as your home network, hosts that use this tunnel connect directly, at their own address. On any other network, or when OmniTerm cannot tell which Wi-Fi the phone is on, they go through the tunnel."</string>
     <string name="vpn_direct_wifi_name">"Wi-Fi name"</string>
+    <string name="vpn_direct_wifi_known">"Known Wi-Fi networks"</string>
     <string name="vpn_direct_wifi_add">"Add"</string>
     <string name="vpn_direct_wifi_add_current">"Add the Wi-Fi this phone is on"</string>
     <string name="vpn_direct_wifi_remove">"Remove %1$s"</string>

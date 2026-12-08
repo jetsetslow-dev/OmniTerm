@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,11 +15,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -71,6 +75,9 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
     val shares by viewModel.networkShares.collectAsStateWithLifecycle()
     val problems by viewModel.tunnelProblems.collectAsStateWithLifecycle()
     val wifi by CurrentWifi.state.collectAsStateWithLifecycle()
+    val knownWifiNames = remember(tunnels) {
+        tunnels.flatMap { TunnelNetworks.names(it.directWifi) }.distinct().sorted()
+    }
     var editing by remember { mutableStateOf<TunnelEntity?>(null) }
     // The kind of tunnel being added, or null.
     var adding by remember { mutableStateOf<String?>(null) }
@@ -126,9 +133,9 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
             editing = null
         }
         when (kind) {
-            TunnelKinds.TAILSCALE -> TailscaleEditDialog(viewModel, editing, done)
-            TunnelKinds.CLOUDFLARE_ACCESS -> AccessEditDialog(viewModel, editing, done)
-            else -> TunnelEditDialog(viewModel, editing, kind, done)
+            TunnelKinds.TAILSCALE -> TailscaleEditDialog(viewModel, editing, knownWifiNames, done)
+            TunnelKinds.CLOUDFLARE_ACCESS -> AccessEditDialog(viewModel, editing, knownWifiNames, done)
+            else -> TunnelEditDialog(viewModel, editing, kind, knownWifiNames, done)
         }
     }
     deleting?.let { tunnel ->
@@ -281,7 +288,13 @@ private fun formatAgo(seconds: Long): String = when {
  * and, optionally, replaces its configuration.
  */
 @Composable
-private fun TunnelEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, kind: String, onDone: () -> Unit) {
+private fun TunnelEditDialog(
+    viewModel: AppViewModel,
+    existing: TunnelEntity?,
+    kind: String,
+    knownWifiNames: List<String> = emptyList(),
+    onDone: () -> Unit,
+) {
     val context = LocalContext.current
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var config by remember { mutableStateOf("") }
@@ -361,7 +374,7 @@ private fun TunnelEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, k
         }
         checkMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.check")) }
         problem?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.problem")) }
-        TunnelDirectWifiEditor(directWifi) { directWifi = it }
+        TunnelDirectWifiEditor(directWifi, knownWifiNames) { directWifi = it }
         if (kind == TunnelKinds.NEBULA) {
             NebulaTestFields(nebulaTarget)
             Text(stringResource(R.string.vpn_nebula_privacy), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -377,7 +390,12 @@ private fun TunnelEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, k
  * device name the phone has in the tailnet, and the Wi-Fi networks it is not needed on.
  */
 @Composable
-private fun TailscaleEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, onDone: () -> Unit) {
+private fun TailscaleEditDialog(
+    viewModel: AppViewModel,
+    existing: TunnelEntity?,
+    knownWifiNames: List<String> = emptyList(),
+    onDone: () -> Unit,
+) {
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var control by remember { mutableStateOf("") }
     var authKey by remember { mutableStateOf("") }
@@ -455,14 +473,19 @@ private fun TailscaleEditDialog(viewModel: AppViewModel, existing: TunnelEntity?
         checkMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.check")) }
         problem?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.problem")) }
         Text(stringResource(R.string.vpn_ts_routes), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TunnelDirectWifiEditor(directWifi) { directWifi = it }
+        TunnelDirectWifiEditor(directWifi, knownWifiNames) { directWifi = it }
         Text(stringResource(R.string.vpn_ts_privacy), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 /** Service tokens are replacement-only fields, always masked, including after reopening. */
 @Composable
-private fun AccessEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, onDone: () -> Unit) {
+private fun AccessEditDialog(
+    viewModel: AppViewModel,
+    existing: TunnelEntity?,
+    knownWifiNames: List<String> = emptyList(),
+    onDone: () -> Unit,
+) {
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var hostname by remember { mutableStateOf("") }
     var clientId by remember { mutableStateOf("") }
@@ -527,7 +550,7 @@ private fun AccessEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, o
         }
         Text(stringResource(if (existing == null) R.string.vpn_access_token_help else R.string.vpn_access_keep), fontSize = 11.sp)
         problem?.let { Text(it, modifier = Modifier.testTag("vpn.problem"), color = MaterialTheme.colorScheme.error) }
-        TunnelDirectWifiEditor(directWifi) { directWifi = it }
+        TunnelDirectWifiEditor(directWifi, knownWifiNames) { directWifi = it }
         Text(stringResource(R.string.vpn_access_host_help), fontSize = 11.sp)
     }
 }
@@ -588,12 +611,18 @@ private fun TunnelEditorFrame(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TunnelDirectWifiEditor(names: List<String>, onChange: (List<String>) -> Unit) {
+private fun TunnelDirectWifiEditor(
+    names: List<String>,
+    knownNames: List<String> = emptyList(),
+    onChange: (List<String>) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberSafeCoroutineScope("VpnTunnelsScreen")
     var typed by remember { mutableStateOf("") }
     var note by remember { mutableStateOf<String?>(null) }
     var mayRead by remember { mutableStateOf(CurrentWifi.mayReadName(context)) }
+    var knownOpen by remember { mutableStateOf(false) }
+    val suggestions = remember(knownNames, names) { knownNames.filter { it !in names } }
     val tooLong = stringResource(R.string.vpn_direct_wifi_too_long)
     val full = stringResource(R.string.vpn_direct_wifi_full, TunnelNetworks.MAX_NAMES)
     val notWifi = stringResource(R.string.vpn_direct_wifi_not_wifi)
@@ -646,13 +675,31 @@ private fun TunnelDirectWifiEditor(names: List<String>, onChange: (List<String>)
         }
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = typed,
-            onValueChange = { typed = it },
-            label = { Text(stringResource(R.string.vpn_direct_wifi_name)) },
-            singleLine = true,
-            modifier = Modifier.weight(1f).testTag("vpn.wifi.name"),
-        )
+        Box(modifier = Modifier.weight(1f)) {
+            OutlinedTextField(
+                value = typed,
+                onValueChange = { typed = it },
+                label = { Text(stringResource(R.string.vpn_direct_wifi_name)) },
+                singleLine = true,
+                trailingIcon = if (suggestions.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { knownOpen = !knownOpen }, modifier = Modifier.testTag("vpn.wifi.known")) {
+                            Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.vpn_direct_wifi_known))
+                        }
+                    }
+                } else null,
+                modifier = Modifier.fillMaxWidth().testTag("vpn.wifi.name"),
+            )
+            OverflowDropdownMenu(expanded = knownOpen && suggestions.isNotEmpty(), onDismissRequest = { knownOpen = false }) {
+                suggestions.forEach { suggestion ->
+                    DropdownMenuItem(text = { Text(suggestion) }, onClick = {
+                        add(suggestion)
+                        typed = ""
+                        knownOpen = false
+                    })
+                }
+            }
+        }
         TextButton(
             onClick = {
                 add(typed.trim())
