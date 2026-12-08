@@ -1,8 +1,14 @@
 package com.jetsetslow.omniterm
 
 import android.app.Application
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
@@ -15,14 +21,18 @@ import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ProcessesTab
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
@@ -30,7 +40,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.util.concurrent.Executors
 
 /**
  * Processes shows its sort chips only once the first read lands. Before then nobody knows whether
@@ -72,16 +81,35 @@ class ProcessesFirstReadRobolectricTest {
             composeTestRule.waitUntil(10_000) {
                 composeTestRule.onAllNodesWithText("Reading the process list…").fetchSemanticsNodes().isNotEmpty()
             }
-            composeTestRule.onNodeWithText("↓ CPU").assertDoesNotExist()
-            composeTestRule.onNodeWithText("↓ MEM").assertDoesNotExist()
+            // The chips are tagged by field (and direction, on the one in use); a process row
+            // also says CPU and MEM, so they are found by tag.
+            fun chips() = composeTestRule.onAllNodes(
+                SemanticsMatcher("a sort chip") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("processes.sort.") == true },
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().map { it.config[SemanticsProperties.TestTag] }
+            assertEquals(emptyList<String>(), chips())
 
             transport.answer.complete(PROCESSES_WITH_DISK_USE)
             composeTestRule.waitUntil(10_000) {
-                composeTestRule.onAllNodesWithText("↓ DISK").fetchSemanticsNodes().isNotEmpty()
+                composeTestRule.onAllNodesWithText("DISK").fetchSemanticsNodes().isNotEmpty()
             }
-            composeTestRule.onNodeWithText("↓ CPU").assertExists()
-            composeTestRule.onNodeWithText("↓ MEM").assertExists()
+            assertEquals(listOf("processes.sort.cpu.down", "processes.sort.mem", "processes.sort.disk"), chips())
             composeTestRule.onNodeWithText("Reading the process list…").assertDoesNotExist()
+
+            // The sort runs either way (owner, 2026-12-08: an arrow, not words): CPU, busiest
+            // first, has the down arrow; a second tap turns it round, and the choice is saved.
+            composeTestRule.onNodeWithTag("processes.sort.cpu.down", useUnmergedTree = true).assertExists()
+            composeTestRule.onNodeWithTag("processes.sort.cpu.down", useUnmergedTree = true).performClick()
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodes(hasTestTag("processes.sort.cpu.up"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            runBlocking { withTimeout(5_000) { while (repo.getSetting("process_sort_direction") != "reversed") delay(20) } }
+            assertEquals("cpu", runBlocking { repo.getSetting("process_sort") })
+            // Another reading starts its own way: busiest first.
+            composeTestRule.onNodeWithTag("processes.sort.disk", useUnmergedTree = true).performClick()
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodes(hasTestTag("processes.sort.disk.down"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
         } finally {
             runBlocking {
                 try {

@@ -7,8 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -97,7 +95,9 @@ fun InfraScreen(viewModel: AppViewModel) {
                     // A cluster's hosts often run no Docker at all, so this tab ignores the container lists' state.
                     page == INFRA_TAB_KUBERNETES ->
                         KubernetesTab(viewModel, srv)
-                    viewModel.dockerLoading && viewModel.dockerContainers.isEmpty() ->
+                    // Only a page with nothing to show yet waits on a spinner: a reload of a host
+                    // running no containers kept Images, Volumes and Networks, and their scroll.
+                    infraPageWaits(page, viewModel.dockerLoading, viewModel.dockerContainers, viewModel.dockerImages, viewModel.dockerVolumes, viewModel.dockerNetworks) ->
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     viewModel.dockerError != null ->
                         ContainerRuntimeError(viewModel.dockerError!!)
@@ -113,6 +113,19 @@ fun InfraScreen(viewModel: AppViewModel) {
         }
     }
 }
+
+/**
+ * Whether Containers' list [page] shows a spinner while the lists load: only when the list it shows
+ * is empty. It used to follow the containers alone, so on a host running none every reload swapped
+ * Images, Volumes and Networks for a spinner and lost their scroll position (#164's backlog).
+ */
+internal fun infraPageWaits(page: Int, loading: Boolean, containers: List<*>, images: List<*>, volumes: List<*>, networks: List<*>): Boolean =
+    loading && when (page) {
+        2 -> images
+        3 -> volumes
+        4 -> networks
+        else -> containers
+    }.isEmpty()
 
 @Composable
 private fun ContainerRuntimeError(error: String) = RemoteErrorPanel(

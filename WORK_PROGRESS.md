@@ -1,3 +1,136 @@
+# Same-screen actions, simpler sort menus and leaving hosts out of Fleet (owner, 2026-12-08)
+
+The owner's UI-consistency asks of 2026-12-08, from `main` at `c58737f` (Lane: app). The owner:
+"for the sort can't we just keep the sort items and add an arrow which says up or down instead of
+calling everything out? … the active sessions in ssh for all hosts should be replicated when
+selecting this host as well … snmp device scan jumps to network tools, it can reuse code but it
+should not jump screens (applies to all features and functionality it should happen in a popup or
+same screen) … investigate recent fixes for half baked solutions and fix them all … also add an
+option in server config to exclude servers from fleet mode".
+
+## User-visible changes
+
+- **Sort menus** (Hosts, Files, network shares, Monitor's processes) list each field once, with an
+  arrow on the one in use; tapping it again turns it round. The process sort and its direction are
+  now remembered and backed up.
+- **Term → This host** shows the same session list as All hosts, for that host only, with the same
+  actions; with no session it says so and offers a new one.
+- **No screen jumps**: SNMP's Find devices runs Host Scan in a window over SNMP; Host Scan's "Add
+  as…" opens the form over the scan; an alert's runbook (from Alerts or its notification) opens
+  Fleet's Broadcast in a window with its confirmation; a runbook's run opens over Alerts; Open VPN
+  tunnels from a host or share whose tunnel is down opens the tunnels in a window.
+- **Include in Fleet** in a host's settings (on by default): off, the host is left out of all of
+  Fleet, Schedules, and Tasker's and AI assistants' runs (listed as skipped). Backed up.
+- **Auto refresh** is also in a host's settings, not only its ⋮ menu.
+- Labelled checkboxes toggle on their words too; every scrolling list and popup shows when more is
+  above or below; Containers keeps Images, Volumes and Networks on screen while it reloads.
+
+## What changed
+
+- `ui/SortChoices.kt`: one `SortChoice`/`SortFields`/`SortMenu`/`SortChips`/`SortArrow` for every
+  sort; the `sort_by_*` strings are gone, the saved values are unchanged.
+- `ui/InPlaceTools.kt`: `ToolPopup`, `ScanAdd`/`ScanAddForm`, `RunbookPopup`; Host Scan became
+  `HostScanPanel`; `ToolScaffold(header = false)` for a tool in a popup.
+- `ui/CheckboxRow.kt`: the one labelled checkbox.
+- Room 34 → 35: `servers.inFleet` (default 1); `fleetHosts()` is applied where Fleet starts
+  (Fleet's screen, schedules, broadcasts and retries, Tasker, MCP); an alert's runbook is exempt.
+- Half-baked audit: `internal-docs/docs/HALF_BAKED_AUDIT_2026-12-08.md`.
+
+# A note on Tailscale tunnels whose Headscale is older than 0.29.8 (app lane, 2026-12-07)
+
+The record of this pull request, from `main` after #174. Lane: app. The owner's decision for users
+on older Headscale, after the Tailscale 1.106.4 pull request found why 1.106 could not reach older
+devices: README plus a note on the tunnel. Merge it after that pull request: its device test expects
+the repository's Headscale fixture at 0.29.8, which that pull request brings.
+
+## User-visible changes
+
+- A Tailscale tunnel whose control server is a Headscale older than 0.29.8 shows a note on
+  its card under **Tools → VPN tunnels**: the version the server reports, why devices on Tailscale
+  1.106 or newer and devices on older versions cannot reach each other through it, and the fix
+  (Headscale 0.29.8 or newer). The note never stops the tunnel and stays while it runs.
+- To know, the tunnel asks the server for its public `/version` page once each time it starts,
+  without delaying the start. Tailscale's own control server is never asked; a server without that
+  page, or one that does not answer within 5 seconds, gets no note. README and PRIVACY.md say so.
+
+## Changes
+
+- `tunnel/omnitunnel/headscale.go`: `headscaleAdvice` reads `/version` (5 s, at most 4 KiB, no
+  proxy or cookies, redirects only on the same host), takes it as Headscale's only when it has
+  Headscale's fields (`version`, `commit`, `go`), and compares x.y.z with 0.29.8
+  (headscale#3724). `tailscale.go` runs it once beside the start and keeps the answer apart from
+  the start's notes, which a running node clears; `Tunnel.Advice()` gives it to the app ("" for
+  WireGuard, Nebula and Cloudflare Access).
+- App: `RunningTunnel.advice`, `TunnelStatus.advice`, and the tunnel card's note
+  (`vpn.advice.<id>`, 12 sp, the theme's warning colour, as other notes). No new setting, so
+  nothing new to back up.
+
+## Validation
+
+Each test was first seen failing:
+
+- Go (`headscale_test.go`): with `headscaleAdvice` returning "", four tests failed: old versions,
+  a same-host redirect, a request to a Headscale counted, and the advice kept while running. They
+  pass with the check. The tests also cover no note for 0.29.8 and newer, a 404, HTML, bad JSON,
+  a page without Headscale's fields, a 500, an oversized page, a server that does not answer,
+  a redirect to another host, and Tailscale's own control server, which is never asked.
+- Go (`tailscale_test.go`): `TestAnOldHeadscaleIsNamedWhileTheTunnelRuns` starts a real tunnel
+  against the test control server, whose `/version` reports 0.27.1. It timed out with the check
+  removed from `StartTailscale` and passes with it.
+- Robolectric (`TunnelAdviceRobolectricTest`): with the card's note line removed it failed at
+  `vpn.advice.7`; it passes with the line (1 run, 0 skipped). The note is not shown as the
+  tunnel's problem, Stop stays, and the note goes when the advice is "".
+- Device, API 35 emulator (AVD `ts-api35`, `emulator-5594`):
+  `E2eTailscaleTunnelTest#anOldHeadscaleIsNamedOnTheTunnelCard` against a separate Headscale
+  0.27.1 (`ts_old_control=http://10.0.2.2:8095`) shows the note under "Waiting for you to sign in"
+  (1 of 1, 7 s; screenshot `tailscale-old-headscale`). The first screenshot showed the note
+  ending in "(this app has Tailscale 1.104.7-ERR-BuildInfo)": the app's library has no build
+  information. The note now names only the server's release, and a test pins its whole text. It
+  failed on the first wording. The existing tailscale suite asserts no note against the fixture
+  (Headscale 0.29.8, after #175).
+
+The lean push gate on e3b6e3e (machine lock held, 2026-12-08), 16 min 21 s: secrets, docs, the
+Actions allowlist (read with the owner's token), the Go library's tests (32 s), the vulnerability
+scans (none at moderate or above; govulncheck: none reachable), every instrumentation test (153,
+49 run, 104 skipped as opt-in E2e, 0 failed, 4 min 06 s), and the fixture suites: proxmox-tailnet
+24 s, vpn 204 s, tailscale 29 s (1 run, 1 skipped: the old-Headscale case, run on its own above),
+nebula 63 s, share-wireguard 133 s, share-tailscale 27 s, share-nebula 11 s, access 130 s, all
+passed; app-surfaces passed (17 s) on b432981 and did not need to run again. The first gate run
+failed in the Go tests: the test control server panics on any request it does not know, and every
+tunnel now asks for `/version`. The tests' server now answers it (b432981). The update check
+reports 5 for the dependency lane (compose-bom 2026.12.00, biometric 1.4.0, KSP 2.3.15,
+coder/websocket 1.8.16, x/crypto 0.60.0, which is in #175).
+# The tunnel-down notice while a host is being checked (app lane, 2026-12-08; fixes the #178 gate failure)
+
+The merge train stopped on #178's gate: `E2eVpnTunnelTest` timed out waiting for a host that was
+known to be behind a silent WireGuard peer to show its "Offline (tunnel down)" card.
+
+## What was wrong
+
+Once a check had named why a host's tunnel carries nothing, the reason lived in the host's state
+(`tunnelDownReasons`), but the Hosts card's rendering of that state was conditional on the check's
+result: while a probe was in flight the card showed the generic "Checking host…" spinner instead of
+the tunnel-down notice, and its status text showed "…" rather than the tunnel-down label. The
+telemetry poll runs every 15 s and a silent peer's dial waits on the peer, so the card hid the
+truth for the whole duration of the check — and the next check starts almost immediately after the
+previous one fails — leaving the host card without its reason for stretches that outlasted the
+suite's 15 s wait.
+
+## The fix
+
+- The checking branch of the host card now renders the `TunnelDownNotice` under the spinner while
+  the host carries a tunnel-down reason, so a check is progress, not a different state that hides why
+  the host is offline.
+- The status text shows the tunnel-down label while the host carries a reason, even while a check is
+  in flight.
+
+## Validation
+
+- Unfixed: #178's gate on the merge commit (vpn suite, `logs/gate-178.log`,
+  `build/device-sweep/20261208-100018/vpn.1.log`) — `assertTunnelDown` timed out on
+  `server.tunnelDown.<id>`; `ComposeTimeoutException` at `TunnelDeviceActions.kt:109`.
+- Fixed: `device-sweep --suite vpn` on a clean install, emulator API 35, disposable fixtures, twice:
+  188 s passed, then 189 s passed (logs in `logs/`).
 # Flaky alert-runbook scheduling test (first item of the 2026-12-08 lane: the A6 fix)
 
 The first item this week on the owner's list was the merge-train/prerelease blocker: main

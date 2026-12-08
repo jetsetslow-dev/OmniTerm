@@ -82,7 +82,9 @@ class AppMcpBackend(
 
     override fun dangerHits(command: String): List<String> = commandDangerHits(command)
 
-    override suspend fun run(script: QuickScriptEntity, servers: List<ServerEntity>, values: Map<String, String>?, by: String): Automation.RunResult =
-        AutomationRunner(context, repository, transport, runTimeoutMs = McpSettings.RUN_TIMEOUT_MS)
-            .runScript(script, servers, values, FleetRunHistory.SOURCE_MCP, config().notify, by)
+    override suspend fun run(script: QuickScriptEntity, servers: List<ServerEntity>, values: Map<String, String>?, by: String): Automation.RunResult {
+        val (inFleet, skipped) = AutomationRunner.inFleetOnly(context, servers)
+        return AutomationRunner(context, repository, transport, runTimeoutMs = McpSettings.RUN_TIMEOUT_MS)
+            .runScript(script, inFleet, values, FleetRunHistory.SOURCE_MCP, config().notify, by, skipped = skipped)
+    }
 }

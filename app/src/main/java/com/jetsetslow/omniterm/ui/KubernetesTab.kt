@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -201,7 +200,7 @@ private fun KubeImportDialog(contexts: List<KubeContextConfig>, onDismiss: () ->
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.kube_import_title)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScrollWithIndicators(rememberScrollState())) {
                 Text(
                     stringResource(
                         if (contexts.any { it.unsupported == null }) R.string.kube_import_explainer else R.string.kube_import_none,

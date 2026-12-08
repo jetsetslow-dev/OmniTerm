@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -54,10 +53,6 @@ fun ProxmoxToolView(viewModel: AppViewModel) {
     var guest by remember { mutableStateOf<Pair<ProxmoxServerEntity, Proxmox.Guest>?>(null) }
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
-    // A server Host Scan found: its Add dialog, filled in.
-    SafeLaunchedEffect(viewModel.pendingProxmoxPrefill) {
-        viewModel.pendingProxmoxPrefill?.let { editing = it; viewModel.pendingProxmoxPrefill = null }
-    }
 
     ToolScaffold(viewModel, stringResource(R.string.proxmox_title)) {
         ToolCardColumn {
@@ -248,7 +243,7 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
         onDismissRequest = onDone,
         title = { Text(guest.label) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(guestLine(guest), fontSize = 11.sp, fontFamily = OmniFonts.mono, modifier = Modifier.testTag("proxmox.guest.status"))
                 if (!guest.template) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -331,7 +326,7 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
 
 /** Adds or edits a server. The token's secret is shown hidden and saved encrypted. */
 @Composable
-private fun ProxmoxServerDialog(viewModel: AppViewModel, start: ProxmoxServerEntity, onDone: () -> Unit) {
+internal fun ProxmoxServerDialog(viewModel: AppViewModel, start: ProxmoxServerEntity, onDone: () -> Unit) {
     var s by remember { mutableStateOf(start) }
     var portText by remember { mutableStateOf(start.port.toString()) }
     var error by remember { mutableStateOf<String?>(null) }
