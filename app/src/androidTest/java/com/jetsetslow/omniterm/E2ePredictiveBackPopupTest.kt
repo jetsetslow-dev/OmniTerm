@@ -1,8 +1,6 @@
 package com.jetsetslow.omniterm
 
 import android.os.SystemClock
-import android.view.InputDevice
-import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,9 +37,11 @@ import java.util.concurrent.atomic.AtomicReference
  * with its progress animation. The app must still be running afterwards.
  *
  * Needs gesture navigation and predictive back on: on API 35 run, once,
- * `adb root; adb shell setprop persist.wm.debug.predictive_back_always_enforce 1;
- * adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural`, then
+ * `adb root; adb shell setprop persist.wm.debug.predictive_back_always_enforce 1; adb reboot`
+ * (Android reads the property only as it starts), then
+ * `adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural` and
  * `./scripts/test-hosts.sh suite E2ePredictiveBackPopupTest omniterm_e2e_predictive_back=yes`.
+ * scripts/crash-smoke.sh does all of this and runs it.
  * The test checks itself that the gesture reached the menu, so it cannot pass without trying.
  */
 class E2ePredictiveBackPopupTest {
@@ -95,36 +95,6 @@ class E2ePredictiveBackPopupTest {
 
         composeRule.waitForIdle()
         assertFalse("the app is still running", composeRule.activity.isFinishing || composeRule.activity.isDestroyed)
-    }
-
-    /** A finger on the left screen edge, moved frame by frame through UiAutomation. */
-    private class EdgeSwipe(private val y: Float) {
-        private val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        private var downAt = 0L
-        private var x = 1f
-
-        fun down() {
-            downAt = SystemClock.uptimeMillis()
-            inject(MotionEvent.ACTION_DOWN)
-        }
-
-        fun moveTo(targetX: Float, frames: Int) {
-            val from = x
-            for (frame in 1..frames) {
-                x = from + (targetX - from) * frame / frames
-                inject(MotionEvent.ACTION_MOVE)
-                SystemClock.sleep(16)
-            }
-        }
-
-        fun up() = inject(MotionEvent.ACTION_UP)
-
-        private fun inject(action: Int) {
-            val event = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(), action, x, y, 0)
-            event.source = InputDevice.SOURCE_TOUCHSCREEN
-            check(automation.injectInputEvent(event, true)) { "could not inject the swipe" }
-            event.recycle()
-        }
     }
 
     private fun waitFor(timeoutMs: Long, condition: () -> Boolean): Boolean {

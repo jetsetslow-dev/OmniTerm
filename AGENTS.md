@@ -83,15 +83,24 @@ These rules apply to every contributor and automation tool working in this repos
   3. the update check, which only reports: its list goes to the dependency lane, in
      `$(git rev-parse --git-path omniterm-gate)/dependency-updates.txt`, and never fails the gate;
   4. a compile and every instrumentation test on the API 34+ device `ANDROID_SERIAL` names (API 35
-     is the target), then the crash smoke on that device when the change touches an area with
-     screens;
-  5. the fixture suites the changed paths need, through `scripts/device-sweep.sh`.
+     is the target);
+  5. the fixture suites the changed paths need, through `scripts/device-sweep.sh`;
+  6. the crash smoke on that device when the change touches an area with screens. It runs last
+     because monkey can reach the device's own settings (it once turned airplane mode on and cut
+     the network for the suites after it); the smoke now notes the device's settings, keeps the
+     notification shade shut, puts everything back and fails if a setting does not go back.
   Docs and the secret checks always run. A step whose inputs (`INPUTS` in the script) do not differ
   from the base, or have not changed since it last passed here, is skipped and the summary says so:
   after a passing run, a fix reruns only what it touches. A change to what builds the app (Gradle
   files, the catalog, `tunnel/go.mod` and `go.sum`) reruns every step that builds. The record of
   passes lives under `.git/`, never committed; `--fresh` ignores it, `--plan` shows what would run
   and why, `--no-suites` leaves step 5 out (say so in the pull request).
+- Only a gate whose every step passed, or was skipped with its reason, ends "total | passed" with
+  exit 0. A step that fails, a gate that a timeout or a signal stops ("stopped by SIGTERM"), a step
+  that ends the gate itself, and a sweep that leaves no passing result for a suite it ran all end
+  FAILED with a non-zero exit, in the summary and in `last-run.md`. A step that was not run (no
+  device, `--no-suites`) is named in the total ("not run: suites; the rest passed"), never counted
+  as passed. `scripts/test-local-pr-check.sh` checks each of these.
 - On a machine several agents share, the heavy work (Gradle, an emulator, device suites, a Go build,
   CodeQL, the gate) needs the machine lock. Run the gate with `OMNITERM_MACHINE_LOCK=<lock command>`
   and `OMNITERM_MACHINE_LOCK_OWNER=<your lock name>`. A lock you already hold is used and left
@@ -184,6 +193,15 @@ state that a screen reads.
   Run it with `./scripts/test-hosts.sh suite E2eAppSurfaceStressTest omniterm_e2e_surfaces=yes
   omniterm_e2e_sftp_home` (the lab host's home, read from its fixture; a physical lab passes
   `omniterm_e2e_sftp_home=<path>`).
+- The crash smoke by hand (see "Test at the source"): `ANDROID_SERIAL=<serial>
+  scripts/crash-smoke.sh`, no arguments and no lab host, after installing the debug app and its
+  tests. In at most 10 minutes (about 6 on the API 35 emulator) it runs `E2eAppSurfaceStressTest`'s
+  no-host walk at font scale 2.0 with a back gesture on every screen and dialog,
+  `E2ePredictiveBackPopupTest`, then monkey seeds 1201, 4242, 777, 31337 and 90210 under dark mode,
+  font scale 2.0, "Don't keep activities" and rotation, each followed by process death. A failure
+  ends the log with the phase, the seed and the trace. On a rootable device without predictive
+  back forced on it restarts the device once to turn it on. `CRASH_SMOKE_PLANT=1` plants a crash
+  (its negative control).
 - Run device suites with `./scripts/test-hosts.sh suite <Suite> <opt-in>=yes <name>...`: it fills in
   the fixtures' addresses and secrets by name and sends the `am instrument` line on adb's standard
   input, so no password, key or token is on a command line where `ps` shows it. Never pass a

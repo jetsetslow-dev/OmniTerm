@@ -88,28 +88,30 @@ private class PingOutput {
         if (line.isEmpty()) return null
         HEADER.matchEntire(line)?.let { return PingEvent.Started(it.groupValues[1], it.groupValues[2]) }
         REPLY.find(line)?.let { m ->
-            val seq = m.groupValues[3].toInt()
+            // A number ping could not have printed (too long, "1.2.3") makes the line unreadable: skipped.
+            val seq = m.groupValues[3].toIntOrNull() ?: return null
+            val timeMs = m.groupValues[5].toFloatOrNull() ?: return null
             if (!answered.add(seq)) return null
             val from = m.groupValues[2].substringAfter('(').substringBefore(')').trim().ifEmpty { m.groupValues[2] }
             return PingEvent.Reply(
                 seq = seq,
                 from = from,
-                timeMs = m.groupValues[5].toFloat(),
+                timeMs = timeMs,
                 ttl = m.groupValues[4].toIntOrNull(),
                 bytes = m.groupValues[1].toIntOrNull(),
             )
         }
         NO_ANSWER.find(line)?.let { m ->
-            val seq = m.groupValues[1].toInt()
+            val seq = m.groupValues[1].toIntOrNull() ?: return null
             return if (answered.add(seq)) PingEvent.Lost(seq) else null
         }
         FROM.find(line)?.let { m ->
-            val seq = m.groupValues[2].toInt()
+            val seq = m.groupValues[2].toIntOrNull() ?: return null
             if (!answered.add(seq)) return null
             val what = m.groupValues[3].trim()
             return if (EXPIRED.containsMatchIn(what)) PingEvent.Expired(seq, m.groupValues[1]) else PingEvent.Lost(seq, "$what from ${m.groupValues[1]}")
         }
-        TRANSMITTED.find(line)?.let { transmitted = it.groupValues[1].toInt(); return null }
+        TRANSMITTED.find(line)?.let { transmitted = it.groupValues[1].toIntOrNull() ?: transmitted; return null }
         if (line.startsWith("ping:", ignoreCase = true)) return PingEvent.Failed(line.removePrefix("ping:").trim())
         return null
     }

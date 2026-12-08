@@ -217,7 +217,7 @@ seconds = 130
 # The crash sweep's smoke: fixed monkey seeds, the surface stress, predictive back, rotation, font
 # scale and process death, in at most 10 minutes; it fails on any FATAL exception or ANR. Every
 # area with screens lists it (the owner expects no crashes at all). The push gate runs it as its
-# own step right after the device tests, on the same device.
+# own step after the fixture suites, last on the same device, and the sweep runs it last too.
 script = "scripts/crash-smoke.sh"
 args = []
 fixtures = []

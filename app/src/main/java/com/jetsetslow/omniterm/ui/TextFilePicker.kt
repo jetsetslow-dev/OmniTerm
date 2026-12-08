@@ -30,7 +30,7 @@ internal fun rememberTextFilePicker(maxChars: Int = TEXT_FILE_MAX_CHARS, onRead:
         }
     }
     // Configs and keys often have no extension or a type the provider does not know.
-    return { launcher.launch(arrayOf("*/*")) }
+    return { launcher.launchOrTell(arrayOf("*/*"), context) }
 }
 
 /** Reads [input] as UTF-8, failing once it passes [maxChars] instead of filling memory with it. */

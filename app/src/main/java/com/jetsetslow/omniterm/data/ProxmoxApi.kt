@@ -157,9 +157,10 @@ object Proxmox {
         val open = LinkedHashSet<Int>()
         for (line in lines) {
             val l = line.trim()
-            STARTED.find(l)?.let { val vmid = it.groupValues[1].toInt(); open += vmid; result.putIfAbsent(vmid, null) }
-            FINISHED.find(l)?.let { val vmid = it.groupValues[1].toInt(); open -= vmid; result[vmid] = null }
-            FAILED.find(l)?.let { val vmid = it.groupValues[1].toInt(); open -= vmid; result[vmid] = it.groupValues[2].trim().ifEmpty { "failed" } }
+            // A guest ID too long for a number is no guest of this job: the line is skipped.
+            STARTED.find(l)?.let { val vmid = it.groupValues[1].toIntOrNull() ?: continue; open += vmid; result.putIfAbsent(vmid, null) }
+            FINISHED.find(l)?.let { val vmid = it.groupValues[1].toIntOrNull() ?: continue; open -= vmid; result[vmid] = null }
+            FAILED.find(l)?.let { val vmid = it.groupValues[1].toIntOrNull() ?: continue; open -= vmid; result[vmid] = it.groupValues[2].trim().ifEmpty { "failed" } }
         }
         for (vmid in open) result[vmid] = jobStatus.takeUnless { succeeded(it) || it.isBlank() } ?: "did not finish"
         return result
