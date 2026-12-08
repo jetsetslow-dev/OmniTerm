@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,7 +70,7 @@ fun AttachTmuxDialog(viewModel: AppViewModel) {
                     )
                     else -> {
                         Text(stringResource(R.string.attaching_joins_the_session_itself), fontSize = OmniTextSize.Meta)
-                        LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OverflowLazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             uniqueItems(sessions, key = { it.name }) { session -> TmuxSessionRow(viewModel, srv, session) }
                         }
                     }

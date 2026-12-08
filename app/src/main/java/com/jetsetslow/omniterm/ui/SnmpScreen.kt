@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -21,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,9 +60,12 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
     val devices by viewModel.snmpDevices.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
     var deleting by remember { mutableStateOf<SnmpDeviceEntity?>(null) }
-    // A device Host Scan found: its Add dialog, filled in.
-    SafeLaunchedEffect(viewModel.pendingSnmpPrefill) {
-        viewModel.pendingSnmpPrefill?.let { editing = it; viewModel.pendingSnmpPrefill = null }
+    // Find devices: Host Scan, over this screen (owner, 2026-12-08: no jump to Network tools).
+    var finding by rememberSaveable { mutableStateOf(false) }
+    if (finding) {
+        ToolPopup(stringResource(R.string.snmp_find_title), "snmp.findPopup", onDismiss = { finding = false }) {
+            HostScanPanel(viewModel, networkTools = false)
+        }
     }
     SafeLaunchedEffect(devices.map { it.id to it.hashCode() }) {
         while (true) {
@@ -80,10 +83,13 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
                     small = true,
                     modifier = Modifier.testTag("snmp.add"),
                 )
-                // Host Scan, where a scan the user starts finds the devices on this network.
+                // Host Scan, here, where a scan the user starts finds the devices on this network.
                 OmniButton(
                     label = stringResource(R.string.snmp_find),
-                    onClick = { viewModel.openHostScan() },
+                    onClick = {
+                        viewModel.hostScanSnmp = true
+                        finding = true
+                    },
                     small = true,
                     modifier = Modifier.testTag("snmp.find"),
                 )
@@ -93,7 +99,7 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
         if (devices.isEmpty()) {
             Text(stringResource(R.string.snmp_none), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 32.dp))
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+        OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
             uniqueItems(devices, key = { it.id }) { device ->
                 SnmpDeviceCard(
                     device,
@@ -285,7 +291,7 @@ private fun SnmpSnapshotView(id: Int, snap: SnmpDevices.Snapshot, rates: Map<Int
 
 /** Adds or edits a device. Secrets are shown hidden and saved encrypted. */
 @Composable
-private fun SnmpDeviceDialog(viewModel: AppViewModel, start: SnmpDeviceEntity, onDone: () -> Unit) {
+internal fun SnmpDeviceDialog(viewModel: AppViewModel, start: SnmpDeviceEntity, onDone: () -> Unit) {
     var d by remember { mutableStateOf(start) }
     var portText by remember { mutableStateOf(start.port.toString()) }
     var error by remember { mutableStateOf<String?>(null) }

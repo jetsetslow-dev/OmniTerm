@@ -10,7 +10,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -145,14 +144,8 @@ fun SharedScriptEditorDialog(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = availableForQuick, onCheckedChange = { availableForQuick = it })
-                        Text(stringResource(R.string.quick))
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = availableForFleet, onCheckedChange = { availableForFleet = it })
-                        Text(stringResource(R.string.fleet))
-                    }
+                    CheckboxRow(availableForQuick, { availableForQuick = it }, stringResource(R.string.quick), tag = "script.availableForQuick")
+                    CheckboxRow(availableForFleet, { availableForFleet = it }, stringResource(R.string.fleet), tag = "script.availableForFleet")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(modifier = Modifier.weight(1f)) {

@@ -21,6 +21,13 @@ import kotlinx.serialization.json.jsonPrimitive
  *
  * Idea credit: Termix Fleets' tag rules and Termius' saved targets.
  */
+/**
+ * The hosts Fleet works on: all but those left out of Fleet in their server form (owner,
+ * 2026-12-08). Fleet's screen, its schedules, its runs and Tasker's and AI assistants' runs start
+ * from this list. An alert's runbook is its own host's, not Fleet's, so it reaches a host left out.
+ */
+internal fun fleetHosts(hosts: List<ServerEntity>): List<ServerEntity> = hosts.filter { it.inFleet }
+
 internal data class FleetTargets(
     val mode: FleetTargetMode,
     val serverIds: Set<Int> = emptySet(),
@@ -28,6 +35,7 @@ internal data class FleetTargets(
     val tags: List<String> = emptyList(),
     val allTags: Boolean = false,
 ) {
+    /** Whether a run on these targets reaches [host], of the [fleetHosts] it is given. */
     fun matches(host: ServerEntity): Boolean = when (mode) {
         FleetTargetMode.Servers -> host.id in serverIds
         FleetTargetMode.Groups -> host.groupName.orEmpty() in groups

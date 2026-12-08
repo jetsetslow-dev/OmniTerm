@@ -9,7 +9,7 @@ enum class TermSessionScope(val settingValue: String) {
     /** Every host's live and resumable sessions, whichever host is shown: the default. */
     All("all"),
 
-    /** The shown host's own sessions; with none, its connect card (as from 2026-11-22). */
+    /** The shown host's own sessions, in the same list as [All]'s, even when it has none (owner, 2026-12-08). */
     ThisHost("host");
 
     companion object {

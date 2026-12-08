@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
@@ -65,7 +64,7 @@ import kotlinx.coroutines.withContext
  * goes through it.
  */
 @Composable
-fun VpnTunnelsToolView(viewModel: AppViewModel) {
+fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     val statuses by viewModel.tunnelStatuses.collectAsStateWithLifecycle()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
@@ -77,7 +76,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel) {
     var adding by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<TunnelEntity?>(null) }
 
-    ToolScaffold(viewModel, stringResource(R.string.vpn_title)) {
+    ToolScaffold(viewModel, stringResource(R.string.vpn_title), header = !inPopup) {
         ToolCardColumn {
             OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -157,7 +156,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun TunnelCard(
+internal fun TunnelCard(
     tunnel: TunnelEntity,
     status: TunnelStatus?,
     problem: String?,
@@ -196,6 +195,9 @@ private fun TunnelCard(
             )
             (problem ?: status?.problem?.takeIf { it.isNotEmpty() })?.let {
                 Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.problem.${tunnel.id}"))
+            }
+            status?.advice?.takeIf { it.isNotEmpty() }?.let {
+                Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("vpn.advice.${tunnel.id}"))
             }
             Text(
                 if (users.isEmpty()) stringResource(R.string.vpn_used_by_none) else stringResource(R.string.vpn_used_by, users.joinToString(", ")),
@@ -565,7 +567,7 @@ private fun TunnelEditorFrame(
             )
         },
         content = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScrollWithIndicators(rememberScrollState())) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = onName,

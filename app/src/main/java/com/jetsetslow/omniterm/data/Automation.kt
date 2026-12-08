@@ -100,7 +100,7 @@ object Automation {
         val exit: Int?,
         val output: String,
         val note: String? = null,
-        /** Left out on purpose rather than failed: its auto refresh is off (a schedule's host). */
+        /** Left out on purpose rather than failed: its auto refresh is off (a schedule's host), or it is left out of Fleet. */
         val skipped: Boolean = false,
     )
 

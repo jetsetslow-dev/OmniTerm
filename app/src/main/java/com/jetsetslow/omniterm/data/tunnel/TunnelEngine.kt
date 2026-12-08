@@ -64,6 +64,8 @@ interface RunningTunnel {
     val addresses: String get() = ""
     /** What the user should know about the tunnel now (its control server refusing it, or being busy), or "". */
     val problem: String get() = ""
+    /** What the user should know that does not stop the tunnel (an old Headscale), kept while it runs, or "". */
+    val advice: String get() = ""
     fun close()
 }
 
@@ -151,6 +153,7 @@ object GoTunnelEngine : TunnelEngine {
         override val authUrl: String get() = tunnel.authURL()
         override val addresses: String get() = tunnel.addresses()
         override val problem: String get() = tunnel.problem()
+        override val advice: String get() = tunnel.advice()
         override fun close() = tunnel.close()
     }
 }

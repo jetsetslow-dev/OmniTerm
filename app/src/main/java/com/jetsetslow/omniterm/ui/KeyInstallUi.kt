@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -53,7 +52,7 @@ internal fun KeyInstallDialog(viewModel: AppViewModel) {
         modifier = Modifier.testTag("keyInstall.dialog"),
         title = { Text(stringResource(R.string.key_install_title)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(stringResource(R.string.key_install_explainer), style = MaterialTheme.typography.bodySmall)
                 Text(stringResource(R.string.key_install_key), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
                 if (keys.isEmpty()) Text(stringResource(R.string.key_install_no_keys), style = MaterialTheme.typography.bodySmall)
