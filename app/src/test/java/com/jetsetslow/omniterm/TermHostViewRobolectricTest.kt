@@ -2,9 +2,12 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelStore
@@ -67,11 +70,15 @@ class TermHostViewRobolectricTest {
 
     /**
      * Host A has a saved tmux session; host B, persistent too, has none: under This host, B shows
-     * its connect card.
+     * the same session list as All hosts, empty, with its New session and the choice (owner,
+     * 2026-12-08: "should be replicated when selecting this host"). It showed the connect card.
      */
     @Test
     fun aSecondHostOffersTheChoiceWhileTheFirstHasASavedSession() = withTerm(savedOnB = false, scope = TermSessionScope.ThisHost) { model, main, _, b ->
         show(model, main, b)
+        composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithTag("term.sessions.empty").fetchSemanticsNodes().isNotEmpty() }
+        composeTestRule.onNodeWithText("NEW SESSION → $HOST_B").assertExists()
+        composeTestRule.onNodeWithTag("term.scope.${TermSessionScope.ThisHost.settingValue}").assertIsSelected()
         composeTestRule.onNodeWithText(CHOICE).assertExists()
         assertTrue("A's saved session is not B's to show", nodes(A_SESSION).isEmpty())
     }

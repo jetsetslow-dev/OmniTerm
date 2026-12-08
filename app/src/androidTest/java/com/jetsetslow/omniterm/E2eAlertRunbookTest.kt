@@ -93,8 +93,9 @@ class E2eAlertRunbookTest {
             }
             composeRule.waitUntil(10_000) { runCatching { composeRule.onNodeWithTag("alert.runbook.ran").assertExists() }.isSuccess }
             composeRule.onNodeWithTag("alert.runbook.ran").performClick()
-            composeRule.waitUntil(10_000) { vm.currentScreen == Screen.Fleet && vm.fleetTabIndex == 1 }
+            // The run opens over the alerts, not on Fleet's screen (owner, 2026-12-08: no screen jumps).
             composeRule.waitUntil(10_000) { runCatching { composeRule.onNodeWithTag("fleet.history.details").assertExists() }.isSuccess }
+            assertEquals(Screen.Alerts, vm.currentScreen)
 
             // What it fixed, the next checks see (a minute apart, two clean ones): the incident closes.
             poll(240_000, poke = { vm.refreshServer(host.id) }) {

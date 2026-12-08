@@ -14,7 +14,7 @@ import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.SnmpDiscoveryEngine
 import com.jetsetslow.omniterm.data.SnmpDiscoverySession
 import com.jetsetslow.omniterm.data.SnmpSystem
-import com.jetsetslow.omniterm.ui.Screen
+import com.jetsetslow.omniterm.ui.ScanAdd
 import java.util.concurrent.atomic.AtomicInteger
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.AppViewModel.LanScanOutcome
@@ -216,17 +216,19 @@ class HostScanRobolectricTest {
             assertEquals(8006, found.getValue("192.0.2.12").proxmoxPort)
             assertTrue("each address on the SNMP port set: ${discovery.asked}", discovery.asked.all { it.endsWith(":1161") } && discovery.asked.size == 6)
 
-            model.addSnmpDeviceFromScan(found.getValue("192.0.2.10"))
+            // Each "Add as …" is the feature's own form, filled in and opened over the scan: the
+            // screen stays where it is (owner, 2026-12-08: no screen jumps).
+            val shown = model.currentScreen
             assertEquals(
-                SnmpDeviceEntity(name = "omniterm-snmp-fixture", host = "192.0.2.10", port = 1161, version = 2, community = "public"),
-                model.pendingSnmpPrefill,
+                ScanAdd.Snmp(SnmpDeviceEntity(name = "omniterm-snmp-fixture", host = "192.0.2.10", port = 1161, version = 2, community = "public")),
+                model.scanAdds(found.getValue("192.0.2.10")).filterIsInstance<ScanAdd.Snmp>().single(),
             )
-            assertEquals(Screen.Snmp, model.currentScreen)
-            model.addProxmoxFromScan(found.getValue("192.0.2.12"))
-            assertEquals(ProxmoxServerEntity(name = "192.0.2.12", host = "192.0.2.12", port = 8006), model.pendingProxmoxPrefill)
-            assertEquals(Screen.Proxmox, model.currentScreen)
-            model.addServerFromScan(found.getValue("192.0.2.11"))
-            assertEquals(2201, model.pendingNewServerPrefill?.port)
+            assertEquals(
+                ScanAdd.Proxmox(ProxmoxServerEntity(name = "192.0.2.12", host = "192.0.2.12", port = 8006)),
+                model.scanAdds(found.getValue("192.0.2.12")).filterIsInstance<ScanAdd.Proxmox>().single(),
+            )
+            assertEquals(2201, model.scanAdds(found.getValue("192.0.2.11")).filterIsInstance<ScanAdd.Host>().single().prefill.port)
+            assertEquals(shown, model.currentScreen)
         }
         delay(300)
         assertTrue("nothing saved without the user", model.snmpDevices.value.isEmpty() && model.proxmoxServers.value.isEmpty())

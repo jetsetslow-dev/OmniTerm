@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 class AppDatabaseMigrationTest {
     private companion object {
         /** Keep in step with AppDatabase's @Database(version = …). */
-        const val CURRENT_VERSION = 34
+        const val CURRENT_VERSION = 35
     }
 
     @get:Rule
@@ -814,11 +814,12 @@ class AppDatabaseMigrationTest {
                 assertTrue("an upgraded share still connects directly", cursor.isNull(4))
                 assertEquals("", cursor.getString(5))
             }
-            db.query("SELECT tags, tmuxControlMode, autoRefresh FROM servers WHERE name = 'nas'").use { cursor ->
+            db.query("SELECT tags, tmuxControlMode, autoRefresh, inFleet FROM servers WHERE name = 'nas'").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals("prod", cursor.getString(0))
                 assertEquals(1, cursor.getInt(1))
                 assertEquals("an upgraded host is still checked by itself", 1, cursor.getInt(2))
+                assertEquals("and still in Fleet (database 35)", 1, cursor.getInt(3))
             }
             db.execSQL(
                 "INSERT INTO tunnels (id, name, kind, config, createdAt, directWifi, nodeState) " +
@@ -849,6 +850,37 @@ class AppDatabaseMigrationTest {
             db.query("SELECT pausedAt FROM active_alerts WHERE id = 9").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals(3000L, cursor.getLong(0))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /** Database 35: every host saved before is in Fleet, as it was, and can be left out. */
+    @Test
+    fun migrationToThirtyFiveKeepsEveryHostInFleet() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-34-in-fleet"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 34).use { db ->
+            db.execSQL(
+                "INSERT INTO servers (name, host, port, username, serverColor, authType, sudoPassword, notes, keepAlive, " +
+                    "sshCompression, persistentSession, proxyCommand, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword, " +
+                    "agentForwarding, healthScore, lastLatency, status, authStatus, tunnelHost, tags, tmuxControlMode, autoRefresh) VALUES ('nas', " +
+                    "'192.168.1.5', 22, 'u', 'Default', 'password', '', '', 30, 0, 1, '', 'none', '', 0, '', '', 0, -1, 0, 'offline', " +
+                    "'unknown', '', 'prod', 1, 0)"
+            )
+        }
+        helper.runMigrationsAndValidate(databaseName, 35, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            db.query("SELECT tags, autoRefresh, inFleet FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("prod", cursor.getString(0))
+                assertEquals("auto refresh as it was", 0, cursor.getInt(1))
+                assertEquals("in Fleet, as before", 1, cursor.getInt(2))
+            }
+            db.execSQL("UPDATE servers SET inFleet = 0 WHERE name = 'nas'")
+            db.query("SELECT inFleet FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0, cursor.getInt(0))
             }
         }
         context.deleteDatabase(databaseName)

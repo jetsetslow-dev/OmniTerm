@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -279,7 +278,7 @@ fun McpApprovalDialog(viewModel: AppViewModel) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.mcp_approval_hosts, r.hosts.joinToString(", ")), fontSize = 13.sp)
-                Column(modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                Column(modifier = Modifier.heightIn(max = 220.dp).verticalScrollWithIndicators(rememberScrollState())) {
                     SelectionContainer {
                         Text(r.command, fontFamily = OmniFonts.mono, fontSize = 12.sp, modifier = Modifier.testTag("mcp.approval.command"))
                     }

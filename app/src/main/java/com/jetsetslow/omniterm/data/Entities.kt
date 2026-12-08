@@ -118,6 +118,10 @@ data class ServerEntity(
     // reconnecting a dropped terminal. Off, it is only reached when the user asks (connect, refresh
     // it, pick it by name in Fleet, or a Tasker or MCP call that names it).
     val autoRefresh: Boolean = true,
+    // Whether Fleet includes this host (owner, 2026-12-08: "an option in server config to exclude
+    // servers from fleet mode"). Left out, it is in none of Fleet's lists, counts, picks, runs or
+    // schedules, nor in Tasker's or AI assistants' runs, and stays fully usable on its own.
+    val inFleet: Boolean = true,
 )
 
 /**

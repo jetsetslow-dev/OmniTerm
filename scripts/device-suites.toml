@@ -93,6 +93,15 @@ fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 16
 
+[suite.ux-screens]
+# The same-screen popups (runbook, VPN tunnels, SNMP's Find devices), Include in Fleet, and the sort
+# menus, in both themes and in landscape; pictures ux-* in the app's files folder.
+run = "E2eUxScreensTest"
+args = ["omniterm_e2e_ux_screens=yes", "host"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 95
+
 [suite.applock-window]
 run = "E2eAppLockWindowTest"
 args = ["omniterm_e2e_applock_window=yes"]
@@ -254,7 +263,7 @@ suites = ["applock-window", "crash-smoke"]
 suites = ["colours", "app-surfaces", "crash-smoke"]
 
 [area.fleet]
-suites = ["fleet-tags", "host-sort", "crash-smoke"]
+suites = ["fleet-tags", "host-sort", "ux-screens", "crash-smoke"]
 
 [area.alerts]
 suites = ["alert-pause", "crash-smoke"]
