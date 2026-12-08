@@ -1,3 +1,38 @@
+# Flaky alert-runbook scheduling test (first item of the 2026-12-08 lane: the A6 fix)
+
+The first item this week on the owner's list was the merge-train/prerelease blocker: main
+9275c7d failed CodeQL's push run on `HostCheckAlertsRobolectricTest`, which held every prerelease
+for main. The failure was real to reproduce and read like a scheduler bug; the cause was a test
+synchronization defect, not an app defect.
+
+## Cause
+
+The test opened an incident through the model's refresh and then immediately read the incident
+row to assert that the rule's runbook ran. The row is inserted inside the same alert evaluation
+that starts the runbook (`AppViewModel.applyAlertSample`), so reading straight after the incident
+appeared could land in between: the scheduler check ran before the runbook had started, and the
+test's `runbookAuto` expectation failed.
+
+## Fix
+
+`AppViewModel.awaitAlertSampleApplied()` takes the same `alertStateMutex` the evaluation holds
+across insert + runbook start, and the test awaits it before judging the scheduler. That is the
+real synchronization boundary, not a longer wait.
+
+## Validation
+
+- Unfixed, one CPU: 10 repeats, 3 failures (r1, r3, r7) — all `java.lang.AssertionError:
+  auto=true expected:<true> but was:<false>` in `HostCheckAlertsRobolectricTest`.
+- Fixed, one CPU: 8 repeats, all pass (logs under the validation folder).
+- Negative control: with the `AlertRunbooks.start(...)` call commented out, the updated test fails
+  with the same message; the line was restored and the diff held exactly the two intended edits.
+- Whole `HostCheckAlertsRobolectricTest` class on one CPU: passes.
+
+## Open
+
+- The merge train is stopped on #178's gate (VPN `assertTunnelDown` timeout + the accepted
+  terminal seed-map gap); see `STATE.md`.
+
 # Tailscale 1.106.4 (dependency lane, 2026-12-07)
 
 The record of this pull request, from `main` after #168. Lane: dependency/tooling (runtime library:
