@@ -186,7 +186,8 @@ step_scripts() {
 step_allowlist() {
   # A third-party action outside the repository's Actions allowlist makes GitHub refuse to start the
   # workflow: no check run exists and a required check never reports. CI's token cannot read that
-  # setting, so only this can; it warns when it cannot ask either.
+  # setting, so only this can; it fails as "not checked" when it cannot ask unless explicitly
+  # opted out (OMNITERM_ACTIONS_ALLOWLIST_OPT_OUT=not-checked).
   python3 ./scripts/check-actions-allowlist.py
 }
 
@@ -317,6 +318,9 @@ step_device() {
   # (UnsupportedOperationException: it removes the serial from Gradle's read-only list).
   ANDROID_SERIAL="$ANDROID_SERIAL" ./gradlew connectedOpenSourceDebugAndroidTest "${GRADLE_ARGS[@]}" || rc=$?
   DEVICE_BUILT=true
+  [[ $rc -eq 0 ]] || return 1
+  # A Gradle exit code of 0 is not proof tests ran: fail loudly when no result XML exists.
+  ./scripts/check-connected-test-results.sh app/build/outputs/androidTest-results/connected
   NOTE="$ANDROID_SERIAL, API $DEVICE_API: $(python3 -I - <<'PY'
 import pathlib, xml.etree.ElementTree as ET
 tests = skipped = failed = 0
@@ -327,7 +331,6 @@ for f in pathlib.Path("app/build/outputs/androidTest-results/connected").rglob("
 print(f"{tests} tests, {tests - skipped - failed} passed, {skipped} skipped (E2e suites without their opt-in), {failed} failed")
 PY
 )"
-  [[ $rc -eq 0 ]] || return 1
   # The tunnel library and the apps just built: none holds the Access fixture's seam.
   python3 -I -B ./scripts/check-tunnel-seam.py --built
 }
