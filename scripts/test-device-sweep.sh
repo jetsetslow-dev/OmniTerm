@@ -94,7 +94,7 @@ grep -q '^gradlew' "$LOG" && fail "--no-build still built"
 grep -q 'screen_off_timeout 2147483647' "$LOG" || fail "did not keep the screen on"
 grep -q 'uninstall com.jetsetslow.omniterm.app.oss$' "$LOG" || fail "did not uninstall before installing"
 order="$(grep '^suite ' "$LOG" | awk '{ print $2 }' | paste -sd' ' -)"
-[[ "$order" == "E2eHostSortTest E2eHostSortTest E2eLabHostProvisioner#provisionLabHost E2eLabHostProvisioner#trustLabHostKey E2eAppSurfaceStressTest E2eVpnTunnelTest" ]] ||
+[[ "$order" == "E2eHostSortTest E2eHostSortTest E2eLabHostProvisioner#provisionLabHost E2eLabHostProvisioner#provisionSplitPersistentHost E2eLabHostProvisioner#trustLabHostKey E2eAppSurfaceStressTest E2eVpnTunnelTest" ]] ||
   fail "run order: $order"
 grep '^suite ' "$LOG" | grep -qv 'serial=emulator-5582' && fail "a suite ran without the pinned serial"
 grep -q '| host-sort | .* | clean, no lab host | 1 | 1 | 0 | .* | passed, rerun once after a setup failure ("No compose hierarchies found") |' <<<"$out" ||
@@ -120,7 +120,7 @@ grep -q '^suite E2eVpnTunnelTest' "$LOG" && fail "ran a suite whose fixture is d
 rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite access --suite app-surfaces 2>&1)" || rc=$?
 [[ $rc -eq 0 ]] || fail "the Access run failed (exit $rc): $out"
 steps="$(grep -E '^(gradlew|build-tunnel|seam-check|suite)' "$LOG" | sed -E 's/^gradlew .*-Pomniterm.tunnelAar=.*/fixture-build/; s/^(gradlew) .*/\1/; s/^(build-tunnel targets=[^ ]+).*/\1/; s/^(suite [^ ]+).*/\1/' | paste -sd'|' -)"
-[[ "$steps" == "gradlew|suite E2eLabHostProvisioner#provisionLabHost|suite E2eLabHostProvisioner#trustLabHostKey|suite E2eAppSurfaceStressTest|build-tunnel targets=android/amd64|fixture-build|suite E2eLabHostProvisioner#provisionLabHost|suite E2eLabHostProvisioner#trustLabHostKey|suite E2eCloudflareAccessTunnelTest|gradlew|seam-check" ]] ||
+[[ "$steps" == "gradlew|suite E2eLabHostProvisioner#provisionLabHost|suite E2eLabHostProvisioner#provisionSplitPersistentHost|suite E2eLabHostProvisioner#trustLabHostKey|suite E2eAppSurfaceStressTest|build-tunnel targets=android/amd64|fixture-build|suite E2eLabHostProvisioner#provisionLabHost|suite E2eLabHostProvisioner#provisionSplitPersistentHost|suite E2eLabHostProvisioner#trustLabHostKey|suite E2eCloudflareAccessTunnelTest|gradlew|seam-check" ]] ||
   fail "Access sequence: $steps"
 grep -q '| access | .* | clean, Access fixture library, lab host | 1 | 1 | 0 |' <<<"$out" || fail "the Access row: $out"
 
@@ -144,7 +144,7 @@ chmod +x "$TREE/scripts/crash-smoke.sh"
 rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite crash-smoke --suite app-surfaces 2>&1)" || rc=$?
 [[ $rc -eq 0 ]] || fail "a passing crash smoke failed the sweep (exit $rc): $out"
 steps="$(grep -E '^(gradlew|crash-smoke|suite|adb -s emulator-5582 uninstall com.jetsetslow.omniterm.app.oss$)' "$LOG" | sed -E 's/^(gradlew|suite [^ ]+|adb).*/\1/' | paste -sd'|' -)"
-[[ "$steps" == "gradlew|adb|suite E2eLabHostProvisioner#provisionLabHost|suite E2eLabHostProvisioner#trustLabHostKey|suite E2eAppSurfaceStressTest|adb|crash-smoke serial=emulator-5582 args=0" ]] ||
+[[ "$steps" == "gradlew|adb|suite E2eLabHostProvisioner#provisionLabHost|suite E2eLabHostProvisioner#provisionSplitPersistentHost|suite E2eLabHostProvisioner#trustLabHostKey|suite E2eAppSurfaceStressTest|adb|crash-smoke serial=emulator-5582 args=0" ]] ||
   fail "crash smoke sequence: $steps"
 grep -q '| crash-smoke | `` | clean, no lab host | 1 | 0 | 0 | .* | passed |' <<<"$out" || fail "the crash smoke row: $out"
 # Failing (the negative control): the sweep fails, the script is not run again, its trace is shown.

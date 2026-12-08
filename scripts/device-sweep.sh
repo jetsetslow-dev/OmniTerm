@@ -159,6 +159,8 @@ LAB_HOST=false
 provision_lab_host() {
   "$TEST_HOSTS" suite 'E2eLabHostProvisioner#provisionLabHost' omniterm_e2e_provision_host=yes host port user pass \
     >"$LOGS/provision.log" 2>&1 &&
+    "$TEST_HOSTS" suite 'E2eLabHostProvisioner#provisionSplitPersistentHost' omniterm_e2e_provision_persistent=yes host port user pass \
+      >>"$LOGS/provision.log" 2>&1 &&
     "$TEST_HOSTS" suite 'E2eLabHostProvisioner#trustLabHostKey' omniterm_e2e_trust_host=yes \
       >>"$LOGS/provision.log" 2>&1 ||
     { echo "device-sweep: provisioning the lab host failed (log: $LOGS/provision.log)" >&2; return 1; }
