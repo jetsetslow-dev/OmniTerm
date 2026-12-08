@@ -4353,6 +4353,13 @@ class AppViewModel @JvmOverloads constructor(
     /** Keeps evaluation, rule mutation, acknowledgement, and mute/recovery transitions atomic. */
     private val alertStateMutex = Mutex()
 
+    /**
+     * Waits until no alert sample is being applied. A test that sees an incident row may be reading
+     * it while the evaluation that opened it is still starting the rule's runbook, so it waits for
+     * that evaluation to finish before judging what the incident did.
+     */
+    internal suspend fun awaitAlertSampleApplied() = alertStateMutex.withLock { }
+
     private fun triggerWindowMs(window: String): Long =
         (window.trim().removeSuffix("m").toLongOrNull() ?: 0L) * 60_000L
 
