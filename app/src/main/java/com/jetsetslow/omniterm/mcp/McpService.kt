@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.jetsetslow.omniterm.BuildConfig
+import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.MainActivity
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AppDatabase
@@ -33,10 +34,8 @@ import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.SshTunnelManager
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -112,7 +111,7 @@ class McpService : Service() {
         }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CrashGuard.scope("MCP server", Dispatchers.IO)
     private lateinit var repository: AppRepository
     private val transport: SshTransport = JschSshTransport()
     @Volatile private var config = McpConfig()

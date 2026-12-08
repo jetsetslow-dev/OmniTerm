@@ -16,11 +16,12 @@
 #                  dependency lane, never a failure                                always
 #     4. device    compile, then every instrumentation test on the API 34+ device ANDROID_SERIAL
 #                  names (CI runs only the data-layer tests, on API 29)
-#        crash-smoke  scripts/crash-smoke.sh on the same device when the change touches an area
-#                  with screens: fixed monkey seeds, rotation, font scale, process death; fails on
-#                  any FATAL exception or ANR. Skipped, with a note, until the script is on the branch
 #     5. suites    the fixture suites the changed paths need (scripts/device-suites.toml), through
 #                  scripts/device-sweep.sh on the same device
+#        crash-smoke  scripts/crash-smoke.sh on the same device when the change touches an area
+#                  with screens: fixed monkey seeds, rotation, font scale, process death; fails on
+#                  any FATAL exception or ANR. Last, so that nothing it or monkey does to the device
+#                  can reach another suite. Skipped, with a note, until the script is on the branch
 #   Steps marked "always" run every time. Each other step runs only when its inputs differ from the
 #   merge base with REF (default origin/main) and have changed since it last passed here, so after
 #   a passing run a fix reruns only what it touches; a suite reruns only when a path it covers, or
@@ -69,10 +70,10 @@ done
 
 # The steps, in order. ALWAYS lists the ones no record, flag or unchanged input may skip; the
 # vulnerability scans are among them (scripts/test-local-pr-check.sh fails if they are not).
-STEPS=(secrets docs scripts allowlist duplicates tunnel vulnerabilities updates device crash-smoke suites)
+STEPS=(secrets docs scripts allowlist duplicates tunnel vulnerabilities updates device suites crash-smoke)
 ALWAYS=(secrets docs allowlist vulnerabilities updates)
 FULL_STEPS=(updates secrets docs scripts allowlist duplicates tunnel unit-lint repeats metadata
-  vulnerabilities device crash-smoke suites release codeql)
+  vulnerabilities device suites crash-smoke release codeql)
 # The crash smoke: a script suite in scripts/device-suites.toml that every area with screens lists.
 CRASH_SMOKE=scripts/crash-smoke.sh CRASH_SUITE=crash-smoke
 
@@ -341,8 +342,9 @@ needed_suites() { # the suites the change needs (change-scope.py suites lines); 
 
 step_crash-smoke() {
   # A screen that crashes on a rotation, a font scale or a process death passes every test above.
-  # The crash smoke is a script suite every area with screens lists; it runs on its own clean
-  # install of the app the device step just built, and any failure fails the gate.
+  # The crash smoke is a script suite every area with screens lists; it runs last of the device
+  # steps (monkey once turned airplane mode on and cut the network for the suites after it), on its
+  # own clean install of the app the device step built, and any failure fails the gate.
   if [[ ! -f "$CRASH_SMOKE" ]]; then
     echo "note: $CRASH_SMOKE is not on this branch yet; the crash smoke is skipped."
     NOTE="$CRASH_SMOKE is not on this branch yet" SKIPPED=true
@@ -358,20 +360,27 @@ step_crash-smoke() {
   device_ready
   [[ "$DEVICE_OK" == true ]] || return 0
   [[ "$DEVICE_BUILT" == true ]] || build=()
-  ANDROID_SERIAL="$ANDROID_SERIAL" ./scripts/device-sweep.sh --suite "$CRASH_SUITE" "${build[@]}"
+  : >"$STATE/crash-smoke.tsv"
+  ANDROID_SERIAL="$ANDROID_SERIAL" ./scripts/device-sweep.sh --suite "$CRASH_SUITE" "${build[@]}" \
+    --results "$STATE/crash-smoke.tsv"
   DEVICE_BUILT=true
+  # A sweep that ended without a passing result for the smoke has not shown that it passed.
+  if ! grep -qxF "$CRASH_SUITE"$'\tpassed' "$STATE/crash-smoke.tsv" 2>/dev/null; then
+    echo "The device sweep left no passing result for $CRASH_SUITE. The crash smoke has not passed." >&2
+    return 1
+  fi
   "${SCOPE[@]}" step record-suites --state "$STATE" "$CRASH_SUITE"
   NOTE="$ANDROID_SERIAL: no FATAL exception or ANR"
 }
 
 step_suites() {
-  local lines rc=0 renew
+  local lines rc=0 renew unproven
   local -a pick=() build=(--no-build)
   if [[ "$SUITES" == false ]]; then
     NOTE="left out with --no-suites" NOT_RUN=true
     return 0
   fi
-  # The crash smoke had its own step.
+  # The crash smoke has its own step, after this one.
   lines="$(needed_suites --explain)"
   lines="$(grep -v "^$CRASH_SUITE"$'\t' <<<"$lines" || true)"
   if [[ -z "$lines" ]]; then
@@ -382,10 +391,19 @@ step_suites() {
   [[ "$DEVICE_OK" == true ]] || return 0
   while IFS=$'\t' read -r name _; do pick+=(--suite "$name"); done <<<"$lines"
   [[ "$DEVICE_BUILT" == true ]] || build=()
+  # Results from an earlier run never count for this one.
+  : >"$STATE/suites.tsv"
   ./scripts/device-sweep.sh "${pick[@]}" "${build[@]}" --results "$STATE/suites.tsv" || rc=$?
   mapfile -t passed < <(awk -F'\t' '$2 == "passed" { print $1 }' "$STATE/suites.tsv" 2>/dev/null)
   [[ ${#passed[@]} -eq 0 ]] || "${SCOPE[@]}" step record-suites --state "$STATE" "${passed[@]}"
   NOTE="$((${#pick[@]} / 2)) suite(s): $(awk -F'\t' '{ n[$2]++ } END { for (k in n) printf "%s %d, ", k, n[k] }' "$STATE/suites.tsv" | sed 's/, $//')"
+  # A suite the sweep left no result for has not passed, even when the sweep says it did.
+  unproven="$(cut -f1 <<<"$lines" | grep -vxF -f <(awk -F'\t' '$2 == "passed" || $2 == "skipped" { print $1 }' "$STATE/suites.tsv") || true)"
+  if [[ $rc -eq 0 && -n "$unproven" ]]; then
+    NOTE="$NOTE; no result for $(paste -sd' ' <<<"$unproven")"
+    echo "The device sweep left no passing result for: $(paste -sd' ' <<<"$unproven"). The suites have not passed." >&2
+    return 1
+  fi
   case $rc in
     0) return 0 ;;
     2) # A suite whose fixture credentials ran out (they last a day) was not run: say which command
@@ -484,15 +502,34 @@ release_machine_lock() {
 SUMMARY=()
 # STOP_RESULT: what the step that stopped the gate is called in the summary (FAILED unless it set
 # "not run": its suites could not start, as with expired fixture credentials).
-CURRENT_STEP="" STEP_START=0 STOP_RESULT=FAILED
+CURRENT_STEP="" STEP_START=0 STOP_RESULT=FAILED STOPPED_BY=""
 GATE_START=$(date +%s)
 fmt() { local s=$1; ((s >= 60)) && printf '%dm %02ds' $((s / 60)) $((s % 60)) || printf '%ds' "$s"; }
 summary() {
-  local rc=$? total=$(($(date +%s) - GATE_START)) line
+  local rc=$? total=$(($(date +%s) - GATE_START)) line result=passed
+  local -a not_run=()
   release_machine_lock
   [[ "$PLAN" == true ]] && return
+  # A gate that a signal stopped (a timeout, Ctrl-C, a closed terminal), or that ended inside a step,
+  # has not passed, whatever its last command returned: bash runs this with that command's status,
+  # and a gate a timeout killed in its last step once said "total | passed".
+  if [[ -n "$STOPPED_BY" ]]; then
+    NOTE="${NOTE:+$NOTE; }stopped by $STOPPED_BY" STOP_RESULT=FAILED
+  fi
   if [[ -n "$CURRENT_STEP" ]]; then
+    [[ $rc -ne 0 ]] || rc=1
     SUMMARY+=("| $CURRENT_STEP | $STOP_RESULT | $(fmt $(($(date +%s) - STEP_START))) | $NOTE |")
+  fi
+  # A step that was not run is never counted as passed.
+  for line in "${SUMMARY[@]}"; do
+    [[ "$line" == *" | not run | "* ]] || continue
+    line="${line#| }"
+    not_run+=("${line%% |*}")
+  done
+  if [[ $rc -ne 0 ]]; then
+    result="$STOP_RESULT"
+  elif [[ ${#not_run[@]} -gt 0 ]]; then
+    result="not run: ${not_run[*]}; the rest passed"
   fi
   if [[ "$CREATED_THROWAWAY_KEYSTORE" == true ]]; then rm -f "$ROOT/debug.keystore"; fi
   [[ -z "$UPDATES_PID" ]] || kill "$UPDATES_PID" 2>/dev/null || true
@@ -502,12 +539,16 @@ summary() {
     echo "| Step | Result | Time | Note |"
     echo "| --- | --- | --- | --- |"
     for line in "${SUMMARY[@]}"; do echo "$line"; done
-    echo "| total | $([[ $rc -eq 0 ]] && echo passed || echo "$STOP_RESULT") | $(fmt $total) | |"
+    echo "| total | $result | $(fmt $total) | |"
   } | tee "$STATE/last-run.md"
+  exit "$rc"
 }
 # The lock first: a busy lock stops the gate before the summary trap, so nothing is reported as run.
 [[ "$PLAN" == true ]] || take_machine_lock
 trap summary EXIT
+trap 'STOPPED_BY=SIGINT; exit 130' INT
+trap 'STOPPED_BY=SIGTERM; exit 143' TERM
+trap 'STOPPED_BY=SIGHUP; exit 129' HUP
 
 run_step() {
   local step=$1 decision=run why took needed

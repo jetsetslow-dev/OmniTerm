@@ -19,7 +19,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -271,7 +270,7 @@ fun McpApprovalDialog(viewModel: AppViewModel) {
     val pending by viewModel.mcpApprovals.collectAsStateWithLifecycle()
     val request = pending.firstOrNull() ?: return
     var authenticating by remember(request.id) { mutableStateOf(false) }
-    LaunchedEffect(request.id) { authenticating = false }
+    SafeLaunchedEffect(request.id) { authenticating = false }
     val r = request.request
     AlertDialog(
         onDismissRequest = {},

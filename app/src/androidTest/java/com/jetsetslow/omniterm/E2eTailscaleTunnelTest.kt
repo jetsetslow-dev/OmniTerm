@@ -70,7 +70,7 @@ class E2eTailscaleTunnelTest {
         fun has(tag: String) = composeRule.showsNode(hasTestTag(tag))
         val stamp = System.currentTimeMillis().toString().takeLast(6)
         val tunnelName = "E2E Tailnet $stamp"
-        val control = "http://10.0.2.2:8085"
+        val control = E2eArgs.tailnetControl()
         val added = mutableListOf<Int>()
 
         fun broadcast(serverId: Int, command: String) = composeRule.tunnelBroadcast(vm, serverId, command)

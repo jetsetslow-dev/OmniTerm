@@ -19,7 +19,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,7 +55,7 @@ fun ProxmoxToolView(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     // A server Host Scan found: its Add dialog, filled in.
-    LaunchedEffect(viewModel.pendingProxmoxPrefill) {
+    SafeLaunchedEffect(viewModel.pendingProxmoxPrefill) {
         viewModel.pendingProxmoxPrefill?.let { editing = it; viewModel.pendingProxmoxPrefill = null }
     }
 
@@ -107,7 +106,7 @@ private fun ProxmoxServerCard(
     onGuest: (Proxmox.Guest) -> Unit,
 ) {
     val view = viewModel.proxmoxViews[server.id]
-    LaunchedEffect(server) { viewModel.refreshProxmox(server) }
+    SafeLaunchedEffect(server) { viewModel.refreshProxmox(server) }
     val accent = when {
         view?.untrusted != null -> OmniTheme.status.warn
         view?.error != null -> OmniTheme.status.error
@@ -232,7 +231,7 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
     var newDescription by remember { mutableStateOf("") }
     var reload by remember { mutableStateOf(0) }
     val doneText = stringResource(R.string.proxmox_done)
-    LaunchedEffect(guest.key, reload) {
+    SafeLaunchedEffect(guest.key, reload) {
         viewModel.proxmoxSnapshots(server, guest) { r ->
             r.onSuccess { snapshots = it; snapshotsError = null }.onFailure { snapshotsError = it.message }
         }

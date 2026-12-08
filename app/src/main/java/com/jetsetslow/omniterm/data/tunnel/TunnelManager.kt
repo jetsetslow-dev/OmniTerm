@@ -1,14 +1,13 @@
 package com.jetsetslow.omniterm.data.tunnel
 
 import android.content.Context
+import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import java.io.File
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -151,7 +150,7 @@ object TunnelManager {
         TailscaleNetwork.start(context)
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CrashGuard.scope("VPN tunnels", Dispatchers.IO)
 
     /**
      * Reads tunnels from [repository], and from then on refreshes their status and stops idle ones.
