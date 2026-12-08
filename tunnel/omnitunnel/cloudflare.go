@@ -163,6 +163,7 @@ func (a *cloudflareAccess) hasDNS() bool         { return true }
 func (a *cloudflareAccess) state() string        { return StateRunning }
 func (a *cloudflareAccess) authURL() string      { return "" }
 func (a *cloudflareAccess) problem() string      { return "" }
+func (a *cloudflareAccess) advice() string       { return "" }
 func (a *cloudflareAccess) addresses() string    { return a.config.Hostname }
 func (a *cloudflareAccess) lastHandshake() int64 { return 0 }
 func (a *cloudflareAccess) bytesIn() int64       { return a.rx.Load() }

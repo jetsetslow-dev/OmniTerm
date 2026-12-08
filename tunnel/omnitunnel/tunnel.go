@@ -53,6 +53,8 @@ type carrier interface {
 	state() string
 	authURL() string
 	problem() string
+	// advice is what the user should know about the tunnel that is no failure, kept while it runs.
+	advice() string
 	addresses() string
 	close()
 }
@@ -242,6 +244,10 @@ func (t *Tunnel) AuthURL() string { return t.carrier.authURL() }
 // Problem is why the tunnel is not running, in the user's words, or "".
 func (t *Tunnel) Problem() string { return t.carrier.problem() }
 
+// Advice is what the user should know about the tunnel that does not stop it (an old Headscale
+// control server), in the user's words, or "". Unlike Problem, it stays while the tunnel runs.
+func (t *Tunnel) Advice() string { return t.carrier.advice() }
+
 // Addresses are the phone's own addresses inside the tunnel, joined by commas.
 func (t *Tunnel) Addresses() string { return t.carrier.addresses() }
 
@@ -266,6 +272,7 @@ func (w *wireGuard) hasDNS() bool      { return w.dns }
 func (w *wireGuard) state() string     { return StateRunning }
 func (w *wireGuard) authURL() string   { return "" }
 func (w *wireGuard) problem() string   { return "" }
+func (w *wireGuard) advice() string    { return "" }
 func (w *wireGuard) close()            { w.dev.Close() }
 func (w *wireGuard) bytesIn() int64    { return w.stat("rx_bytes", false) }
 func (w *wireGuard) bytesOut() int64   { return w.stat("tx_bytes", false) }
