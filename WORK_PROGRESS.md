@@ -1,3 +1,34 @@
+# The tunnel-down notice while a host is being checked (app lane, 2026-12-08; fixes the #178 gate failure)
+
+The merge train stopped on #178's gate: `E2eVpnTunnelTest` timed out waiting for a host that was
+known to be behind a silent WireGuard peer to show its "Offline (tunnel down)" card.
+
+## What was wrong
+
+Once a check had named why a host's tunnel carries nothing, the reason lived in the host's state
+(`tunnelDownReasons`), but the Hosts card's rendering of that state was conditional on the check's
+result: while a probe was in flight the card showed the generic "Checking host…" spinner instead of
+the tunnel-down notice, and its status text showed "…" rather than the tunnel-down label. The
+telemetry poll runs every 15 s and a silent peer's dial waits on the peer, so the card hid the
+truth for the whole duration of the check — and the next check starts almost immediately after the
+previous one fails — leaving the host card without its reason for stretches that outlasted the
+suite's 15 s wait.
+
+## The fix
+
+- The checking branch of the host card now renders the `TunnelDownNotice` under the spinner while
+  the host carries a tunnel-down reason, so a check is progress, not a different state that hides why
+  the host is offline.
+- The status text shows the tunnel-down label while the host carries a reason, even while a check is
+  in flight.
+
+## Validation
+
+- Unfixed: #178's gate on the merge commit (vpn suite, `logs/gate-178.log`,
+  `build/device-sweep/20261208-100018/vpn.1.log`) — `assertTunnelDown` timed out on
+  `server.tunnelDown.<id>`; `ComposeTimeoutException` at `TunnelDeviceActions.kt:109`.
+- Fixed: `device-sweep --suite vpn` on a clean install, emulator API 35, disposable fixtures, twice:
+  188 s passed, then 189 s passed (logs in `logs/`).
 # Flaky alert-runbook scheduling test (first item of the 2026-12-08 lane: the A6 fix)
 
 The first item this week on the owner's list was the merge-train/prerelease blocker: main

@@ -2464,7 +2464,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             Text(
                                                 text = when {
                                                     server.status == "online" -> "${server.lastLatency}ms"
-                                                    server.status == "connecting" -> "…"
+                                                    server.status == "connecting" && viewModel.tunnelDownReasons[server.id] == null -> "…"
                                                     // Not checked by itself: nothing is being waited for.
                                                     !server.autoRefresh && !probed -> ""
                                                     !probed -> "…"
@@ -2684,11 +2684,19 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         // Covers an explicit "connecting" state AND the window
                                         // after app start before the first probe has finished —
                                         // the DB says "offline" then only because of the startup
-                                        // reset, which used to read as a false Offline.
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(stringResource(R.string.checking_host), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        // reset, which used to read as a false Offline. When the host
+                                        // already carries a tunnel-down reason it stays shown: the
+                                        // check is progress, not a different state, so it must not
+                                        // hide why the host is offline while it runs.
+                                        Column {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(stringResource(R.string.checking_host), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            viewModel.tunnelDownReasons[server.id]?.let { tunnelDown ->
+                                                TunnelDownNotice(tunnelDown, "server.tunnelDown.${server.id}") { viewModel.navigateTo(Screen.VpnTunnels) }
+                                            }
                                         }
                                     } else {
                                         Row(
