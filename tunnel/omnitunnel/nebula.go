@@ -392,6 +392,8 @@ func (n *nebula) state() string {
 	}
 	return StateFailed
 }
+func (n *nebula) advice() string { return "" }
+
 func (n *nebula) problem() string {
 	if n.state() != StateRunning {
 		return "Nebula has stopped or its certificate has expired. Import current certificates and reconnect."
