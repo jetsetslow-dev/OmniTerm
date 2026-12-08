@@ -88,6 +88,9 @@ class HostCheckAlertsRobolectricTest {
                         delay(200)
                     }
                 }
+                // The row is inserted before the same evaluation starts the runbook, so looking
+                // straight after it appears can land in between. Wait for that evaluation to end.
+                withContext(main) { model.awaitAlertSampleApplied() }
                 val ruleId = repository.getAllRules().single().id
                 assertEquals("auto=$auto", auto, scheduler.getPendingJob(AlertRunbooks.jobId(ruleId, hostId)) != null)
                 scheduler.cancelAll()

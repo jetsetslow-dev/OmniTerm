@@ -109,6 +109,13 @@ internal fun AppRule.assertTunnelDown(vm: AppViewModel, serverId: Int, shot: Str
         waitUntil(15_000) { showsNode(hasTestTag("server.tunnelDown.$serverId")) }
         waitUntil(15_000) { showsNode(hasText("Offline (tunnel down)", substring = true)) }
         assertTrue(showsNode(hasText("Open VPN tunnels")))
+        // Checking this host again — the poll's next interval, or a refresh — must keep saying
+        // why its tunnel is down: the reason is the truth, the check is progress, not a different
+        // state that hides it while it runs.
+        runOnUiThread { vm.refreshServer(serverId) }
+        waitUntil(10_000) { var connecting = false; runOnUiThread { connecting = vm.servers.value.single { it.id == serverId }.status == "connecting" }; connecting }
+        waitUntil(10_000) { showsNode(hasTestTag("server.tunnelDown.$serverId")) }
+        waitUntil(10_000) { showsNode(hasText("Offline (tunnel down)", substring = true)) }
         shot?.let { saveScreen(it) }
     }
 }

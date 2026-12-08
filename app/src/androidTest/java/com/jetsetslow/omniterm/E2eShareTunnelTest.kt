@@ -131,7 +131,7 @@ class E2eShareTunnelTest {
         val pass = E2eArgs.require("pass")
         withModel { vm ->
             val tunnelName = "E2E share Tailnet $stamp"
-            val config = TailscaleSettings("http://10.0.2.2:8085", authKey, "omniterm-e2e-shares-$stamp").toConfig()
+            val config = TailscaleSettings(E2eArgs.tailnetControl(), authKey, "omniterm-e2e-shares-$stamp").toConfig()
             val tunnelId = saveTunnel(vm, tunnelName, config, TunnelKinds.TAILSCALE)
             // The fixture's address on the internal network, which the tailnet's subnet router routes.
             throughTunnel(vm, tunnelId, tunnelName, user, pass, address = behind, sftpAddress = null, sftpPort = 0, shot = "share-tunnel-tailscale")
