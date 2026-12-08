@@ -4,6 +4,7 @@ import com.jetsetslow.omniterm.data.RemoteParsers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** Deterministic tests for the SSH output parsers, using captured sample command output. */
@@ -165,6 +166,29 @@ class RemoteParsersTest {
         assertEquals(123456L, m.uptimeSeconds)
         assertEquals(297, m.procCount)
         assertTrue(m.diskPercent in 17f..19f)
+    }
+
+    @Test
+    fun tempIoErrorSentinelIsMissing() {
+        val out = """
+            @CPU
+            %Cpu(s):  3.4 us,  1.0 sy,  0.0 ni, 95.6 id,  0.0 wa
+            @MEM
+            Mem:  8000000000 2000000000 1000000000 0 5000000000 6000000000
+            @DISK
+            /dev/sda1 100000000000 18000000000 82000000000 18% /
+            @LOAD
+            0.08 0.11 0.09 2/297 1234
+            @UP
+            123456.78 100000.0
+            @PROC
+            297
+            @TEMP
+            -100000
+            -100
+        """.trimIndent()
+        val m = RemoteParsers.parseMetrics(out)
+        assertNull(m.cpuTempC)
     }
 
     @Test

@@ -2216,11 +2216,12 @@ object RemoteParsers {
         val procCount = sections["PROC"]?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: procs
 
         // CPU temperature: hottest thermal zone, reported in millidegrees Celsius.
+        // IO-error sentinels (e.g. -100°C / -100000 millidegrees) are missing, not a reading.
         val cpuTempC = sections["TEMP"]?.lineSequence()
             ?.mapNotNull { it.trim().toLongOrNull() }
             ?.maxOrNull()
             ?.let { if (it > 1000) it / 1000f else it.toFloat() }
-            ?.takeIf { it > 0f }
+            ?.takeIf { it > 0f && it != -100f }
 
         val tcpConnections = sections["TCP"]?.trim()?.lines()?.lastOrNull()?.trim()?.toIntOrNull() ?: 0
 

@@ -5149,6 +5149,18 @@ fun AboutToolView(viewModel: AppViewModel) {
                     }
                     OutlinedButton(
                         onClick = {
+                            if (!openLink(context, CODEBERG_URL, viewModel.linkOpenInApp, aboutToolbarColor)) {
+                                linkFeedback = "No browser app found."
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.Code, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.view_on_codeberg))
+                    }
+                    OutlinedButton(
+                        onClick = {
                             if (!openLink(context, "https://github.com/jetsetslow-dev/OmniTerm/blob/main/PRIVACY.md", viewModel.linkOpenInApp, aboutToolbarColor)) {
                                 linkFeedback = "No browser app found."
                             }
@@ -5160,6 +5172,7 @@ fun AboutToolView(viewModel: AppViewModel) {
                         Text(stringResource(R.string.privacy_policy))
                     }
                     Text(GITHUB_URL, fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                    Text(CODEBERG_URL, fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     if (linkFeedback.isNotEmpty()) {
                         Text(linkFeedback, color = OmniTheme.status.error, fontSize = 14.sp)
                     }
@@ -5437,6 +5450,7 @@ fun deviceDiagnostics(): String =
         "ABI: ${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}"
 
 private const val GITHUB_URL = "https://github.com/jetsetslow-dev/OmniTerm"
+private const val CODEBERG_URL = "https://codeberg.org/jetsetslow-dev/OmniTerm"
 
 private fun Float.fmtTier(): String =
     if (this == toLong().toFloat()) toLong().toString() else toString()

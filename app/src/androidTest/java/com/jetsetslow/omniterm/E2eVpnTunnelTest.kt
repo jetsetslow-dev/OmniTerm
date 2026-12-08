@@ -196,6 +196,18 @@ class E2eVpnTunnelTest {
             composeRule.onNodeWithTag("vpn.direct.${broken.id}").assert(hasText("On “$wifi” now: its hosts connect directly."))
             // Saving the list checked the host again, directly: no longer down because of its tunnel.
             composeRule.waitUntil(60_000) { downReason() == null }
+            // A Wi-Fi name already saved on one tunnel is offered in another tunnel's editor as a known
+            // network. Picking it adds it, and manual typing still works; removing the chip leaves no change.
+            composeRule.onNodeWithTag("vpn.edit.$tunnel").performScrollTo().performClick()
+            composeRule.waitUntil(10_000) { has("vpn.wifi.name") }
+            composeRule.onNodeWithTag("vpn.wifi.known").performScrollTo().performClick()
+            composeRule.waitUntil(10_000) { composeRule.showsNode(hasText(wifi)) }
+            composeRule.onNode(hasText(wifi)).performClick()
+            composeRule.waitUntil(10_000) { has("vpn.wifi.item.$wifi") }
+            composeRule.onNodeWithTag("vpn.wifi.item.$wifi").performClick() // remove, so the edit has no changes
+            composeRule.waitUntil(10_000) { !has("vpn.wifi.item.$wifi") }
+            composeRule.onNodeWithTag("editor.cancel").performClick()
+            composeRule.waitUntil(10_000) { !has("vpn.wifi.name") }
             // Leaving that Wi-Fi (Wi-Fi off: the phone goes on over mobile data, which no list
             // names) puts it behind the tunnel and checks it again there; rejoining checks it
             // directly again. No refresh asked for. A made-up Wi-Fi name does not last on a phone:

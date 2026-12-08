@@ -35,7 +35,7 @@ OmniTerm ships in two builds with the exact same core features. They differ only
 | All other features | Yes | Yes | Yes | Yes |
 
 ### Open-source build
-Install the APK from the OmniTerm GitHub release page. It has **no host limits, no ads, and no in-app purchases** — no Play Billing code and no ad SDK. It uses the application ID `com.jetsetslow.omniterm.app.oss` so it can co-exist with the Play Store package (`com.jetsetslow.omniterm.app`).
+Install the APK from the OmniTerm release page on GitHub or Codeberg. It has **no host limits, no ads, and no in-app purchases** — no Play Billing code and no ad SDK. It uses the application ID `com.jetsetslow.omniterm.app.oss` so it can co-exist with the Play Store package (`com.jetsetslow.omniterm.app`).
 
 Each release has one APK for each kind of phone processor, plus a universal APK that works on all of them:
 
@@ -48,7 +48,7 @@ Each release has one APK for each kind of phone processor, plus a universal APK 
 
 Not sure which processor you have? Install the universal APK. **Tools → About OmniTerm → Device & diagnostics** then shows it in the ABI row, and the matching smaller APK of the same release installs over the universal one, or the other way round, keeping your hosts and settings. Any APK of a newer release updates any older one. Devices with a 32-bit Intel processor (`x86`) are no longer supported.
 
-1. Download the APK for your phone from the latest GitHub release.
+1. Download the APK for your phone from the latest release on GitHub or Codeberg.
 2. Allow installing apps from your download source in Android settings.
 3. Open the APK and install OmniTerm.
 
@@ -401,7 +401,7 @@ bug reports that shaped features here:
 
 ## Support the project
 - Buy **Unlock OmniTerm** in the Play Store build.
-- Star the repository on GitHub.
+- Star the repository on GitHub or Codeberg.
 - Tell other developers and homelab enthusiasts.
 
 ## Build from source
