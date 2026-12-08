@@ -63,6 +63,46 @@ class E2eLabHostProvisioner {
     }
 
     /**
+     * Creates the persistent tmux host the terminal stress suites await (`E2E Split Persistent`).
+     * It points at the same lab host as [provisionLabHost] but with a persistent session, so a
+     * suite that needs both seeded hosts can find them on a freshly wiped device.
+     *
+     * Idempotent: re-running while the host already exists is a no-op.
+     */
+    @Test
+    fun provisionSplitPersistentHost() = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("omniterm_e2e_provision_persistent") == "yes")
+        val host = E2eArgs.require("host")
+        val user = E2eArgs.require("user")
+        val pass = E2eArgs.require("pass")
+        val port = args.getString("port")?.toIntOrNull() ?: 22
+
+        val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
+        composeRule.runOnUiThread { vm.isAppLocked = false }
+        if (vm.servers.value.any { it.name == PERSISTENT_HOST_NAME }) return@runBlocking
+
+        // save() bypasses the addServer one-host-per-address rule, which this host must: it points
+        // at the same lab host as "E2E Foreground Demo" but needs a persistent session.
+        E2eLabHosts.save(
+            vm,
+            com.jetsetslow.omniterm.data.ServerEntity(
+                name = PERSISTENT_HOST_NAME,
+                host = host,
+                port = port,
+                username = user,
+                groupName = "E2E Lab",
+                authPassword = pass,
+                sudoPassword = pass,
+                notes = "Disposable physical-device test fixture",
+                keepAlive = 10,
+                persistentSession = true,
+            ),
+        )
+        Unit
+    }
+
+    /**
      * Connects once to trust the host key. A freshly wiped device has an empty known-hosts store,
      * so the first connection parks on a TOFU approval no suite dismisses and every SSH-backed test
      * hangs until timeout. Run this after [provisionLabHost].
@@ -87,5 +127,8 @@ class E2eLabHostProvisioner {
         }
     }
 
-    private companion object { const val HOST_NAME = "E2E Foreground Demo" }
+    private companion object {
+        const val HOST_NAME = "E2E Foreground Demo"
+        const val PERSISTENT_HOST_NAME = "E2E Split Persistent"
+    }
 }

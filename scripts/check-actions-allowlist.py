@@ -8,8 +8,8 @@ check simply never reports. That is how a Dependabot bump of ossf/scorecard-acti
 looking green while the merge stayed blocked. Run before pushing, where it can still be fixed.
 
 The policy is read live with `gh api` because it lives in repository settings, not in the tree.
-Reading it needs admin access, which CI's token does not have, so without `gh` or that access this
-prints a warning and exits 0 rather than failing every non-admin checkout.
+Reading it needs admin access. When the setting cannot be read, this fails with "not checked"
+unless OMNITERM_ACTIONS_ALLOWLIST_OPT_OUT=not-checked is set explicitly (CI does not run this).
 
 Usage: scripts/check-actions-allowlist.py [--policy FILE]
   --policy FILE  read {"allowed_actions", "sha_pinning_required", "github_owned_allowed",
@@ -18,6 +18,7 @@ Usage: scripts/check-actions-allowlist.py [--policy FILE]
 
 from fnmatch import fnmatchcase
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -87,9 +88,21 @@ def main(argv):
         try:
             policy = live_policy()
         except (OSError, RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
-            print(f"WARNING: Actions allowlist not checked ({error}); PR CI cannot check it either.",
-                  file=sys.stderr)
-            return 0
+            opt_out = os.environ.get("OMNITERM_ACTIONS_ALLOWLIST_OPT_OUT", "")
+            if opt_out == "not-checked":
+                print(
+                    f"WARNING: Actions allowlist not checked ({error}); continuing because "
+                    "OMNITERM_ACTIONS_ALLOWLIST_OPT_OUT=not-checked is set.",
+                    file=sys.stderr,
+                )
+                return 0
+            print(
+                f"Actions allowlist: not checked ({error}). This step must not pass silently. "
+                "Fix gh/admin access, or set OMNITERM_ACTIONS_ALLOWLIST_OPT_OUT=not-checked to "
+                "opt out explicitly.",
+                file=sys.stderr,
+            )
+            return 1
     found = list(violations(policy, list(workflow_uses())))
     if found:
         print("GitHub will refuse to start these workflows (startup_failure, no check run):",

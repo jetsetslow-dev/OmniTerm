@@ -28,11 +28,27 @@ internal object E2eLabHosts {
         user: String,
         pass: String,
         keepExisting: Boolean = false,
+        persistent: Boolean = false,
     ): ServerEntity {
         vm.servers.value.firstOrNull { it.name == name }?.let { if (keepExisting) return it }
         remove(vm, name)
         var added: String? = "pending"
-        onMain { vm.addServer(name, host, port, user, null, "password", "", 0, false, "", password = pass) { added = it } }
+        onMain {
+            vm.addServer(
+                name,
+                host,
+                port,
+                user,
+                null,
+                "password",
+                "",
+                0,
+                false,
+                "",
+                password = pass,
+                persistentSession = persistent,
+            ) { added = it }
+        }
         // The form's answer first: a refusal, such as another saved host at this address, then
         // says why instead of surfacing as a host that never appears.
         await("$name answered") { added != "pending" }
