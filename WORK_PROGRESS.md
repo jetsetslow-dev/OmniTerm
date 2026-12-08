@@ -1,3 +1,103 @@
+# Tailscale 1.106.4 (dependency lane, 2026-12-07)
+
+The record of this pull request, from `main` after #168. Lane: dependency/tooling (runtime library:
+Tailscale). The backlog's first item for the week: tailscale.com 1.106 was held at 1.104.7 because
+the Tailscale device suite failed with it (2026-11-30).
+
+## User-visible changes
+
+- Tailscale tunnels use Tailscale 1.106.4, with its post-quantum ("hybrid") WireGuard handshakes
+  to devices that also have them.
+- README: with Headscale, use 0.29.8 or newer when your devices run different Tailscale versions
+  (credited to headscale#3724). Older Headscale releases tell each device the wrong Tailscale
+  version for the others, so a device on Tailscale 1.106 or newer and one on an older Tailscale
+  cannot reach each other. This was already true for OmniTerm's 1.104.7 tunnel against devices
+  that had updated to 1.106.
+- Next, in its own app pull request (owner's decision, 2026-12-07): a Headscale tunnel reads the
+  server's public `/version` once when it starts, and below 0.29.8 shows a quiet note on the tunnel
+  with the reason and the fix. Nothing is asked of other control servers.
+
+## Why 1.106 failed here
+
+Not the tunnel code: the fixture's control server. Headscale before 0.29.8 sends every peer in a
+map with the capability version of the node that asks for the map, not the peer's own
+(`hscontrol/mapper/tail.go`: `Cap: capVer`). Tailscale 1.106 (capability 152) uses a hybrid
+post-quantum WireGuard handshake with each peer whose capability is 152 or more
+(`peerUsesHybridHandshakes` in `ipn/ipnlocal/node_backend.go`), and its wireguard-go fork has no
+fallback between the two handshakes ("Both peers must agree on this setting"). So the app took the
+fixture's router (Tailscale 1.104.4, capability 148) for a hybrid peer. Fixed upstream in Headscale
+0.29.8, 2026-11-26 (headscale#3724: "with the wrong version, a v1.106 client could not connect to
+an older one").
+
+The first difference, in the tunnel library's verbose logs (a temporary `tsnet.Server.Logf` with
+`TS_DEBUG_DISCO`, not committed) on the API 35 emulator against the fixture: with both versions the
+disco ping and pong pass and the direct path is chosen (the router's port 41641). Then 1.104.7
+sends "Sending handshake initiation" and gets "Received handshake response"; 1.106.4 sends
+"Sending handshake initiation (hybrid)" every 5 seconds and nothing ever answers. The router drops
+a handshake of the wrong size before it looks for a peer, so it counted nothing: the `rx=0 tx=0`
+seen on 2026-11-30, which read as "the phone sends nothing".
+
+| App's Tailscale | Headscale | Router | E2eTailscaleTunnelTest |
+|---|---|---|---|
+| 1.104.7 | 0.27.1 (fixture) | 1.104.4 | 1 of 1, 29 s |
+| 1.106.4 | 0.27.1 (fixture) | 1.104.4 | failed, 72 s: "SSH Error: timeout: socket is not established" |
+| 1.106.4 | 0.29.8 (separate, `ts_control`) | 1.104.4 | 1 of 1, 25 s |
+| 1.104.7 | 0.29.8 (separate, `ts_control`) | 1.104.4 | 1 of 1, 29 s |
+| 1.104.7 | 0.27.1 (separate, `ts_control`) | 1.106.4 | failed, 71 s: the same timeout |
+
+The last row is why holding 1.104.7 protected nothing: on an older Headscale the released app fails
+the same way against any device that has updated to 1.106.
+
+## Changes
+
+- `tunnel/go.mod`, `go.sum`: tailscale.com 1.104.7 to 1.106.4, with its wireguard-go fork
+  (20261106 to 20261204), gVisor (20261014 to 20261117) and golang.org/x/mod 0.43.0; and
+  golang.org/x/crypto 0.59.0 to 0.60.0, the rest of Dependabot's `go-tunnel` group.
+- `tunnel/build-tags.txt`: `ts_omit_exitnodehealth`, the one feature 1.106 added
+  (`featuretags.MinTags` for the kept set: health warnings for exit nodes, which the app does not
+  use).
+- `.github/dependabot.yml`: the hold on tailscale.com 1.106 is gone.
+- Fixture: Headscale 0.27.1 to 0.29.8, pinned by digest; its config moves the ephemeral timeout to
+  `node.ephemeral.inactivity_timeout` and drops `randomize_client_port`, which 0.29 refuses. The
+  router stays on 1.104.4 on purpose, so the suites keep proving a peer without hybrid handshakes.
+- `E2eArgs.tailnetControl()`: the three tailnet suites read their control server from one place,
+  the fixture's by default, or `ts_control=http://...` for another Headscale started beside it.
+
+## Validation
+
+On the API 35 emulator (AVD `ts-api35`, `emulator-5594`), on 12efb09 (main through #169), with the
+fixtures renewed that day (Headscale 0.29.8, a new tailnet key, new Nebula certificates):
+
+- The lean push gate (`./scripts/local-pr-check.sh`, machine lock held), 2026-12-07: secrets, docs,
+  scripts (22 s), the Actions allowlist, the Go library's tests and licences (1 min 37 s), the
+  vulnerability scans (none at moderate or above; govulncheck: none reachable), and every
+  instrumentation test: 152, 49 run, 103 skipped (E2e suites without their opt-in), 0 failed
+  (7 min 59 s). The update check reports 5 for the dependency lane (compose-bom 2026.12.00,
+  biometric 1.4.0, Kotlin 2.5.0, which is held for CodeQL, KSP 2.3.15, coder/websocket 1.8.16).
+- The fixture suites the change needs, through `scripts/device-sweep.sh`:
+
+  | Suite | Run | Skipped | Failed | Time |
+  |---|---|---|---|---|
+  | app-surfaces | 1 | 0 | 0 | 17 s |
+  | proxmox | 3 | 1 (the tailnet case, run as proxmox-tailnet) | 0 | 33 s |
+  | proxmox-tailnet | 1 | 0 | 0 | 18 s |
+  | tailscale | 1 | 0 | 0 | 31 s |
+  | share-tailscale | 1 | 0 | 0 | 26 s |
+  | share-nebula | 1 | 0 | 0 | 11 s |
+  | vpn | 1 | 0 | 0 | 203 s |
+  | nebula | 1 | 0 | 0 | 49 s |
+  | share-wireguard | 1 | 0 | 0 | 133 s |
+  | access | 1 | 0 | 0 | 129 s |
+
+- In the first gate run (21 min 28 s), vpn, nebula, share-wireguard and access failed, all at the
+  same place: `TunnelDeviceActions.currentWifiName` timed out after 30 s waiting for the Wi-Fi name.
+  The emulator, freshly booted after the machine restarted, had Wi-Fi on but had not joined its own
+  network (`cmd wifi status`: "Wifi is not connected", AndroidWifi saved and in the scan). After
+  `cmd wifi connect-network AndroidWifi open`, the same code passed all four (second run, 10 min
+  18 s). The backlog row for joining Wi-Fi in the emulator preparation goes with the next pull request.
+- A third run (34 s) checked the Actions allowlist with the repository owner's token. Under the
+  reviewer account the step had passed with a warning that the allowlist could not be read, so it
+  had not really been checked.
 # Crash sweep (owner, 2026-12-01: "two is still too many")
 
 The record of this pull request, from main after #164: a sweep of the whole app for anything that
