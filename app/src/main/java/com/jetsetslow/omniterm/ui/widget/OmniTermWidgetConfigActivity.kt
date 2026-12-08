@@ -1,7 +1,6 @@
 package com.jetsetslow.omniterm.ui.widget
 
 import android.appwidget.AppWidgetManager
-import androidx.compose.ui.res.stringResource
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -10,17 +9,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.ui.OverflowLazyColumn
+import com.jetsetslow.omniterm.ui.SafeLaunchedEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -57,7 +59,7 @@ class OmniTermWidgetConfigActivity : ComponentActivity() {
             var loadAttempt by remember { mutableIntStateOf(0) }
             var saving by remember { mutableStateOf(false) }
 
-            LaunchedEffect(loadAttempt) {
+            SafeLaunchedEffect(loadAttempt) {
                 loading = true
                 loadError = null
                 try {
@@ -118,7 +120,7 @@ class OmniTermWidgetConfigActivity : ComponentActivity() {
                                 Text(getString(R.string.retry))
                             }
                         }
-                        else -> LazyColumn(contentPadding = padding) {
+                        else -> OverflowLazyColumn(contentPadding = padding) {
                             items(servers) { server ->
                                 Row(
                                     modifier = Modifier
@@ -149,7 +151,7 @@ class OmniTermWidgetConfigActivity : ComponentActivity() {
     }
 
     private fun saveConfigAndFinish(selectedIds: List<Int>, onFailure: () -> Unit) {
-        lifecycleScope.launch {
+        lifecycleScope.launch(CrashGuard.handler("Widget setup", tellUser = true)) {
             // No getAppWidgetInfo() guard here: during initial placement the widget is not bound
             // yet, so it returns null and would abort the very first save (leaving RESULT_CANCELED
             // and making the launcher drop the widget). The system only starts this activity with

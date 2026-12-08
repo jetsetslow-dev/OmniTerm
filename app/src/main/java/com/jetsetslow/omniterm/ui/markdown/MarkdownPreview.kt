@@ -18,13 +18,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -37,7 +35,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -67,9 +64,12 @@ import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.HIGHLIGHT_MAX_CHARS_DEFAULT
 import com.jetsetslow.omniterm.ui.HighlightPalette
+import com.jetsetslow.omniterm.ui.OverflowLazyColumn
 import com.jetsetslow.omniterm.ui.highlightedText
 import com.jetsetslow.omniterm.ui.rememberHighlightPalette
+import com.jetsetslow.omniterm.ui.rememberSafeCoroutineScope
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
+import com.jetsetslow.omniterm.ui.verticalScrollWithIndicators
 import kotlinx.coroutines.launch
 
 /*
@@ -115,7 +115,7 @@ fun MarkdownPreview(
         value = loadMarkdownPreview(text, imageMarker, highlightMaxChars)
     }
     var question by rememberSaveable { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("MarkdownPreview")
     Surface(modifier = modifier.fillMaxSize().testTag(MARKDOWN_PREVIEW_TAG), color = MaterialTheme.colorScheme.surface) {
         when (val shown = result) {
             null -> Notice(stringResource(R.string.markdown_preparing_preview), busy = true)
@@ -194,7 +194,7 @@ private fun Blocks(document: MdDocument, listState: LazyListState, onLink: (MdLi
     val tableScrolls = remember(document) { HashMap<MdTable, ScrollState>() }
     val currentOnLink by rememberUpdatedState(onLink)
     val linkTo: (MdLink) -> Unit = remember { { link -> currentOnLink(link) } }
-    LazyColumn(
+    OverflowLazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().testTag(MARKDOWN_LIST_TAG),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
@@ -382,7 +382,7 @@ private fun LinkQuestion(url: String, onOpen: () -> Unit, onDismiss: () -> Unit)
         modifier = Modifier.testTag(LINK_QUESTION_TAG),
         title = { Text(stringResource(R.string.markdown_open_link_title)) },
         text = {
-            Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 280.dp).verticalScrollWithIndicators(rememberScrollState())) {
                 Text(stringResource(R.string.markdown_open_link_body), style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(8.dp))
                 SelectionContainer {

@@ -12,19 +12,25 @@ env:
 # generation" required check with no path to green. This workflow regenerates the file and opens
 # a follow-up PR with the fix.
 #
-# pull_request_target runs with base-branch permissions/secrets, which is normally dangerous when
-# combined with checking out and building the PR's own code (a "pwn request": untrusted code runs
-# with elevated permissions). This workflow deliberately never does that: it never checks out
-# Dependabot's branch or ref at all. Instead it reads only gradle/libs.versions.toml from the PR
-# head via the read-only Contents API, applies that file on top of a fresh checkout of main,
-# regenerates checksums there, and commits the result to a brand-new branch + PR — so no
-# PR-supplied executable code or checksum assertions are ever trusted when ./gradlew runs.
+# It runs on `pull_request`, not `pull_request_target`: GitHub blocks pull_request_target in public
+# repositories by default since 2026-12-02 (the run on #164 ended in startup_failure with no job), and
+# recommends `pull_request` instead. A run Dependabot triggers gets a read-only token and only
+# Dependabot secrets (this job uses none); the job's `permissions:` raises the token to what it needs,
+# which GitHub allows for Dependabot's runs. The job runs only for Dependabot's own Gradle branches
+# in this repository; for anyone else's pull request it is skipped and gets no write token at all.
+#
+# It never trusts the pull request's files: it never checks out Dependabot's branch or ref. It reads
+# only gradle/libs.versions.toml from the PR head via the read-only Contents API, applies that file
+# on top of a fresh checkout of main, regenerates checksums there, and commits the result to a
+# brand-new branch + PR, so no PR-supplied executable code or checksum assertions are ever trusted
+# when ./gradlew runs. scripts/test-workflow-guards.sh keeps all of that, and fails on any workflow
+# that triggers on pull_request_target.
 #
 # The commit is made through the Git Data API, not `git push`: GitHub signs a commit the workflow
 # token creates there, and main requires signed commits. A runner-side `git commit` is unsigned,
 # and merging one into a PR's branch blocks that PR from ever merging (#126 into #128).
 on:
-  pull_request_target:
+  pull_request:
     branches:
       - main
     paths:

@@ -313,14 +313,26 @@ headscale_user_id() {
     python3 -I -c 'import json,sys; print(next(u["id"] for u in json.load(sys.stdin) if u["name"] == "lab"))'
 }
 
+# Every key minted here lasts this long. The phone's key's end is recorded beside it
+# (OMNITERM_TEST_TS_PHONE_KEY_EXPIRES, Unix seconds), so device-sweep.sh can tell an expired key
+# from an app failure (scripts/device-suites.toml, short_lived).
+TS_KEY_HOURS=24
+set_phone_key() { # set_phone_key <uid>: mint the phone's ephemeral key and record when it runs out
+  local minted phone_key
+  minted=$(date +%s)
+  phone_key=$(headscale_key "$1" --ephemeral) || return 1
+  set_env OMNITERM_TEST_TS_PHONE_KEY "$phone_key"
+  set_env OMNITERM_TEST_TS_PHONE_KEY_EXPIRES "$((minted + TS_KEY_HOURS * 3600))"
+}
+
 headscale_key() {
   local uid="$1"; shift
-  docker exec omniterm-test-headscale headscale preauthkeys create --user "$uid" --reusable --expiration 24h "$@" -o json |
+  docker exec omniterm-test-headscale headscale preauthkeys create --user "$uid" --reusable --expiration "${TS_KEY_HOURS}h" "$@" -o json |
     python3 -I -c 'import json,sys; print(json.load(sys.stdin)["key"])'
 }
 
 tailnet_up() {
-  local hs=(docker exec omniterm-test-headscale headscale) i uid router_key phone_key node routes behind address last
+  local hs=(docker exec omniterm-test-headscale headscale) i uid router_key node routes behind address last
   address=$(docker inspect omniterm-test-headscale --format '{{(index .NetworkSettings.Networks "omniterm-test-edge").IPAddress}}')
   [ -n "$address" ] || { echo "headscale has no address on the edge network" >&2; return 1; }
   # A new address in the map takes a restart, which also forgets headscale's nodes and keys.
@@ -330,11 +342,10 @@ tailnet_up() {
   "${hs[@]}" users create lab >/dev/null 2>&1 || true
   uid=$(headscale_user_id) || return 1
   router_key=$(headscale_key "$uid") || return 1
-  phone_key=$(headscale_key "$uid" --ephemeral) || return 1
   routes=$(docker network inspect omniterm-test-internal --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | awk '{print $1}')
   behind=$(docker inspect omniterm-test-internal-a --format '{{(index .NetworkSettings.Networks "omniterm-test-internal").IPAddress}}')
   [ -n "$routes" ] && [ -n "$behind" ] || { echo "the internal network has no range, or internal-a no address" >&2; return 1; }
-  set_env OMNITERM_TEST_TS_PHONE_KEY "$phone_key"
+  set_phone_key "$uid" || return 1
   set_env OMNITERM_TEST_TS_ROUTES "$routes"
   set_env OMNITERM_TEST_TS_BEHIND "$behind"
   # The recreated router joins as a new node. Until headscale sees the old one go, that one still
@@ -448,9 +459,8 @@ case "${1:-}" in
   tailnet-phone)
     require_docker
     uid=$(headscale_user_id) || exit 1
-    phone_key=$(headscale_key "$uid" --ephemeral) || exit 1
-    set_env OMNITERM_TEST_TS_PHONE_KEY "$phone_key"
-    echo "refreshed the disposable phone key; Headscale and the router were not restarted"
+    set_phone_key "$uid" || exit 1
+    echo "refreshed the disposable phone key (it lasts ${TS_KEY_HOURS} h); Headscale and the router were not restarted"
     ;;
 
   tailnet)

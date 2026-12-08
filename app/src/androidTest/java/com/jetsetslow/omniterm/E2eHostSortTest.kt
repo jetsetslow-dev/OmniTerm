@@ -1,12 +1,14 @@
 package com.jetsetslow.omniterm
 
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AppDatabase
@@ -15,8 +17,10 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.HostSort
 import com.jetsetslow.omniterm.ui.Screen
+import com.jetsetslow.omniterm.ui.SortDirection
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -33,6 +37,7 @@ class E2eHostSortTest {
     @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
 
     private fun has(text: String) = composeRule.onAllNodes(hasText(text), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    private fun hasTag(tag: String) = composeRule.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
     /** The hosts in [ids] in the order the list holds their cards (a lazy list: not all are on screen). */
     private fun shownOrder(ids: Collection<Int>): List<Int> {
@@ -40,18 +45,22 @@ class E2eHostSortTest {
         return ids.sortedBy { id -> indexOf(id).also { check(it >= 0) { "host $id is not in the list" } } }
     }
 
-    /** What the sort should show: highest [reading] first, ties and hosts without one in name order. */
-    private fun expected(hosts: List<ServerEntity>, reading: (ServerEntity) -> Float?): List<Int> {
+    /**
+     * What the sort should show: highest [reading] first, or [lowestFirst]; ties and hosts without
+     * one in name order, the hosts without one last either way.
+     */
+    private fun expected(hosts: List<ServerEntity>, lowestFirst: Boolean, reading: (ServerEntity) -> Float?): List<Int> {
         val (read, unread) = hosts.sortedBy { it.name }.partition { reading(it) != null }
-        return (read.sortedByDescending { reading(it)!! } + unread).map { it.id }
+        val ordered = if (lowestFirst) read.sortedBy { reading(it)!! } else read.sortedByDescending { reading(it)!! }
+        return (ordered + unread).map { it.id }
     }
 
     /** Checks the cards against the readings; readings move, so both are taken together, up to 3 times. */
-    private fun assertSorted(what: String, hosts: List<ServerEntity>, reading: (ServerEntity) -> Float?) {
+    private fun assertSorted(what: String, hosts: List<ServerEntity>, lowestFirst: Boolean = false, reading: (ServerEntity) -> Float?) {
         var last = ""
         repeat(3) {
             composeRule.waitForIdle()
-            val want = composeRule.runOnIdle { expected(hosts, reading) }
+            val want = composeRule.runOnIdle { expected(hosts, lowestFirst, reading) }
             val shown = shownOrder(hosts.map { it.id })
             if (shown == want) return
             last = "readings ${hosts.map { it.name to reading(it) }}: want $want, shown $shown"
@@ -69,6 +78,7 @@ class E2eHostSortTest {
         val pass = E2eArgs.require("pass")
         val ports = listOf("port", "second_port", "third_port").map { E2eArgs.require(it).toInt() }
         val sort = vm.hostSort
+        val direction = vm.hostSortDirection
         val dark = vm.isDarkModeEnabled
         val search = vm.serverSearchText
         val names = listOf("E2E Sort A", "E2E Sort B", "E2E Sort C")
@@ -93,33 +103,54 @@ class E2eHostSortTest {
                 val theme = if (darkTheme) "dark" else "light"
 
                 composeRule.onNodeWithContentDescription("Sort hosts").performClick()
-                composeRule.waitUntil(5_000) { has("CPU use (highest first)") && has("Memory use (highest first)") }
+                // One entry per order (owner, 2026-12-08): no direction words, an arrow on the one in use.
+                composeRule.waitUntil(5_000) { has("CPU use") && has("Memory use") && hasTag("hosts.sort.name.up") }
+                assertFalse("no entry names a direction", has("CPU use (highest first)") || has("CPU use (lowest first)"))
                 composeRule.saveScreen("sort-menu-$theme")
-                composeRule.onNodeWithText("CPU use (highest first)").performClick()
-                composeRule.waitUntil(5_000) { vm.hostSort == HostSort.Cpu }
+                composeRule.onNodeWithText("CPU use").performClick()
+                composeRule.waitUntil(5_000) { vm.hostSort == HostSort.Cpu && vm.hostSortDirection == SortDirection.Natural }
                 assertSorted("CPU use", hosts) { vm.currentMetricsForServer(it.id)?.cpuPercent }
                 composeRule.saveScreen("sorted-by-cpu-$theme")
 
+                // The other way round (owner, 2026-12-01: "cpu high or low first"): the host that
+                // never answered stays last.
                 composeRule.onNodeWithContentDescription("Sort hosts").performClick()
-                composeRule.waitUntil(5_000) { has("Memory use (highest first)") }
-                composeRule.onNodeWithText("Memory use (highest first)").performClick()
-                composeRule.waitUntil(5_000) { vm.hostSort == HostSort.Memory }
+                // A second tap on the order in use turns it round; its arrow says which way.
+                composeRule.waitUntil(5_000) { hasTag("hosts.sort.cpu.down") }
+                composeRule.saveScreen("sort-menu-both-ways-$theme")
+                composeRule.onNodeWithTag("hosts.sort.cpu.down", useUnmergedTree = true).performScrollTo().performClick()
+                composeRule.waitUntil(5_000) { vm.hostSort == HostSort.Cpu && vm.hostSortDirection == SortDirection.Reversed }
+                assertSorted("CPU use, lowest first", hosts, lowestFirst = true) { vm.currentMetricsForServer(it.id)?.cpuPercent }
+                composeRule.saveScreen("sorted-by-cpu-lowest-first-$theme")
+                assertEquals("the host that never answered is last either way", silent.id, shownOrder(hosts.map { it.id }).last())
+
+                composeRule.onNodeWithContentDescription("Sort hosts").performClick()
+                composeRule.waitUntil(5_000) { hasTag("hosts.sort.cpu.up") && has("Memory use") }
+                composeRule.saveScreen("sort-menu-cpu-up-$theme")
+                composeRule.onNodeWithText("Memory use").performScrollTo().performClick()
+                composeRule.waitUntil(5_000) { vm.hostSort == HostSort.Memory && vm.hostSortDirection == SortDirection.Natural }
                 assertSorted("Memory use", hosts) { host -> vm.currentMetricsForServer(host.id)?.takeIf { it.memTotalBytes > 0 }?.memPercent }
                 composeRule.saveScreen("sorted-by-memory-$theme")
                 assertEquals("the host that never answered is last", silent.id, shownOrder(hosts.map { it.id }).last())
                 composeRule.runOnUiThread { vm.updateHostSort(HostSort.Name) }
             }
             // Remembered like the list's other choices: saved as soon as it is picked.
+            composeRule.runOnUiThread { vm.updateHostSort(HostSort.Memory) }
             composeRule.onNodeWithContentDescription("Sort hosts").performClick()
-            composeRule.onNodeWithText("Memory use (highest first)").performClick()
-            composeRule.waitUntil(5_000) { vm.hostSort == HostSort.Memory }
+            composeRule.onNodeWithTag("hosts.sort.memory.down", useUnmergedTree = true).performScrollTo().performClick()
+            composeRule.waitUntil(5_000) { vm.hostSort == HostSort.Memory && vm.hostSortDirection == SortDirection.Reversed }
             val repository = AppRepository(AppDatabase.getDatabase(composeRule.activity))
-            var stored: String? = null
-            repeat(50) { if (stored != "memory") { stored = repository.getSetting("host_sort"); Thread.sleep(100) } }
-            assertEquals("memory", stored)
+            var stored: Pair<String?, String?>? = null
+            repeat(50) {
+                if (stored != ("memory" to "reversed")) {
+                    stored = repository.getSetting("host_sort") to repository.getSetting("host_sort_direction")
+                    Thread.sleep(100)
+                }
+            }
+            assertEquals("memory" to "reversed", stored)
         } finally {
             composeRule.runOnUiThread {
-                vm.updateHostSort(sort)
+                vm.updateHostSort(sort, direction)
                 vm.saveDarkModeToggle(dark)
                 vm.serverSearchText = search
             }

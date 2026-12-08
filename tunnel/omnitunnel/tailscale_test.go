@@ -39,6 +39,15 @@ const testKey = "tskey-" + "auth-omniterm-test"
 
 func startTestControl(t *testing.T, configure func(*testcontrol.Server)) *testcontrol.Server {
 	t.Helper()
+	return startTestControlAt(t, "", configure)
+}
+
+// startTestControlAt is [startTestControl] whose /version page reports headscale, the way a
+// Headscale server's does, or is missing when headscale is "" (as on Tailscale's own). Every
+// tunnel asks for it once as it starts ([headscaleAdvice]), and the test control server panics on
+// a request it does not know.
+func startTestControlAt(t *testing.T, headscale string, configure func(*testcontrol.Server)) *testcontrol.Server {
+	t.Helper()
 	netns.SetEnabled(false)
 	t.Cleanup(func() { netns.SetEnabled(true) })
 	control := &testcontrol.Server{
@@ -50,7 +59,16 @@ func startTestControl(t *testing.T, configure func(*testcontrol.Server)) *testco
 	if configure != nil {
 		configure(control)
 	}
-	control.HTTPTestServer = httptest.NewUnstartedServer(control)
+	mux := http.NewServeMux()
+	mux.Handle("/", control)
+	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
+		if headscale == "" {
+			http.NotFound(w, r)
+			return
+		}
+		versionPage(headscale)(w, r)
+	})
+	control.HTTPTestServer = httptest.NewUnstartedServer(mux)
 	control.HTTPTestServer.Start()
 	t.Cleanup(control.HTTPTestServer.Close)
 	return control
@@ -272,6 +290,19 @@ func TestATailscaleTunnelSignsInWithAKeyAndReachesItsPeerByAddressAndName(t *tes
 	echoThrough(t, tun, "server")
 	if tun.Connections() != 0 {
 		waitFor(t, func() bool { return tun.Connections() == 0 })
+	}
+}
+
+func TestAnOldHeadscaleIsNamedWhileTheTunnelRuns(t *testing.T) {
+	control := startTestControlAt(t, "v0.27.1+dirty", func(c *testcontrol.Server) { c.RequireAuthKey = testKey })
+	tun, err := StartTailscale(tsConf(control, testKey), t.TempDir(), &memoryStore{}, 60_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+	waitFor(t, func() bool { return strings.Contains(tun.Advice(), "version 0.27.1.") })
+	if tun.State() != StateRunning || tun.Problem() != "" {
+		t.Fatalf("the note stops nothing: state %q, problem %q", tun.State(), tun.Problem())
 	}
 }
 

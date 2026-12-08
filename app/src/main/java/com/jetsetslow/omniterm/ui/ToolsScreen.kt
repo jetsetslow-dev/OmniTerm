@@ -9,9 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -303,11 +301,13 @@ fun ToolScaffold(
     onAdd: (() -> Unit)? = null,
     addEnabled: Boolean = true,
     modifier: Modifier = Modifier,
+    // False where the tool shows in a popup ([ToolPopup]), whose own title and Close stand in for it.
+    header: Boolean = true,
     content: @Composable () -> Unit
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         // Slim inline header (no card) so tool screens don't waste vertical real estate.
-        Row(
+        if (header) Row(
             modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -347,7 +347,7 @@ fun AlertsPopup(
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
+    SafeLaunchedEffect(Unit) {
         while (true) {
             delay(60_000)
             now = System.currentTimeMillis()
@@ -694,6 +694,19 @@ fun AlertsToolView(viewModel: AppViewModel) {
     val measurementSystem = viewModel.measurementSystem
     var showCreateRuleDialog by remember { mutableStateOf(false) }
     var editRule by remember { mutableStateOf<AlertRuleEntity?>(null) }
+    // A runbook's run opens here, over the alerts, rather than on Fleet's screen: [shownRun] keeps
+    // the history open, [runToOpen] opens that run's details once.
+    var shownRun by remember { mutableStateOf<String?>(null) }
+    var runToOpen by remember { mutableStateOf<String?>(null) }
+    if (shownRun != null) {
+        FleetRunHistoryDialog(
+            viewModel, serversList,
+            onDismiss = { shownRun = null; runToOpen = null },
+            onRetry = null,
+            openRunKey = runToOpen,
+            onOpened = { runToOpen = null },
+        )
+    }
     // Rules still fire with notifications blocked, but nothing reaches the shade — a working feature
     // the user cannot see. Re-read on every resume so returning from system settings updates it.
     val context = LocalContext.current
@@ -714,7 +727,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     // A mute can expire without a database emission (for example while the host is offline), so a
     // lightweight minute tick keeps the Active/Muted partition honest even with no telemetry.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
+    SafeLaunchedEffect(Unit) {
         while (true) {
             delay(60_000)
             now = System.currentTimeMillis()
@@ -833,8 +846,8 @@ fun AlertsToolView(viewModel: AppViewModel) {
                                                     color = OmniTheme.status.info,
                                                     modifier = Modifier
                                                         .clickable {
-                                                            viewModel.closeAlertsPopup()
-                                                            viewModel.openFleetRun(runKey)
+                                                            shownRun = runKey
+                                                            runToOpen = runKey
                                                         }
                                                         .padding(vertical = 4.dp)
                                                         .testTag("alert.runbook.ran"),
@@ -1553,7 +1566,7 @@ private fun DeviceRuleFields(
         val v = viewModel.proxmoxViews[deviceId]
         v?.overview?.guests?.filter { !it.template }?.map { it.vmid.toString() to it.label } to (v?.error ?: v?.untrusted?.message ?: if (v?.loading == true) "" else null)
     }
-    LaunchedEffect(subject) {
+    SafeLaunchedEffect(subject) {
         if (items == null) {
             if (snmp) snmpDevices.find { it.id == deviceId }?.let(viewModel::pollSnmpDevice)
             else proxmoxServers.find { it.id == deviceId }?.let(viewModel::refreshProxmox)
@@ -1740,7 +1753,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
     // Text another app shared opens a new script with it as the command; it waits while another
     // editor is open, so a draft is never replaced.
     var sharedCommand by remember { mutableStateOf("") }
-    LaunchedEffect(viewModel.pendingScriptText, showCreateScriptSheet, editScript) {
+    SafeLaunchedEffect(viewModel.pendingScriptText, showCreateScriptSheet, editScript) {
         if (!showCreateScriptSheet && editScript == null) {
             viewModel.takePendingScriptText()?.let { text ->
                 sharedCommand = text
@@ -2038,7 +2051,7 @@ fun NetworkToolView(viewModel: AppViewModel) {
             SubtabPager(pages, Modifier.fillMaxSize()) { page ->
                 Box(modifier = Modifier.fillMaxSize()) {
                     when (page) {
-                        0 -> HostScanTab(viewModel)
+                        0 -> HostScanPanel(viewModel)
                         1 -> WolTab(viewModel)
                         2 -> PingTab(viewModel)
                         3 -> TracerouteTab(viewModel)
@@ -2061,8 +2074,13 @@ fun NetworkToolView(viewModel: AppViewModel) {
 // sheet offering every tool that takes an address, plus saving it as a real OmniTerm host. These
 // shortcuts deliberately live only on this tab: on Ping/Traceroute/Port Scan the user already chose
 // the tool, and the picker there is correctly scoped to that choice.
+/**
+ * Host Scan: on Network tools' first tab, and over SNMP devices' screen for Find devices
+ * ([networkTools] false), where a found device's network tools are left out: they are Network
+ * tools' own tabs, and would take the user off the screen they are on.
+ */
 @Composable
-private fun HostScanTab(viewModel: AppViewModel) {
+internal fun HostScanPanel(viewModel: AppViewModel, networkTools: Boolean = true) {
     // Reads the shared session cache: a sweep run from any picker shows up here, and the button
     // force-refreshes it for everyone. Parent of the pickers — same underlying scanHosts() sweep.
     val hosts = viewModel.hostScanResults
@@ -2070,15 +2088,20 @@ private fun HostScanTab(viewModel: AppViewModel) {
     val progress = viewModel.lanScanProgress
     val pingsError = LanScan.pingsProblem(viewModel.hostScanPings.trim().toIntOrNull())
     var actionsFor by remember { mutableStateOf<AppViewModel.ScannedHost?>(null) }
+    var adding by remember { mutableStateOf<ScanAdd?>(null) }
     var advanced by rememberSaveable { mutableStateOf(false) }
 
     actionsFor?.let { host ->
         ScannedHostActionsSheet(
             viewModel = viewModel,
             host = host,
+            networkTools = networkTools,
+            onAdd = { adding = it },
             onDismiss = { actionsFor = null },
         )
     }
+    // "Add as …" opens its form here, over the scan, as the feature's own screen would.
+    adding?.let { add -> ScanAddForm(viewModel, add) { adding = null } }
 
     // One list for the controls and the results, so Scan, the progress and every device stay
     // reachable by scrolling with the advanced options open and the keyboard up.
@@ -2309,23 +2332,26 @@ private fun ScannedHostBadges(host: AppViewModel.ScannedHost) {
 
 /**
  * What you can do with a host you just discovered. Every entry hands the address to an existing
- * feature and starts it, so the address never has to be retyped: the network tools switch to their
- * own tab with the run already underway, and "Add as host" opens the normal Add-server sheet
- * pre-filled (nothing is saved until the user confirms, and the first-connect host-key trust gate
- * still applies).
+ * feature, so the address never has to be retyped: "Add as …" opens that feature's form pre-filled
+ * right here ([onAdd]; nothing is saved until the user saves, and the first-connect host-key trust
+ * gate still applies), and with [networkTools] the network tools switch to their own tab of this
+ * screen with the run already underway.
  */
 @Composable
 private fun ScannedHostActionsSheet(
     viewModel: AppViewModel,
     host: AppViewModel.ScannedHost,
+    networkTools: Boolean,
+    onAdd: (ScanAdd) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val adds = remember(host) { viewModel.scanAdds(host) }
     val context = LocalContext.current
     val alreadySaved by viewModel.servers.collectAsStateWithLifecycle()
     val savedMatch = remember(alreadySaved, host.ip) { alreadySaved.firstOrNull { it.host == host.ip } }
 
     // Run the action first, then dismiss: the tool functions switch tabs, and dismissing first would
-    // drop this composable mid-click on some of the paths that also navigate away from the screen.
+    // drop this composable mid-click.
     fun act(block: () -> Unit) {
         block()
         onDismiss()
@@ -2357,11 +2383,11 @@ private fun ScannedHostActionsSheet(
                         detail = when {
                             host.sshPort != null -> stringResource(R.string.host_scan_ssh_open, host.sshPort)
                             22 in host.openPorts -> stringResource(R.string.host_scan_ssh_open, 22)
-                            else -> "Opens the add-host form for ${host.ip}"
+                            else -> stringResource(R.string.host_scan_add_host_detail, host.ip)
                         },
                         tint = OmniTheme.status.info,
                         tag = "hostScan.add.ssh",
-                    ) { act { viewModel.addServerFromScan(host) } }
+                    ) { act { adds.firstOrNull { it is ScanAdd.Host }?.let(onAdd) } }
                 }
                 if (host.snmp != null) {
                     HostActionRow(
@@ -2370,7 +2396,7 @@ private fun ScannedHostActionsSheet(
                         detail = stringResource(if (host.snmp.v2c) R.string.host_scan_add_snmp_v2c else R.string.host_scan_add_snmp_v3),
                         tint = OmniTheme.status.info,
                         tag = "hostScan.add.snmp",
-                    ) { act { viewModel.addSnmpDeviceFromScan(host) } }
+                    ) { act { adds.firstOrNull { it is ScanAdd.Snmp }?.let(onAdd) } }
                 }
                 if (host.proxmoxPort != null) {
                     HostActionRow(
@@ -2379,41 +2405,42 @@ private fun ScannedHostActionsSheet(
                         detail = stringResource(R.string.host_scan_add_proxmox_detail, host.proxmoxPort),
                         tint = OmniTheme.status.info,
                         tag = "hostScan.add.proxmox",
-                    ) { act { viewModel.addProxmoxFromScan(host) } }
+                    ) { act { adds.firstOrNull { it is ScanAdd.Proxmox }?.let(onAdd) } }
                 }
-
-                val pingDetail = when (val count = viewModel.toolPingCountOrNull() ?: DEFAULT_PING_COUNT) {
-                    0 -> stringResource(R.string.ping_scan_until_stopped)
-                    else -> pluralStringResource(R.plurals.ping_scan_requests, count, count)
-                }
-                HostActionRow(Icons.Filled.NetworkPing, "Ping", pingDetail) {
-                    act { viewModel.pingTargetFromScan(host.ip) }
-                }
-                HostActionRow(Icons.Filled.Route, "Traceroute", "Trace the path to this host") {
-                    act { viewModel.tracerouteTargetFromScan(host.ip) }
-                }
-                HostActionRow(
-                    icon = Icons.Filled.NetworkCheck,
-                    label = stringResource(R.string.port_scan),
-                    detail = if (host.openPorts.isEmpty()) {
-                        "Scan the common port list"
-                    } else {
-                        "Includes the ${host.openPorts.size} port(s) the sweep found open"
-                    },
-                ) { act { viewModel.portScanTargetFromScan(host.ip, host.openPorts) } }
-                HostActionRow(Icons.Filled.Dns, "DNS lookup", "Resolve ${host.displayName}") {
-                    act { viewModel.dnsLookupTargetFromScan(host.displayName) }
-                }
-
-                if (host.mac.isNotBlank()) {
+                if (networkTools) {
+                    val pingDetail = when (val count = viewModel.toolPingCountOrNull() ?: DEFAULT_PING_COUNT) {
+                        0 -> stringResource(R.string.ping_scan_until_stopped)
+                        else -> pluralStringResource(R.plurals.ping_scan_requests, count, count)
+                    }
+                    HostActionRow(Icons.Filled.NetworkPing, stringResource(R.string.ping), pingDetail, tag = "hostScan.tool.ping") {
+                        act { viewModel.pingTargetFromScan(host.ip) }
+                    }
+                    HostActionRow(Icons.Filled.Route, stringResource(R.string.traceroute), stringResource(R.string.host_scan_trace_detail)) {
+                        act { viewModel.tracerouteTargetFromScan(host.ip) }
+                    }
                     HostActionRow(
-                        icon = Icons.Filled.PowerSettingsNew,
-                        label = stringResource(R.string.add_as_wake_on_lan_target),
-                        detail = "MAC ${host.mac} is known, so this host can be woken",
-                    ) { act { viewModel.addWolTargetFromScan(host) } }
+                        icon = Icons.Filled.NetworkCheck,
+                        label = stringResource(R.string.port_scan),
+                        detail = if (host.openPorts.isEmpty()) {
+                            stringResource(R.string.host_scan_ports_common)
+                        } else {
+                            pluralStringResource(R.plurals.host_scan_ports_found, host.openPorts.size, host.openPorts.size)
+                        },
+                    ) { act { viewModel.portScanTargetFromScan(host.ip, host.openPorts) } }
+                    HostActionRow(Icons.Filled.Dns, stringResource(R.string.dns_lookup), stringResource(R.string.host_scan_resolve, host.displayName)) {
+                        act { viewModel.dnsLookupTargetFromScan(host.displayName) }
+                    }
+
+                    if (host.mac.isNotBlank()) {
+                        HostActionRow(
+                            icon = Icons.Filled.PowerSettingsNew,
+                            label = stringResource(R.string.add_as_wake_on_lan_target),
+                            detail = stringResource(R.string.host_scan_wol_detail, host.mac),
+                        ) { act { viewModel.addWolTargetFromScan(host) } }
+                    }
                 }
 
-                HostActionRow(Icons.Filled.ContentCopy, "Copy IP address", host.ip) {
+                HostActionRow(Icons.Filled.ContentCopy, stringResource(R.string.copy_ip_address), host.ip) {
                     act {
                         val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                         clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("IP address", host.ip))
@@ -2459,7 +2486,7 @@ private fun HostActionRow(
 // portScannerTarget — the field all three tabs read — and closes the popup.
 @Composable
 private fun LanHostPicker(viewModel: AppViewModel, modifier: Modifier = Modifier) {
-    val coroutineScope = rememberCoroutineScope()
+    val coroutineScope = rememberSafeCoroutineScope("ToolsScreen")
     var showPicker by remember { mutableStateOf(false) }
 
     OutlinedButton(
@@ -2495,7 +2522,7 @@ private fun LanHostPickerDialog(
 ) {
     val hosts = viewModel.hostScanResults
     val isScanning = viewModel.isLanScanInProgress
-    val coroutineScope = rememberCoroutineScope()
+    val coroutineScope = rememberSafeCoroutineScope("ToolsScreen")
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2714,7 +2741,7 @@ private fun WolTab(viewModel: AppViewModel) {
     // "Add as Wake-on-LAN target" on the Host Scan tab lands here: it switches to this tab and
     // leaves the device in the VM, because this composable does not exist yet at the moment of the
     // tap and so cannot be handed the device directly.
-    LaunchedEffect(viewModel.pendingWolPrefill) {
+    SafeLaunchedEffect(viewModel.pendingWolPrefill) {
         viewModel.pendingWolPrefill?.let { device ->
             prefill = device
             showAddWol = true
@@ -2895,8 +2922,8 @@ private fun WolStatusDot(viewModel: AppViewModel, ip: String) {
     var online by remember(ip) { mutableStateOf<Boolean?>(null) }
     // Keying on wolStatusRefreshTick restarts this effect when the WoL tab is pulled to refresh, so the
     // dot re-pings immediately instead of waiting out the rest of its 10s poll interval.
-    LaunchedEffect(ip, viewModel.wolStatusRefreshTick) {
-        if (ip.isBlank()) { online = null; return@LaunchedEffect }
+    SafeLaunchedEffect(ip, viewModel.wolStatusRefreshTick) {
+        if (ip.isBlank()) { online = null; return@SafeLaunchedEffect }
         while (true) {
             online = viewModel.pingWolHost(ip)
             delay(10_000)
@@ -2916,7 +2943,7 @@ private fun WolStatusDot(viewModel: AppViewModel, ip: String) {
 // Add-target dialog pre-filled from it.
 @Composable
 private fun WolLanScanner(viewModel: AppViewModel, onPick: (AppViewModel.ScannedWolDevice) -> Unit) {
-    val coroutineScope = rememberCoroutineScope()
+    val coroutineScope = rememberSafeCoroutineScope("ToolsScreen")
     var showPicker by remember { mutableStateOf(false) }
 
     OutlinedButton(
@@ -2972,12 +2999,12 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     // The generated key is on a security key: its "private key" is a key file holding no secret.
     var generatedOnSecurityKey by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val clipboardScope = rememberCoroutineScope()
+    val clipboardScope = rememberSafeCoroutineScope("ToolsScreen")
 
     // Refresh trusted host keys once when the screen opens. Kept at the composable's top level (not
     // inside the LazyColumn item that renders them) so it fires once, instead of re-firing every time
     // that row scrolls back into composition.
-    LaunchedEffect(Unit) { viewModel.refreshKnownHosts() }
+    SafeLaunchedEffect(Unit) { viewModel.refreshKnownHosts() }
 
     // Play Store free tier allows a single saved credential (profiles + keys combined).
     val credentialLimitReached = viewModel.hasCredentialProfileLimit &&
@@ -3618,7 +3645,7 @@ private fun BackupSelectionFeedback(viewModel: AppViewModel) {
 
 @Composable
 fun BackupToolView(viewModel: AppViewModel) {
-    val importScope = rememberCoroutineScope()
+    val importScope = rememberSafeCoroutineScope("ToolsScreen")
     var importReading by remember { mutableStateOf(false) }
     var importInspecting by remember { mutableStateOf(false) }
     val confirm = rememberConfirm()
@@ -3771,7 +3798,7 @@ fun BackupToolView(viewModel: AppViewModel) {
 
                         Button(
                             onClick = {
-                                importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                importBackupLauncher.launchOrTell(arrayOf("application/json", "*/*"), context)
                             },
                             enabled = !importReading && !importInspecting && !viewModel.backupRestoreRunning,
                             modifier = Modifier.weight(1f),
@@ -3848,7 +3875,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                                             showExportPasswordDialog = true
                                         } else {
                                             pendingExportPassword = ""
-                                            launcher.launch("omniterm_backup_${System.currentTimeMillis() / 1000}.json")
+                                            launcher.launchOrTell("omniterm_backup_${System.currentTimeMillis() / 1000}.json", context, R.string.no_app_saves_files)
                                         }
                                     }
                                 ) {
@@ -3890,7 +3917,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                                         pendingExportPassword = exportPassword
                                         exportPassword = ""
                                         showExportPasswordDialog = false
-                                        launcher.launch("omniterm_backup_${System.currentTimeMillis() / 1000}.json")
+                                        launcher.launchOrTell("omniterm_backup_${System.currentTimeMillis() / 1000}.json", context, R.string.no_app_saves_files)
                                     }
                                 ) { Text(stringResource(R.string.choose_location)) }
                             },
@@ -4151,14 +4178,10 @@ private fun BackupSelectionRow(
     enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.fillMaxWidth()) {
-        Checkbox(checked = checked && enabled, onCheckedChange = onCheckedChange, enabled = enabled)
-        Text(
-            if (count == null) label else "$label ($count)",
-            fontSize = 12.sp,
-            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+    CheckboxRow(
+        checked && enabled, onCheckedChange, if (count == null) label else "$label ($count)",
+        modifier = modifier.fillMaxWidth(), enabled = enabled, fontSize = 12.sp,
+    )
 }
 
 @Composable
@@ -4302,7 +4325,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftSftpWarnGbValue != currentSftpWarnGb
 
     // Mirror dirty state to the ViewModel so navigation can guard against unsaved changes.
-    LaunchedEffect(dirty) { viewModel.settingsDirty = dirty }
+    SafeLaunchedEffect(dirty) { viewModel.settingsDirty = dirty }
 
     fun resetDrafts() {
         draftDark = viewModel.isDarkModeEnabled
@@ -5061,7 +5084,7 @@ fun AboutToolView(viewModel: AppViewModel) {
     // Advertising ID is flavor-resolved (Play Services in playStore; "N/A" in source-available) and the
     // lookup is a background IPC call, so fetch it once and hold the result for display + copy.
     var advertisingId by remember { mutableStateOf("…") }
-    LaunchedEffect(Unit) { advertisingId = flavorAdvertisingId(context) }
+    SafeLaunchedEffect(Unit) { advertisingId = flavorAdvertisingId(context) }
     ToolScaffold(viewModel, "About OmniTerm") {
         Column(
             modifier = Modifier
@@ -5196,7 +5219,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val copyToClipboard = rememberClipboardCopy()
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("ToolsScreen")
     var entries by remember { mutableStateOf(com.jetsetslow.omniterm.data.CrashLog.all(context)) }
     var expandedIndex by remember { mutableStateOf(-1) }
     var feedback by remember { mutableStateOf("") }

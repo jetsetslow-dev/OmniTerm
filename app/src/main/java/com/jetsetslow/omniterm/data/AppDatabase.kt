@@ -42,7 +42,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     // against the exact prior shape. Versions ≤7 predate schema export (several v5 builds shipped
     // with differing schemas), so upgrades from those still fall back to a destructive wipe — but
     // from v8 on, a version bump without a Migration must fail loudly instead of deleting data.
-    version = 33,
+    version = 35,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -383,6 +383,40 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Every host saved before is in Fleet, as it was, until the user leaves it out. */
+        private val MIGRATION_34_35 = object : Migration(34, 35) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `servers` ADD COLUMN `inFleet` INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
+        /**
+         * A Fleet retry is the run's next attempt on the hosts it runs again, kept beside the
+         * earlier ones, so a host's results are told apart by their attempt too: every result saved
+         * before is the first. A run keeps how it ran, for its retries; a run saved before ran,
+         * as far as anything knows, plainly, every host at once.
+         */
+        private val MIGRATION_33_34 = object : Migration(33, 34) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `fleet_runs` ADD COLUMN `inTmux` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `fleet_runs` ADD COLUMN `batchSize` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `fleet_runs` ADD COLUMN `stopOnFailure` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `fleet_runs` ADD COLUMN `failurePercent` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `fleet_runs` ADD COLUMN `timeoutMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `fleet_run_hosts_new` (`runId` INTEGER NOT NULL, `serverId` INTEGER NOT NULL, " +
+                        "`attempt` INTEGER NOT NULL, `serverName` TEXT NOT NULL, `status` TEXT NOT NULL, `note` TEXT, " +
+                        "`output` TEXT NOT NULL, `truncated` INTEGER NOT NULL, PRIMARY KEY(`runId`, `serverId`, `attempt`))"
+                )
+                db.execSQL(
+                    "INSERT INTO `fleet_run_hosts_new` (`runId`, `serverId`, `attempt`, `serverName`, `status`, `note`, `output`, `truncated`) " +
+                        "SELECT `runId`, `serverId`, 1, `serverName`, `status`, `note`, `output`, `truncated` FROM `fleet_run_hosts`"
+                )
+                db.execSQL("DROP TABLE `fleet_run_hosts`")
+                db.execSQL("ALTER TABLE `fleet_run_hosts_new` RENAME TO `fleet_run_hosts`")
+            }
+        }
+
         /**
          * Network shares take a VPN tunnel as hosts do. Every share saved before connects directly,
          * as it did: no tunnel, and no address through one. Every host keeps being checked by
@@ -554,6 +588,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_30_31,
             MIGRATION_31_32,
             MIGRATION_32_33,
+            MIGRATION_33_34,
+            MIGRATION_34_35,
         )
 
         fun getDatabase(context: Context): AppDatabase {

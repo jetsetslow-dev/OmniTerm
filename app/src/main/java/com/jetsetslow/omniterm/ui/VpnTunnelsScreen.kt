@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
@@ -26,11 +25,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,7 +64,7 @@ import kotlinx.coroutines.withContext
  * goes through it.
  */
 @Composable
-fun VpnTunnelsToolView(viewModel: AppViewModel) {
+fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     val statuses by viewModel.tunnelStatuses.collectAsStateWithLifecycle()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
@@ -79,7 +76,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel) {
     var adding by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<TunnelEntity?>(null) }
 
-    ToolScaffold(viewModel, stringResource(R.string.vpn_title)) {
+    ToolScaffold(viewModel, stringResource(R.string.vpn_title), header = !inPopup) {
         ToolCardColumn {
             OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -159,7 +156,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun TunnelCard(
+internal fun TunnelCard(
     tunnel: TunnelEntity,
     status: TunnelStatus?,
     problem: String?,
@@ -198,6 +195,9 @@ private fun TunnelCard(
             )
             (problem ?: status?.problem?.takeIf { it.isNotEmpty() })?.let {
                 Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.problem.${tunnel.id}"))
+            }
+            status?.advice?.takeIf { it.isNotEmpty() }?.let {
+                Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("vpn.advice.${tunnel.id}"))
             }
             Text(
                 if (users.isEmpty()) stringResource(R.string.vpn_used_by_none) else stringResource(R.string.vpn_used_by, users.joinToString(", ")),
@@ -301,14 +301,14 @@ private fun TunnelEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, k
             if (text == null) problem = importFailed else config = text
         }
     }
-    LaunchedEffect(config) {
+    SafeLaunchedEffect(config) {
         checkMessage = if (config.isBlank()) null else withContext(Dispatchers.Default) { viewModel.checkTunnelConfig(config, kind) }
     }
     // Nebula can test the pasted configuration; WireGuard has no test before it is saved.
     val nebulaTarget = remember { NebulaTestTarget() }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember(config, nebulaTarget.host, nebulaTarget.port) { mutableStateOf<Pair<Boolean, String>?>(null) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("VpnTunnelsScreen")
     val nebulaOk = stringResource(R.string.vpn_nebula_test_ok)
     val nebulaOkRunning = stringResource(R.string.vpn_nebula_test_ok_running)
     TunnelEditorFrame(
@@ -356,7 +356,7 @@ private fun TunnelEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, k
             textStyle = TextStyle(fontFamily = OmniFonts.mono, fontSize = 11.sp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp).testTag("vpn.config"),
         )
-        TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("vpn.import")) {
+        TextButton(onClick = { importLauncher.launchOrTell(arrayOf("*/*"), context) }, modifier = Modifier.testTag("vpn.import")) {
             Text(stringResource(R.string.vpn_import))
         }
         checkMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.check")) }
@@ -389,8 +389,8 @@ private fun TailscaleEditDialog(viewModel: AppViewModel, existing: TunnelEntity?
     var checkMessage by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var directWifi by remember { mutableStateOf(TunnelNetworks.names(existing?.directWifi.orEmpty())) }
-    LaunchedEffect(existing?.id) {
-        val id = existing?.id ?: return@LaunchedEffect
+    SafeLaunchedEffect(existing?.id) {
+        val id = existing?.id ?: return@SafeLaunchedEffect
         viewModel.loadTailscaleSettings(id) { settings, key ->
             settings?.let {
                 control = it.controlUrl
@@ -402,7 +402,7 @@ private fun TailscaleEditDialog(viewModel: AppViewModel, existing: TunnelEntity?
         }
     }
     val settings = TailscaleSettings(control, authKey, device)
-    LaunchedEffect(control, authKey, device) {
+    SafeLaunchedEffect(control, authKey, device) {
         checkMessage = withContext(Dispatchers.Default) { viewModel.checkTunnelConfig(settings.toConfig(), TunnelKinds.TAILSCALE) }
     }
     TunnelEditorFrame(
@@ -473,9 +473,9 @@ private fun AccessEditDialog(viewModel: AppViewModel, existing: TunnelEntity?, o
     var problem by remember { mutableStateOf<String?>(null) }
     var result by remember(hostname, clientId, secret) { mutableStateOf<Pair<Boolean, String>?>(null) }
     var directWifi by remember { mutableStateOf(TunnelNetworks.names(existing?.directWifi.orEmpty())) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("VpnTunnelsScreen")
     val success = stringResource(R.string.vpn_access_test_ok)
-    LaunchedEffect(existing?.id) {
+    SafeLaunchedEffect(existing?.id) {
         existing?.let { viewModel.loadAccessSettings(it.id) { saved -> hostname = saved?.hostname.orEmpty(); loaded = true } }
     }
     val settings = CloudflareAccessSettings(hostname, clientId, secret)
@@ -567,7 +567,7 @@ private fun TunnelEditorFrame(
             )
         },
         content = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScrollWithIndicators(rememberScrollState())) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = onName,
@@ -590,7 +590,7 @@ private fun TunnelEditorFrame(
 @Composable
 private fun TunnelDirectWifiEditor(names: List<String>, onChange: (List<String>) -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("VpnTunnelsScreen")
     var typed by remember { mutableStateOf("") }
     var note by remember { mutableStateOf<String?>(null) }
     var mayRead by remember { mutableStateOf(CurrentWifi.mayReadName(context)) }

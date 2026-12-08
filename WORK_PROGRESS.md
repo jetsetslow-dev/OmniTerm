@@ -1,3 +1,866 @@
+# Same-screen actions, simpler sort menus and leaving hosts out of Fleet (owner, 2026-12-08)
+
+The owner's UI-consistency asks of 2026-12-08, from `main` at `c58737f` (Lane: app). The owner:
+"for the sort can't we just keep the sort items and add an arrow which says up or down instead of
+calling everything out? … the active sessions in ssh for all hosts should be replicated when
+selecting this host as well … snmp device scan jumps to network tools, it can reuse code but it
+should not jump screens (applies to all features and functionality it should happen in a popup or
+same screen) … investigate recent fixes for half baked solutions and fix them all … also add an
+option in server config to exclude servers from fleet mode".
+
+## User-visible changes
+
+- **Sort menus** (Hosts, Files, network shares, Monitor's processes) list each field once, with an
+  arrow on the one in use; tapping it again turns it round. The process sort and its direction are
+  now remembered and backed up.
+- **Term → This host** shows the same session list as All hosts, for that host only, with the same
+  actions; with no session it says so and offers a new one.
+- **No screen jumps**: SNMP's Find devices runs Host Scan in a window over SNMP; Host Scan's "Add
+  as…" opens the form over the scan; an alert's runbook (from Alerts or its notification) opens
+  Fleet's Broadcast in a window with its confirmation; a runbook's run opens over Alerts; Open VPN
+  tunnels from a host or share whose tunnel is down opens the tunnels in a window.
+- **Include in Fleet** in a host's settings (on by default): off, the host is left out of all of
+  Fleet, Schedules, and Tasker's and AI assistants' runs (listed as skipped). Backed up.
+- **Auto refresh** is also in a host's settings, not only its ⋮ menu.
+- Labelled checkboxes toggle on their words too; every scrolling list and popup shows when more is
+  above or below; Containers keeps Images, Volumes and Networks on screen while it reloads.
+
+## What changed
+
+- `ui/SortChoices.kt`: one `SortChoice`/`SortFields`/`SortMenu`/`SortChips`/`SortArrow` for every
+  sort; the `sort_by_*` strings are gone, the saved values are unchanged.
+- `ui/InPlaceTools.kt`: `ToolPopup`, `ScanAdd`/`ScanAddForm`, `RunbookPopup`; Host Scan became
+  `HostScanPanel`; `ToolScaffold(header = false)` for a tool in a popup.
+- `ui/CheckboxRow.kt`: the one labelled checkbox.
+- Room 34 → 35: `servers.inFleet` (default 1); `fleetHosts()` is applied where Fleet starts
+  (Fleet's screen, schedules, broadcasts and retries, Tasker, MCP); an alert's runbook is exempt.
+- Half-baked audit: `internal-docs/docs/HALF_BAKED_AUDIT_2026-12-08.md`.
+
+# A note on Tailscale tunnels whose Headscale is older than 0.29.8 (app lane, 2026-12-07)
+
+The record of this pull request, from `main` after #174. Lane: app. The owner's decision for users
+on older Headscale, after the Tailscale 1.106.4 pull request found why 1.106 could not reach older
+devices: README plus a note on the tunnel. Merge it after that pull request: its device test expects
+the repository's Headscale fixture at 0.29.8, which that pull request brings.
+
+## User-visible changes
+
+- A Tailscale tunnel whose control server is a Headscale older than 0.29.8 shows a note on
+  its card under **Tools → VPN tunnels**: the version the server reports, why devices on Tailscale
+  1.106 or newer and devices on older versions cannot reach each other through it, and the fix
+  (Headscale 0.29.8 or newer). The note never stops the tunnel and stays while it runs.
+- To know, the tunnel asks the server for its public `/version` page once each time it starts,
+  without delaying the start. Tailscale's own control server is never asked; a server without that
+  page, or one that does not answer within 5 seconds, gets no note. README and PRIVACY.md say so.
+
+## Changes
+
+- `tunnel/omnitunnel/headscale.go`: `headscaleAdvice` reads `/version` (5 s, at most 4 KiB, no
+  proxy or cookies, redirects only on the same host), takes it as Headscale's only when it has
+  Headscale's fields (`version`, `commit`, `go`), and compares x.y.z with 0.29.8
+  (headscale#3724). `tailscale.go` runs it once beside the start and keeps the answer apart from
+  the start's notes, which a running node clears; `Tunnel.Advice()` gives it to the app ("" for
+  WireGuard, Nebula and Cloudflare Access).
+- App: `RunningTunnel.advice`, `TunnelStatus.advice`, and the tunnel card's note
+  (`vpn.advice.<id>`, 12 sp, the theme's warning colour, as other notes). No new setting, so
+  nothing new to back up.
+
+## Validation
+
+Each test was first seen failing:
+
+- Go (`headscale_test.go`): with `headscaleAdvice` returning "", four tests failed: old versions,
+  a same-host redirect, a request to a Headscale counted, and the advice kept while running. They
+  pass with the check. The tests also cover no note for 0.29.8 and newer, a 404, HTML, bad JSON,
+  a page without Headscale's fields, a 500, an oversized page, a server that does not answer,
+  a redirect to another host, and Tailscale's own control server, which is never asked.
+- Go (`tailscale_test.go`): `TestAnOldHeadscaleIsNamedWhileTheTunnelRuns` starts a real tunnel
+  against the test control server, whose `/version` reports 0.27.1. It timed out with the check
+  removed from `StartTailscale` and passes with it.
+- Robolectric (`TunnelAdviceRobolectricTest`): with the card's note line removed it failed at
+  `vpn.advice.7`; it passes with the line (1 run, 0 skipped). The note is not shown as the
+  tunnel's problem, Stop stays, and the note goes when the advice is "".
+- Device, API 35 emulator (AVD `ts-api35`, `emulator-5594`):
+  `E2eTailscaleTunnelTest#anOldHeadscaleIsNamedOnTheTunnelCard` against a separate Headscale
+  0.27.1 (`ts_old_control=http://10.0.2.2:8095`) shows the note under "Waiting for you to sign in"
+  (1 of 1, 7 s; screenshot `tailscale-old-headscale`). The first screenshot showed the note
+  ending in "(this app has Tailscale 1.104.7-ERR-BuildInfo)": the app's library has no build
+  information. The note now names only the server's release, and a test pins its whole text. It
+  failed on the first wording. The existing tailscale suite asserts no note against the fixture
+  (Headscale 0.29.8, after #175).
+
+The lean push gate on e3b6e3e (machine lock held, 2026-12-08), 16 min 21 s: secrets, docs, the
+Actions allowlist (read with the owner's token), the Go library's tests (32 s), the vulnerability
+scans (none at moderate or above; govulncheck: none reachable), every instrumentation test (153,
+49 run, 104 skipped as opt-in E2e, 0 failed, 4 min 06 s), and the fixture suites: proxmox-tailnet
+24 s, vpn 204 s, tailscale 29 s (1 run, 1 skipped: the old-Headscale case, run on its own above),
+nebula 63 s, share-wireguard 133 s, share-tailscale 27 s, share-nebula 11 s, access 130 s, all
+passed; app-surfaces passed (17 s) on b432981 and did not need to run again. The first gate run
+failed in the Go tests: the test control server panics on any request it does not know, and every
+tunnel now asks for `/version`. The tests' server now answers it (b432981). The update check
+reports 5 for the dependency lane (compose-bom 2026.12.00, biometric 1.4.0, KSP 2.3.15,
+coder/websocket 1.8.16, x/crypto 0.60.0, which is in #175).
+# The tunnel-down notice while a host is being checked (app lane, 2026-12-08; fixes the #178 gate failure)
+
+The merge train stopped on #178's gate: `E2eVpnTunnelTest` timed out waiting for a host that was
+known to be behind a silent WireGuard peer to show its "Offline (tunnel down)" card.
+
+## What was wrong
+
+Once a check had named why a host's tunnel carries nothing, the reason lived in the host's state
+(`tunnelDownReasons`), but the Hosts card's rendering of that state was conditional on the check's
+result: while a probe was in flight the card showed the generic "Checking host…" spinner instead of
+the tunnel-down notice, and its status text showed "…" rather than the tunnel-down label. The
+telemetry poll runs every 15 s and a silent peer's dial waits on the peer, so the card hid the
+truth for the whole duration of the check — and the next check starts almost immediately after the
+previous one fails — leaving the host card without its reason for stretches that outlasted the
+suite's 15 s wait.
+
+## The fix
+
+- The checking branch of the host card now renders the `TunnelDownNotice` under the spinner while
+  the host carries a tunnel-down reason, so a check is progress, not a different state that hides why
+  the host is offline.
+- The status text shows the tunnel-down label while the host carries a reason, even while a check is
+  in flight.
+
+## Validation
+
+- Unfixed: #178's gate on the merge commit (vpn suite, `logs/gate-178.log`,
+  `build/device-sweep/20261208-100018/vpn.1.log`) — `assertTunnelDown` timed out on
+  `server.tunnelDown.<id>`; `ComposeTimeoutException` at `TunnelDeviceActions.kt:109`.
+- Fixed: `device-sweep --suite vpn` on a clean install, emulator API 35, disposable fixtures, twice:
+  188 s passed, then 189 s passed (logs in `logs/`).
+# Flaky alert-runbook scheduling test (first item of the 2026-12-08 lane: the A6 fix)
+
+The first item this week on the owner's list was the merge-train/prerelease blocker: main
+9275c7d failed CodeQL's push run on `HostCheckAlertsRobolectricTest`, which held every prerelease
+for main. The failure was real to reproduce and read like a scheduler bug; the cause was a test
+synchronization defect, not an app defect.
+
+## Cause
+
+The test opened an incident through the model's refresh and then immediately read the incident
+row to assert that the rule's runbook ran. The row is inserted inside the same alert evaluation
+that starts the runbook (`AppViewModel.applyAlertSample`), so reading straight after the incident
+appeared could land in between: the scheduler check ran before the runbook had started, and the
+test's `runbookAuto` expectation failed.
+
+## Fix
+
+`AppViewModel.awaitAlertSampleApplied()` takes the same `alertStateMutex` the evaluation holds
+across insert + runbook start, and the test awaits it before judging the scheduler. That is the
+real synchronization boundary, not a longer wait.
+
+## Validation
+
+- Unfixed, one CPU: 10 repeats, 3 failures (r1, r3, r7) — all `java.lang.AssertionError:
+  auto=true expected:<true> but was:<false>` in `HostCheckAlertsRobolectricTest`.
+- Fixed, one CPU: 8 repeats, all pass (logs under the validation folder).
+- Negative control: with the `AlertRunbooks.start(...)` call commented out, the updated test fails
+  with the same message; the line was restored and the diff held exactly the two intended edits.
+- Whole `HostCheckAlertsRobolectricTest` class on one CPU: passes.
+
+## Open
+
+- The merge train is stopped on #178's gate (VPN `assertTunnelDown` timeout + the accepted
+  terminal seed-map gap); see `STATE.md`.
+
+# Tailscale 1.106.4 (dependency lane, 2026-12-07)
+
+The record of this pull request, from `main` after #168. Lane: dependency/tooling (runtime library:
+Tailscale). The backlog's first item for the week: tailscale.com 1.106 was held at 1.104.7 because
+the Tailscale device suite failed with it (2026-11-30).
+
+## User-visible changes
+
+- Tailscale tunnels use Tailscale 1.106.4, with its post-quantum ("hybrid") WireGuard handshakes
+  to devices that also have them.
+- README: with Headscale, use 0.29.8 or newer when your devices run different Tailscale versions
+  (credited to headscale#3724). Older Headscale releases tell each device the wrong Tailscale
+  version for the others, so a device on Tailscale 1.106 or newer and one on an older Tailscale
+  cannot reach each other. This was already true for OmniTerm's 1.104.7 tunnel against devices
+  that had updated to 1.106.
+- Next, in its own app pull request (owner's decision, 2026-12-07): a Headscale tunnel reads the
+  server's public `/version` once when it starts, and below 0.29.8 shows a quiet note on the tunnel
+  with the reason and the fix. Nothing is asked of other control servers.
+
+## Why 1.106 failed here
+
+Not the tunnel code: the fixture's control server. Headscale before 0.29.8 sends every peer in a
+map with the capability version of the node that asks for the map, not the peer's own
+(`hscontrol/mapper/tail.go`: `Cap: capVer`). Tailscale 1.106 (capability 152) uses a hybrid
+post-quantum WireGuard handshake with each peer whose capability is 152 or more
+(`peerUsesHybridHandshakes` in `ipn/ipnlocal/node_backend.go`), and its wireguard-go fork has no
+fallback between the two handshakes ("Both peers must agree on this setting"). So the app took the
+fixture's router (Tailscale 1.104.4, capability 148) for a hybrid peer. Fixed upstream in Headscale
+0.29.8, 2026-11-26 (headscale#3724: "with the wrong version, a v1.106 client could not connect to
+an older one").
+
+The first difference, in the tunnel library's verbose logs (a temporary `tsnet.Server.Logf` with
+`TS_DEBUG_DISCO`, not committed) on the API 35 emulator against the fixture: with both versions the
+disco ping and pong pass and the direct path is chosen (the router's port 41641). Then 1.104.7
+sends "Sending handshake initiation" and gets "Received handshake response"; 1.106.4 sends
+"Sending handshake initiation (hybrid)" every 5 seconds and nothing ever answers. The router drops
+a handshake of the wrong size before it looks for a peer, so it counted nothing: the `rx=0 tx=0`
+seen on 2026-11-30, which read as "the phone sends nothing".
+
+| App's Tailscale | Headscale | Router | E2eTailscaleTunnelTest |
+|---|---|---|---|
+| 1.104.7 | 0.27.1 (fixture) | 1.104.4 | 1 of 1, 29 s |
+| 1.106.4 | 0.27.1 (fixture) | 1.104.4 | failed, 72 s: "SSH Error: timeout: socket is not established" |
+| 1.106.4 | 0.29.8 (separate, `ts_control`) | 1.104.4 | 1 of 1, 25 s |
+| 1.104.7 | 0.29.8 (separate, `ts_control`) | 1.104.4 | 1 of 1, 29 s |
+| 1.104.7 | 0.27.1 (separate, `ts_control`) | 1.106.4 | failed, 71 s: the same timeout |
+
+The last row is why holding 1.104.7 protected nothing: on an older Headscale the released app fails
+the same way against any device that has updated to 1.106.
+
+## Changes
+
+- `tunnel/go.mod`, `go.sum`: tailscale.com 1.104.7 to 1.106.4, with its wireguard-go fork
+  (20261106 to 20261204), gVisor (20261014 to 20261117) and golang.org/x/mod 0.43.0; and
+  golang.org/x/crypto 0.59.0 to 0.60.0, the rest of Dependabot's `go-tunnel` group.
+- `tunnel/build-tags.txt`: `ts_omit_exitnodehealth`, the one feature 1.106 added
+  (`featuretags.MinTags` for the kept set: health warnings for exit nodes, which the app does not
+  use).
+- `.github/dependabot.yml`: the hold on tailscale.com 1.106 is gone.
+- Fixture: Headscale 0.27.1 to 0.29.8, pinned by digest; its config moves the ephemeral timeout to
+  `node.ephemeral.inactivity_timeout` and drops `randomize_client_port`, which 0.29 refuses. The
+  router stays on 1.104.4 on purpose, so the suites keep proving a peer without hybrid handshakes.
+- `E2eArgs.tailnetControl()`: the three tailnet suites read their control server from one place,
+  the fixture's by default, or `ts_control=http://...` for another Headscale started beside it.
+
+## Validation
+
+On the API 35 emulator (AVD `ts-api35`, `emulator-5594`), on 12efb09 (main through #169), with the
+fixtures renewed that day (Headscale 0.29.8, a new tailnet key, new Nebula certificates):
+
+- The lean push gate (`./scripts/local-pr-check.sh`, machine lock held), 2026-12-07: secrets, docs,
+  scripts (22 s), the Actions allowlist, the Go library's tests and licences (1 min 37 s), the
+  vulnerability scans (none at moderate or above; govulncheck: none reachable), and every
+  instrumentation test: 152, 49 run, 103 skipped (E2e suites without their opt-in), 0 failed
+  (7 min 59 s). The update check reports 5 for the dependency lane (compose-bom 2026.12.00,
+  biometric 1.4.0, Kotlin 2.5.0, which is held for CodeQL, KSP 2.3.15, coder/websocket 1.8.16).
+- The fixture suites the change needs, through `scripts/device-sweep.sh`:
+
+  | Suite | Run | Skipped | Failed | Time |
+  |---|---|---|---|---|
+  | app-surfaces | 1 | 0 | 0 | 17 s |
+  | proxmox | 3 | 1 (the tailnet case, run as proxmox-tailnet) | 0 | 33 s |
+  | proxmox-tailnet | 1 | 0 | 0 | 18 s |
+  | tailscale | 1 | 0 | 0 | 31 s |
+  | share-tailscale | 1 | 0 | 0 | 26 s |
+  | share-nebula | 1 | 0 | 0 | 11 s |
+  | vpn | 1 | 0 | 0 | 203 s |
+  | nebula | 1 | 0 | 0 | 49 s |
+  | share-wireguard | 1 | 0 | 0 | 133 s |
+  | access | 1 | 0 | 0 | 129 s |
+
+- In the first gate run (21 min 28 s), vpn, nebula, share-wireguard and access failed, all at the
+  same place: `TunnelDeviceActions.currentWifiName` timed out after 30 s waiting for the Wi-Fi name.
+  The emulator, freshly booted after the machine restarted, had Wi-Fi on but had not joined its own
+  network (`cmd wifi status`: "Wifi is not connected", AndroidWifi saved and in the scan). After
+  `cmd wifi connect-network AndroidWifi open`, the same code passed all four (second run, 10 min
+  18 s). The backlog row for joining Wi-Fi in the emulator preparation goes with the next pull request.
+- A third run (34 s) checked the Actions allowlist with the repository owner's token. Under the
+  reviewer account the step had passed with a warning that the allowlist could not be read, so it
+  had not really been checked.
+# Crash sweep (owner, 2026-12-01: "two is still too many")
+
+The record of this pull request, from main after #164: a sweep of the whole app for anything that
+can end it, the fixes, and a crash smoke any device can run in ten minutes. Lane: app fix (crash
+sweep). Review and merge remain the owner's.
+
+## User-visible changes
+
+- When work running in the background fails (a host's unexpected reply, a refresh, a screen's
+  update), OmniTerm keeps running and keeps your SSH sessions, tunnels and transfers open. A short
+  message says what went wrong, and the error is in **About OmniTerm → Crash history**, marked
+  "kept running", ready to save or report like a crash. Before, any such error ended the app.
+- A screen whose work fails keeps updating; before, one failure could leave the whole window
+  frozen.
+- A session that connected and dropped at once, or a background-session notification with no
+  session left in it, no longer ends the app.
+- On a phone with no app that can pick or save files, Fleet's push, VPN tunnel import, Files
+  upload and download, the text-file picker, backup export and restore, and the crash report's
+  **Save as file** say "No app on this device can pick files." (or "…save files.") instead of
+  closing the app.
+- Host Scan starts when SNMP is switched off and its port field was left empty; before, it
+  closed the app.
+- Ping and Proxmox backup results skip a line they cannot read instead of closing the app.
+
+## Method and coverage
+
+Four ways in, each kept as a check:
+
+- **Reading the code** for every way an exception can end the process: coroutine launches and
+  scopes without a handler, `LaunchedEffect` and `rememberCoroutineScope` in screens, foreground
+  service starts, activity and picker launches, and `toInt()`, `[i]` and `!!` on text from a host.
+  `CrashGuardSourceTest` now fails on any bare launch, scope or effect in the app's sources.
+- **Fuzzing the readers of remote output** (`RemoteParserFuzzTest`, below).
+- **Driving the app on the API 35 emulator** (AVD `audit-api35`, serial `emulator-5590`): monkey
+  with fixed seeds, every screen, subtab and theme with and without a lab host, rotation, font
+  scale 2.0, dark mode, "Don't keep activities", process death, and back gestures cancelled and
+  completed on every screen and dialog, with predictive back forced on.
+- **`scripts/crash-smoke.sh`**, which runs the device part in about six minutes on any device
+  with no lab host, for the next sweep:
+  `ANDROID_SERIAL=<serial> scripts/crash-smoke.sh` after installing the debug app and its tests.
+  It runs `E2eAppSurfaceStressTest`'s new no-host walk at font scale 2.0 (every screen, subtab and
+  theme, rotation, a back gesture cancelled and completed on every screen and on the dialogs the
+  app opens by itself) with `E2ePredictiveBackPopupTest`, then monkey seeds 1201, 4242, 777, 31337
+  and 90210 (2,000 events each) under dark mode, font scale 2.0, "Don't keep activities" and
+  rotation, each followed by process death. Exit 0 means no FATAL exception and no ANR; anything
+  else ends the log with the phase, the seed and the first trace. It never reruns itself. On API
+  35 it restarts a rootable emulator once, because Android reads the predictive back switch only
+  as it starts. `CRASH_SMOKE_PLANT=1` plants a crash.
+
+### The smoke and the push gate
+
+The lean push gate (#168, merged during this work) runs the smoke whenever a change touches a
+screen. Its first run here put it right after the device tests, and 13 fixture suites after it
+failed with "Network is unreachable": monkey had swiped open the quick settings and turned on
+airplane mode (it also turned on Do Not Disturb and dimmed the screen; seed 31337 even tried the
+brightness dialog). So:
+
+- The smoke notes the device's settings before it starts: airplane mode, Wi-Fi, mobile data,
+  Bluetooth, location, Do Not Disturb, dark mode, navigation mode, font scale, "Don't keep
+  activities", rotation, brightness, screen timeout, the animation scales and the predictive back
+  property. It keeps the notification shade shut while it runs (`cmd statusbar
+  send-disable-flag statusbar-expansion`; the same swipe from the top then no longer opens it),
+  puts the connection back after each seed, and puts everything back when it ends, however it ends
+  (exit, Ctrl-C, a timeout's TERM). Then it reads them all again: one that did not go back fails it
+  with exit 3 and a list. A copy that left the brightness changed exited 3 and named it; that run
+  also caught the predictive back property not going back, because it was set before `adb root`
+  had finished restarting adbd, and the smoke now waits for that.
+- The gate runs the smoke last, after the fixture suites (`STEPS` and `FULL_STEPS` in
+  `scripts/local-pr-check.sh`, kept so by `scripts/test-local-pr-check.sh`), so nothing it does to
+  the device can reach another suite.
+- The next gate's smoke stood still after seed 4242 for two hours, until the gate's own time limit
+  ended it. Every device command in the smoke now has a time limit (60 s; 180 s to wait for the
+  device or restart it), and a watchdog stops it two minutes after its ten, names the phase it was
+  in and still puts the device back. Negative control: a copy whose device commands never return
+  stopped after 231 s with "did not finish within 180 s; it was in: the screen walk".
+- That gate's summary then said "total | passed" with the smoke's row FAILED. Its exit was not 0
+  (the timeout's TERM, 143), but bash runs the summary with the last command's status, 0. Worse, a
+  step that ends the gate with `exit 0` gave exit 0 and "passed" too. The gate now ends FAILED with
+  a non-zero exit, in the summary and in `last-run.md`, when a timeout or a signal stops it
+  ("stopped by SIGTERM"), when it ends inside a step, and when a sweep leaves no passing result for
+  a suite it ran (results from an earlier run are cleared first, so they never count). A step that
+  was not run is named in the total ("not run: suites; the rest passed"), not counted as passed.
+  `scripts/test-local-pr-check.sh` checks each case; on the old gate every one of them failed (a
+  step whose command is killed was already FAILED and is kept as a check).
+- The run after that failed on seed 31337 because Android's own launcher (Pixel Launcher) crashed
+  on a rotation (`NullPointerException` in `BaseContainerInterface.calculateTaskSizeInternal`), and
+  monkey stops at any app's crash. Monkey now goes on past crashes and ANRs
+  (`--ignore-crashes --ignore-timeouts`); the app's own still fail the smoke through its logcat
+  check and monkey's `// CRASH:` line for the app, and another app's is printed as a note, so a
+  launcher that keeps crashing is seen. Negative controls with these flags, 300 events per seed:
+  a planted crash of the app (`CRASH_SMOKE_PLANT=1`) still failed it, exit 1 after 224 s, naming
+  seed 1201 and printing the app's "FATAL EXCEPTION" trace from logcat; a planted crash of the
+  launcher instead passed, exit 0 after 230 s, with "note: during seed 1201 another app, not this
+  one: CRASH: com.google.android.apps.nexuslauncher".
+- The run after that failed on seed 4242: "the app was not running after it was reopened following
+  process death", with no crash (none in logcat or the dropbox). Replayed by hand: that seed opens
+  the file picker, which sits on top of the app's task, so reopening shows the picker and the
+  app's process starts only once it is left. After the reopen the smoke now backs out of another
+  app's screen (and says so), so the app is recreated under it and gets the picker's cancelled
+  result; by hand that came up with no FATAL exception and no ANR. This is likely where the
+  two-hour hang above stood too (an `am start -W` waiting on that screen).
+
+### Device checks
+
+| Check | Result | What it shows |
+| --- | --- | --- |
+| `SessionServiceStopTest` (new) | OK, 2 tests, 10 s | An update listing no sessions, and a stop right after a start, stop the service and the app keeps running. |
+| `scripts/crash-smoke.sh`, before main was merged | passed in 333 s | The walk, the predictive back pop-up and the five seeds at 1,500 events: no FATAL exception, no ANR. |
+| `scripts/crash-smoke.sh` on the merged build (the gate's step) | passed in 374 s | The same with 2,000 events per seed, after main's #167 and #168: no FATAL exception, no ANR. |
+| `CRASH_SMOKE_PLANT=1 scripts/crash-smoke.sh` | failed, exit 1, as it must | Named seed 1201 and printed the planted "shell-induced crash" trace. |
+| `E2eAppSurfaceStressTest` with the lab host | OK | Every screen, subtab and theme with a host online, the remote loaders (processes, services, logs, cron, containers, files), a Fleet broadcast, the navigation paths and rotation. |
+| The gate's device step (`connectedOpenSourceDebugAndroidTest`) | passed | 155 tests: 51 passed, 104 skipped (E2e suites without their opt-in), 0 failed. |
+| The gate's fixture suites | 19 of 20 passed | host-sort, auto-refresh, app-surfaces, fleet-tags, applock-window, paste-confirm, term-hosts, ping, discovery, snmp, proxmox, proxmox-tailnet, vpn, tailscale, nebula, share-wireguard, share-tailscale, share-nebula and access passed. `terminal` cannot pass in a sweep: it needs a second host, "E2E Split Persistent", that no sweep step creates (backlog row). With that host seeded by `E2eLabSeedTest`, `E2eTerminalStressTest` passed by hand (1 of 1, 105 s). |
+
+No run of any of these showed a FATAL exception or an ANR from the app other than the planted one.
+
+## Causes and fixes
+
+Each fix has a test that was seen failing before it (negative control) and passing after.
+
+- **No safety net for coroutines (the whole app).** `AppViewModel` had 286 bare
+  `viewModelScope` launches, nine long-lived scopes (`TerminalSessionManager`, `TunnelManager`,
+  `CurrentWifi`, the MCP server and service, automation runs, the widget) had no
+  `CoroutineExceptionHandler`, and about 20 screens used `rememberCoroutineScope` and
+  `LaunchedEffect` bare: any exception one of them let out ended the process. `CrashGuard` is now
+  the one net. The view model launches on `safeScope`, long-lived scopes come from
+  `CrashGuard.scope`, screens use `rememberSafeCoroutineScope` and `SafeLaunchedEffect`. In a
+  release build the error goes into Crash history through #164's `CrashRecorder` (one recorder,
+  one report format, its thread line saying "kept running: caught in …"), with a short message for
+  work someone asked for; debug builds and tests still crash, so a bug is never hidden where it
+  would be found. A screen's scope has its own `SupervisorJob` under the composition: with only a
+  handler, a failing launch still cancelled the window's effect job and froze it. What #167
+  brought (setting writes, the Fleet retry, Host Scan's abandoned name lookups) is on it too.
+  Tests: `CrashGuardSourceTest` (every coroutine in the app is on the net; it failed on one launch
+  put back on `viewModelScope`), `CrashGuardRobolectricTest` (recording, report format, loud debug,
+  cancellation), `SafeEffectsRobolectricTest` (a failing effect and a failing tap are recorded and
+  the screen keeps updating; it failed with the `SupervisorJob` removed).
+- **The background-session service could end the app.** It is started with
+  `startForegroundService`; an update listing no sessions stopped it before `startForeground`,
+  and a stop that arrived before the service had taken its start (a session that connected and
+  dropped at once) brought it down with `stopService`. Android then ends the app with "did not
+  then call Service.startForeground()", which nothing can catch. Every such start now enters the
+  foreground first, and `SessionService.update`/`stop` are the one way in.
+  Test: `SessionServiceStopTest` (device).
+- **File pickers and save dialogs with no app to answer them.** Fleet push, VPN tunnel import,
+  Files upload/download/folder, the text-file picker, backup export and restore, and the crash
+  report's Save as file threw `ActivityNotFoundException`. They go through `launchOrTell`; the
+  device-credential gate stays locked. Test: `SafeLaunchRobolectricTest` (a plain launch throws;
+  `launchOrTell` says so).
+- **Host Scan with SNMP off and an emptied SNMP port**: `NumberFormatException` in `startLanScan`
+  (the checks skip that field while SNMP is off). An unusable port is now the default.
+  Test: `HostScanRobolectricTest.anEmptySnmpPortWithSnmpOffDoesNotStopTheScan` (failed with the
+  old `toInt()`).
+- **Readers of remote output.** `RemoteParserFuzzTest` (seed 20261201, 1,500 rounds per reader
+  plus edge cases, 60+ readers: RemoteParsers, Kube and the Kubernetes API rows, image updates,
+  system specs, ssh_config, kubeconfig, backup checks, Proxmox, endpoint checks, DNS answers,
+  WHOIS, notification links, Compose files, the phone's ping) found three: a Proxmox backup log
+  with a guest ID too long for an Int, and ping output with such an `icmp_seq` or a time like
+  `1.2.3`. Such lines are now skipped. The handover's other candidates were cleared: backup
+  checks' `epochOf` reads at most two digits per field, and Host Scan's other fields are checked
+  before they are read.
+
+## Tests
+
+Each new test was seen failing against the code before its fix (negative control):
+
+| Test | Failed before the fix with |
+| --- | --- |
+| `CrashGuardSourceTest` | it named a launch put back on `viewModelScope` |
+| `CrashGuardRobolectricTest` | with recording taken out: expected 1 Crash history entry, found 0 |
+| `SafeEffectsRobolectricTest` | without the scope's own `SupervisorJob`: the screen stopped updating ("count 2" never appeared) |
+| `SafeLaunchRobolectricTest` | a plain launch throws `ActivityNotFoundException` (asserted in the test itself) |
+| `HostScanRobolectricTest.anEmptySnmpPortWithSnmpOffDoesNotStopTheScan` | `NumberFormatException: For input string: ""` |
+| `RemoteParserFuzzTest`'s new edge cases | `NumberFormatException` on the ping and Proxmox lines |
+| `SessionServiceStopTest` (device) | both tests: `ForegroundServiceDidNotStartInTimeException`, the app ended |
+
+## What could not be checked
+
+- **API 36 and 37.** The newest stable emulator is still 37.3.10 (checked with `sdkmanager` on
+  2026-12-07), and it crash-loops on every API 36 and newer image, so API 35 is the newest Android
+  this was run on.
+- **A phone without a documents app.** Checked with Robolectric (`SafeLaunchRobolectricTest`),
+  not on such a device; none is at hand.
+- **Predictive back on the main window.** The app has not opted in to predictive back
+  (`enableOnBackInvokedCallback`), so on API 35 its main window takes the swipe as a plain back
+  even with predictive back forced on. The predictive path is checked on a pop-up
+  (`E2ePredictiveBackPopupTest`), the case that crashed in v0.9.300.
+- **What comes back from other apps.** Monkey stays inside the app, so a picker, the settings or
+  another app it tried to open was refused and nothing came back from it.
+- **The empty update to the background-session service** cannot be sent by today's callers (they
+  leave empty lists out); the device test sends it directly.
+- **`TextShare`'s share sheet** was left as it is: Android's own chooser answers it on every phone,
+  and its callers already catch a failure.
+
+# Pull request lanes, a lean push gate and testing at the source (owner, 2026-11-30)
+
+The record of this pull request, from `main` after #167. Shipping #162 took 8 h 25 min from the
+release agent starting to the push; 3 h 20 min of that went on gate runs (the passing one took
+71 min), most of it re-running what CI runs anyway, and a test tool released mid-gate (Roborazzi
+1.80.0) failed the blocking update check. The owner: app features, fixes and security shipments come
+before helper tools. This pull request carries the decisions the owner approved that day. It is a
+tooling pull request (Lane: dependency/tooling) and changes nothing in the app.
+
+## User-visible changes
+
+None in the app. For contributors (CONTRIBUTING.md):
+
+- `./scripts/local-pr-check.sh` now runs only what CI cannot do, and only what the change touches.
+  It runs the vulnerability scans every time. It reports available updates without failing on them,
+  runs the instrumentation tests and crash smoke on your device, and runs the device suites your
+  change needs. `--full` still runs everything.
+- `./scripts/device-sweep.sh` runs the device suites for a change, an area (`--area tunnels`) or one
+  suite in one command, and prints a table of what ran.
+- Each pull request names its lane: an app change, a security fix, or a dependency or tooling update.
+
+## What changed
+
+- **Lanes** (AGENTS.md, "Pull request lanes"; the PR template's `Lane:` line). App pull requests
+  carry no dependency update unless a feature needs it. A reachable vulnerability with a fix ships
+  alone, the same day. Dependabot's pull requests merge on their own once CI passes; a runtime
+  library a feature relies on also runs that feature's device suites. `.github/dependabot.yml`
+  splits Gradle into `gradle-runtime` and `gradle-tooling` (each with a `-major` group), so a test or
+  build tool never arrives with a library the app ships; the tailscale.com hold stays.
+  `change-scope.py check` keeps the tooling list equal to the map's.
+- **The lean push gate** (`scripts/local-pr-check.sh`), cheapest first:
+  1. the secret scan;
+  2. the docs' relative links (new: `scripts/check-doc-links.py`);
+  3. the scripts' self-tests;
+  4. the Actions allowlist, the duplicate check, and the Go library's tests and licences;
+  5. the vulnerability scans, blocking and never skippable;
+  6. the update check, report only, with its list written for the dependency lane;
+  7. the API 35 instrumentation tests, then the crash smoke;
+  8. the fixture suites the changed paths need.
+
+  Lint, the unit tests and their repeats, the release build and CodeQL are left to CI. Each step
+  has its inputs. A step is skipped, and the summary says so, when none of its inputs differ from
+  the base or when they have not changed since it last passed. A change to what builds the app
+  reruns every build step. `--plan` shows what would run and why. `--full` keeps the old complete
+  run (the update check blocking, CodeQL included), now fetching the workflow's CodeQL 2.27.6
+  bundles itself, checked against their digests, instead of asking for an install. The machine
+  has 2.27.5, which it refuses with a clear message.
+- **Test at the source.** `scripts/device-suites.toml` is the one map from changed paths and
+  libraries to device suites: 23 suites, 13 areas, unknown paths to a smoke set. The sweep and the
+  gate both read it, and `change-scope.py check` fails on a suite whose class, opt-in or fixture is
+  gone. `scripts/device-sweep.sh` does these things:
+  - pins the serial, installs from clean and keeps the screen on;
+  - closes dialogs that steal focus and provisions the lab host once;
+  - runs the suites through `test-hosts.sh suite`;
+  - reruns a suite once only for a known device-side setup failure, labelled;
+  - prints a table.
+
+  The crash smoke (`scripts/crash-smoke.sh`, which the crash sweep adds) is a script suite in every
+  area with screens. It runs last, on its own clean install, and never runs twice. Until the
+  script is on the branch, the sweep and the gate say so and skip it.
+- **Repeats on one processor move to CI.** PR Check's new **Repeat changed tests on one processor**
+  job runs the changed test classes five more times with `--cpus 1`, beside Build & Test. The
+  numbers that decided it are below.
+- **Expired fixture credentials.** Found by this unit's sweep: the tailnet's phone key and the
+  Nebula lab's certificates last a day. A sweep the day after the fixtures came up therefore failed
+  five tunnel suites with "authkey expired" and "Nebula CA certificate is invalid or expired", which
+  read as app failures. The sweep now reads when each credential ends: the key's end, which
+  `test-hosts.sh` now records, and the certificates' NotAfter. A suite whose credential would end
+  before the sweep could finish is reported "not run: fixture credentials expired", with the
+  `test-hosts.sh` command that renews it. The gate stops as "not run", not FAILED.
+- **The Dependabot checksum fixup runs again.** On #164 the
+  `dependabot-verification-metadata.yml` workflow ended in startup_failure, with no job and no check
+  (run 47682662668). Its annotation: "GitHub restricts `pull_request_target` on public repositories
+  by default. To allow the event trigger, configure an Actions policy." GitHub's docs say that
+  default was enforced from 2026-12-02. #162's run on Nov 30 was still "skipped". The fixup now runs
+  on `pull_request`, as GitHub recommends. The job's `permissions:` raises the read-only token that
+  Dependabot's runs start with, which GitHub allows for Dependabot. It is still limited to
+  Dependabot's own Gradle branches, checks out main, and reads only the version catalog from the
+  pull request. `test-workflow-guards.sh` fails on any workflow that triggers on
+  `pull_request_target`, and on a fixup open to other pull requests or checking out their code. Six
+  broken copies show it failing, and so does `main`'s file. The alternative was an owner setting
+  (Settings › Actions › Policies, an event policy allowing `pull_request_target`); with this change
+  none is needed.
+- **The gate's device step picks the device by `ANDROID_SERIAL` alone.** It also passed `--serial`,
+  and AGP 9.5 fails on a device that option matches: it removes the serial from Gradle's read-only
+  list, so the step died in 12 s with UnsupportedOperationException and 0 tests. The
+  disassembled task shows the `List.remove` on the `ListProperty`'s value. Found by the timing
+  runs, guarded in `test-local-pr-check.sh`.
+- **The gate can run under the machine lock itself.** On a shared machine it is heavy work that
+  needs the lock, and it relied on its caller to hold it. With `OMNITERM_MACHINE_LOCK` (a lock
+  command taking `status`, `try` and `release`) and `OMNITERM_MACHINE_LOCK_OWNER` set:
+  - a lock the owner already holds is used and left held, so no one can take it between the gate
+    and the caller's next job;
+  - a free one is taken before the first step and released when the gate ends, however it ends;
+  - one another owner holds stops the gate with "nothing ran".
+
+  Without them it takes no lock, and AGENTS.md says the caller must hold one.
+  `test-local-pr-check.sh` runs the gate against a stand-in lock another owner holds. On passing and
+  failing runs it checks that a free lock is taken and given back, and that a lock the caller held
+  is still the caller's afterwards. The first version released a lock its caller held. The
+  coordinator found that design gap, and the guard fails on that version.
+- **Release freeze** (AGENTS.md, `docs/RELEASE_RUNBOOK.md`). A release is the automatic `main`
+  prerelease. While one ships, new requests go to the next pull request, except a security fix or
+  "in this PR". A stable tag is made only when the owner says "prod release".
+
+## Measurements
+
+The one-processor repeats were measured on the 91 classes #162 and #163 changed, on an i5-10400:
+
+| Run | Five repeats | Per repeat |
+| --- | --- | --- |
+| Four workers | 1036 s | 3 min 27 s |
+| One processor (`--cpus 1`) | 1424 s | 4 min 41 s |
+
+The compile, on every processor first, took 36 s. One processor takes 1.37 times as long as four.
+On CI, Build & Test's five four-processor repeats of #162's 87 classes took 1102 s (18 min 22 s), so
+the one-processor job needs about 25 minutes for a change that size, plus setup. That runs beside
+Build & Test, which takes 34 min (#163) to 53 min (#162). Decision: the job runs on CI, and the push
+gate no longer runs the repeats (they took 23.5 of #162's 71 gate minutes). It has no class cap,
+because Build & Test's 60-minute limit binds first, at about 120 changed classes. This pull request
+changes no test class, so its own run of the job shows only the job's setup cost; the first large
+change confirms the estimate (backlog).
+
+## The gate on three real diffs
+
+Each base is this branch's head with one real change taken back out:
+- docs only: the README, WORK_PROGRESS and backlog changes of #163;
+- tests only: 24c2f6f, unit and instrumentation tests;
+- the app's tunnel code: 3a435a3's `TunnelManager.kt` and tests.
+
+Each run started with no record of earlier passes.
+
+| Step | Docs only (3 files) | Tests only (7 files) | Tunnel code (3 files) |
+| --- | --- | --- | --- |
+| secrets | 11 s | 6 s | 7 s |
+| docs | 0 s | 0 s | 0 s |
+| scripts | skipped | 20 s | 21 s |
+| allowlist | 1 s | 1 s | 1 s |
+| duplicates | skipped | skipped | 1 s |
+| tunnel (Go) | skipped | skipped | skipped |
+| vulnerabilities | 13 s | 11 s | 13 s |
+| updates (report) | 6 s | 0 s | 0 s |
+| device, API 35 | skipped | 3 min 45 s | 3 min 51 s |
+| crash-smoke | skipped (not on the branch yet) | skipped (not on the branch yet) | skipped (not on the branch yet) |
+| suites | skipped (none needed) | 10 min 56 s, 8 tunnel suites | 11 min 18 s, 8 tunnel suites and app-surfaces |
+| **total** | **31 s** | **15 min 22 s** | **15 min 53 s** |
+
+All three passed. The device step ran 144 instrumentation tests each time: 48 passed, and the 96
+E2e tests without their opt-in skipped. #162's passing gate took 71 minutes. The tests-only diff
+changes the tunnel E2e suites and `TunnelDeviceActions.kt`, so it selects the tunnel suites. Its
+JVM tests run, and are repeated, in PR Check.
+
+## Negative controls, each seen failing
+
+- **A vulnerable pin fails the gate.** `github.com/klauspost/compress` taken back to v1.20.1 in
+  `tunnel/`: the vulnerabilities step FAILED on GHSA-fpmh-frq8-7rj8 (high, fixed in 1.20.2), 2 min
+  16 s in. Nothing after it ran.
+- **An outdated pin that is not vulnerable is only reported.** This branch carries 10 updates
+  Dependabot would propose, such as golang.org/x/crypto v0.59.0 (v0.60.0 is out) and Roborazzi 1.80.0
+  (1.81.0). Every gate run listed them in `dependency-updates.txt` and passed. `--full` fails on
+  them, by design.
+- **A tunnel change selects the tunnel suites.** The tunnel diff's plan names the 8 tunnel suites and
+  the smoke set. `scripts/test-change-scope.py` pins it, shown failing against the old map, which
+  gave the app's tunnel code no smoke suites.
+- **An unchanged-input step is skipped and a changed one is not.** On the docs-only diff every build
+  step was skipped. The scans, the update report and the docs ran. The gate on this branch
+  against `main`, run twice: first 41 s with the scripts step run (20 of its inputs differ), then
+  20 s with it skipped ("its inputs are unchanged since it passed on 47d961136"), and the scans
+  still ran both times. `test-local-pr-check.sh` pins the same rule on a plan.
+- **Removing the vulnerability step fails a guard.** `scripts/test-local-pr-check.sh` builds broken
+  copies of the gate and fails each:
+  - the step left out of the push list;
+  - the step made skippable;
+  - the step left out of `--full`;
+  - govulncheck or the Go packages dropped;
+  - a scan's failure ignored;
+  - an option that could turn the scans off;
+  - a record consulted before the always-run list;
+  - the update check made blocking, or able to fail the push gate.
+
+  The same holds for the crash smoke: not a step, not right after the device tests, its failure
+  ignored, run twice, or a missing script failing the gate. It also holds for expired credentials
+  reported as FAILED.
+- **A planted failing crash smoke fails the gate.** An untracked `scripts/crash-smoke.sh` printed
+  "FATAL EXCEPTION: main (planted)" and exited 1. On the emulator, the gate's crash-smoke step ran it
+  once through `device-sweep.sh` on a clean install, showed its log tail, and FAILED. The gate stopped
+  there, 1 min 02 s in, and the suites never ran. `test-local-pr-check.sh` and
+  `test-device-sweep.sh` pin the step and the sweep. They fail on copies that drop the step, ignore
+  its failure, run it twice, or fail on a missing script.
+- **An expired Nebula CA is reported "not run", never run.** On the emulator, with a well-formed
+  Nebula configuration whose CA had expired an hour earlier, `device-sweep.sh --suite nebula`
+  exited 2 in 0 s. Its row read "not run: fixture credentials expired — run ./scripts/test-hosts.sh
+  nebula (nebula_config valid until 2026-12-07 05:14)", and logcat showed no instrumentation. The
+  real configuration was put back afterwards. `test-device-sweep.sh` and `test-change-scope.py` pin
+  the rule: an expired CA, a certificate ending mid-sweep, an expired or old tailnet key, and an
+  unreadable configuration are not run, and fresh ones are run. Both tests fail on the code before
+  the change.
+- **The gate's own snapshot no longer leaks into its self-tests.** Found by the first timing runs.
+  The gate exports `OMNITERM_GATE_SNAPSHOT`, and `test-change-scope.py` and
+  `test-local-pr-check.sh` read their scratch repositories as that snapshot. Any base that changes a
+  step input therefore failed "expected 'skip', got 'run'". Reproduced by running them with the
+  variable set, then fixed.
+- **The scans no longer read release graphs built from other files.** Found by the dogfood run after
+  merging #164. The gate reused the SBOMs in `build/` when nothing that resolves them differed from
+  the base. But `build/` is shared by every gate run whatever its record, and those SBOMs had been
+  built at 00:10 by a run with another state, before #164's catalog change. The scan passed on
+  graphs that lacked #164's new libraries. The gate now records what the SBOMs were built from next to
+  them (`build/omniterm-gate-sboms`, which a clean removes) and rebuilds them when there is no such
+  record or what resolves them changed since. `test-local-pr-check.sh` pins this on the gate's own
+  text: no record means a rebuild even with nothing differing from the base; a recorded build is
+  reused; a catalog change or `--fresh` rebuilds. It fails on three broken copies and on the gate
+  before the change.
+- **Uncommitted files no longer fail the gate's own plan test.** Found by the planted crash smoke:
+  `test-local-pr-check.sh` recorded every step but no suite before planning against the checkout, so
+  an untracked file that maps to a suite made its plan say "crash-smoke=run" and the gate stopped in
+  its scripts step. It now records the suites too, and passes with an untracked crash smoke and app
+  file in the checkout.
+
+## Device checks
+
+API 35 emulator (AVD `proc-api35`, serial `emulator-5582`), the repository's fixtures, debug build
+of this branch: `ANDROID_SERIAL=emulator-5582 ./scripts/device-sweep.sh --area tunnels`, after
+renewing the tailnet key and the Nebula lab (`test-hosts.sh tailnet-phone`, `nebula`):
+
+| Suite | Install | Executed | Failed | Time | Result |
+| --- | --- | --- | --- | --- | --- |
+| proxmox-tailnet | clean, lab host | 1 | 0 | 20 s | passed |
+| vpn | clean, lab host | 1 | 0 | 216 s | passed |
+| tailscale | clean, lab host | 1 | 0 | 27 s | passed |
+| nebula | clean, lab host | 1 | 0 | 49 s | passed |
+| share-wireguard | clean, lab host | 1 | 0 | 134 s | passed |
+| share-tailscale | clean, lab host | 1 | 0 | 22 s | passed |
+| share-nebula | clean, lab host | 1 | 0 | 12 s | passed |
+| access | clean, Access fixture library, lab host | 1 | 0 | 132 s | passed |
+
+The sweep took 678 s. The same sweep a day after the fixtures came up, before the renewal, failed
+proxmox-tailnet, tailscale and share-tailscale ("authkey expired") and nebula and share-nebula
+("Nebula CA certificate is invalid or expired"). Those failures led to the credential check above.
+`--suite paste-confirm` (newly mapped) passed in 46 s. The tests-only and tunnel-code timing runs
+above ran the same 8 suites again, all passing, after the shared Headscale moved to 0.29.8 with
+fresh tailnet keys.
+
+# The owner's 2026-12-01 fixes, and retry in Fleet (owner, 2026-12-04)
+
+The record of this pull request, from `main` at c3ab905. The owner's report of 2026-12-01 (Term,
+the host sort, a renamed tunnel, the control-mode "i"), one backlog row (Host Scan's name lookup),
+the Fleet ask of 2026-12-04 ("in fleet mode when a command execution fails add an option to retry
+(individually as well as retry all failed)") and one test that failed now and then. An app pull
+request; the lane is "app (owner's fixes)".
+
+## User-visible changes
+
+- **Term lists every host's sessions.** The top of Term's list has **All hosts** (the default) and
+  **This host**. All hosts lists the open and saved sessions of every host, so a session left
+  running on another host is one tap away; This host is the list as it was. The choice is
+  remembered and a backup brings it back.
+- **The host sort runs either way.** The Hosts sort menu offers each order both ways: Name (A to Z,
+  Z to A), Status (online first, offline first), Health (lowest score first, highest first),
+  Latency (fastest first, slowest first), CPU use and Memory use (highest first, lowest first).
+  Hosts without a reading stay last either way. Remembered, and in backups.
+- **A renamed tunnel shows its new name at once** on every badge (host list, host bars, Term's
+  cards and panes, Fleet, bookmarks, port forwards, Proxmox, shares) and in a "tunnel is down"
+  reason, without restarting the tunnel.
+- **The "i" next to "Attach in control mode" opens on a tap** and says what control mode does
+  first: it keeps every line of output, so scrolling back, Find in terminal and Copy all have all
+  of it. Then why, when to turn it on or leave it off, and that it is experimental, with a Close
+  button. It is a full-size button (48 dp).
+- **Host Scan gives up on a device's name after about a second** for every device without one,
+  instead of waiting several seconds on each.
+- **Retry in Fleet.** When a run ends, each host that failed or was not run has **Retry** on its
+  card, and the run has **Retry all failed (N)**. A retry, after the usual confirmation, runs the
+  same command with the same values (or pushes the same file) on those hosts only, the way the run
+  ran: with sudo (asked again), in tmux or not, in the same rolling batches stopping at the same
+  failures, within the same time limit, whatever Broadcast's switches say now. Hosts with Auto
+  refresh off are tried too, and a host behind a tunnel goes through it as always. A retry is the
+  run's next attempt on each host: its card says **Attempt 2**, the run's report and History keep
+  every attempt, and the run counts a host by its last one. It is no longer a run of its own.
+- **Retry from History**, also for runs Tasker, a schedule, an alert or an AI assistant started:
+  a run with failed hosts offers Retry on each and Retry all failed; the run comes back onto the
+  cards and retries as above. Not offered for a push (the file is not kept) or for a command whose
+  typed or AI-given `{{placeholder}}` values are not kept; the details say why.
+
+## Fixes
+
+### Term: all hosts' sessions (item 1)
+
+Term listed only the selected host's sessions, and other hosts' sessions only in the OPEN menu.
+`TermSessionScope` (`All`, the default, or `ThisHost`) decides what the list shows
+(`inTermScope`), saved as `term_session_scope` and carried by backups.
+
+### The host sort's direction (item 2), and a setting put back for a moment (item 7)
+
+`sortHosts` had one direction per order. `SortDirection` (`Natural`, `Reversed`) is saved as
+`host_sort_direction`, carried by backups; `sortedByReading` keeps hosts without a reading last
+either way, and ties keep name order. The menu is built by the shared `SortMenuItems`, which the
+Files and share-browser sort menus now use too (they already offered both directions).
+
+The flaky `FleetRollingRunRobolectricTest.aRunAllowingAShareOfFailuresGoesOnUntilMoreHaveFailed`
+had a real cause in the app: a setter shows its value at once and writes it in the background, and
+the model re-reads every setting from each list the database sends. A list read before a write
+landed (the one the batch size's write sent, while the failure share's write was still on its way)
+put the old value back, so the failure share read 0 for a moment after 25 was picked and a run
+started in that moment stopped at the first failure. `SettingWrites` keeps each saved value over
+such lists until the database holds it (a failed write lets the stored value back); every setting
+goes through it.
+
+### A renamed tunnel's name (item 3)
+
+A running tunnel kept the name it started with (`TunnelManager`'s running entry and its status),
+and every badge read that copy. Names are now looked up by tunnel ID when shown:
+`TunnelManager.names` follows the saved tunnels, `LiveRoutes.route` takes the names, and Nebula's
+messages use them too. Saving a new name rechecks the hosts and shares whose "tunnel is down"
+reason names it.
+
+### The control-mode "i" (item 4)
+
+It was a tooltip that opened only on a long press, on an 18 dp icon. The shared `InfoHint`
+(in `OmniComponents.kt`) is a 48 dp button that opens the explanation in a dialog with Close.
+
+The owner, 2026-12-07: "the control mode description is actually not meaningful, doesn't say what
+it does". It described the mechanism. The title is now the option's name, and the text leads with
+the result. Each claim was checked against the code. A regular attach takes tmux's drawn screen,
+and output faster than the connection carries is skipped (`resyncTmuxScrollbackFor`'s note).
+Scrolling back refetches the skipped lines from tmux's history, but Find in terminal and Copy all
+read the local scrollback (`terminalMatchesFor`, `terminalBufferTextFor`) and miss them until then.
+Control mode streams every line, up to the scrollback size in Settings (`terminalScrollbackLimit`).
+It follows one pane (`activePaneId`). The choice is kept per host (`tmuxControlModeFor`), and a
+resumed session keeps its own (`PersistentSessionEntity.controlMode`). The dialog was checked on
+the emulator at font scale 1.0 and 2.0.
+
+### Host Scan's reverse DNS limit (backlog)
+
+The JDK resolver takes no timeout and does not stop when interrupted, so the 1.2 s limit around it
+waited for the resolver's own give-up (seconds) on every device without a name.
+`boundedReverseDns` runs the lookup outside the caller and returns at the limit; the backlog row is
+marked done.
+
+### Retry in Fleet (owner, 2026-12-04)
+
+A retry was a new run (source "Retry") from Broadcast's current switches, and History could not
+retry. Now a retry is the run's next attempt: `fleet_run_hosts` has an `attempt` column (part of
+its key) and `fleet_runs` keeps the run's options (`inTmux`, `batchSize`, `stopOnFailure`,
+`failurePercent`, `timeoutMs`; sudo was kept already), database version 34 with a migration that
+makes every saved result attempt 1. `FleetRunOptions` carries the options, `FleetRetry` decides
+which hosts and which saved runs can be retried, and the batch loop (`runFleetHosts`) runs a first
+run and a retry alike, each attempt in tmux with its own session. Backups carry attempts and
+options. The History list counts each host by its last attempt.
+
+Found on the emulator after merging main (2026-12-07): History, asked to open a run that was not in
+its list yet (a run saved a moment earlier, as a link from Recent calls or a Tasker run can be),
+gave up at once and showed the list, so the run's Retry never appeared. It now waits up to 3 s for
+the run, and each new list restarts the wait. `E2eRollingFleetTest` asks for the Tasker run before
+saving it: on the old code it failed at that step every time, and it passes with the change.
+
+## Tests
+
+Every new test was run against the code before the fix first, in a copy of the tree with the old
+code put back, and failed there:
+
+| Test | Failed before the fix with |
+| --- | --- |
+| `TermSessionScopeTest.allHostsIsTheDefault...` | host B listed none of host A's sessions |
+| `TermHostViewRobolectricTest.underAllHostsASecondHostListsTheFirstsSession...` | host B's list never showed host A's saved session |
+| `HostListTest` (5 "the other way" tests) | the order ran the one fixed way |
+| `SettingWritesTest` (2 tests) | the failure share read 0 after 25; an older save won over a newer |
+| `TunnelRenameRobolectricTest` | badges kept the old name |
+| `InfoHintRobolectricTest` | the "i" was 14 dp wide and a tap opened nothing |
+| `ReverseDnsTimeoutTest.aLookupThatIgnoresItsInterrupt...` | gave up after 3017 ms, not at 200 ms |
+| `FleetRetryRobolectricTest` | no Retry on a failed card |
+| `FleetRunHistoryRobolectricTest.aRetryIsTheNextAttempt...` | the retry was a run of its own |
+| `FleetRunHistoryRobolectricTest.aRetryRunsTheWayItsRunRan...` | the retry ran in tmux after the switch changed |
+| `FleetRunHistoryRobolectricTest.aRunAnotherAppStarted...` | History had no retry |
+
+Three earlier `TermHostViewRobolectricTest` tests that keep one host's sessions off another's list now pick This host.
+`FleetRetryRulesTest` covers which runs and hosts can be retried; `HistoryBackupRobolectricTest`,
+`BackupCoverageTest` and the device `AppDatabaseMigrationTest` cover the new columns.
+
+## Device checks
+
+On an API 35 emulator (AVD `f1-api35`, serial `emulator-5588`) against the repository's fixture
+hosts (`./scripts/test-hosts.sh suite ...`); every screenshot was looked at.
+
+| Suite | Result | What it shows |
+| --- | --- | --- |
+| `E2eTermScopeTest` (new) | OK, 8 s | Term on a second host lists the demo host's running session under **All hosts**, and not under **This host**; the choice is saved. The "i" next to "Attach in control mode" is 48 dp and a tap opens the explanation with Close. |
+| `E2eRollingFleetTest` | OK, 20 s | A run fails on one host and leaves the other not run: each card has **Retry** and the run **Retry all failed (2)**. Retrying one host makes its card **Attempt 2**, then **Retry all failed (1)** retries the other; History keeps both attempts in one run. A failed Tasker run in History offers **Retry all failed (1)** and its retry ends as attempt 2 of that run. |
+| `E2eVpnTunnelTest` | OK, 218 s | A host's tunnel badge shows the tunnel's new name right after a rename on the VPN tunnels screen, while the tunnel keeps running. |
+| `E2eHostSortTest` | OK | CPU and memory sorts both ways, hosts without a reading last, in Light and Dark. |
+| `E2eBackupRestoreSettingsTest` | OK | A backup made with the settings changed (the host sort and its direction, Term's All hosts / This host among them) brings each back after an uninstall and a clean install. |
+| `AppDatabaseMigrationTest` | OK, 18 tests | Every older database up to version 34, with saved run results becoming attempt 1. |
+
+`android layout` on Term's connect card: the "i" button's bounds are 126 x 126 px at density 420,
+which is 48 dp, and the "Attach in control mode" row is 48 dp tall; a tap at its centre opened the
+explanation.
+
+Notes from the runs: the migration suite's version-26 test inserted a run result without the new
+`attempt` column and was updated; the host sort suite needs no other host at its fixture address
+(the demo host that earlier suites leave is one, so it ran after the app's data was cleared); a
+retried card's "Attempt 2" label got a gap before the status after the first pictures showed it
+touching.
+
 # Crash fixes: the owner's 2026-12-01 report on v0.9.300-main.1
 
 The record of this pull request, from main after #162: two crashes the owner hit on the

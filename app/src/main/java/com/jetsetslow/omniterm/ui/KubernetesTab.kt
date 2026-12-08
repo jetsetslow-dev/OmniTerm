@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -37,7 +36,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,7 +77,7 @@ internal fun KubernetesTab(viewModel: AppViewModel, srv: ServerEntity) {
     val key = viewModel.kubeKey(id)
     val snapshot = viewModel.kubeSnapshots[key]
     val error = viewModel.kubeErrors[key]
-    LaunchedEffect(key) {
+    SafeLaunchedEffect(key) {
         if (viewModel.kubeSnapshots[key] == null && viewModel.kubeLoading[key] != true) viewModel.loadKubernetes(srv)
     }
     Column(Modifier.fillMaxSize()) {
@@ -202,7 +200,7 @@ private fun KubeImportDialog(contexts: List<KubeContextConfig>, onDismiss: () ->
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.kube_import_title)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScrollWithIndicators(rememberScrollState())) {
                 Text(
                     stringResource(
                         if (contexts.any { it.unsupported == null }) R.string.kube_import_explainer else R.string.kube_import_none,

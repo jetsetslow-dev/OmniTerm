@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 class AppDatabaseMigrationTest {
     private companion object {
         /** Keep in step with AppDatabase's @Database(version = …). */
-        const val CURRENT_VERSION = 33
+        const val CURRENT_VERSION = 35
     }
 
     @get:Rule
@@ -354,7 +354,7 @@ class AppDatabaseMigrationTest {
                 assertEquals(0, cursor.getInt(0))
             }
             db.execSQL("INSERT INTO fleet_runs (runKey, startedAt, finishedAt, command, scriptName, source) VALUES ('abc', 1, 2, 'uptime', NULL, 'fleet')")
-            db.execSQL("INSERT INTO fleet_run_hosts (runId, serverId, serverName, status, note, output, truncated) VALUES (1, 3, 'nas', 'Success', NULL, 'up', 0)")
+            db.execSQL("INSERT INTO fleet_run_hosts (runId, serverId, attempt, serverName, status, note, output, truncated) VALUES (1, 3, 1, 'nas', 'Success', NULL, 'up', 0)")
             db.query("SELECT r.command, h.serverName, h.output FROM fleet_runs r JOIN fleet_run_hosts h ON h.runId = r.id").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals("uptime", cursor.getString(0))
@@ -721,6 +721,49 @@ class AppDatabaseMigrationTest {
     }
 
     /**
+     * One upgrade to 34, with a Fleet run saved before: each host's result is its first attempt, the
+     * run ran plainly with every host at once, and a retry can then add a host's second attempt
+     * beside its first (owner, 2026-12-04).
+     */
+    @Test
+    fun migrationToThirtyFourMakesEverySavedResultTheFirstAttempt() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-33-fleet-attempts"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 33).use { db ->
+            db.execSQL(
+                "INSERT INTO fleet_runs (id, runKey, startedAt, finishedAt, command, scriptName, source, pushedFile, sudo) " +
+                    "VALUES (3, 'run-a', 1000, 2000, 'uptime', NULL, 'automation', NULL, 0)"
+            )
+            db.execSQL(
+                "INSERT INTO fleet_run_hosts (runId, serverId, serverName, status, note, output, truncated) VALUES " +
+                    "(3, 7, 'nas', 'Success', NULL, 'up', 0), (3, 8, 'pi', 'Failure', 'Exited with status 1.', '', 0)"
+            )
+        }
+        helper.runMigrationsAndValidate(databaseName, 34, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            db.query("SELECT serverId, attempt, status, note, output FROM fleet_run_hosts WHERE runId = 3 ORDER BY serverId").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(listOf("7", "1", "Success", null, "up"), (0..4).map { cursor.getString(it) })
+                assertTrue(cursor.moveToNext())
+                assertEquals(listOf("8", "1", "Failure", "Exited with status 1.", ""), (0..4).map { cursor.getString(it) })
+            }
+            db.query("SELECT source, inTmux, batchSize, stopOnFailure, failurePercent, timeoutMs FROM fleet_runs WHERE id = 3").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("automation", cursor.getString(0))
+                assertEquals("a saved run ran plainly, every host at once", listOf(0L, 0L, 0L, 0L, 0L), (1..5).map { cursor.getLong(it) })
+            }
+            db.execSQL(
+                "INSERT INTO fleet_run_hosts (runId, serverId, attempt, serverName, status, note, output, truncated) " +
+                    "VALUES (3, 8, 2, 'pi', 'Success', NULL, 'ok', 0)"
+            )
+            db.query("SELECT attempt, status FROM fleet_run_hosts WHERE runId = 3 AND serverId = 8 ORDER BY attempt").use { cursor ->
+                assertEquals("the retry is kept beside the first attempt", 2, cursor.count)
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /**
      * One upgrade to 33, with a share, a host and an open alert with its history saved before: the
      * share still connects directly and can then be given a tunnel, as a host can; the host is still
      * checked by itself and can then be left alone; the alert and its history were never paused, and
@@ -771,11 +814,12 @@ class AppDatabaseMigrationTest {
                 assertTrue("an upgraded share still connects directly", cursor.isNull(4))
                 assertEquals("", cursor.getString(5))
             }
-            db.query("SELECT tags, tmuxControlMode, autoRefresh FROM servers WHERE name = 'nas'").use { cursor ->
+            db.query("SELECT tags, tmuxControlMode, autoRefresh, inFleet FROM servers WHERE name = 'nas'").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals("prod", cursor.getString(0))
                 assertEquals(1, cursor.getInt(1))
                 assertEquals("an upgraded host is still checked by itself", 1, cursor.getInt(2))
+                assertEquals("and still in Fleet (database 35)", 1, cursor.getInt(3))
             }
             db.execSQL(
                 "INSERT INTO tunnels (id, name, kind, config, createdAt, directWifi, nodeState) " +
@@ -806,6 +850,37 @@ class AppDatabaseMigrationTest {
             db.query("SELECT pausedAt FROM active_alerts WHERE id = 9").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals(3000L, cursor.getLong(0))
+            }
+        }
+        context.deleteDatabase(databaseName)
+    }
+
+    /** Database 35: every host saved before is in Fleet, as it was, and can be left out. */
+    @Test
+    fun migrationToThirtyFiveKeepsEveryHostInFleet() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val databaseName = "migration-34-in-fleet"
+        context.deleteDatabase(databaseName)
+        helper.createDatabase(databaseName, 34).use { db ->
+            db.execSQL(
+                "INSERT INTO servers (name, host, port, username, serverColor, authType, sudoPassword, notes, keepAlive, " +
+                    "sshCompression, persistentSession, proxyCommand, proxyType, proxyHost, proxyPort, proxyUser, proxyPassword, " +
+                    "agentForwarding, healthScore, lastLatency, status, authStatus, tunnelHost, tags, tmuxControlMode, autoRefresh) VALUES ('nas', " +
+                    "'192.168.1.5', 22, 'u', 'Default', 'password', '', '', 30, 0, 1, '', 'none', '', 0, '', '', 0, -1, 0, 'offline', " +
+                    "'unknown', '', 'prod', 1, 0)"
+            )
+        }
+        helper.runMigrationsAndValidate(databaseName, 35, true, *AppDatabase.ALL_MIGRATIONS).use { db ->
+            db.query("SELECT tags, autoRefresh, inFleet FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("prod", cursor.getString(0))
+                assertEquals("auto refresh as it was", 0, cursor.getInt(1))
+                assertEquals("in Fleet, as before", 1, cursor.getInt(2))
+            }
+            db.execSQL("UPDATE servers SET inFleet = 0 WHERE name = 'nas'")
+            db.query("SELECT inFleet FROM servers WHERE name = 'nas'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0, cursor.getInt(0))
             }
         }
         context.deleteDatabase(databaseName)

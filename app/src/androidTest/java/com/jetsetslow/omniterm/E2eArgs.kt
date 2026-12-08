@@ -24,6 +24,13 @@ internal object E2eArgs {
     }
 
     /**
+     * The tailnet suites' control server: the repository's Headscale fixture (the computer's
+     * 127.0.0.1:8085, which the emulator reaches as 10.0.2.2), or another one given as
+     * `ts_control=http://…`, such as an older or newer Headscale started beside it with its own key.
+     */
+    fun tailnetControl(): String = get("ts_control") ?: "http://10.0.2.2:8085"
+
+    /**
      * The private fixture file [name] stands for, such as a Nebula identity: `suite` copies it into
      * the app's own files and passes only its file name. It is removed as it is read, so it never
      * outlives the run, and its content is never an argument.

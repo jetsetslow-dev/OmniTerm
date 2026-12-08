@@ -47,7 +47,7 @@ internal fun AppRule.tunnelBroadcast(
 
 /** The tunnel host [serverId]'s connections go through now, the one its badge names; null for none. */
 internal fun liveTunnelOf(serverId: Int): LiveRoute? =
-    LiveRoutes.route(LiveRoutes.through.value, TunnelManager.statuses.value, LiveRoutes.host(serverId))
+    LiveRoutes.route(LiveRoutes.through.value, TunnelManager.statuses.value, TunnelManager.names.value, LiveRoutes.host(serverId))
 
 private fun badgeOf(tunnelName: String) = hasContentDescription("Connected through tunnel $tunnelName")
 
@@ -109,6 +109,13 @@ internal fun AppRule.assertTunnelDown(vm: AppViewModel, serverId: Int, shot: Str
         waitUntil(15_000) { showsNode(hasTestTag("server.tunnelDown.$serverId")) }
         waitUntil(15_000) { showsNode(hasText("Offline (tunnel down)", substring = true)) }
         assertTrue(showsNode(hasText("Open VPN tunnels")))
+        // Checking this host again — the poll's next interval, or a refresh — must keep saying
+        // why its tunnel is down: the reason is the truth, the check is progress, not a different
+        // state that hides it while it runs.
+        runOnUiThread { vm.refreshServer(serverId) }
+        waitUntil(10_000) { var connecting = false; runOnUiThread { connecting = vm.servers.value.single { it.id == serverId }.status == "connecting" }; connecting }
+        waitUntil(10_000) { showsNode(hasTestTag("server.tunnelDown.$serverId")) }
+        waitUntil(10_000) { showsNode(hasText("Offline (tunnel down)", substring = true)) }
         shot?.let { saveScreen(it) }
     }
 }
@@ -152,7 +159,7 @@ internal fun AppRule.assertHostPing(vm: AppViewModel, host: ServerEntity, tunnel
 
 /** The tunnel network share [shareId]'s connections ([use], or any of them) go through now; null for none. */
 internal fun liveTunnelOfShare(shareId: Int, use: String? = null): LiveRoute? =
-    LiveRoutes.route(LiveRoutes.through.value, TunnelManager.statuses.value, LiveRoutes.share(shareId), use)
+    LiveRoutes.route(LiveRoutes.through.value, TunnelManager.statuses.value, TunnelManager.names.value, LiveRoutes.share(shareId), use)
 
 private fun shareCard(shareId: Int) = hasAnyAncestor(hasTestTag("share.card.$shareId"))
 

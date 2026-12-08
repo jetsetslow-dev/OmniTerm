@@ -14,8 +14,10 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.decodeSessionNotificationPayload
+import java.util.concurrent.atomic.AtomicInteger
 
 class SessionService : Service() {
     companion object {
@@ -33,6 +35,45 @@ class SessionService : Service() {
         private const val SESSION_NOTIFICATION_TEXT = "Background SSH session — tap to resume."
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
         private const val WAKE_LOCK_RENEW_MS = 5 * 60 * 1000L
+
+        /** Foreground starts sent to the service that its onStartCommand has not taken yet. */
+        private val startsOnTheirWay = AtomicInteger(0)
+
+        /**
+         * Starts the service in the foreground, or updates it, with the notification rows for
+         * [sessions] (encodeSessionNotificationPayload). Throws when Android refuses the start.
+         */
+        fun update(context: Context, sessions: ArrayList<String>) = startInForeground(
+            context,
+            Intent(context, SessionService::class.java)
+                .setAction(ACTION_UPDATE_SESSIONS)
+                .putStringArrayListExtra(EXTRA_SESSIONS, sessions),
+        )
+
+        /**
+         * Stops the service. While a foreground start is still on its way to it, stopService would
+         * bring it down before it called startForeground, and Android then ends the app; the stop
+         * goes after that start instead, through the service itself.
+         */
+        fun stop(context: Context) {
+            if (startsOnTheirWay.get() > 0) {
+                val queued = runCatching {
+                    startInForeground(context, Intent(context, SessionService::class.java).setAction(ACTION_STOP))
+                }.isSuccess
+                if (queued) return
+            }
+            context.stopService(Intent(context, SessionService::class.java))
+        }
+
+        private fun startInForeground(context: Context, intent: Intent) {
+            startsOnTheirWay.incrementAndGet()
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (refused: Exception) {
+                startsOnTheirWay.decrementAndGet()
+                throw refused
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -55,6 +96,20 @@ class SessionService : Service() {
         }
 
         createNotificationChannel()
+
+        // The app starts this service with startForegroundService for every action but the
+        // notification's own buttons, and Android then ends the whole app (an uncatchable "did not
+        // then call Service.startForeground()") if the service stops before calling startForeground.
+        // So such a start goes into the foreground first, even one that only stops the service
+        // again: an update that lists no sessions, a stop, or a start whose session ended meanwhile.
+        if (intent.action != ACTION_DISCONNECT_SESSION && intent.action != ACTION_DISCONNECT_ALL) {
+            startsOnTheirWay.updateAndGet { (it - 1).coerceAtLeast(0) }
+            if (!enterForeground()) {
+                releaseWakeLock()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        }
 
         when (intent.action) {
             ACTION_STOP -> {
@@ -83,16 +138,17 @@ class SessionService : Service() {
             else -> {} // First start or unrecognised action — fall through to startMainForeground
         }
 
-        try {
-            startMainForeground()
-            refreshWakeLock()
-        } catch (t: Throwable) {
-            android.util.Log.w("SessionService", "Unable to start foreground session service", t)
-            releaseWakeLock()
-            stopSelf()
-            return START_NOT_STICKY
-        }
+        refreshWakeLock()
         return START_NOT_STICKY
+    }
+
+    /** Shows the service's notification and makes it a foreground service; false when Android refused. */
+    private fun enterForeground(): Boolean = try {
+        startMainForeground()
+        true
+    } catch (t: Throwable) {
+        android.util.Log.w("SessionService", "Unable to start foreground session service", t)
+        false
     }
 
     private fun cleanupAndStop() {

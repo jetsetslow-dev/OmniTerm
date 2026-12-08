@@ -240,7 +240,7 @@ class E2eProxmoxTest {
             clean()
             val saved = CompletableDeferred<String?>()
             composeRule.runOnUiThread {
-                vm.saveTailscaleTunnel(null, tunnelName, TailscaleSettings("http://10.0.2.2:8085", tsKey, "omniterm-pve-$stamp"), emptyList()) { saved.complete(it) }
+                vm.saveTailscaleTunnel(null, tunnelName, TailscaleSettings(E2eArgs.tailnetControl(), tsKey, "omniterm-pve-$stamp"), emptyList()) { saved.complete(it) }
             }
             assertEquals(null, withTimeout(15_000) { saved.await() })
             await("tunnel saved", 15_000) { vm.tunnels.value.any { it.name == tunnelName } }

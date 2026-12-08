@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -109,6 +110,7 @@ type tailscale struct {
 	url       string
 	refused   string // the control server's refusal: the tunnel has failed
 	note      string // what the user should know that does not stop the tunnel
+	advised   string // what the user should know about the control server, kept while running
 	ips       string
 	rx, tx    int64
 	shake     int64
@@ -183,6 +185,7 @@ func StartTailscale(conf string, dir string, store StateStore, waitMs int) (*Tun
 	}
 	go ts.watch(ctx)
 	go ts.poll(ctx)
+	go ts.checkControl(ctx, c.ControlURL, controlCheckClient())
 	live.add(ts)
 
 	deadline := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
@@ -508,6 +511,25 @@ func (ts *tailscale) problem() string {
 		return ts.refused
 	}
 	return ts.note
+}
+
+// checkControl asks the control server once whether it is a Headscale too old for mixed Tailscale
+// versions ([headscaleAdvice]), without delaying the start.
+func (ts *tailscale) checkControl(ctx context.Context, control string, client *http.Client) {
+	advice := headscaleAdvice(ctx, control, client)
+	if advice == "" {
+		return
+	}
+	ts.mu.Lock()
+	ts.advised = advice
+	ts.mu.Unlock()
+	ts.pulse()
+}
+
+func (ts *tailscale) advice() string {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	return ts.advised
 }
 
 func (ts *tailscale) addresses() string {

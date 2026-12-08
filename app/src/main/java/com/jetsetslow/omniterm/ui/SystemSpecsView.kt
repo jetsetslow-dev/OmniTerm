@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -144,7 +143,7 @@ fun SystemSpecsContent(
                         Text(stringResource(R.string.reading_system_specs), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = OmniTextSize.Meta)
                     }
                 }
-                else -> LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                else -> OverflowLazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.error?.let { error ->
                         item { Text(stringResource(R.string.could_not_read_specs, error), color = OmniTheme.status.error, fontSize = OmniTextSize.Meta) }
                     }
@@ -294,7 +293,7 @@ fun SystemSpecsDialog(viewModel: AppViewModel) {
 /** Monitor › Specs: reads the selected host's specs the first time it is shown. */
 @Composable
 fun SpecsTab(viewModel: AppViewModel, srv: ServerEntity) {
-    androidx.compose.runtime.LaunchedEffect(srv.id) {
+    SafeLaunchedEffect(srv.id) {
         val state = viewModel.systemSpecs[srv.id]
         if (state?.specs == null && state?.loading != true) viewModel.loadSystemSpecs(srv)
     }

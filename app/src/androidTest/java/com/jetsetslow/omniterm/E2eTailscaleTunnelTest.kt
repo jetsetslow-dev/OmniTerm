@@ -44,6 +44,13 @@ import org.junit.Test
  * Run with `./scripts/test-hosts.sh suite E2eTailscaleTunnelTest omniterm_e2e_tailscale=yes ts_key
  * ts_behind user pass` (the key and address are written by `./scripts/test-hosts.sh up` or
  * `tailnet`). Everything it adds is removed again.
+ *
+ * [anOldHeadscaleIsNamedOnTheTunnelCard] needs a Headscale older than 0.29.8, which the fixture is
+ * not: any one the emulator reaches, for example
+ * `docker run -d -p 127.0.0.1:8095:8080 -v <its config>:/etc/headscale/config.yaml:ro
+ * headscale/headscale:0.27.1 serve`, then `./scripts/test-hosts.sh suite
+ * E2eTailscaleTunnelTest#anOldHeadscaleIsNamedOnTheTunnelCard omniterm_e2e_ts_old_headscale=yes
+ * ts_old_control=http://10.0.2.2:8095`.
  */
 class E2eTailscaleTunnelTest {
     @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
@@ -63,7 +70,7 @@ class E2eTailscaleTunnelTest {
         fun has(tag: String) = composeRule.showsNode(hasTestTag(tag))
         val stamp = System.currentTimeMillis().toString().takeLast(6)
         val tunnelName = "E2E Tailnet $stamp"
-        val control = "http://10.0.2.2:8085"
+        val control = E2eArgs.tailnetControl()
         val added = mutableListOf<Int>()
 
         fun broadcast(serverId: Int, command: String) = composeRule.tunnelBroadcast(vm, serverId, command)
@@ -147,6 +154,9 @@ class E2eTailscaleTunnelTest {
             assertTrue(TunnelManager.statuses.value.getValue(waiting.id).authUrl.startsWith(control))
             composeRule.waitUntil(10_000) { has("vpn.signin.${waiting.id}") }
             composeRule.onNodeWithTag("vpn.status.${waiting.id}").assert(hasText("Waiting for you to sign in", substring = true))
+            // The fixture's Headscale is 0.29.8 or newer, so the first tunnel, which asked it long
+            // ago, has nothing to say about it.
+            assertEquals("", TunnelManager.statuses.value[tunnel.id]?.advice.orEmpty())
             val stranded = addHost("E2E TS stranded $stamp", "127.0.0.1", 2201, waiting.id)
             val (strandedStatus, strandedOut) = broadcast(stranded, "echo ts-$stamp-stranded")
             assertFalse("never reached directly: $strandedOut", strandedOut.contains("ts-$stamp-stranded"))
@@ -160,6 +170,49 @@ class E2eTailscaleTunnelTest {
                 added.forEach { id -> vm.servers.value.find { it.id == id }?.let { vm.deleteServer(it) } }
             }
             composeRule.waitUntil(15_000) { vm.servers.value.none { it.id in added } }
+            vm.tunnels.value.filter { it.name.endsWith(stamp) }.forEach { t ->
+                var done: String? = "pending"
+                composeRule.runOnUiThread { vm.deleteTunnel(t.id) { done = it } }
+                composeRule.waitUntil(15_000) { done != "pending" }
+            }
+        }
+    }
+
+    /**
+     * A Tailscale tunnel whose control server is a Headscale older than 0.29.8 says so on its card,
+     * with the fix, and it is only a note: the tunnel still waits for its sign-in (no key is needed
+     * for the check). Screenshot `tailscale-old-headscale`.
+     */
+    @Test fun anOldHeadscaleIsNamedOnTheTunnelCard() {
+        assumeTrue(E2eArgs.on("omniterm_e2e_ts_old_headscale"))
+        val control = E2eArgs.require("ts_old_control")
+        val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
+        composeRule.runOnUiThread { vm.isAppLocked = false }
+        fun has(tag: String) = composeRule.showsNode(hasTestTag(tag))
+        val stamp = System.currentTimeMillis().toString().takeLast(6)
+        val name = "E2E Old Headscale $stamp"
+        val screenshotsBlocked = composeRule.allowE2eScreenshots(vm)
+        try {
+            var saved: String? = "pending"
+            composeRule.runOnUiThread {
+                vm.saveTailscaleTunnel(null, name, TailscaleSettings(control, "", "omniterm-e2e-o$stamp"), emptyList()) { saved = it }
+            }
+            composeRule.waitUntil(15_000) { saved != "pending" }
+            assertEquals(null, saved)
+            composeRule.waitUntil(15_000) { vm.tunnels.value.any { it.name == name } }
+            val tunnel = vm.tunnels.value.single { it.name == name }
+            composeRule.runOnUiThread { vm.navigateTo(Screen.VpnTunnels) }
+            composeRule.waitUntil(15_000) { has("vpn.connect.${tunnel.id}") }
+            composeRule.onNodeWithTag("vpn.connect.${tunnel.id}").performScrollTo().performClick()
+            composeRule.waitUntil(60_000) { TunnelManager.statuses.value[tunnel.id]?.state == TunnelStates.NEEDS_LOGIN }
+            composeRule.waitUntil(20_000) { has("vpn.advice.${tunnel.id}") }
+            composeRule.onNodeWithTag("vpn.advice.${tunnel.id}").performScrollTo()
+                .assert(hasText("Update Headscale to 0.29.8 or newer.", substring = true))
+            assertEquals("", TunnelManager.statuses.value.getValue(tunnel.id).problem)
+            composeRule.waitUntil(10_000) { has("vpn.signin.${tunnel.id}") }
+            composeRule.saveScreen("tailscale-old-headscale")
+        } finally {
+            runCatching { composeRule.blockE2eScreenshots(vm, screenshotsBlocked) }
             vm.tunnels.value.filter { it.name.endsWith(stamp) }.forEach { t ->
                 var done: String? = "pending"
                 composeRule.runOnUiThread { vm.deleteTunnel(t.id) { done = it } }

@@ -10,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -22,14 +21,12 @@ import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -90,8 +87,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.semantics.Role
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -132,25 +127,34 @@ import com.jetsetslow.omniterm.ui.theme.TerminalPalette
 import com.jetsetslow.omniterm.ui.theme.terminalPalette
 
 /**
- * [srv]'s own sessions: open in the background, and saved tmux sessions to resume, with a new
- * session (and its tmux choice) below. Other hosts' sessions are in the header's Open menu.
+ * The sessions open in the background and the saved tmux sessions to resume: every host's, or
+ * [srv]'s alone ([TermSessionScope], picked at the top), with a new session on [srv] (and its tmux
+ * choice) below.
  */
 @Composable
 private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
     val chrome = shellChromePalette()
-    val sessions = viewModel.activeSessions.filter { it.serverId == srv.id }
+    val scope = viewModel.termSessionScope
+    val sessions = viewModel.activeSessions.inTermScope(scope, srv.id) { it.serverId }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
-    val restorableSessions = viewModel.resumableSavedSessions.filter { it.serverId == srv.id }
+    val restorableSessions = viewModel.resumableSavedSessions.inTermScope(scope, srv.id) { it.serverId }
     val ageNowMs = rememberSessionAgeClock(active = true)
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text(stringResource(R.string.active_sessions), color = chrome.text, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.display, fontSize = 20.sp)
         Spacer(Modifier.height(4.dp))
         Text(stringResource(R.string.tap_a_session_to_resume_or), color = chrome.mutedText, fontSize = 12.sp)
-        Spacer(Modifier.height(12.dp))
+        TermSessionScopeChips(viewModel)
+        Spacer(Modifier.height(8.dp))
 
         if (sessions.isEmpty() && restorableSessions.isEmpty()) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.no_active_sessions), color = chrome.disabledText)
+                // This host with none of its own (the list is still the same list, owner 2026-12-08).
+                Text(
+                    if (scope == TermSessionScope.ThisHost) stringResource(R.string.term_no_sessions_on_host, srv.name) else stringResource(R.string.no_active_sessions),
+                    color = chrome.disabledText,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("term.sessions.empty"),
+                )
             }
         } else {
             OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
@@ -184,10 +188,10 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                                 val ended = s.endedExitStatus
                                 Text(
                                     when {
-                                        s.isConnected -> "Connected"
-                                        s.reconnecting -> "Reconnecting…"
+                                        s.isConnected -> stringResource(R.string.session_connected)
+                                        s.reconnecting -> stringResource(R.string.session_reconnecting)
                                         ended != null -> stringResource(R.string.session_ended_exit, ended)
-                                        else -> "Disconnected${s.disconnectError?.let { " · $it" } ?: ""}"
+                                        else -> s.disconnectError?.let { stringResource(R.string.session_disconnected_because, it) } ?: stringResource(R.string.session_disconnected)
                                     },
                                     fontSize = 12.sp,
                                     color = when {
@@ -270,43 +274,44 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
  * started on a persistent host (its connect card, its session list, the Open menu's New session)
  * and remembered for that host; a host never chosen for follows Settings' default.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel, modifier: Modifier = Modifier) {
     // Only a persistent (tmux) session has a control mode to choose.
     if (!srv.persistentSession) return
     val chrome = shellChromePalette()
     val checked = viewModel.tmuxControlModeFor(srv)
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
-        // The box and its label are one control: a tap on either toggles it, and a screen reader
-        // reads one checkbox named by the label.
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .testTag(CONTROL_MODE_ROW_TAG)
-                .toggleable(value = checked, role = Role.Checkbox, onValueChange = { viewModel.rememberTmuxControlMode(srv, it) })
-                .padding(end = 4.dp),
-        ) {
-            Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.padding(12.dp))
-            Text(stringResource(R.string.attach_in_control_mode), fontSize = 11.sp, color = chrome.text)
-        }
-        TooltipBox(
-            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-            tooltip = { PlainTooltip { Text(stringResource(R.string.control_mode_explanation)) } },
-            state = rememberTooltipState(),
-        ) {
-            Icon(
-                Icons.Outlined.Info,
-                contentDescription = stringResource(R.string.control_mode_explanation),
-                tint = chrome.mutedText,
-                modifier = Modifier.size(14.dp),
-            )
-        }
+    // The box and its label are one control (CheckboxRow); what control mode is, when to use it,
+    // and that it is experimental, on a tap of the "i".
+    CheckboxRow(
+        checked, { viewModel.rememberTmuxControlMode(srv, it) }, stringResource(R.string.attach_in_control_mode),
+        modifier = modifier, tag = CONTROL_MODE_ROW_TAG, fontSize = 11.sp, labelColor = chrome.text,
+    ) {
+        InfoHint(
+            title = stringResource(R.string.control_mode_info_title),
+            text = stringResource(R.string.control_mode_explanation),
+            tint = chrome.mutedText,
+        )
     }
 }
 
 /** The tmux control-mode choice's row, box and label together. */
 internal const val CONTROL_MODE_ROW_TAG = "term.controlMode"
+
+/** Term's choice of whose sessions its list shows: All hosts or This host ([TermSessionScope]). */
+@Composable
+private fun TermSessionScopeChips(viewModel: AppViewModel, modifier: Modifier = Modifier) {
+    val scope = viewModel.termSessionScope
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = modifier) {
+        for ((choice, label) in listOf(TermSessionScope.All to R.string.term_sessions_all_hosts, TermSessionScope.ThisHost to R.string.term_sessions_this_host)) {
+            FilterChip(
+                selected = scope == choice,
+                onClick = { viewModel.updateTermSessionScope(choice) },
+                label = { Text(stringResource(label), fontSize = 12.sp) },
+                modifier = Modifier.testTag("term.scope.${choice.settingValue}"),
+            )
+        }
+    }
+}
 
 private val TerminalTextStyle = TextStyle(
     fontFamily = OmniFonts.mono,
@@ -449,7 +454,7 @@ fun ShellScreen(viewModel: AppViewModel) {
     }
     // Keep the VM selection on the host shown here so Connect / NEW / split-pane actions target
     // exactly what's displayed (the displayed host can differ when the selected one went offline).
-    LaunchedEffect(srv.id, headerSession?.id) {
+    SafeLaunchedEffect(srv.id, headerSession?.id) {
         if (headerSession == null && !viewModel.isTerminalConnecting && srv.id > 0 && viewModel.selectedServerId != srv.id) {
             viewModel.selectedServerId = srv.id
         }
@@ -461,9 +466,10 @@ fun ShellScreen(viewModel: AppViewModel) {
         viewModel.isMultiSsh -> TermBody.Split
         viewModel.isTerminalConnecting -> TermBody.Connecting
         currentSession != null -> TermBody.Terminal
-        // Per host (owner, 2026-11-22): the shown host's own sessions, or its connect card when it
-        // has none, whatever other hosts have.
-        hostHasSessions(viewModel, srv) -> TermBody.Sessions
+        // Every host's sessions by default (owner, 2026-12-01); with This host picked, the same list
+        // with the shown host's own, even none (owner, 2026-12-08: "should be replicated when
+        // selecting this host"). The connect card is for when no host has a session.
+        termHasSessions(viewModel) -> TermBody.Sessions
         else -> TermBody.ConnectCard
     }
 
@@ -806,7 +812,7 @@ fun InteractiveAuthDialog(viewModel: AppViewModel) {
     val answers = remember(pending) { prompts.map { mutableStateOf("") } }
     val firstField = remember(pending) { FocusRequester() }
     val submit = { viewModel.answerInteractiveAuth(answers.map { it.value }) }
-    LaunchedEffect(pending) { runCatching { firstField.requestFocus() } }
+    SafeLaunchedEffect(pending) { runCatching { firstField.requestFocus() } }
     AlertDialog(
         onDismissRequest = { viewModel.answerInteractiveAuth(null) },
         title = { Text(stringResource(R.string.sign_in_to, pending.hostName)) },
@@ -914,10 +920,9 @@ private fun TerminalHeaderAction(
 /** What the Term screen shows below its header. */
 private enum class TermBody { Split, Connecting, Terminal, Sessions, ConnectCard }
 
-/** Whether [srv] has a session open in the background or saved to resume. */
-private fun hostHasSessions(viewModel: AppViewModel, srv: ServerEntity): Boolean =
-    viewModel.activeSessions.any { it.serverId == srv.id } ||
-        viewModel.resumableSavedSessions.any { it.serverId == srv.id }
+/** Whether any host has a session for Term's list, which then shows under either [TermSessionScope]. */
+private fun termHasSessions(viewModel: AppViewModel): Boolean =
+    viewModel.activeSessions.isNotEmpty() || viewModel.resumableSavedSessions.isNotEmpty()
 
 @Composable
 private fun rememberSessionAgeClock(active: Boolean): Long =
@@ -2028,7 +2033,7 @@ private fun PaneTerminalContent(
     val viewport = remember(sessionId) { TerminalViewportState() }
     var visibleRowCount by remember(sessionId) { mutableStateOf(1) }
 
-    LaunchedEffect(currentSession.terminalOptionsRequestGeneration) {
+    SafeLaunchedEffect(currentSession.terminalOptionsRequestGeneration) {
         if (currentSession.terminalOptionsRequestGeneration > 0L) {
             showCopyOptions = true
             currentSession.terminalOptionsRequestGeneration = 0L
@@ -2039,7 +2044,7 @@ private fun PaneTerminalContent(
     val cursorOn = true
 
     // Follow the tail only while the user is already near it; scrolling up pauses auto-follow.
-    LaunchedEffect(snapshot.totalRows, visibleRowCount) {
+    SafeLaunchedEffect(snapshot.totalRows, visibleRowCount) {
         viewport.onContentChanged(snapshot.totalRows, visibleRowCount)
     }
 
@@ -2048,7 +2053,7 @@ private fun PaneTerminalContent(
     // the view slide toward the tail ("can't scroll up while output floods"). Shift the anchor by
     // the trim delta so the rows under the user's finger stay stationary.
     var lastTrimmedRows by remember(sessionId) { mutableStateOf(snapshot.trimmedRows) }
-    LaunchedEffect(snapshot.trimmedRows) {
+    SafeLaunchedEffect(snapshot.trimmedRows) {
         val drift = (snapshot.trimmedRows - lastTrimmedRows).toInt()
         lastTrimmedRows = snapshot.trimmedRows
         if (drift > 0 && viewport.scrolledUp) {
@@ -2057,13 +2062,13 @@ private fun PaneTerminalContent(
         }
     }
 
-    LaunchedEffect(viewport.firstVisibleRow, visibleRowCount, viewport.followTail) {
+    SafeLaunchedEffect(viewport.firstVisibleRow, visibleRowCount, viewport.followTail) {
         viewModel.updateTerminalViewportFor(currentSession, viewport.firstVisibleRow, visibleRowCount, viewport.followTail)
     }
 
     // Focus the hidden input immediately so the keyboard is available — but only for the focused
     // pane. In split view the unfocused pane must not grab the keyboard.
-    LaunchedEffect(sessionId, isFocused, viewModel.terminalReadOnly) {
+    SafeLaunchedEffect(sessionId, isFocused, viewModel.terminalReadOnly) {
         if (isFocused && !viewModel.terminalReadOnly) {
             focusRequester.requestFocus()
             keyboard?.show()
@@ -2122,11 +2127,11 @@ private fun PaneTerminalContent(
             // Debounced: dragging the split handle (or an IME/layout bounce) re-measures every
             // frame, and each resize is a full scrollback reflow + a remote resize. The effect
             // restarts on every size change, so only the settled size actually lands.
-            LaunchedEffect(cols, rows) {
+            SafeLaunchedEffect(cols, rows) {
                 if (currentSession.termCols != cols || currentSession.termRows != rows) delay(120)
                 viewModel.resizeTerminalFor(currentSession, cols, rows)
             }
-            LaunchedEffect(rows) { visibleRowCount = rows.coerceAtLeast(1) }
+            SafeLaunchedEffect(rows) { visibleRowCount = rows.coerceAtLeast(1) }
             // The scroll closure outlives any single recomposition, so reading snapshot.totalRows
             // captured at creation time would clamp against a stale row count while output streams in
             // (the screen shifts under the user). rememberUpdatedState keeps these pointing at the
@@ -2134,12 +2139,12 @@ private fun PaneTerminalContent(
             val latestTotalRows by rememberUpdatedState(snapshot.totalRows)
             val latestVisibleRows by rememberUpdatedState(visibleRowCount)
             val scrolledUp = viewport.scrolledUp
-            val historySyncScope = rememberCoroutineScope()
+            val historySyncScope = rememberSafeCoroutineScope("ShellScreen")
             // Leaving the tail on a tmux session re-syncs local scrollback from the pane's real
             // history: tmux collapses output nobody viewed into a repaint, so rows that were never
             // on this screen are otherwise missing/blank in back-scroll. The returned row delta
             // re-anchors the viewport so the content in view doesn't jump when the swap lands.
-            LaunchedEffect(scrolledUp, snapshot.cols, visibleRowCount) {
+            SafeLaunchedEffect(scrolledUp, snapshot.cols, visibleRowCount) {
                 if (scrolledUp && currentSession.persistent) {
                     viewport.applyRowDelta(viewModel.resyncTmuxScrollbackFor(currentSession))
                 }
@@ -2155,9 +2160,9 @@ private fun PaneTerminalContent(
             // scroll. Routing may need a side-channel `#{alternate_on}` query; the first deltas
             // buffer until it resolves (or a short timeout falls back to local scrolling).
             val tuiRouter = remember(currentSession.id) { TuiScrollRouter() }
-            val tuiRouterScope = rememberCoroutineScope()
+            val tuiRouterScope = rememberSafeCoroutineScope("ShellScreen")
             var tuiRouterIdleGeneration by remember(currentSession.id) { mutableStateOf(0) }
-            LaunchedEffect(tuiRouterIdleGeneration, currentSession.id) {
+            SafeLaunchedEffect(tuiRouterIdleGeneration, currentSession.id) {
                 if (tuiRouterIdleGeneration > 0) {
                     delay(900)
                     tuiRouter.reset()
@@ -2286,7 +2291,7 @@ private fun PaneTerminalContent(
             // the tail; for tmux (persistent) sessions the scroll drives copy-mode instead of the
             // local viewport, so we track that separately and exit copy-mode on tap.
             if (scrolledUp) {
-                val jumpScope = rememberCoroutineScope()
+                val jumpScope = rememberSafeCoroutineScope("ShellScreen")
                 IconButton(
                     onClick = {
                         // Kill any in-flight fling first — its remaining deltas would otherwise
@@ -2322,7 +2327,7 @@ private fun PaneTerminalContent(
             // most twice a second, so the matches follow the text without a search every frame.
             val findQuery = currentSession.findQuery
             val find = currentSession.find
-            val findScope = rememberCoroutineScope()
+            val findScope = rememberSafeCoroutineScope("ShellScreen")
             val findBarRows = with(density) { ceil(56.dp.toPx() / cellHeight).toInt() }
             fun revealFindMatch(match: TerminalMatch?) {
                 match ?: return
@@ -2332,10 +2337,10 @@ private fun PaneTerminalContent(
                     viewModel.updateTerminalViewportFor(currentSession, first, visibleRowCount, viewport.followTail)
                 }
             }
-            LaunchedEffect(findQuery) {
+            SafeLaunchedEffect(findQuery) {
                 if (findQuery == null) {
                     find.clear()
-                    return@LaunchedEffect
+                    return@SafeLaunchedEffect
                 }
                 delay(150)
                 var searched = currentSession.terminalScreen
@@ -3120,7 +3125,7 @@ private fun TerminalFindBar(
     modifier: Modifier = Modifier,
 ) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    SafeLaunchedEffect(Unit) { focus.requestFocus() }
     Surface(modifier, shape = RoundedCornerShape(8.dp), tonalElevation = 6.dp, shadowElevation = 4.dp) {
         FindFieldRow(
             query = query,
@@ -3555,7 +3560,7 @@ private fun KeyCap(
     val chrome = shellChromePalette()
     val haptics = LocalHapticFeedback.current
     val currentOnClick by rememberUpdatedState(onClick)
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("ShellScreen")
     Box(
         modifier = modifier
             .padding(horizontal = 2.dp)

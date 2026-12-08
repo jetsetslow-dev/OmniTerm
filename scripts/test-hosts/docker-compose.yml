@@ -342,8 +342,11 @@ services:
   # Headscale, the control server for the Tailscale tunnel suite (E2eTailscaleTunnelTest). Images
   # are pinned by digest. `./scripts/test-hosts.sh up` makes its user and auth keys (the phone's
   # goes into .env as OMNITERM_TEST_TS_PHONE_KEY), then starts the router with its own.
+  # 0.29.8 or newer: older releases give every peer the capability version of the node that reads
+  # the map, not its own, so the app (Tailscale 1.106, hybrid post-quantum handshakes) took the older
+  # router below for one that has them too, and no handshake ever completed (headscale#3724).
   headscale:
-    image: headscale/headscale:0.27.1@sha256:cd37b30018575fd62f18419138d4e526bcf894e1d4e1aa1b08699cec1891ac23
+    image: headscale/headscale:0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0
     container_name: omniterm-test-headscale
     command: serve
     restart: "no"
@@ -359,7 +362,9 @@ services:
 
   # A tailnet node and subnet router for the internal network, in userspace mode: the phone reaches
   # internal-a through it at its internal address, port 2222, and no other way. Started by `up` once
-  # its key exists, with the internal network's range (docker picks it) as its route.
+  # its key exists, with the internal network's range (docker picks it) as its route. It stays on an
+  # older Tailscale than the app's on purpose: the suites then prove that the app still reaches a
+  # peer without hybrid handshakes, as most homelab nodes are for a while after a release.
   tailnet-router:
     image: tailscale/tailscale:v1.104.4@sha256:ed6480b33c6eb67c9cbd203ed42b9fb57e361986725b6856def71b7a3d9e276c
     container_name: omniterm-test-tailnet-router
