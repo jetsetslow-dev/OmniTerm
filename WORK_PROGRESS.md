@@ -62,6 +62,72 @@ failed in the Go tests: the test control server panics on any request it does no
 tunnel now asks for `/version`. The tests' server now answers it (b432981). The update check
 reports 5 for the dependency lane (compose-bom 2026.12.00, biometric 1.4.0, KSP 2.3.15,
 coder/websocket 1.8.16, x/crypto 0.60.0, which is in #175).
+# The tunnel-down notice while a host is being checked (app lane, 2026-12-08; fixes the #178 gate failure)
+
+The merge train stopped on #178's gate: `E2eVpnTunnelTest` timed out waiting for a host that was
+known to be behind a silent WireGuard peer to show its "Offline (tunnel down)" card.
+
+## What was wrong
+
+Once a check had named why a host's tunnel carries nothing, the reason lived in the host's state
+(`tunnelDownReasons`), but the Hosts card's rendering of that state was conditional on the check's
+result: while a probe was in flight the card showed the generic "Checking host…" spinner instead of
+the tunnel-down notice, and its status text showed "…" rather than the tunnel-down label. The
+telemetry poll runs every 15 s and a silent peer's dial waits on the peer, so the card hid the
+truth for the whole duration of the check — and the next check starts almost immediately after the
+previous one fails — leaving the host card without its reason for stretches that outlasted the
+suite's 15 s wait.
+
+## The fix
+
+- The checking branch of the host card now renders the `TunnelDownNotice` under the spinner while
+  the host carries a tunnel-down reason, so a check is progress, not a different state that hides why
+  the host is offline.
+- The status text shows the tunnel-down label while the host carries a reason, even while a check is
+  in flight.
+
+## Validation
+
+- Unfixed: #178's gate on the merge commit (vpn suite, `logs/gate-178.log`,
+  `build/device-sweep/20261208-100018/vpn.1.log`) — `assertTunnelDown` timed out on
+  `server.tunnelDown.<id>`; `ComposeTimeoutException` at `TunnelDeviceActions.kt:109`.
+- Fixed: `device-sweep --suite vpn` on a clean install, emulator API 35, disposable fixtures, twice:
+  188 s passed, then 189 s passed (logs in `logs/`).
+# Flaky alert-runbook scheduling test (first item of the 2026-12-08 lane: the A6 fix)
+
+The first item this week on the owner's list was the merge-train/prerelease blocker: main
+9275c7d failed CodeQL's push run on `HostCheckAlertsRobolectricTest`, which held every prerelease
+for main. The failure was real to reproduce and read like a scheduler bug; the cause was a test
+synchronization defect, not an app defect.
+
+## Cause
+
+The test opened an incident through the model's refresh and then immediately read the incident
+row to assert that the rule's runbook ran. The row is inserted inside the same alert evaluation
+that starts the runbook (`AppViewModel.applyAlertSample`), so reading straight after the incident
+appeared could land in between: the scheduler check ran before the runbook had started, and the
+test's `runbookAuto` expectation failed.
+
+## Fix
+
+`AppViewModel.awaitAlertSampleApplied()` takes the same `alertStateMutex` the evaluation holds
+across insert + runbook start, and the test awaits it before judging the scheduler. That is the
+real synchronization boundary, not a longer wait.
+
+## Validation
+
+- Unfixed, one CPU: 10 repeats, 3 failures (r1, r3, r7) — all `java.lang.AssertionError:
+  auto=true expected:<true> but was:<false>` in `HostCheckAlertsRobolectricTest`.
+- Fixed, one CPU: 8 repeats, all pass (logs under the validation folder).
+- Negative control: with the `AlertRunbooks.start(...)` call commented out, the updated test fails
+  with the same message; the line was restored and the diff held exactly the two intended edits.
+- Whole `HostCheckAlertsRobolectricTest` class on one CPU: passes.
+
+## Open
+
+- The merge train is stopped on #178's gate (VPN `assertTunnelDown` timeout + the accepted
+  terminal seed-map gap); see `STATE.md`.
+
 # Tailscale 1.106.4 (dependency lane, 2026-12-07)
 
 The record of this pull request, from `main` after #168. Lane: dependency/tooling (runtime library:
