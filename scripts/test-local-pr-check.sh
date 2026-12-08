@@ -463,4 +463,74 @@ PY
 got="$(plan)"
 [[ "$got" == *"device=run"* && "$got" == *"duplicates=skip"* && "$got" == *"scripts=skip"* && "$got" == *"vulnerabilities=run"* ]] ||
   { echo "test-local-pr-check: plan after an app file changed: $got" >&2; exit 1; }
+
+# C2: a connected-test run that produced no result XMLs must fail the gate loudly (never a green
+# "0 tests" pass). Negative control: an empty results dir.
+empty_results="$WORK/empty-connected"
+mkdir -p "$empty_results"
+if "$ROOT/scripts/check-connected-test-results.sh" "$empty_results" >"$WORK/c2.out" 2>&1; then
+  echo "test-local-pr-check: empty connected-test results dir must fail" >&2
+  exit 1
+fi
+grep -q "no TEST-\*.xml files" "$WORK/c2.out" || {
+  echo "test-local-pr-check: empty-results failure must name the missing XMLs" >&2
+  cat "$WORK/c2.out" >&2
+  exit 1
+}
+fake_results="$WORK/fake-connected"
+mkdir -p "$fake_results"
+cat >"$fake_results/TEST-com.example.Fake.xml" <<'XML'
+<testsuite tests="1" failures="0" errors="0" skipped="0"/>
+XML
+"$ROOT/scripts/check-connected-test-results.sh" "$fake_results" >"$WORK/c2ok.out" 2>&1 || {
+  echo "test-local-pr-check: results dir with a TEST xml must pass" >&2
+  cat "$WORK/c2ok.out" >&2
+  exit 1
+}
+grep -q "1 TEST-\*.xml file" "$WORK/c2ok.out" || {
+  echo "test-local-pr-check: results summary must report the XML count" >&2
+  cat "$WORK/c2ok.out" >&2
+  exit 1
+}
+# The gate's device step must call the results check (not just print a 0-tests note).
+grep -q 'check-connected-test-results.sh' "$GATE" || {
+  echo "test-local-pr-check: gate must check for connected-test result XMLs" >&2
+  exit 1
+}
+
+# C3: allowlist must fail as "not checked" when the policy cannot be read, unless explicitly
+# opted out. Negative control: a fake gh that cannot read the setting.
+fakebin="$WORK/fakebin"
+mkdir -p "$fakebin"
+cat >"$fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+echo "HTTP 403: forbidden" >&2
+exit 1
+SH
+chmod +x "$fakebin/gh"
+if PATH="$fakebin:$PATH" "$ROOT/scripts/check-actions-allowlist.py" >"$WORK/c3.out" 2>&1; then
+  echo "test-local-pr-check: allowlist must fail when policy cannot be read" >&2
+  exit 1
+fi
+grep -q "not checked" "$WORK/c3.out" || {
+  echo "test-local-pr-check: unreadable allowlist must report 'not checked'" >&2
+  cat "$WORK/c3.out" >&2
+  exit 1
+}
+grep -q "OMNITERM_ACTIONS_ALLOWLIST_OPT_OUT=not-checked" "$WORK/c3.out" || {
+  echo "test-local-pr-check: unreadable allowlist must name the explicit opt-out" >&2
+  cat "$WORK/c3.out" >&2
+  exit 1
+}
+PATH="$fakebin:$PATH" OMNITERM_ACTIONS_ALLOWLIST_OPT_OUT=not-checked "$ROOT/scripts/check-actions-allowlist.py" >"$WORK/c3opt.out" 2>&1 || {
+  echo "test-local-pr-check: explicit allowlist opt-out must allow the gate to continue" >&2
+  cat "$WORK/c3opt.out" >&2
+  exit 1
+}
+grep -q "not checked" "$WORK/c3opt.out" || {
+  echo "test-local-pr-check: opt-out path must still say not checked" >&2
+  cat "$WORK/c3opt.out" >&2
+  exit 1
+}
+
 echo "test-local-pr-check: gate rules and plans checked"
