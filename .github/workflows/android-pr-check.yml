@@ -297,9 +297,7 @@ jobs:
           # coverage is therefore a local API 34+ gate; see "Open every screen you touched on a real
           # device" in AGENTS.md. Widen this once a stable emulator boots API >= 36 on hosted CI.
           script: |
-            ./gradlew connectedOpenSourceDebugAndroidTest --no-daemon \
-              -Domniterm.publishScan=true \
-              -Pandroid.testInstrumentationRunnerArguments.package=com.jetsetslow.omniterm.data
+            ./gradlew connectedOpenSourceDebugAndroidTest --no-daemon -Domniterm.publishScan=true -Pandroid.testInstrumentationRunnerArguments.package=com.jetsetslow.omniterm.data
             ./scripts/check-connected-test-results.sh app/build/outputs/androidTest-results/connected
 
       - name: Delete debug keystore
