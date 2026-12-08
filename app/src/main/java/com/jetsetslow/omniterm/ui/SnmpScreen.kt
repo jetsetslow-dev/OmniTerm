@@ -17,7 +17,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,7 +67,7 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
             HostScanPanel(viewModel, networkTools = false)
         }
     }
-    LaunchedEffect(devices.map { it.id to it.hashCode() }) {
+    SafeLaunchedEffect(devices.map { it.id to it.hashCode() }) {
         while (true) {
             devices.forEach(viewModel::pollSnmpDevice)
             delay(SNMP_SCREEN_POLL_MS)

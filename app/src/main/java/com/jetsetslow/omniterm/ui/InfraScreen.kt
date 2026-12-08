@@ -239,7 +239,7 @@ private fun RuntimeTag(runtime: String) {
 
 @Composable
 private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("InfraScreen")
     var pendingDown by remember { mutableStateOf<StackSummary?>(null) }
     var pendingDownRemoveOrphans by remember { mutableStateOf(false) }
     var scaleTarget by remember { mutableStateOf<ScaleTarget?>(null) }
@@ -891,7 +891,7 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
     // A removal Docker or Podman refused because containers use the image: name them and ask again
     // before forcing it.
     val refused = viewModel.imagesInUse?.takeIf { it.server.id == server?.id }
-    LaunchedEffect(refused) {
+    SafeLaunchedEffect(refused) {
         if (refused != null) {
             viewModel.imagesInUse = null
             val message = buildString {

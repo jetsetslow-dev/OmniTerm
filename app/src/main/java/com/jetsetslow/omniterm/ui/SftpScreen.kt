@@ -651,7 +651,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
             confirmButton = {
                 Button(onClick = {
                     pendingLargeDownloadConfirm = false
-                    downloadFolderLauncher.launch(null)
+                    downloadFolderLauncher.launchOrTell(null, context)
                 }) { Text(stringResource(R.string.continue_label)) }
             },
             dismissButton = {
@@ -685,7 +685,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
 
     // Auto-clear the transient success banner, mirroring the SFTP Files tab.
     viewModel.shareStatus?.let { msg ->
-        LaunchedEffect(msg) {
+        SafeLaunchedEffect(msg) {
             delay(4000)
             if (viewModel.shareStatus == msg) viewModel.shareStatus = null
         }
@@ -703,7 +703,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     }
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(viewModel.sharePath) { listState.scrollToItem(0) }
+    SafeLaunchedEffect(viewModel.sharePath) { listState.scrollToItem(0) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (selectionMode) {
@@ -726,7 +726,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                         if (selectedShareFileNames.size >= largeBatchFileThreshold || selectedShareBytes >= largeBatchBytesThreshold) {
                             pendingLargeDownloadConfirm = true
                         } else {
-                            downloadFolderLauncher.launch(null)
+                            downloadFolderLauncher.launchOrTell(null, context)
                         }
                     },
                 ) { Icon(Icons.Filled.Download, contentDescription = stringResource(R.string.download_selected_files)) }
@@ -798,7 +798,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 enabled = !viewModel.shareOpRunning && !viewModel.shareLoading,
             ) { Icon(Icons.Filled.CreateNewFolder, contentDescription = stringResource(R.string.new_folder)) }
             IconButton(
-                onClick = { uploadLauncher.launch(arrayOf("*/*")) },
+                onClick = { uploadLauncher.launchOrTell(arrayOf("*/*"), context) },
                 enabled = !viewModel.shareTransferRunning,
             ) { Icon(Icons.Filled.UploadFile, contentDescription = stringResource(R.string.upload_files_from_device)) }
         }
@@ -1168,7 +1168,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                             onClick = {
                                                 menuForName = null
                                                 pendingDownloadName = file.name
-                                                downloadLauncher.launch(file.name)
+                                                downloadLauncher.launchOrTell(file.name, context, R.string.no_app_saves_files)
                                             },
                                         )
                                     }
@@ -1647,7 +1647,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     // Compose reuses the prior scroll offset because common entry names (bin, etc, var…) collide
     // across folders, leaving the new listing scrolled partway down.
     val fileListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(viewModel.sftpPath) { fileListState.scrollToItem(0) }
+    SafeLaunchedEffect(viewModel.sftpPath) { fileListState.scrollToItem(0) }
 
     var showRenameDialog by remember { mutableStateOf<SftpFile?>(null) }
     var renameInput by remember { mutableStateOf("") }
@@ -1658,12 +1658,12 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     PasteConflictDialog(viewModel)
-    val coroutineScope = rememberCoroutineScope()
+    val coroutineScope = rememberSafeCoroutineScope("SftpScreen")
     val context = androidx.compose.ui.platform.LocalContext.current
 
     // Auto-clear transient status banners (save confirmed, copied, moved…) after a few seconds.
     viewModel.sftpStatus?.let { msg ->
-        LaunchedEffect(msg) {
+        SafeLaunchedEffect(msg) {
             delay(4000)
             if (viewModel.sftpStatus == msg) viewModel.sftpStatus = null
         }
@@ -1760,7 +1760,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 if (selectedRemoteFileNames.size >= largeBatchFileThreshold || selectedRemoteBytes >= largeBatchBytesThreshold) {
                                     pendingLargeDownloadConfirm = true
                                 } else {
-                                    downloadFolderLauncher.launch(null)
+                                    downloadFolderLauncher.launchOrTell(null, context)
                                 }
                             }
                         ) {
@@ -1870,7 +1870,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             // auto-scroll to the end so the current (deepest) folder — the part that
                             // matters — is what's visible by default. Tap anywhere to edit the full path.
                             val pathScroll = rememberScrollState()
-                            LaunchedEffect(currentPath) { pathScroll.scrollTo(pathScroll.maxValue) }
+                            SafeLaunchedEffect(currentPath) { pathScroll.scrollTo(pathScroll.maxValue) }
                             Text(
                                 text = currentPath,
                                 fontFamily = OmniFonts.mono,
@@ -1953,7 +1953,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         CompactSftpIconButton(enabled = viewModel.sftpFileCreation == null, onClick = { showNewFileDialog = true }) {
                             Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = stringResource(R.string.new_file))
                         }
-                        CompactSftpIconButton(onClick = { uploadLauncher.launch(arrayOf("*/*")) }) {
+                        CompactSftpIconButton(onClick = { uploadLauncher.launchOrTell(arrayOf("*/*"), context) }) {
                             Icon(Icons.Filled.Upload, contentDescription = stringResource(R.string.upload_files))
                         }
                         CompactSftpIconButton(
@@ -2108,7 +2108,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 confirmButton = {
                     Button(onClick = {
                         pendingLargeDownloadConfirm = false
-                        downloadFolderLauncher.launch(null)
+                        downloadFolderLauncher.launchOrTell(null, context)
                     }) { Text(stringResource(R.string.continue_label)) }
                 },
                 dismissButton = {
@@ -2505,7 +2505,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 onClick = {
                                     pendingDownloadName = file.name
                                     selectedFileForOption = null
-                                    downloadLauncher.launch(file.name)
+                                    downloadLauncher.launchOrTell(file.name, context, R.string.no_app_saves_files)
                                 }
                             ) {
                                 Icon(Icons.Filled.Download, null)
@@ -3281,7 +3281,7 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     // Bookmarks span every host and share; reload on entry so stars set elsewhere show up.
-    LaunchedEffect(Unit) { viewModel.loadAllBookmarks() }
+    SafeLaunchedEffect(Unit) { viewModel.loadAllBookmarks() }
     var editor by remember { mutableStateOf<BookmarkEditorState?>(null) }
 
     editor?.let { state ->
@@ -3592,7 +3592,7 @@ private fun conflictDetail(c: TransferConflict): String = when (c.verdict) {
 private fun NewNameDialog(@StringRes title: Int, @StringRes label: Int, onDismiss: () -> Unit, onCreate: (String) -> Unit) {
     var name by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    SafeLaunchedEffect(Unit) { focus.requestFocus() }
     val valid = name.isNotBlank() && !name.contains('/')
     AlertDialog(
         onDismissRequest = onDismiss,

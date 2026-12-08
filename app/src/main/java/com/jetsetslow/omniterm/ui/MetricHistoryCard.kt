@@ -13,7 +13,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,7 +54,7 @@ fun MetricHistoryCard(
     // A range Settings no longer keeps falls back to the default.
     val days = if (ranges.any { it.days == picked && it.enabled }) picked else defaultHistoryDays(retention)
     var loaded by remember(srv.id) { mutableStateOf<MetricHistoryWindow?>(null) }
-    LaunchedEffect(srv.id, days) {
+    SafeLaunchedEffect(srv.id, days) {
         if (loaded?.let { it.end - it.start != days * DAY_MS } == true) loaded = null
         while (true) {
             val revision = viewModel.metricHistoryRevision(srv.id)

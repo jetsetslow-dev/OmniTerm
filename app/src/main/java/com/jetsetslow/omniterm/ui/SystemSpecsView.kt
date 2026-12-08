@@ -293,7 +293,7 @@ fun SystemSpecsDialog(viewModel: AppViewModel) {
 /** Monitor › Specs: reads the selected host's specs the first time it is shown. */
 @Composable
 fun SpecsTab(viewModel: AppViewModel, srv: ServerEntity) {
-    androidx.compose.runtime.LaunchedEffect(srv.id) {
+    SafeLaunchedEffect(srv.id) {
         val state = viewModel.systemSpecs[srv.id]
         if (state?.specs == null && state?.loading != true) viewModel.loadSystemSpecs(srv)
     }

@@ -1061,6 +1061,8 @@
     <string name="crash_report_saved">"Crash report saved."</string>
     <string name="crash_report_not_saved">"Couldn't save the report: %1$s"</string>
     <string name="no_app_saves_files">"No app on this device can save files."</string>
+    <string name="crash_guard_kept_running">"Something went wrong: %1$s. OmniTerm kept running; the details are in About OmniTerm → Crash history."</string>
+    <string name="no_app_opens_files">"No app on this device can pick files."</string>
     <string name="couldn_t_share_the_report">"Couldn't share the report: %1$s"</string>
     <string name="crash_report_copied_to_clipboard">"Crash report copied to clipboard."</string>
     <string name="no_online_hosts_available_right_now">"No online hosts available right now."</string>

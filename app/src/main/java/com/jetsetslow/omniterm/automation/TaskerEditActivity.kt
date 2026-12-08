@@ -21,7 +21,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.ui.SafeLaunchedEffect
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import com.jetsetslow.omniterm.ui.verticalScrollWithIndicators
 import kotlinx.coroutines.Dispatchers
@@ -111,7 +111,7 @@ class TaskerEditActivity : ComponentActivity() {
         var token by remember { mutableStateOf(saved.orEmpty()) }
         var grant by remember { mutableStateOf<Grant?>(null) }
         var checked by remember { mutableStateOf(false) }
-        LaunchedEffect(token) {
+        SafeLaunchedEffect(token) {
             checked = false
             grant = token.trim().takeIf(Automation::looksLikeToken)?.let { lookUp(it) }
             checked = true

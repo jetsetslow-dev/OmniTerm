@@ -10,16 +10,15 @@ import android.content.Intent
 import android.os.Build
 import android.os.PersistableBundle
 import android.util.Log
+import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.ssh.JschSshTransport
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
@@ -72,7 +71,7 @@ data class AutomationRequest(
 
 object AutomationJobs {
     /** Receivers check tokens here, off the main thread, while their broadcast waits. */
-    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val scope = CrashGuard.scope("Automation", Dispatchers.IO)
 
     // Job ids are the app's own; a run's id only has to differ from the others still waiting.
     private const val JOB_ID_BASE = 0x4F_4D_00_00
@@ -153,7 +152,7 @@ object AutomationReplies {
  * work says how far it got. Never rescheduled: a run that did not finish is in the history as such.
  */
 abstract class RunJobService : JobService() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CrashGuard.scope("Automation run", Dispatchers.IO)
     private val runs = ConcurrentHashMap<Int, Job>()
 
     /** The work [params] asks for, or null when they name none, which ends the job at once. */

@@ -24,14 +24,12 @@ import androidx.compose.material3.TabIndicatorScope
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -167,7 +165,7 @@ val LocalSwipeMotion = staticCompositionLocalOf<SwipeMotion?> { null }
 
 @Composable
 fun rememberSwipeMotion(): SwipeMotion {
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("SwipePages")
     return remember(scope) { SwipeMotion(scope) }
 }
 
@@ -211,7 +209,7 @@ fun <T> ScreenSwipeHost(target: T, motion: SwipeMotion, modifier: Modifier = Mod
     // Offsets are towards the next screen; on screen, the next one is on the left in right to left.
     val onScreen = if (rtl) -1f else 1f
     val screens = updateTransition(target, label = "screen")
-    LaunchedEffect(screens.currentState, screens.targetState) {
+    SafeLaunchedEffect(screens.currentState, screens.targetState) {
         if (screens.currentState == screens.targetState) motion.commit = null
     }
     screens.AnimatedContent(
@@ -352,7 +350,7 @@ fun rememberSubtabPages(selected: Int, pageCount: Int, onSelect: (Int) -> Unit):
     val pages = remember(pager) { SubtabPages(pager) }
     pages.onSelect = onSelect
     if (pages.selected != selected) pages.selected = selected
-    LaunchedEffect(pages, selected) { pages.follow(selected) }
+    SafeLaunchedEffect(pages, selected) { pages.follow(selected) }
     val motion = LocalSwipeMotion.current
     DisposableEffect(motion, pages) {
         motion?.pages = pages

@@ -347,7 +347,7 @@ fun AlertsPopup(
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
+    SafeLaunchedEffect(Unit) {
         while (true) {
             delay(60_000)
             now = System.currentTimeMillis()
@@ -727,7 +727,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     // A mute can expire without a database emission (for example while the host is offline), so a
     // lightweight minute tick keeps the Active/Muted partition honest even with no telemetry.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
+    SafeLaunchedEffect(Unit) {
         while (true) {
             delay(60_000)
             now = System.currentTimeMillis()
@@ -1566,7 +1566,7 @@ private fun DeviceRuleFields(
         val v = viewModel.proxmoxViews[deviceId]
         v?.overview?.guests?.filter { !it.template }?.map { it.vmid.toString() to it.label } to (v?.error ?: v?.untrusted?.message ?: if (v?.loading == true) "" else null)
     }
-    LaunchedEffect(subject) {
+    SafeLaunchedEffect(subject) {
         if (items == null) {
             if (snmp) snmpDevices.find { it.id == deviceId }?.let(viewModel::pollSnmpDevice)
             else proxmoxServers.find { it.id == deviceId }?.let(viewModel::refreshProxmox)
@@ -1753,7 +1753,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
     // Text another app shared opens a new script with it as the command; it waits while another
     // editor is open, so a draft is never replaced.
     var sharedCommand by remember { mutableStateOf("") }
-    LaunchedEffect(viewModel.pendingScriptText, showCreateScriptSheet, editScript) {
+    SafeLaunchedEffect(viewModel.pendingScriptText, showCreateScriptSheet, editScript) {
         if (!showCreateScriptSheet && editScript == null) {
             viewModel.takePendingScriptText()?.let { text ->
                 sharedCommand = text
@@ -2486,7 +2486,7 @@ private fun HostActionRow(
 // portScannerTarget — the field all three tabs read — and closes the popup.
 @Composable
 private fun LanHostPicker(viewModel: AppViewModel, modifier: Modifier = Modifier) {
-    val coroutineScope = rememberCoroutineScope()
+    val coroutineScope = rememberSafeCoroutineScope("ToolsScreen")
     var showPicker by remember { mutableStateOf(false) }
 
     OutlinedButton(
@@ -2522,7 +2522,7 @@ private fun LanHostPickerDialog(
 ) {
     val hosts = viewModel.hostScanResults
     val isScanning = viewModel.isLanScanInProgress
-    val coroutineScope = rememberCoroutineScope()
+    val coroutineScope = rememberSafeCoroutineScope("ToolsScreen")
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2741,7 +2741,7 @@ private fun WolTab(viewModel: AppViewModel) {
     // "Add as Wake-on-LAN target" on the Host Scan tab lands here: it switches to this tab and
     // leaves the device in the VM, because this composable does not exist yet at the moment of the
     // tap and so cannot be handed the device directly.
-    LaunchedEffect(viewModel.pendingWolPrefill) {
+    SafeLaunchedEffect(viewModel.pendingWolPrefill) {
         viewModel.pendingWolPrefill?.let { device ->
             prefill = device
             showAddWol = true
@@ -2922,8 +2922,8 @@ private fun WolStatusDot(viewModel: AppViewModel, ip: String) {
     var online by remember(ip) { mutableStateOf<Boolean?>(null) }
     // Keying on wolStatusRefreshTick restarts this effect when the WoL tab is pulled to refresh, so the
     // dot re-pings immediately instead of waiting out the rest of its 10s poll interval.
-    LaunchedEffect(ip, viewModel.wolStatusRefreshTick) {
-        if (ip.isBlank()) { online = null; return@LaunchedEffect }
+    SafeLaunchedEffect(ip, viewModel.wolStatusRefreshTick) {
+        if (ip.isBlank()) { online = null; return@SafeLaunchedEffect }
         while (true) {
             online = viewModel.pingWolHost(ip)
             delay(10_000)
@@ -2943,7 +2943,7 @@ private fun WolStatusDot(viewModel: AppViewModel, ip: String) {
 // Add-target dialog pre-filled from it.
 @Composable
 private fun WolLanScanner(viewModel: AppViewModel, onPick: (AppViewModel.ScannedWolDevice) -> Unit) {
-    val coroutineScope = rememberCoroutineScope()
+    val coroutineScope = rememberSafeCoroutineScope("ToolsScreen")
     var showPicker by remember { mutableStateOf(false) }
 
     OutlinedButton(
@@ -2999,12 +2999,12 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     // The generated key is on a security key: its "private key" is a key file holding no secret.
     var generatedOnSecurityKey by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val clipboardScope = rememberCoroutineScope()
+    val clipboardScope = rememberSafeCoroutineScope("ToolsScreen")
 
     // Refresh trusted host keys once when the screen opens. Kept at the composable's top level (not
     // inside the LazyColumn item that renders them) so it fires once, instead of re-firing every time
     // that row scrolls back into composition.
-    LaunchedEffect(Unit) { viewModel.refreshKnownHosts() }
+    SafeLaunchedEffect(Unit) { viewModel.refreshKnownHosts() }
 
     // Play Store free tier allows a single saved credential (profiles + keys combined).
     val credentialLimitReached = viewModel.hasCredentialProfileLimit &&
@@ -3645,7 +3645,7 @@ private fun BackupSelectionFeedback(viewModel: AppViewModel) {
 
 @Composable
 fun BackupToolView(viewModel: AppViewModel) {
-    val importScope = rememberCoroutineScope()
+    val importScope = rememberSafeCoroutineScope("ToolsScreen")
     var importReading by remember { mutableStateOf(false) }
     var importInspecting by remember { mutableStateOf(false) }
     val confirm = rememberConfirm()
@@ -3798,7 +3798,7 @@ fun BackupToolView(viewModel: AppViewModel) {
 
                         Button(
                             onClick = {
-                                importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                importBackupLauncher.launchOrTell(arrayOf("application/json", "*/*"), context)
                             },
                             enabled = !importReading && !importInspecting && !viewModel.backupRestoreRunning,
                             modifier = Modifier.weight(1f),
@@ -3875,7 +3875,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                                             showExportPasswordDialog = true
                                         } else {
                                             pendingExportPassword = ""
-                                            launcher.launch("omniterm_backup_${System.currentTimeMillis() / 1000}.json")
+                                            launcher.launchOrTell("omniterm_backup_${System.currentTimeMillis() / 1000}.json", context, R.string.no_app_saves_files)
                                         }
                                     }
                                 ) {
@@ -3917,7 +3917,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                                         pendingExportPassword = exportPassword
                                         exportPassword = ""
                                         showExportPasswordDialog = false
-                                        launcher.launch("omniterm_backup_${System.currentTimeMillis() / 1000}.json")
+                                        launcher.launchOrTell("omniterm_backup_${System.currentTimeMillis() / 1000}.json", context, R.string.no_app_saves_files)
                                     }
                                 ) { Text(stringResource(R.string.choose_location)) }
                             },
@@ -4325,7 +4325,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftSftpWarnGbValue != currentSftpWarnGb
 
     // Mirror dirty state to the ViewModel so navigation can guard against unsaved changes.
-    LaunchedEffect(dirty) { viewModel.settingsDirty = dirty }
+    SafeLaunchedEffect(dirty) { viewModel.settingsDirty = dirty }
 
     fun resetDrafts() {
         draftDark = viewModel.isDarkModeEnabled
@@ -5084,7 +5084,7 @@ fun AboutToolView(viewModel: AppViewModel) {
     // Advertising ID is flavor-resolved (Play Services in playStore; "N/A" in source-available) and the
     // lookup is a background IPC call, so fetch it once and hold the result for display + copy.
     var advertisingId by remember { mutableStateOf("…") }
-    LaunchedEffect(Unit) { advertisingId = flavorAdvertisingId(context) }
+    SafeLaunchedEffect(Unit) { advertisingId = flavorAdvertisingId(context) }
     ToolScaffold(viewModel, "About OmniTerm") {
         Column(
             modifier = Modifier
@@ -5219,7 +5219,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val copyToClipboard = rememberClipboardCopy()
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("ToolsScreen")
     var entries by remember { mutableStateOf(com.jetsetslow.omniterm.data.CrashLog.all(context)) }
     var expandedIndex by remember { mutableStateOf(-1) }
     var feedback by remember { mutableStateOf("") }

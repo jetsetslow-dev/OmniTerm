@@ -7,7 +7,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,7 +45,7 @@ fun PathTextField(
     autofocus: Boolean = false,
 ) {
     val focus = remember { FocusRequester() }
-    if (autofocus) LaunchedEffect(Unit) { focus.requestFocus() }
+    if (autofocus) SafeLaunchedEffect(Unit) { focus.requestFocus() }
     var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     // A change from outside (a picker, a reset) shows with the cursor at its end.
     val shown = if (field.text == value) field else TextFieldValue(value, TextRange(value.length))

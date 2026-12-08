@@ -22,6 +22,8 @@ import com.jetsetslow.omniterm.ui.AppLockLeave
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ExternalLaunchRequest
 import com.jetsetslow.omniterm.ui.MainAppScreen
+import com.jetsetslow.omniterm.ui.SafeLaunchedEffect
+import com.jetsetslow.omniterm.ui.launchOrTell
 import com.jetsetslow.omniterm.ui.openLink
 import com.jetsetslow.omniterm.ui.appLockLeaveOf
 import com.jetsetslow.omniterm.ui.flavorRequestInAppReview
@@ -92,9 +94,7 @@ class MainActivity : AppCompatActivity() {
       }
       showAppContent()
     } catch (t: Throwable) {
-      val report = com.jetsetslow.omniterm.data.CrashLog.redactSensitive(
-        "${crashEnvironment()}\nThread: main\n${formatCrash(t)}",
-      )
+      val report = CrashRecorder.report("main", t)
       prefs.edit().putString(crashKey, report).putLong(crashTimeKey, System.currentTimeMillis()).apply()
       runCatching { com.jetsetslow.omniterm.data.CrashLog.record(this, report) }
       showCrashReport(report)
@@ -250,7 +250,7 @@ class MainActivity : AppCompatActivity() {
 
       val keepOn = viewModel.isKeepScreenOnEnabled
       val window = this.window
-      androidx.compose.runtime.LaunchedEffect(keepOn) {
+      SafeLaunchedEffect(keepOn) {
         if (keepOn) {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
@@ -260,7 +260,7 @@ class MainActivity : AppCompatActivity() {
       // Play in-app review nudge (no-op on the openSource flavor). Play decides whether the
       // sheet actually shows, so consuming the flag immediately is safe.
       val reviewDue = viewModel.reviewPromptDue
-      androidx.compose.runtime.LaunchedEffect(reviewDue) {
+      SafeLaunchedEffect(reviewDue) {
         if (reviewDue) {
           viewModel.onReviewPromptLaunched()
           flavorRequestInAppReview(this@MainActivity)
@@ -268,7 +268,7 @@ class MainActivity : AppCompatActivity() {
       }
       // Blocks screenshots and hides terminal/credential content from the task switcher.
       val flagSecure = viewModel.isFlagSecureEnabled
-      androidx.compose.runtime.LaunchedEffect(flagSecure) {
+      SafeLaunchedEffect(flagSecure) {
         if (flagSecure) {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         } else {
@@ -301,8 +301,6 @@ class MainActivity : AppCompatActivity() {
     }
   }
 
-  private fun formatCrash(t: Throwable): String = com.jetsetslow.omniterm.data.CrashLog.formatThrowable(t)
-
   /**
    * Opens the prefilled GitHub issue for [report] in the browser ([CrashLog.issueUrl]). Only when no
    * app at all can open a web link does it copy the full report instead, and say so.
@@ -328,7 +326,7 @@ class MainActivity : AppCompatActivity() {
     reportToSave = null
     if (uri == null || report == null) return@registerForActivityResult
     val appContext = applicationContext
-    lifecycleScope.launch {
+    lifecycleScope.launch(CrashGuard.handler("Save crash report")) {
       val failure = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         runCatching { com.jetsetslow.omniterm.data.CrashLog.saveReport(appContext, uri, report) }.exceptionOrNull()
       }
@@ -341,13 +339,9 @@ class MainActivity : AppCompatActivity() {
   /** Android's save dialog, to keep the whole [report] as a text file wherever the user picks. */
   private fun saveReportAsFile(report: String) {
     reportToSave = report
-    try {
-      val crashedAt = getSharedPreferences(crashPrefsName, Context.MODE_PRIVATE).getLong(crashTimeKey, System.currentTimeMillis())
-      saveReportFile.launch(com.jetsetslow.omniterm.data.CrashLog.reportFileName(crashedAt))
-    } catch (_: android.content.ActivityNotFoundException) {
-      reportToSave = null
-      android.widget.Toast.makeText(this, getString(R.string.no_app_saves_files), android.widget.Toast.LENGTH_LONG).show()
-    }
+    val crashedAt = getSharedPreferences(crashPrefsName, Context.MODE_PRIVATE).getLong(crashTimeKey, System.currentTimeMillis())
+    val name = com.jetsetslow.omniterm.data.CrashLog.reportFileName(crashedAt)
+    if (!saveReportFile.launchOrTell(name, this, R.string.no_app_saves_files)) reportToSave = null
   }
 
   /**

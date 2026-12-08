@@ -20,7 +20,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -75,7 +74,7 @@ fun SecurityKeyDialog(viewModel: AppViewModel) {
     val pending = viewModel.pendingSecurityKey ?: return
     val context = LocalContext.current
     val resources = LocalResources.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("SecurityKeyDialog")
     var pin by remember(pending) { mutableStateOf("") }
     var askPin by remember(pending) { mutableStateOf(pending.pinUpFront) }
     var problem by remember(pending) { mutableStateOf<String?>(null) }

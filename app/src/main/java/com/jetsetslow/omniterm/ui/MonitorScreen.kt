@@ -336,7 +336,7 @@ fun QuickScriptsMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
 
 @Composable
 fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
-    LaunchedEffect(srv.id) { viewModel.loadCron() }
+    SafeLaunchedEffect(srv.id) { viewModel.loadCron() }
     var editorTarget by remember { mutableStateOf<CronLine?>(null) }
     var createNew by remember { mutableStateOf(false) }
     val cronLines = remember(viewModel.cronText) { parseCronLines(viewModel.cronText) }
@@ -712,7 +712,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
     // Seed instantly from the shared telemetry map so switching hosts shows cached values right
     // away, then trigger a single fresh fetch. Continuous updates are driven by the central
     // telemetry poller (which keeps hostMetrics live) instead of a second redundant SSH loop here.
-    LaunchedEffect(srv.id) {
+    SafeLaunchedEffect(srv.id) {
         viewModel.seedHostMetricsFromCache(srv.id)
         viewModel.loadHostMetrics()
     }
@@ -936,7 +936,7 @@ private fun killWordings(windows: Boolean): List<KillWording> = if (windows) lis
 fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
     // Real process list from `ps` over SSH, with a second of disk and GPU sampling; reloads on
     // host change. A sort change re-sorts what is loaded.
-    LaunchedEffect(srv.id) { viewModel.loadProcesses() }
+    SafeLaunchedEffect(srv.id) { viewModel.loadProcesses() }
     val simProcesses = viewModel.processes
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
@@ -1099,7 +1099,7 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
 
 @Composable
 fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
-    LaunchedEffect(srv.id) { viewModel.loadServices() }
+    SafeLaunchedEffect(srv.id) { viewModel.loadServices() }
     val simServices = viewModel.services
     val serviceOutputFeedback = viewModel.serviceActionFeedback
     val confirm = rememberConfirm()
@@ -1240,7 +1240,7 @@ fun LogsTab(viewModel: AppViewModel) {
     val loadedLogs = viewModel.logs
 
     // Pull real journalctl output; refresh every 5s while "LIVE" is on.
-    LaunchedEffect(viewModel.selectedServerId, viewModel.logFilterType, viewModel.isLogsLive) {
+    SafeLaunchedEffect(viewModel.selectedServerId, viewModel.logFilterType, viewModel.isLogsLive) {
         while (true) {
             viewModel.loadLogs(viewModel.logFilterType)
             if (!viewModel.isLogsLive) break
