@@ -6,15 +6,15 @@
 # or, in a GitHub Actions step, `./scripts/go-toolchain.sh --github` for the steps after it.
 set -euo pipefail
 
-GO_VERSION=1.27.4
+GO_VERSION=1.27.5
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="$ROOT/.go-toolchain"
 
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) PLATFORM=linux-amd64 SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;;
-  Linux-aarch64 | Linux-arm64) PLATFORM=linux-arm64 SHA256=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;;
-  Darwin-arm64) PLATFORM=darwin-arm64 SHA256=91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4 ;;
-  Darwin-x86_64) PLATFORM=darwin-amd64 SHA256=2b799377704ef12db39bd254995d5c348c9cc8d86562ca817724390e56c38f43 ;;
+  Linux-x86_64) PLATFORM=linux-amd64 SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 ;;
+  Linux-aarch64 | Linux-arm64) PLATFORM=linux-arm64 SHA256=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb ;;
+  Darwin-arm64) PLATFORM=darwin-arm64 SHA256=fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0 ;;
+  Darwin-x86_64) PLATFORM=darwin-amd64 SHA256=830cfc7aa9cac957f03908131bee2a0e0e5d5b22f1596e2b5dcdd8740e1ee597 ;;
   *) echo "go-toolchain: no pinned Go $GO_VERSION for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
 
