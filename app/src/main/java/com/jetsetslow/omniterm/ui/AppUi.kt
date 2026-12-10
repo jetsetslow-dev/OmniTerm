@@ -3443,7 +3443,10 @@ fun AddServerSheet(
         val sameLogin = if (identity == null) null else allServers.firstOrNull {
             it.id != candidate.id && com.jetsetslow.omniterm.data.serverIdentity(it, savedProfiles) == identity
         }
-        if (sameLogin != null) {
+        // An edit that does not change the login identity cannot create a collision: rows that
+        // already share an endpoint (e.g. a persistent-session twin) must stay editable.
+        val savedIdentity = serverToEdit?.let { com.jetsetslow.omniterm.data.serverIdentity(it, savedProfiles) }
+        if (sameLogin != null && identity != savedIdentity) {
             errorText = com.jetsetslow.omniterm.data.duplicateServerMessage(sameLogin.name)
             return
         }
