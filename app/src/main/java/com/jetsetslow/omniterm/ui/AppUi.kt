@@ -511,11 +511,11 @@ fun ConfirmHost(controller: ConfirmController) {
         title = { Text(req.title) },
         text = {
             val option = req.optionLabel
-            if (option == null) {
+            // A long message (a host's dependent rows, say) scrolls under a cap instead of
+            // pushing the buttons off a small screen.
+            Column(Modifier.heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())) {
                 Text(req.message)
-            } else {
-                Column {
-                    Text(req.message)
+                if (option != null) {
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier
@@ -2802,7 +2802,10 @@ fun ServersMainView(viewModel: AppViewModel) {
                 onDismissRequest = { selectedForActionSheet = null },
                 title = { Text(srv.name, fontWeight = FontWeight.Bold) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.heightIn(max = 420.dp).verticalScrollWithIndicators(rememberScrollState()),
+                    ) {
                         TextButton(
                             onClick = {
                                 selectedForActionSheet = null

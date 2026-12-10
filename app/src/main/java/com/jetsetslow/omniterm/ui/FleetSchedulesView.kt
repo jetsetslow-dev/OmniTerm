@@ -14,7 +14,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -248,7 +247,7 @@ private fun FleetScheduleEditor(
                     OutlinedButton(onClick = { pickingScript = true }, modifier = Modifier.fillMaxWidth().testTag("fleet.schedule.script")) {
                         Text(script?.name ?: stringResource(R.string.fleet_schedule_pick_script), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    DropdownMenu(expanded = pickingScript, onDismissRequest = { pickingScript = false }) {
+                    OverflowDropdownMenu(expanded = pickingScript, onDismissRequest = { pickingScript = false }) {
                         scripts.forEach { s ->
                             DropdownMenuItem(
                                 text = { Text(s.name) },

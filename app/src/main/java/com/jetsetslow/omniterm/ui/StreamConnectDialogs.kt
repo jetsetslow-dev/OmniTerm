@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -232,7 +231,7 @@ fun SerialConnectDialog(viewModel: AppViewModel) {
                         },
                         modifier = Modifier.fillMaxWidth().testTag("serial.baud"),
                     )
-                    DropdownMenu(expanded = baudMenu, onDismissRequest = { baudMenu = false }) {
+                    OverflowDropdownMenu(expanded = baudMenu, onDismissRequest = { baudMenu = false }) {
                         SerialSettings.BAUD_RATES.forEach { rate ->
                             DropdownMenuItem(text = { Text(rate.toString()) }, onClick = { baud = rate.toString(); baudMenu = false })
                         }
