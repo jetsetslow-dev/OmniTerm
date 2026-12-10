@@ -253,11 +253,15 @@ object Kube {
 
     // ── Parsing ──
 
+    private val KUBECTL_COMMANDS = setOf("kubectl", "k3s kubectl", "microk8s kubectl")
+
     /** Null when [output] does not start with the lines [SETUP] prints. */
     fun parseSetup(output: String): KubeSetup? {
         val lines = output.lines()
+        // Only the commands [RESOLVE] can print: anything else in that position is not this
+        // script's answer, and going on would type it into later commands as the kubectl.
         val kubectl = lines.firstOrNull { it.startsWith("@@kubectl ") }?.removePrefix("@@kubectl ")?.trim()
-            ?.takeIf { it.isNotEmpty() } ?: return null
+            ?.takeIf { it in KUBECTL_COMMANDS } ?: return null
         val kubeconfig = lines.firstOrNull { it.startsWith("@@kubeconfig") }?.removePrefix("@@kubeconfig")?.trim()
         fun section(name: String): List<String> {
             val start = lines.indexOf(name)
@@ -493,7 +497,12 @@ object Kube {
         else -> null
     }
 
-    /** Copies k3s's cluster config to where this user's kubectl looks, readable by this user only. */
+    /**
+     * Copies k3s's cluster config to where this user's kubectl looks, readable by this user only.
+     * Written to a temp file beside it and moved over: a truncating `>` would empty the existing
+     * config before sudo has even answered.
+     */
     const val K3S_COPY_CONFIG =
-        "mkdir -p ~/.kube && sudo k3s kubectl config view --raw > ~/.kube/config && chmod 600 ~/.kube/config"
+        "mkdir -p ~/.kube && sudo k3s kubectl config view --raw > ~/.kube/.config.omniterm-tmp && " +
+            "chmod 600 ~/.kube/.config.omniterm-tmp && mv ~/.kube/.config.omniterm-tmp ~/.kube/config"
 }
