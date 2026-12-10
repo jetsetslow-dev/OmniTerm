@@ -3167,9 +3167,9 @@ fun AddServerSheet(
     }
     // Non-secret fields only: host/port/username/tab survive process death and rotation.
     // Passwords, keys and PINs below stay plain remember on purpose.
-    var host by rememberSaveable { mutableStateOf(src?.host ?: prefillAddress?.host ?: "") }
-    var port by rememberSaveable { mutableStateOf((src?.port ?: prefillAddress?.port ?: 22).toString()) }
-    var user by rememberSaveable { mutableStateOf(src?.username ?: prefillAddress?.username ?: "") }
+    var host by remember { mutableStateOf(src?.host ?: prefillAddress?.host ?: "") }
+    var port by remember { mutableStateOf((src?.port ?: prefillAddress?.port ?: 22).toString()) }
+    var user by remember { mutableStateOf(src?.username ?: prefillAddress?.username ?: "") }
     var group by remember { mutableStateOf(src?.groupName ?: "Default") }
     var tags by remember { mutableStateOf(src?.tags.orEmpty()) }
     var inFleet by remember { mutableStateOf(src?.inFleet ?: true) }
