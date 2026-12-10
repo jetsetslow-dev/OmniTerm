@@ -2289,6 +2289,8 @@ class AppViewModel @JvmOverloads constructor(
     var servicesLoading by mutableStateOf(false); private set
     /** True when the host runs neither systemd nor OpenRC, so the tab can say why it is empty. */
     var servicesUnsupported by mutableStateOf(false); private set
+    /** Why the services read failed (SSH/auth), so the tab shows an error instead of a blank pane. */
+    var servicesError by mutableStateOf<String?>(null); private set
     var serviceActionFeedback by mutableStateOf<String?>(null)
 
     /** A privileged action waiting on the sudo check, and the name of the host it would run on. */
@@ -2303,6 +2305,8 @@ class AppViewModel @JvmOverloads constructor(
     var logsLoading by mutableStateOf(false); private set
     /** Host exposes no readable log source (no journalctl/logread/syslog), so the tab explains instead of showing empty. */
     var logsUnsupported by mutableStateOf(false); private set
+    /** Why the log read failed (SSH/auth), so the tab shows an error instead of a blank pane. */
+    var logsError by mutableStateOf<String?>(null); private set
 
     var hostMetrics by mutableStateOf(HostMetrics.EMPTY); private set
     var metricsLoading by mutableStateOf(false); private set
@@ -2352,6 +2356,8 @@ class AppViewModel @JvmOverloads constructor(
     /** Serializes endpoint-bookmark read-modify-write cycles so rapid star/unstar cannot lose updates. */
     private val bookmarkWritesMutex = Mutex()
     var sftpLoading by mutableStateOf(false); private set
+    /** True while an SFTP mutate/open/archive op runs, mirroring shareOpRunning, to gate re-entry. */
+    var sftpOpRunning by mutableStateOf(false); private set
     var sftpFileCreation by mutableStateOf<String?>(null); private set
     var sftpError by mutableStateOf<String?>(null); private set
     /** Transient success/info banner for SFTP actions (save confirmed, copied, moved…). Auto-clears. */
@@ -11553,16 +11559,23 @@ class AppViewModel @JvmOverloads constructor(
             servicesLoading = true
             try {
                 val output = executeSshCommand(srv, RemoteCommands.servicesFor(hostOs(srv)))
-                val parsed = RemoteParsers.parseServices(output)
                 if (srv.id != selectedServerId) return@launch
-                services = parsed
+                if (output.startsWith("SSH Error")) {
+                    services = emptyList()
+                    servicesUnsupported = false
+                    servicesError = cleanSshError(output)
+                    return@launch
+                }
+                services = RemoteParsers.parseServices(output)
                 servicesUnsupported = output.contains("---NOSYSTEMD---")
+                servicesError = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (srv.id == selectedServerId) {
                     services = emptyList()
                     servicesUnsupported = false
+                    servicesError = e.message ?: "Could not load services"
                 }
             } finally {
                 if (servicesJob == coroutineContext[Job]) servicesLoading = false
@@ -11595,10 +11608,24 @@ class AppViewModel @JvmOverloads constructor(
                 // journalctl only exists on systemd hosts; pass the probed OS so BSD/macOS/Windows
                 // and non-systemd Linux get their own log source instead of silent empty output.
                 val raw = executeSshCommand(srv, RemoteCommands.journal(os = hostOs(srv)))
-                val all = RemoteParsers.parseJournal(raw)
                 if (srv.id != selectedServerId) return@launch
+                if (raw.startsWith("SSH Error")) {
+                    logs = emptyList()
+                    logsUnsupported = false
+                    logsError = cleanSshError(raw)
+                    return@launch
+                }
+                val all = RemoteParsers.parseJournal(raw)
                 logsUnsupported = RemoteParsers.journalUnsupported(raw)
+                logsError = null
                 logs = if (level == "ALL") all else all.filter { it.level == level }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (srv.id == selectedServerId) {
+                    logs = emptyList()
+                    logsError = e.message ?: "Could not load logs"
+                }
             } finally {
                 if (logsJob == coroutineContext[Job]) logsLoading = false
             }
@@ -13180,6 +13207,9 @@ class AppViewModel @JvmOverloads constructor(
 
     // ── Share browser: in-app text file editing (parity with openSftpFileForEdit) ──
     var edittingShareFile by mutableStateOf<SftpFile?>(null)
+    /** Full remote path + share captured when the share editor opened; saves go there, not to the live folder. */
+    private var editingShareRemotePath = ""
+    private var editingShareId: Int? = null
     /** The open share editor's unsaved text, kept here so locking or a rotation cannot lose it. */
     val shareEditorDraft = EditorDraftSlot()
     var shareSaving by mutableStateOf(false); private set
@@ -13193,6 +13223,8 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         val remotePath = joinPath(sharePath, file.name)
+        editingShareRemotePath = remotePath
+        editingShareId = share.id
         safeScope.launch {
             shareError = null
             try {
@@ -13201,7 +13233,10 @@ class AppViewModel @JvmOverloads constructor(
                     browserClient(share).downloadTo(remotePath, out)
                     out.toByteArray()
                 }
-                if (browsingShare?.id != share.id) return@launch
+                if (browsingShare?.id != share.id) {
+                    shareError = "Share changed while opening ${file.name} — file not opened."
+                    return@launch
+                }
                 edittingShareFile = file.copy(content = String(bytes, Charsets.UTF_8))
             } catch (e: CancellationException) {
                 throw e
@@ -13411,7 +13446,11 @@ class AppViewModel @JvmOverloads constructor(
     /** Write edited text back to the share, then refresh. [onSaved] runs on verified success. */
     fun shareSaveText(file: SftpFile, text: String, onSaved: () -> Unit) {
         val share = browsingShare ?: return
-        val remotePath = joinPath(sharePath, file.name)
+        if (editingShareId != null && editingShareId != share.id) {
+            shareError = "Share changed since ${file.name} was opened — save cancelled so it cannot land in the wrong share."
+            return
+        }
+        val remotePath = editingShareRemotePath.ifBlank { joinPath(sharePath, file.name) }
         safeScope.launch {
             shareSaving = true
             shareError = null
@@ -13425,7 +13464,15 @@ class AppViewModel @JvmOverloads constructor(
                     )
                 }
                 if (browsingShare?.id != share.id) return@launch
-                shareStatus = "Saved ${file.name}"
+                val parent = remotePath.substringBeforeLast('/', "/").ifBlank { "/" }
+                val landed = withContext(Dispatchers.IO) {
+                    runCatching { browserClient(share).list(parent).firstOrNull { it.name == file.name } }.getOrNull()
+                }
+                if (landed != null && landed.size != bytes.size.toLong()) {
+                    shareError = "Save not confirmed: remote shows ${landed.size} bytes, expected ${bytes.size}. Your edits are kept here — try saving again."
+                    return@launch
+                }
+                shareStatus = if (landed == null) "Saved ${file.name} (size unconfirmed)" else "Saved ${file.name}"
                 onSaved()
                 loadShareDir(sharePath, clearError = false)
             } catch (e: CancellationException) {
@@ -14341,8 +14388,10 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun sftpMkdir(name: String) {
+        if (sftpOpRunning) return
         val srv = selectedServer
         safeScope.launch {
+            sftpOpRunning = true
             try {
                 val err = if (sftpSudo && srv != null)
                     runSftpSudo(srv, "mkdir -- ${shellQuote(joinPath(sftpPath, name))}")
@@ -14352,6 +14401,7 @@ class AppViewModel @JvmOverloads constructor(
                 loadSftp(sftpPath)  // reload only on success — loadSftp clears sftpError.
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = e.message ?: "Create failed" }
+            finally { sftpOpRunning = false }
         }
     }
 
@@ -14410,6 +14460,7 @@ class AppViewModel @JvmOverloads constructor(
      * server-side via the host's zip/tar/7z. [format] is "zip" | "tar.gz" | "tar" | "7z". Refreshes on success.
      */
     fun sftpArchiveSelection(format: String, only: SftpFile? = null) {
+        if (sftpOpRunning) return
         val srv = selectedServer ?: return
         val names = if (only != null) listOf(only.name) else sftpSelected.toList()
         if (names.isEmpty()) return
@@ -14419,6 +14470,7 @@ class AppViewModel @JvmOverloads constructor(
         val archiveName = "$base.$ext"
         safeScope.launch {
             if (!requireUnixShell(srv, "Creating archives") { sftpError = it }) return@launch
+            sftpOpRunning = true
             val operationId = "archive-${UUID.randomUUID()}"
             LongOperationNotifications.start(
                 getApplication(),
@@ -14440,15 +14492,17 @@ class AppViewModel @JvmOverloads constructor(
                 loadSftp(sftpPath)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = "Archive failed: ${e.message}" }
-            finally { LongOperationNotifications.finish(getApplication(), operationId, succeeded) }
+            finally { LongOperationNotifications.finish(getApplication(), operationId, succeeded); sftpOpRunning = false }
         }
     }
 
     /** Extract an archive file into a same-named subfolder, server-side. */
     fun sftpExtractArchive(file: SftpFile) {
+        if (sftpOpRunning) return
         val srv = selectedServer ?: return
         safeScope.launch {
             if (!requireUnixShell(srv, "Extracting archives") { sftpError = it }) return@launch
+            sftpOpRunning = true
             val operationId = "extract-${UUID.randomUUID()}"
             LongOperationNotifications.start(
                 getApplication(),
@@ -14469,7 +14523,7 @@ class AppViewModel @JvmOverloads constructor(
                 loadSftp(sftpPath)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = "Extract failed: ${e.message}" }
-            finally { LongOperationNotifications.finish(getApplication(), operationId, succeeded) }
+            finally { LongOperationNotifications.finish(getApplication(), operationId, succeeded); sftpOpRunning = false }
         }
     }
 
@@ -14482,9 +14536,11 @@ class AppViewModel @JvmOverloads constructor(
      * network share has no shell to run it on.
      */
     fun measureSftpFolderSize(file: SftpFile) {
+        if (sftpOpRunning) return
         val srv = selectedServer ?: return
         safeScope.launch {
             if (!requireUnixShell(srv, "Measuring folder sizes") { sftpError = it }) return@launch
+            sftpOpRunning = true
             val operationId = "measure-${UUID.randomUUID()}"
             LongOperationNotifications.start(getApplication(), operationId, "Measuring ${file.name}")
             var succeeded = false
@@ -14502,7 +14558,7 @@ class AppViewModel @JvmOverloads constructor(
                 succeeded = true
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = "Could not measure \"${file.name}\": ${e.message}" }
-            finally { LongOperationNotifications.finish(getApplication(), operationId, succeeded) }
+            finally { LongOperationNotifications.finish(getApplication(), operationId, succeeded); sftpOpRunning = false }
         }
     }
 
@@ -14515,8 +14571,10 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun sftpDelete(file: SftpFile) {
+        if (sftpOpRunning) return
         val srv = selectedServer
         safeScope.launch {
+            sftpOpRunning = true
             try {
                 val err = if (sftpSudo && srv != null)
                     runSftpSudo(srv, "rm -rf -- ${shellQuote(joinPath(sftpPath, file.name))}")
@@ -14526,33 +14584,41 @@ class AppViewModel @JvmOverloads constructor(
                 loadSftp(sftpPath)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = e.message ?: "Delete failed" }
+            finally { sftpOpRunning = false }
         }
     }
 
     fun sftpRename(file: SftpFile, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank() || trimmed == file.name) return
+        if (sftpOpRunning) return
         val srv = selectedServer
         safeScope.launch {
+            sftpOpRunning = true
             try {
                 val from = joinPath(sftpPath, file.name)
-                val to = joinPath(sftpPath, newName)
+                val to = joinPath(sftpPath, trimmed)
                 val err = if (sftpSudo && srv != null)
                     runSftpSudo(srv, "mv -- ${shellQuote(from)} ${shellQuote(to)}")
                 else { sftpClientOrNull()?.rename(from, to); null }
                 if (err != null) { sftpError = err; return@launch }
-                sftpStatus = "Renamed to \"$newName\"${sudoTag()}"
+                sftpStatus = "Renamed to \"$trimmed\"${sudoTag()}"
                 loadSftp(sftpPath)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = e.message ?: "Rename failed" }
+            finally { sftpOpRunning = false }
         }
     }
 
     /** Open a file for editing: read its text and stash it on [edittingSftpFile]. */
     fun openSftpFileForEdit(file: SftpFile): Job? {
+        if (sftpOpRunning) return null
         val srv = selectedServer ?: return null
         val directory = sftpPath
         val sudo = sftpSudo
         return safeScope.launch {
             if (!isSftpLocation(srv.id, directory, sudo)) return@launch
+            sftpOpRunning = true
             sftpError = null
             try {
                 val path = joinPath(directory, file.name)
@@ -14570,11 +14636,15 @@ class AppViewModel @JvmOverloads constructor(
                 } else {
                     sftpClientFor(srv).readText(path)
                 }
-                if (!isSftpLocation(srv.id, directory, sudo)) return@launch
-                edittingSftpFilePath = file.name
+                if (!isSftpLocation(srv.id, directory, sudo)) {
+                    sftpError = "Folder changed while opening ${file.name} — file not opened."
+                    return@launch
+                }
+                edittingSftpFilePath = path
                 edittingSftpFile = file.copy(content = text)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = e.message }
+            finally { sftpOpRunning = false }
         }
     }
 
@@ -14864,7 +14934,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Delete every selected entry, then refresh. Reports how many succeeded. */
     fun sftpDeleteSelected() {
-        if (sftpSelected.isEmpty()) return
+        if (sftpSelected.isEmpty() || sftpOpRunning) return
         val srv = selectedServer
         val targets = sftpEntries.filter { it.name in sftpSelected }
         // Capture the directory (and sudo mode) the selection was made in. The loop suspends on
@@ -14873,6 +14943,8 @@ class AppViewModel @JvmOverloads constructor(
         val dir = sftpPath
         val wasSudo = sftpSudo
         safeScope.launch {
+            sftpOpRunning = true
+            try {
             fun stillHere(): Boolean = srv == null || isSftpLocation(srv.id, dir, wasSudo)
             if (wasSudo && srv != null) {
                 // One elevated rm for the whole selection.
@@ -14901,6 +14973,7 @@ class AppViewModel @JvmOverloads constructor(
             sftpStatus = if (firstErr == null) "Deleted $ok item(s)" else "Deleted $ok of ${targets.size} — see error"
             // Refresh to reflect the removals while keeping the error/status banner intact.
             loadSftp(dir, clearError = false)
+            } finally { sftpOpRunning = false }
         }
     }
 
@@ -15323,7 +15396,7 @@ class AppViewModel @JvmOverloads constructor(
             sftpSaving = true
             sftpError = null
             try {
-                val dest = joinPath(sftpPath, file.name)
+                val dest = edittingSftpFilePath.ifBlank { joinPath(sftpPath, file.name) }
                 val expected = content.toByteArray(Charsets.UTF_8).size.toLong()
                 val reported = if (sudo && srv != null) {
                     // SFTP put can't write a protected path. Put a temp copy in a writable dir, then
@@ -16928,7 +17001,15 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Brings tunnel [id] up now, so a Tailscale tunnel shows its sign-in page; a failure shows on its card. */
     fun connectTunnel(id: Int) {
-        safeScope.launch(Dispatchers.IO) { runCatching { TunnelManager.start(id) } }
+        safeScope.launch(Dispatchers.IO) {
+            try {
+                TunnelManager.start(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showActionMessage("Tunnel start failed", e.message ?: e.javaClass.simpleName)
+            }
+        }
     }
 
     private suspend fun storeTunnel(id: Int?, name: String, config: String?, directWifi: List<String>?, kind: String, newNode: Boolean): String? {
