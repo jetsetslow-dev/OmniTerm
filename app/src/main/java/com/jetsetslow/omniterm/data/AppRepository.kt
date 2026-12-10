@@ -1,7 +1,9 @@
 package com.jetsetslow.omniterm.data
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 class AppRepository(private val db: AppDatabase) {
@@ -9,7 +11,7 @@ class AppRepository(private val db: AppDatabase) {
 
     // Server functions
     val serversFlow: Flow<List<ServerEntity>> =
-        db.serverDao().getAllServersFlow().map { list -> list.map(::decryptServer) }
+        db.serverDao().getAllServersFlow().map { list -> list.map(::decryptServer) }.flowOn(Dispatchers.Default)
     suspend fun getAllServers(): List<ServerEntity> = db.serverDao().getAllServers().map(::decryptServer)
     suspend fun getServerById(id: Int): ServerEntity? = db.serverDao().getServerById(id)?.let(::decryptServer)
     suspend fun getServerByName(name: String): ServerEntity? = db.serverDao().getServerByName(name)?.let(::decryptServer)
@@ -91,14 +93,16 @@ class AppRepository(private val db: AppDatabase) {
 
     // SSH Key functions
     val keysFlow: Flow<List<SshKeyEntity>> =
-        db.sshKeyDao().getAllKeysFlow().map { list -> list.map(::decryptKey) }
+        db.sshKeyDao().getAllKeysFlow().map { list -> list.map(::decryptKey) }.flowOn(Dispatchers.Default)
     suspend fun getAllKeys(): List<SshKeyEntity> = db.sshKeyDao().getAllKeys().map(::decryptKey)
+    /** The one key named [alias], decrypted; null when no key has that alias. */
+    suspend fun getKeyByAlias(alias: String): SshKeyEntity? = db.sshKeyDao().getByAlias(alias)?.let(::decryptKey)
     suspend fun insertKey(key: SshKeyEntity) = db.sshKeyDao().insertKey(encryptKey(key))
     suspend fun deleteKey(key: SshKeyEntity) = db.sshKeyDao().deleteKey(key)
 
     // Credential Profile functions
     val profilesFlow: Flow<List<CredentialProfileEntity>> =
-        db.credentialProfileDao().getAllProfilesFlow().map { list -> list.map(::decryptProfile) }
+        db.credentialProfileDao().getAllProfilesFlow().map { list -> list.map(::decryptProfile) }.flowOn(Dispatchers.Default)
     suspend fun getAllProfiles(): List<CredentialProfileEntity> = db.credentialProfileDao().getAllProfiles().map(::decryptProfile)
     suspend fun insertProfile(profile: CredentialProfileEntity): Long = db.withTransaction {
         if (profile.id > 0) {
@@ -114,7 +118,8 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun getCredentialProfileById(id: Int): CredentialProfileEntity? = db.credentialProfileDao().getProfileById(id)?.let(::decryptProfile)
 
     // Alert Rule functions
-    val rulesFlow: Flow<List<AlertRuleEntity>> = db.alertRuleDao().getAllRulesFlow().map { list -> list.map(::decryptRule) }
+    val rulesFlow: Flow<List<AlertRuleEntity>> =
+        db.alertRuleDao().getAllRulesFlow().map { list -> list.map(::decryptRule) }.flowOn(Dispatchers.Default)
     suspend fun getAllRules(): List<AlertRuleEntity> = db.alertRuleDao().getAllRules().map(::decryptRule)
     suspend fun getRulesForServer(serverId: Int): List<AlertRuleEntity> = db.alertRuleDao().getRulesForServer(serverId).map(::decryptRule)
     suspend fun insertRule(rule: AlertRuleEntity) = db.alertRuleDao().insertRule(encryptRule(rule))
@@ -407,13 +412,13 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun deleteTelnetHost(host: TelnetHostEntity) = db.telnetHostDao().deleteTelnetHost(host)
 
     val kubeClustersFlow: Flow<List<KubeClusterEntity>> =
-        db.kubeClusterDao().getAllKubeClustersFlow().map { list -> list.map(::decryptKubeCluster) }
+        db.kubeClusterDao().getAllKubeClustersFlow().map { list -> list.map(::decryptKubeCluster) }.flowOn(Dispatchers.Default)
     suspend fun getAllKubeClusters(): List<KubeClusterEntity> = db.kubeClusterDao().getAllKubeClusters().map(::decryptKubeCluster)
     suspend fun insertKubeCluster(cluster: KubeClusterEntity): Long = db.kubeClusterDao().insertKubeCluster(encryptKubeCluster(cluster))
     suspend fun deleteKubeCluster(id: Int) = db.kubeClusterDao().deleteKubeCluster(id)
 
     val snmpDevicesFlow: Flow<List<SnmpDeviceEntity>> =
-        db.snmpDeviceDao().getAllSnmpDevicesFlow().map { list -> list.map(::decryptSnmpDevice) }
+        db.snmpDeviceDao().getAllSnmpDevicesFlow().map { list -> list.map(::decryptSnmpDevice) }.flowOn(Dispatchers.Default)
     suspend fun getAllSnmpDevices(): List<SnmpDeviceEntity> = db.snmpDeviceDao().getAllSnmpDevices().map(::decryptSnmpDevice)
     suspend fun insertSnmpDevice(device: SnmpDeviceEntity): Long = db.snmpDeviceDao().insertSnmpDevice(encryptSnmpDevice(device))
     suspend fun deleteSnmpDevice(id: Int) = db.withTransaction {
@@ -441,7 +446,7 @@ class AppRepository(private val db: AppDatabase) {
 
     // Network share functions
     val networkSharesFlow: Flow<List<NetworkShareEntity>> =
-        db.networkShareDao().getAllNetworkSharesFlow().map { list -> list.map(::decryptNetworkShare) }
+        db.networkShareDao().getAllNetworkSharesFlow().map { list -> list.map(::decryptNetworkShare) }.flowOn(Dispatchers.Default)
     suspend fun getAllNetworkShares(): List<NetworkShareEntity> =
         db.networkShareDao().getAllNetworkShares().map(::decryptNetworkShare)
     suspend fun insertNetworkShare(share: NetworkShareEntity): Long =

@@ -140,6 +140,9 @@ interface SshKeyDao {
     @Query("SELECT * FROM ssh_keys ORDER BY alias ASC")
     suspend fun getAllKeys(): List<SshKeyEntity>
 
+    @Query("SELECT * FROM ssh_keys WHERE alias = :alias LIMIT 1")
+    suspend fun getByAlias(alias: String): SshKeyEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertKey(key: SshKeyEntity)
 
