@@ -2345,6 +2345,12 @@ class AppViewModel @JvmOverloads constructor(
     val sftpBookmarks = mutableStateListOf<String>()
     /** The host [sftpBookmarks] belongs to. */
     private var sftpBookmarksServerId: Int? = null
+    /** The share [shareBookmarks] belongs to; stale loads check it before writing (see loadSftpBookmarks). */
+    private var shareBookmarksShareId: Int? = null
+    /** Bumped per loadAllBookmarks call; a slow earlier load must not overwrite a fresher list. */
+    private var allBookmarksGeneration = 0
+    /** Serializes endpoint-bookmark read-modify-write cycles so rapid star/unstar cannot lose updates. */
+    private val bookmarkWritesMutex = Mutex()
     var sftpLoading by mutableStateOf(false); private set
     var sftpFileCreation by mutableStateOf<String?>(null); private set
     var sftpError by mutableStateOf<String?>(null); private set
@@ -3284,10 +3290,14 @@ class AppViewModel @JvmOverloads constructor(
      *  The running loop reads this each iteration, so changes take effect from the next cycle. */
     var telemetryIntervalMs by mutableStateOf(15_000L); private set
     var lastTelemetryStartMs by mutableStateOf(System.currentTimeMillis()); private set
+    /** Day bucket (epoch days) of the last metrics prune; pruning runs once per day, not per cycle. */
+    private var lastMetricsPruneDay = -1L
 
     var settingsDirty by mutableStateOf(false)
     var showSettingsDiscardDialog by mutableStateOf(false)
     var isRefreshing by mutableStateOf(false)
+    /** Bumped per pull-to-refresh; only the latest pull may clear the spinner/error state. */
+    private var refreshGeneration = 0
     var isTestingConnection by mutableStateOf(false)
     var cronText by mutableStateOf(""); private set
     var cronStatus by mutableStateOf(""); private set
@@ -3455,10 +3465,9 @@ class AppViewModel @JvmOverloads constructor(
         // loaders whose "host changed mid-fetch" guard compares srv.id != selectedServerId bail out
         // and leave their spinner stuck (e.g. the Docker tab) until a host is picked manually.
         safeScope.launch {
-            servers.collect { list ->
-                if (selectedServerId == null && list.isNotEmpty()) {
-                    selectedServerId = list.first().id
-                }
+            val list = servers.first { it.isNotEmpty() }
+            if (selectedServerId == null) {
+                selectedServerId = list.first().id
             }
         }
     }
@@ -3726,7 +3735,15 @@ class AppViewModel @JvmOverloads constructor(
             val detected = RemoteCommands.normaliseOs(probe)
             if (ranOnHost(probe)) {
                 loginShellByServer[srv.id] = RemoteParsers.parseLoginShell(probe)
-                osByServer[srv.id] = detected
+                // Only cache a positive identification. The unmatched-probe fallback ("Linux")
+                // must not stick for the session: a banner line or a localized shell error
+                // would otherwise pin the wrong command family on the host forever.
+                val recognised = probe.lineSequence().any { line ->
+                    line.trim() in setOf("Linux", "FreeBSD", "OpenBSD", "NetBSD", "DragonFly", "Darwin", "Windows")
+                } || probe.contains("Microsoft Windows")
+                if (recognised) {
+                    osByServer[srv.id] = detected
+                }
             }
             detected
         }
@@ -3895,7 +3912,11 @@ class AppViewModel @JvmOverloads constructor(
                 startDeviceChecks()
 
                 val cutoff = System.currentTimeMillis() - (metricsRetentionDays * 24L * 60 * 60 * 1000)
-                repository.pruneMetrics(cutoff)
+                val todayBucket = System.currentTimeMillis() / 86_400_000L
+                if (todayBucket != lastMetricsPruneDay) {
+                    lastMetricsPruneDay = todayBucket
+                    repository.pruneMetrics(cutoff)
+                }
 
                 // One widget refresh per cycle, delayed so the concurrent probes above have
                 // written fresh status/metrics before the widget re-reads the DB.
@@ -4422,6 +4443,9 @@ class AppViewModel @JvmOverloads constructor(
         val rules = (repository.getRulesForServer(srv.id) + repository.getRulesForServer(0))
             .filter { it.enabled && !EndpointChecks.isEndpointMetric(it.metricName) && !HostChecks.isHostCheck(it.metricName) }
         val activeAlerts = repository.getActiveAlerts()
+        // Fresh under this same lock (setAutoRefresh saves under it too), fetched once for the
+        // whole rule loop instead of once per rule.
+        val hostAutoRefresh = repository.getServerById(srv.id)?.autoRefresh != false
         val now = System.currentTimeMillis()
         // A sampling gap longer than a few poll intervals means we observed nothing —
         // the window must restart rather than count the unobserved time as breached.
@@ -4441,7 +4465,7 @@ class AppViewModel @JvmOverloads constructor(
                 else -> null
             }
             val overThreshold = currentValue != null && currentValue > r.thresholdValue
-            applyAlertSample(r, srv.alertSubject(), currentValue, overThreshold, activeAlerts, now, staleGapMs)
+            applyAlertSample(r, srv.alertSubject(), currentValue, overThreshold, activeAlerts, now, staleGapMs, autoRefreshOverride = hostAutoRefresh)
         }
     }
 
@@ -4459,12 +4483,14 @@ class AppViewModel @JvmOverloads constructor(
         staleGapMs: Long,
         notificationTarget: String = subject.host,
         notificationText: String? = null,
+        autoRefreshOverride: Boolean? = null,
     ) {
         // A check under way when its host's auto refresh was turned off (a probe, a URL or TLS
         // check, a host check) ends after that host's alerts paused: it opens, reopens and resolves
         // nothing. Read here, under the alert lock, as setAutoRefresh saves the choice before it
         // pauses the host's alerts under the same lock; the caller's copy of the host can be older.
-        if (AlertSubjects.kind(subject.id) == AlertSubjects.Kind.HOST && repository.getServerById(subject.id)?.autoRefresh == false) return
+        if (AlertSubjects.kind(subject.id) == AlertSubjects.Kind.HOST &&
+            (autoRefreshOverride?.not() ?: (repository.getServerById(subject.id)?.autoRefresh == false))) return
         val breachKey = r.id to subject.id
         val triggered = alertBreachTracker.onSample(
             breachKey, overThreshold, now,
@@ -5576,6 +5602,7 @@ class AppViewModel @JvmOverloads constructor(
         // An explicit refresh while battery saver has polling paused is the user overriding the
         // saver — resume it fully rather than restarting polling behind the saver's back.
         if (batterySaverActive) resumeFromBatterySaver()
+        val generation = ++refreshGeneration
         safeScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) {
                 isRefreshing = true
@@ -5592,11 +5619,13 @@ class AppViewModel @JvmOverloads constructor(
                 // "connecting" just above whose probe never completed simply stayed on
                 // "Checking host…" forever, with no error and nothing to retry.
                 val failure = awaitRefreshOutcome(list)
-                withContext(Dispatchers.Main) { manualRefreshError = failure }
+                withContext(Dispatchers.Main) { if (generation == refreshGeneration) manualRefreshError = failure }
             } finally {
                 withContext(NonCancellable + Dispatchers.Main) {
-                    recheckingOnlineIds.clear()
-                    isRefreshing = false
+                    if (generation == refreshGeneration) {
+                        recheckingOnlineIds.clear()
+                        isRefreshing = false
+                    }
                 }
             }
         }
@@ -5673,12 +5702,13 @@ class AppViewModel @JvmOverloads constructor(
      */
     private fun pullSpin(work: () -> Unit) {
         safeScope.launch {
+            val generation = ++refreshGeneration
             isRefreshing = true
             try {
                 work()
                 delay(1200)
             } finally {
-                isRefreshing = false
+                if (generation == refreshGeneration) isRefreshing = false
             }
         }
     }
@@ -5708,17 +5738,19 @@ class AppViewModel @JvmOverloads constructor(
     private fun refreshNetworkSubtab() {
         when (activeNetworkTab) {
             0 -> safeScope.launch {
+                val generation = ++refreshGeneration
                 isRefreshing = true
-                try { refreshLanScan(force = true) } finally { isRefreshing = false }
+                try { refreshLanScan(force = true) } finally { if (generation == refreshGeneration) isRefreshing = false }
             }
             1 -> {
                 // The dots do their own async ping; just nudge them and flash the spinner briefly so
                 // the gesture feels acknowledged.
                 wolStatusRefreshTick++
                 safeScope.launch {
+                    val generation = ++refreshGeneration
                     isRefreshing = true
                     delay(600)
-                    isRefreshing = false
+                    if (generation == refreshGeneration) isRefreshing = false
                 }
             }
             2 -> if (!pingRunning && portScannerTarget.isNotBlank()) toolPingCountOrNull()?.let { startPing(portScannerTarget, it) }
@@ -13047,6 +13079,10 @@ class AppViewModel @JvmOverloads constructor(
         shareSearchRecursive = !shareSearchRecursive
         shareSearchResults = null
         shareSearchTruncated = false
+        if (!shareSearchRecursive) {
+            shareSearchJob?.cancel()
+            shareSearchRunning = false
+        }
     }
 
     fun shareSearchClear() {
@@ -13054,6 +13090,7 @@ class AppViewModel @JvmOverloads constructor(
         shareSearchQuery = ""
         shareSearchResults = null
         shareSearchTruncated = false
+        shareSearchRunning = false
         shareSearchJob?.cancel()
     }
 
@@ -13079,12 +13116,13 @@ class AppViewModel @JvmOverloads constructor(
             var dirBudget = 4000
             try {
                 val client = browserClient(share)
+                val startPath = sharePath.ifBlank { "/" }
                 val queue = ArrayDeque<String>()
-                queue.add(sharePath.ifBlank { "/" })
+                queue.add(startPath)
                 while (queue.isNotEmpty() && hits.size < maxHits && dirBudget > 0) {
                     val dir = queue.removeFirst()
                     dirBudget--
-                    val listing = try { client.list(dir) } catch (_: Exception) { continue }
+                    val listing = try { client.list(dir) } catch (e: CancellationException) { throw e } catch (_: Exception) { continue }
                     if (browsingShare?.id != share.id) return@launch
                     for (f in listing) {
                         val full = joinPath(dir, f.name)
@@ -13096,14 +13134,16 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 if (queue.isNotEmpty() && hits.size >= maxHits) shareSearchTruncated = true
-                shareSearchResults = hits.sortedBy { it.path.lowercase(Locale.ROOT) }
+                if (shareSearchJob == coroutineContext[Job] && browsingShare?.id == share.id && sharePath.ifBlank { "/" } == startPath) {
+                    shareSearchResults = hits.sortedBy { it.path.lowercase(Locale.ROOT) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (browsingShare?.id == share.id) shareError = e.message ?: "Search failed"
                 shareSearchResults = emptyList()
             } finally {
-                shareSearchRunning = false
+                if (shareSearchJob == coroutineContext[Job]) shareSearchRunning = false
             }
         }
     }
@@ -13171,6 +13211,8 @@ class AppViewModel @JvmOverloads constructor(
     var imagePreview by mutableStateOf<RemoteImagePreview?>(null)
         private set
     private var imagePreviewJob: Job? = null
+    /** Bumped per preview open/close; a slow download for an earlier preview must not write into the current one. */
+    private var imagePreviewGeneration = 0
 
     /** Raw-download ceiling. The buffer is transient, but a runaway file could still eat the heap. */
     private val imagePreviewMaxBytes = 64L * 1024 * 1024
@@ -13185,6 +13227,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun closeImagePreview() {
+        imagePreviewGeneration++
         imagePreviewJob?.cancel()
         imagePreviewJob = null
         imagePreview = null // drops the only reference to the decoded bitmap
@@ -13211,7 +13254,9 @@ class AppViewModel @JvmOverloads constructor(
         sizeBytes: Long,
         download: suspend (java.io.OutputStream, (Long, Long) -> Unit) -> Unit,
     ) {
+        val generation = ++imagePreviewGeneration
         if (sizeBytes > imagePreviewMaxBytes) {
+            imagePreviewJob?.cancel()
             imagePreview = RemoteImagePreview(
                 name, sizeBytes,
                 error = "Too large to preview (${formatBytes(sizeBytes)}; limit " +
@@ -13228,13 +13273,13 @@ class AppViewModel @JvmOverloads constructor(
                     download(out) { done, total ->
                         val denominator = if (total > 0) total else sizeBytes
                         val current = imagePreview
-                        if (denominator > 0 && current?.name == name && current.bitmap == null) {
+                        if (denominator > 0 && imagePreviewGeneration == generation && current?.name == name && current.bitmap == null) {
                             imagePreview = current.copy(progress = (done.toFloat() / denominator).coerceIn(0f, 1f))
                         }
                     }
                     decodeSampledBitmap(out.toByteArray()) // raw bytes go out of scope right here
                 }
-                imagePreview = imagePreview?.takeIf { it.name == name }?.copy(
+                imagePreview = imagePreview?.takeIf { it.name == name && imagePreviewGeneration == generation }?.copy(
                     bitmap = bitmap,
                     progress = null,
                     error = if (bitmap == null) "Couldn't decode $name as an image." else null,
@@ -13242,7 +13287,7 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                imagePreview = imagePreview?.takeIf { it.name == name }
+                imagePreview = imagePreview?.takeIf { it.name == name && imagePreviewGeneration == generation }
                     ?.copy(error = e.message ?: "Preview failed", progress = null)
             }
         }
@@ -13810,7 +13855,7 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: Exception) {
                 if (paneBServerId == srv.id) paneBError = e.message?.let(::cleanSshError) ?: "Could not list folder"
             } finally {
-                paneBLoading = false
+                if (paneBJob == coroutineContext[Job]) paneBLoading = false
             }
         }
     }
@@ -14128,6 +14173,7 @@ class AppViewModel @JvmOverloads constructor(
     val shareBookmarks = mutableStateListOf<String>()
 
     fun loadAllBookmarks() {
+        val generation = ++allBookmarksGeneration
         safeScope.launch {
             val result = mutableListOf<EndpointBookmark>()
             for (srv in repository.getAllServers()) {
@@ -14140,14 +14186,18 @@ class AppViewModel @JvmOverloads constructor(
                 raw.split("|||").filter { it.isNotBlank() }
                     .forEach { result.add(EndpointBookmark(null, share.id, shareEndpointLabel(share), it)) }
             }
+            if (allBookmarksGeneration != generation) return@launch
             allBookmarks.clear()
             allBookmarks.addAll(result)
         }
     }
 
     private fun loadShareBookmarks(shareId: Int) {
+        shareBookmarksShareId = shareId
+        shareBookmarks.clear()
         safeScope.launch {
             val raw = repository.getSetting("share_bookmarks_$shareId")
+            if (shareBookmarksShareId != shareId) return@launch
             shareBookmarks.clear()
             shareBookmarks.addAll(raw.orEmpty().split("|||").filter { it.isNotBlank() })
         }
@@ -14158,8 +14208,9 @@ class AppViewModel @JvmOverloads constructor(
         val normalized = path.ifBlank { "/" }
         if (normalized in shareBookmarks) return
         shareBookmarks.add(normalized)
+        val joined = shareBookmarks.joinToString("|||")
         safeScope.launch {
-            repository.insertSetting("share_bookmarks_${share.id}", shareBookmarks.joinToString("|||"))
+            repository.insertSetting("share_bookmarks_${share.id}", joined)
         }
         shareStatus = "Bookmarked $normalized"
     }
@@ -14167,14 +14218,16 @@ class AppViewModel @JvmOverloads constructor(
     fun removeShareBookmark(path: String) {
         val share = browsingShare ?: return
         if (!shareBookmarks.remove(path)) return
+        val joined = shareBookmarks.joinToString("|||")
         safeScope.launch {
-            repository.insertSetting("share_bookmarks_${share.id}", shareBookmarks.joinToString("|||"))
+            repository.insertSetting("share_bookmarks_${share.id}", joined)
         }
     }
 
     /** Remove a bookmark from whichever endpoint owns it, then refresh the unified list. */
     fun removeEndpointBookmark(bookmark: EndpointBookmark) {
         safeScope.launch {
+            bookmarkWritesMutex.withLock {
             val key = when {
                 bookmark.serverId != null -> "sftp_bookmarks_${bookmark.serverId}"
                 bookmark.shareId != null -> "share_bookmarks_${bookmark.shareId}"
@@ -14187,6 +14240,7 @@ class AppViewModel @JvmOverloads constructor(
             // Keep the per-endpoint lists that drive the star toggles in sync.
             if (bookmark.serverId != null && bookmark.serverId == sftpBookmarksServerId) sftpBookmarks.remove(bookmark.path)
             if (bookmark.shareId == browsingShare?.id) shareBookmarks.remove(bookmark.path)
+            }
         }
     }
 
@@ -14199,6 +14253,7 @@ class AppViewModel @JvmOverloads constructor(
         if (serverId == null && shareId == null) return
         val normalized = path.trim().ifBlank { "/" }
         safeScope.launch {
+            bookmarkWritesMutex.withLock {
             replacing?.let { old ->
                 val oldKey = when {
                     old.serverId != null -> "sftp_bookmarks_${old.serverId}"
@@ -14222,6 +14277,7 @@ class AppViewModel @JvmOverloads constructor(
             if (serverId != null && serverId == sftpBookmarksServerId && normalized !in sftpBookmarks) sftpBookmarks.add(normalized)
             if (shareId != null && shareId == browsingShare?.id && normalized !in shareBookmarks) shareBookmarks.add(normalized)
             loadAllBookmarks()
+            }
         }
     }
 
@@ -14793,15 +14849,22 @@ class AppViewModel @JvmOverloads constructor(
         if (sftpSelected.isEmpty()) return
         val srv = selectedServer
         val targets = sftpEntries.filter { it.name in sftpSelected }
+        // Capture the directory (and sudo mode) the selection was made in. The loop suspends on
+        // each delete; re-reading the live sftpPath per iteration would delete same-named files
+        // in whatever folder the user navigated to meanwhile.
+        val dir = sftpPath
+        val wasSudo = sftpSudo
         safeScope.launch {
-            if (sftpSudo && srv != null) {
+            fun stillHere(): Boolean = srv == null || isSftpLocation(srv.id, dir, wasSudo)
+            if (wasSudo && srv != null) {
                 // One elevated rm for the whole selection.
-                val script = "rm -rf -- " + targets.joinToString(" ") { shellQuote(joinPath(sftpPath, it.name)) }
+                val script = "rm -rf -- " + targets.joinToString(" ") { shellQuote(joinPath(dir, it.name)) }
                 val err = runSftpSudo(srv, script)
+                if (!stillHere()) return@launch
                 sftpSelected.clear()
                 sftpError = err
                 sftpStatus = if (err == null) "Deleted ${targets.size} item(s) (sudo)" else "Delete failed (sudo) — see error"
-                loadSftp(sftpPath, clearError = false)
+                loadSftp(dir, clearError = false)
                 return@launch
             }
             val sftp = sftpClientOrNull() ?: return@launch
@@ -14809,16 +14872,17 @@ class AppViewModel @JvmOverloads constructor(
             var firstErr: String? = null
             for (f in targets) {
                 try {
-                    sftp.delete(joinPath(sftpPath, f.name), f.isDirectory)
+                    sftp.delete(joinPath(dir, f.name), f.isDirectory)
                     ok++
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { if (firstErr == null) firstErr = e.message }
             }
+            if (!stillHere()) return@launch
             sftpSelected.clear()
             sftpError = firstErr
             sftpStatus = if (firstErr == null) "Deleted $ok item(s)" else "Deleted $ok of ${targets.size} — see error"
             // Refresh to reflect the removals while keeping the error/status banner intact.
-            loadSftp(sftpPath, clearError = false)
+            loadSftp(dir, clearError = false)
         }
     }
 
@@ -16145,24 +16209,32 @@ class AppViewModel @JvmOverloads constructor(
         broadcastStopRequested = false
         broadcastCardRun[serverId]?.let { historyRuns[it]?.dirty = true }
         updateBroadcastResult(serverId) { it.copy(output = "", truncated = false, status = BroadcastStatus.Running, note = null) }
-        val job = safeScope.launch {
+        lateinit var job: Job
+        job = safeScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val srv = repository.getServerById(serverId)
                 if (srv == null) {
-                    markRunningBroadcastsFailed(getApplication<Application>().getString(R.string.broadcast_host_removed), listOf(serverId))
+                    if (broadcastHostJobs[serverId] === job) {
+                        markRunningBroadcastsFailed(getApplication<Application>().getString(R.string.broadcast_host_removed), listOf(serverId))
+                    }
                     return@launch
                 }
                 block(srv)
             } catch (e: CancellationException) {
-                if (broadcastStopRequested) stopBroadcastTmuxRuns(listOf(serverId))
-                markRunningBroadcastsFailed(getApplication<Application>().getString(R.string.broadcast_stopped), listOf(serverId))
+                // A superseded job (stopped, then relaunched for the same host) must not mark
+                // the replacement job's card failed or unregister it.
+                if (broadcastHostJobs[serverId] === job) {
+                    if (broadcastStopRequested) stopBroadcastTmuxRuns(listOf(serverId))
+                    markRunningBroadcastsFailed(getApplication<Application>().getString(R.string.broadcast_stopped), listOf(serverId))
+                }
                 throw e
             } finally {
-                broadcastHostJobs.remove(serverId)
+                if (broadcastHostJobs[serverId] === job) broadcastHostJobs.remove(serverId)
                 updateBroadcastExecuting()
             }
         }
         broadcastHostJobs[serverId] = job
+        job.start()
         updateBroadcastExecuting()
     }
 
