@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -1112,7 +1113,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
         // existing rule keeps its single-host identity, so the picker becomes single-select.
         val selectedSrvIds = remember(existing) { mutableStateListOf(existing?.serverId?.takeIf { it >= 0 } ?: 0) }
         var metricSelect by remember(existing) { mutableStateOf(existing?.metricName ?: "CPU Usage") }
-        var threshInput by remember(existing, measurementSystem) {
+        val seedThreshInput by remember(existing, measurementSystem) {
             mutableStateOf(
                 existing?.let {
                     val shown = if (it.metricName == "Temperature") {
@@ -1124,27 +1125,32 @@ fun AlertsToolView(viewModel: AppViewModel) {
                 } ?: "80"
             )
         }
+        var threshInput by remember(existing, measurementSystem) { mutableStateOf(seedThreshInput) }
         var severitySelect by remember(existing) { mutableStateOf(existing?.severity ?: "CRITICAL") }
         var windowSelect by remember(existing) { mutableStateOf(existing?.triggerWindow ?: "5m") }
         var notesInput by remember(existing) { mutableStateOf(existing?.notes ?: "") }
         var targetInput by remember(existing) { mutableStateOf(existing?.target ?: "") }
         var pingCountInput by remember(existing) { mutableStateOf((existing?.pingCount ?: 1).toString()) }
-        var checkScriptId by remember(existing) {
+        val seedCheckScriptId by remember(existing) {
             mutableStateOf(existing?.takeIf { it.metricName == HostChecks.SCRIPT_CHECK }?.let(ScriptChecks::scriptId))
         }
-        var backupTarget by remember(existing) {
+        var checkScriptId by remember(existing) { mutableStateOf(seedCheckScriptId) }
+        val seedBackupTarget by remember(existing) {
             mutableStateOf(
                 existing?.takeIf { it.metricName == HostChecks.BACKUP_AGE }?.let { BackupChecks.decode(it.target) }
                     ?: BackupChecks.Target(BackupChecks.Tool.RESTIC, "")
             )
         }
+        var backupTarget by remember(existing) { mutableStateOf(seedBackupTarget) }
         var backupSecret by remember(existing) { mutableStateOf(existing?.secret.orEmpty()) }
         var runbookId by remember(existing) { mutableStateOf(existing?.runbookScriptId) }
         var runbookAuto by remember(existing) { mutableStateOf(existing?.runbookAuto ?: false) }
         var runbookNotify by remember(existing) { mutableStateOf(RunNotify.of(existing?.runbookNotify)) }
         // A device check is about one SNMP device or Proxmox server ([AlertSubjects]), not a host.
-        var deviceSubject by remember(existing) { mutableStateOf(existing?.serverId?.takeIf { AlertSubjects.isDevice(it) }) }
-        val pickedItems = remember(existing) { mutableStateListOf<String>().apply { addAll(DeviceChecks.picked(existing?.target.orEmpty())) } }
+        val seedDeviceSubject by remember(existing) { mutableStateOf(existing?.serverId?.takeIf { AlertSubjects.isDevice(it) }) }
+        var deviceSubject by remember(existing) { mutableStateOf(seedDeviceSubject) }
+        val seedPickedItems = remember(existing) { DeviceChecks.picked(existing?.target.orEmpty()) }
+        val pickedItems = remember(existing) { mutableStateListOf<String>().apply { addAll(seedPickedItems) } }
         val deviceMetric = DeviceChecks.isDeviceCheck(metricSelect)
         val deviceError = when {
             !deviceMetric -> null
@@ -1171,9 +1177,33 @@ fun AlertsToolView(viewModel: AppViewModel) {
         // Likewise a runbook the alert runs on its own.
         val runbookError = runbook?.takeIf { runbookAuto }
             ?.let { UnattendedScripts.problem(it, commandDangerHits(it.command), UnattendedScripts.Runner.ALERT) }
+        val discardSubject = stringResource(R.string.discard_subject_alert_rule)
+        val alertRuleDirty = selectedSrvIds.toList() != listOf(existing?.serverId?.takeIf { it >= 0 } ?: 0) ||
+            metricSelect != (existing?.metricName ?: "CPU Usage") ||
+            threshInput != seedThreshInput ||
+            severitySelect != (existing?.severity ?: "CRITICAL") ||
+            windowSelect != (existing?.triggerWindow ?: "5m") ||
+            notesInput != (existing?.notes ?: "") ||
+            targetInput != (existing?.target ?: "") ||
+            pingCountInput != (existing?.pingCount ?: 1).toString() ||
+            checkScriptId != seedCheckScriptId ||
+            backupTarget != seedBackupTarget ||
+            backupSecret != existing?.secret.orEmpty() ||
+            runbookId != existing?.runbookScriptId ||
+            runbookAuto != (existing?.runbookAuto ?: false) ||
+            runbookNotify != RunNotify.of(existing?.runbookNotify) ||
+            deviceSubject != seedDeviceSubject ||
+            pickedItems.toList() != seedPickedItems
+        fun attemptDismissAlertRule() {
+            if (alertRuleDirty) {
+                confirm.askDiscardUnsavedEdits(discardSubject) { showCreateRuleDialog = false; editRule = null }
+            } else {
+                showCreateRuleDialog = false; editRule = null
+            }
+        }
 
         AlertDialog(
-            onDismissRequest = { showCreateRuleDialog = false; editRule = null },
+            onDismissRequest = { attemptDismissAlertRule() },
             title = { Text(if (existing == null) stringResource(R.string.add_alert_rule_trigger) else stringResource(R.string.edit_alert_rule)) },
             text = {
                 // Fourteen metrics, a hint and the fields outgrow a phone screen: scroll, so the
@@ -1344,6 +1374,21 @@ fun AlertsToolView(viewModel: AppViewModel) {
                             }
                         }
                     }
+                    Text(stringResource(R.string.alert_severity))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = severitySelect == "CRITICAL",
+                            onClick = { severitySelect = "CRITICAL" },
+                            label = { Text(stringResource(R.string.alert_severity_critical)) },
+                            modifier = Modifier.testTag("alertRule.severity.critical"),
+                        )
+                        FilterChip(
+                            selected = severitySelect == "WARNING",
+                            onClick = { severitySelect = "WARNING" },
+                            label = { Text(stringResource(R.string.alert_severity_warning)) },
+                            modifier = Modifier.testTag("alertRule.severity.warning"),
+                        )
+                    }
                     // A runbook runs on a host; a device has none to run it on.
                     if (!deviceMetric) ScriptChoiceField(
                         label = stringResource(R.string.alert_runbook),
@@ -1431,7 +1476,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateRuleDialog = false; editRule = null }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { attemptDismissAlertRule() }) { Text(stringResource(R.string.cancel)) }
             }
         )
         if (pickingCheckScript) {
@@ -2843,14 +2888,18 @@ private fun WolTab(viewModel: AppViewModel) {
         // For an edit, seed from the saved target. For an add, seed from the tapped scanned host (if
         // any), otherwise blank. The remember key includes both so re-opening with a different source
         // re-initializes the fields.
-        var name by remember(target, prefill) { mutableStateOf(target?.name ?: prefill?.name ?: "") }
-        var mac by remember(target, prefill) { mutableStateOf(target?.macAddress ?: prefill?.mac ?: "") }
-        var broadcastIp by remember(target, prefill) {
-            mutableStateOf(target?.broadcastIp ?: prefill?.ip?.substringBeforeLast('.')?.plus(".255") ?: "192.168.1.255")
-        }
-        var ipAddress by remember(target, prefill) { mutableStateOf(target?.ipAddress ?: prefill?.ip ?: "") }
-        var port by remember(target, prefill) { mutableStateOf((target?.port ?: 9).toString()) }
-        var notes by remember(target, prefill) { mutableStateOf(target?.notes ?: "") }
+        val seedName = target?.name ?: prefill?.name ?: ""
+        val seedMac = target?.macAddress ?: prefill?.mac ?: ""
+        val seedBroadcastIp = target?.broadcastIp ?: prefill?.ip?.substringBeforeLast('.')?.plus(".255") ?: "192.168.1.255"
+        val seedIpAddress = target?.ipAddress ?: prefill?.ip ?: ""
+        val seedPort = (target?.port ?: 9).toString()
+        val seedNotes = target?.notes ?: ""
+        var name by remember(target, prefill) { mutableStateOf(seedName) }
+        var mac by remember(target, prefill) { mutableStateOf(seedMac) }
+        var broadcastIp by remember(target, prefill) { mutableStateOf(seedBroadcastIp) }
+        var ipAddress by remember(target, prefill) { mutableStateOf(seedIpAddress) }
+        var port by remember(target, prefill) { mutableStateOf(seedPort) }
+        var notes by remember(target, prefill) { mutableStateOf(seedNotes) }
         // A malformed MAC makes the magic packet unroutable, and a blank port used to fall back to 9
         // silently -- both save a target that simply never wakes the machine.
         val macError = macAddressError(mac)
@@ -2860,9 +2909,19 @@ private fun WolTab(viewModel: AppViewModel) {
             editingTarget = null
             prefill = null
         }
+        val discardSubject = stringResource(R.string.discard_subject_wol_target)
+        val dirty = name != seedName || mac != seedMac || broadcastIp != seedBroadcastIp ||
+            ipAddress != seedIpAddress || port != seedPort || notes != seedNotes
+        fun attemptDismissEditor() {
+            if (dirty) {
+                confirm.askDiscardUnsavedEdits(discardSubject) { dismissEditor() }
+            } else {
+                dismissEditor()
+            }
+        }
 
         AlertDialog(
-            onDismissRequest = { dismissEditor() },
+            onDismissRequest = { attemptDismissEditor() },
             title = { Text(if (target == null) stringResource(R.string.configure_wol_pointer) else stringResource(R.string.edit_wol_pointer)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2908,7 +2967,7 @@ private fun WolTab(viewModel: AppViewModel) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { dismissEditor() }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { attemptDismissEditor() }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
@@ -3306,9 +3365,19 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
         val pickPrivateKey = rememberTextFilePicker { importedPrivateKey = it }
         val pickPublicKey = rememberTextFilePicker { importedPublicKey = it }
         val pickCertificate = rememberTextFilePicker { importedCertificate = it }
+        val discardSubject = stringResource(R.string.discard_subject_key)
+        val importDirty = importAlias.isNotBlank() || importedPrivateKey.isNotBlank() ||
+            importedPublicKey.isNotBlank() || importPassphrase.isNotBlank() || importedCertificate.isNotBlank()
+        fun attemptDismissImport() {
+            if (importDirty) {
+                confirm.askDiscardUnsavedEdits(discardSubject) { showImportKeyDialog = false }
+            } else {
+                showImportKeyDialog = false
+            }
+        }
 
         AlertDialog(
-            onDismissRequest = { showImportKeyDialog = false },
+            onDismissRequest = { attemptDismissImport() },
             title = { Text(stringResource(R.string.import_existing_ssh_key)) },
             text = {
                 Column(
@@ -3370,7 +3439,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showImportKeyDialog = false }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { attemptDismissImport() }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
@@ -3437,8 +3506,18 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
         var editError by remember(key.id) { mutableStateOf<String?>(null) }
         val pickPrivateKey = rememberTextFilePicker { newPrivate = it }
         val pickCertificate = rememberTextFilePicker { certificate = it }
+        val discardSubject = stringResource(R.string.discard_subject_key)
+        val keyDirty = alias != key.alias || newPrivate.isNotBlank() || newPublic.isNotBlank() ||
+            passphrase.isNotBlank() || certificate != key.certificate
+        fun attemptDismissKeyEdit() {
+            if (keyDirty) {
+                confirm.askDiscardUnsavedEdits(discardSubject) { editKey = null }
+            } else {
+                editKey = null
+            }
+        }
         AlertDialog(
-            onDismissRequest = { editKey = null },
+            onDismissRequest = { attemptDismissKeyEdit() },
             title = { Text(stringResource(R.string.edit_ssh_key)) },
             text = {
                 Column(
@@ -3492,7 +3571,7 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                     }
                 ) { Text(stringResource(R.string.save_changes)) }
             },
-            dismissButton = { TextButton(onClick = { editKey = null }) { Text(stringResource(R.string.cancel)) } }
+            dismissButton = { TextButton(onClick = { attemptDismissKeyEdit() }) { Text(stringResource(R.string.cancel)) } }
         )
     }
 
@@ -4235,6 +4314,7 @@ private fun BackupHostSelectionList(
 @Composable
 fun SettingsToolView(viewModel: AppViewModel) {
     var pinSetupInput by remember { mutableStateOf("") }
+    var pinSetupConfirmInput by remember { mutableStateOf("") }
     var showPinDialog by remember { mutableStateOf(false) }
     var showSaveAuth by remember { mutableStateOf(false) }
     val confirm = rememberConfirm()
@@ -4991,27 +5071,59 @@ fun SettingsToolView(viewModel: AppViewModel) {
     }
 
     if (showPinDialog) {
+        fun closePinDialog() {
+            pinSetupInput = ""
+            pinSetupConfirmInput = ""
+            showPinDialog = false
+        }
+        val pinLengthValid = pinSetupInput.length in 4..8
+        val pinMismatch = pinSetupConfirmInput.isNotEmpty() && pinSetupConfirmInput != pinSetupInput
         AlertDialog(
-            onDismissRequest = { showPinDialog = false },
+            onDismissRequest = { closePinDialog() },
             title = { Text(stringResource(R.string.configure_security_pin)) },
             text = {
-                OutlinedTextField(
-                    value = pinSetupInput,
-                    onValueChange = { pinSetupInput = it },
-                    label = { Text(stringResource(R.string.pin_4_8_digits)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pinSetupInput,
+                        onValueChange = { pinSetupInput = it.filter(Char::isDigit).take(8) },
+                        label = { Text(stringResource(R.string.pin_4_8_digits)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        visualTransformation = PasswordVisualTransformation(),
+                        isError = pinSetupInput.isNotEmpty() && !pinLengthValid,
+                        supportingText = if (pinSetupInput.isNotEmpty() && !pinLengthValid) {
+                            { Text(stringResource(R.string.pin_setup_error)) }
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings.pinSetup")
+                    )
+                    OutlinedTextField(
+                        value = pinSetupConfirmInput,
+                        onValueChange = { pinSetupConfirmInput = it.filter(Char::isDigit).take(8) },
+                        label = { Text(stringResource(R.string.pin_setup_confirm_label)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        visualTransformation = PasswordVisualTransformation(),
+                        isError = pinMismatch,
+                        supportingText = if (pinMismatch) {
+                            { Text(stringResource(R.string.pin_mismatch_error)) }
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings.pinSetupConfirm")
+                    )
+                }
             },
             confirmButton = {
                 Button(
+                    enabled = pinLengthValid && pinSetupConfirmInput == pinSetupInput,
                     onClick = {
-                        if (pinSetupInput.length in 4..8) {
+                        if (pinLengthValid && pinSetupConfirmInput == pinSetupInput) {
                             viewModel.savePinConfiguration(pinSetupInput)
                             draftAppLock = true  // prevent applyDrafts from calling removeSecurityPin()
                             draftBiometrics = false
-                            pinSetupInput = ""
-                            showPinDialog = false
+                            closePinDialog()
                         }
                     }
                 ) {
@@ -5019,7 +5131,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showPinDialog = false }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { closePinDialog() }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
@@ -5980,6 +6092,7 @@ private fun TunnelEditorDialog(
     var destPort by remember { mutableStateOf(existing?.destPort?.toString() ?: "") }
     var autoStart by remember { mutableStateOf(existing?.autoStart ?: false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
     var serverMenu by remember { mutableStateOf(false) }
     var kindMenu by remember { mutableStateOf(false) }
 
@@ -6090,7 +6203,7 @@ private fun TunnelEditorDialog(
             }
         },
         confirmButton = {
-            Button(enabled = tunnelValid, onClick = {
+            Button(enabled = tunnelValid && !saving, onClick = {
                 val pf = PortForwardEntity(
                     id = existing?.id ?: 0,
                     serverId = serverId,
@@ -6102,10 +6215,22 @@ private fun TunnelEditorDialog(
                     destPort = destPort.trim().toIntOrNull() ?: 0,
                     autoStart = autoStart,
                 )
+                saving = true
                 viewModel.savePortForward(pf) { err ->
-                    if (err == null) onDismiss() else error = err
+                    if (err == null) {
+                        onDismiss()
+                    } else {
+                        saving = false
+                        error = err
+                    }
                 }
-            }) { Text(stringResource(R.string.save)) }
+            }) {
+                if (saving) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(stringResource(if (saving) R.string.saving else R.string.save))
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
