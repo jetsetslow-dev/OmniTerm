@@ -76,12 +76,17 @@ object RemoteCommands {
      * systemd for `systemctl`. None of these return, so a probe that runs them unbounded never
      * finishes and the app sits on a spinner with nothing to report.
      *
-     * `timeout` is in coreutils and BusyBox, so it is present almost everywhere; a host without it
-     * simply runs the command unbounded, which is the old behaviour rather than a new failure.
+     * `timeout` is in coreutils and BusyBox, so it is present almost everywhere; macOS ships
+     * `gtimeout` from coreutils instead, and a perl alarm covers hosts with neither. Only a host
+     * with none of the three runs the command unbounded, which is the old behaviour rather than a
+     * new failure.
      * POSIX only: no arrays, no `${@:2}`, so dash/ash/BusyBox all accept it.
      */
     const val OT_HELPER =
-        "ot(){ n=\$1; shift; if command -v timeout >/dev/null 2>&1; then timeout \"\$n\" \"\$@\"; else \"\$@\"; fi; }; "
+        "ot(){ n=\$1; shift; if command -v timeout >/dev/null 2>&1; then timeout \"\$n\" \"\$@\"; " +
+        "elif command -v gtimeout >/dev/null 2>&1; then gtimeout \"\$n\" \"\$@\"; " +
+        "elif command -v perl >/dev/null 2>&1; then perl -e 'alarm shift; exec @ARGV' -- \"\$n\" \"\$@\"; " +
+        "else \"\$@\"; fi; }; "
 
     /** What the container lists say on a host with neither Docker nor Podman installed. */
     const val NO_CONTAINER_RUNTIME = "Neither Docker nor Podman is installed on this host."
@@ -573,21 +578,28 @@ object RemoteCommands {
 
     /** Normalise raw [OS_PROBE] output to a family token used to pick command/parse variants. */
     fun normaliseOs(raw: String): String {
-        val s = raw.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-        return when {
-            s.startsWith("Linux", true) -> "Linux"
-            s.startsWith("FreeBSD", true) || s.startsWith("OpenBSD", true) ||
-                s.startsWith("NetBSD", true) || s.startsWith("DragonFly", true) -> "FreeBSD"
-            s.startsWith("Darwin", true) -> "Darwin"
-            // cmd.exe answers `uname` with "not recognized"; Windows PowerShell 5.1 as the SSH shell
-            // rejects the probe's `||` before running anything, so its first line is only "At line:1".
-            // With Git's or MSYS2's tools on PATH, uname answers MINGW64_NT-10.0-26100 and the like,
-            // but the shell is still cmd or PowerShell.
-            s.contains("Windows", true) || s.contains("_NT-", true) ||
-                WINDOWS_SHELL_ERRORS.any { raw.contains(it, ignoreCase = true) } -> "Windows"
-            // Empty (missing @OS section) or unknown Unix-like → Linux, the safest superset.
-            else -> "Linux"
+        // cmd.exe answers `uname` with "not recognized"; Windows PowerShell 5.1 as the SSH shell
+        // rejects the probe's `||` before running anything, so its first line is only "At line:1".
+        // With Git's or MSYS2's tools on PATH, uname answers MINGW64_NT-10.0-26100 and the like,
+        // but the shell is still cmd or PowerShell.
+        if (raw.contains("Microsoft Windows", ignoreCase = true) ||
+            WINDOWS_SHELL_ERRORS.any { raw.contains(it, ignoreCase = true) }
+        ) return "Windows"
+        // Scan every line, not only the first: a login banner, motd or shell error can precede the
+        // token on some hosts/shells, and line 1 alone then picked the wrong command family.
+        for (line in raw.lineSequence()) {
+            val s = line.trim()
+            if (s.isEmpty()) continue
+            when {
+                s.startsWith("FreeBSD", true) || s.startsWith("OpenBSD", true) ||
+                    s.startsWith("NetBSD", true) || s.startsWith("DragonFly", true) -> return "FreeBSD"
+                s.startsWith("Darwin", true) -> return "Darwin"
+                s.startsWith("Linux", true) -> return "Linux"
+                s.startsWith("Windows", true) || s.contains("_NT-", true) -> return "Windows"
+            }
         }
+        // Empty (missing @OS section) or unknown Unix-like → Linux, the safest superset.
+        return "Linux"
     }
 
     /** Per-OS host-metrics probe. */
@@ -634,8 +646,8 @@ object RemoteCommands {
     // xargs keeps a process with thousands of descriptors under the argument limit.
     // See [RemoteParsers.parseProcessUsage].
     const val PROCESSES =
-        "P=\$(ps -eo pid,user,%cpu,%mem,vsz,etime,stat,comm 2>/dev/null | sort -k3 -rn | head -n 80); " +
-        "[ -n \"\$P\" ] || P=\$(ps w 2>/dev/null | head -n 80); printf '%s\\n' \"\$P\"; " +
+        "P=\$(LANG=C ps -eo pid,user,%cpu,%mem,vsz,etime,stat,comm 2>/dev/null | sort -k3 -rn | head -n 80); " +
+        "[ -n \"\$P\" ] || P=\$(LANG=C ps w 2>/dev/null | head -n 80); printf '%s\\n' \"\$P\"; " +
         "D=''; for p in \$(printf '%s\\n' \"\$P\" | awk '{print \$1}'); do [ -d /proc/\$p ] && D=\"\$D /proc/\$p\"; done; " +
         "s(){ echo \"$PROCESS_SAMPLE_MARKER \$(date +%s%N 2>/dev/null)\"; [ -n \"\$D\" ] && " +
         "for d in \$D; do echo \$d/io; ls -d \$d/fdinfo/* 2>/dev/null; done | " +
@@ -646,7 +658,7 @@ object RemoteCommands {
 
     // FreeBSD/macOS BSD ps: same 8 columns via -axo (keywords differ slightly).
     const val PROCESSES_BSD =
-        "ps -axo pid,user,pcpu,pmem,vsz,etime,state,comm 2>/dev/null | sort -k3 -rn | head -n 80"
+        "LANG=C ps -axo pid,user,pcpu,pmem,vsz,etime,state,comm 2>/dev/null | sort -k3 -rn | head -n 80"
 
     // Windows: emulate the same 8 space-separated columns (pid user %cpu %mem vsz etime stat comm),
     // sorted by CPU. ProcessName has no spaces so the simple split holds.
@@ -675,7 +687,7 @@ object RemoteCommands {
     // UI can turn into an explanation instead of a silently blank tab.
     const val SERVICES =
         OT_HELPER +
-        "if command -v systemctl >/dev/null 2>&1; then " +
+        "if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then " +
         "{ ot 15 systemctl list-units --type=service --all --no-pager --no-legend --plain; " +
         "echo '---ENABLED---'; ot 15 systemctl list-unit-files --type=service --no-pager --no-legend --plain 2>/dev/null; }; " +
         "elif command -v rc-status >/dev/null 2>&1; then echo '---OPENRC---'; rc-status -a 2>/dev/null; " +
@@ -842,7 +854,7 @@ object RemoteCommands {
             else -> "rc-service $quotedName $action"
         }
         val script =
-            "if command -v systemctl >/dev/null 2>&1; then systemctl $action $quotedName; " +
+            "if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then systemctl $action $quotedName; " +
             "elif command -v rc-service >/dev/null 2>&1; then $openRc; " +
             "else echo 'No supported service manager found' >&2; exit 1; fi"
         return sudoShWrap(script, sudoPassword)
@@ -1060,13 +1072,25 @@ object RemoteCommands {
         return "$cr $verb ${shellQuote(id)} 2>&1"
     }
 
-    fun dockerPruneImages() = OT_HELPER + "{ command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1 && docker image prune -a -f; true; } 2>&1; { command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1 && podman image prune -a -f; true; } 2>&1"
+    /**
+     * [runtime] prune for each usable runtime, like [DOCKER_PS]'s found flag: with neither Docker
+     * nor Podman answering `ps`, say so and fail instead of an empty success the user reads as
+     * "pruned".
+     */
+    private fun pruneCommand(runtime: String, args: String) =
+        OT_HELPER +
+        "found=0; " +
+        "{ command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1 && { found=1; docker $runtime $args; }; true; } 2>&1; " +
+        "{ command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1 && { found=1; podman $runtime $args; }; true; } 2>&1; " +
+        "if [ \"\$found\" = 0 ]; then echo '$NO_CONTAINER_RUNTIME' >&2; exit 1; fi"
+
+    fun dockerPruneImages() = pruneCommand("image", "prune -a -f")
 
     // `volume prune -f` removes only anonymous unused volumes on current Docker and Podman.
     // `-a/--all` prunes unused named volumes too, matching the UI's "unused volumes" wording.
-    fun dockerPruneVolumes() = OT_HELPER + "{ command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1 && docker volume prune -a -f; true; } 2>&1; { command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1 && podman volume prune -a -f; true; } 2>&1"
+    fun dockerPruneVolumes() = pruneCommand("volume", "prune -a -f")
 
-    fun dockerPruneNetworks() = OT_HELPER + "{ command -v docker >/dev/null 2>&1 && ot 10 docker ps >/dev/null 2>&1 && docker network prune -f; true; } 2>&1; { command -v podman >/dev/null 2>&1 && ot 10 podman ps >/dev/null 2>&1 && podman network prune -f; true; } 2>&1"
+    fun dockerPruneNetworks() = pruneCommand("network", "prune -f")
 
     fun dockerLogs(id: String, runtime: String = "") = "${runtimeCommand(runtime)} logs --tail 200 ${shellQuote(id)} 2>&1"
 
@@ -1499,49 +1523,53 @@ object RemoteCommands {
         append("[ -n \"\$h\" ] || h=\$(ot 5 smartctl -d sat -H /dev/\$n 2>/dev/null | grep -iE 'overall-health|test result' | sed 's/.*: *//'); ")
         append("[ -n \"\$h\" ] && printf '%s\\t%s\\n' \"\$n\" \"\$h\"; done; ")
         append("else echo '!UNAVAILABLE smartctl is not installed, so drive health cannot be read'; fi; ")
-        // Active TCP connection count (ss preferred, /proc fallback).
-        append("echo '@TCP'; (ss -taH 2>/dev/null | wc -l) || (cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -c ':') || true; ")
+        // Active TCP connection count (ss preferred, /proc fallback). `ss | wc -l` always exits 0
+        // (wc's status), so the count itself must be tested or the fallback can never run.
+        append("echo '@TCP'; c=\$(ss -taH 2>/dev/null | wc -l); c=\$(printf '%s' \"\$c\" | tr -d ' '); ")
+        append("[ \"\$c\" -gt 0 ] 2>/dev/null || c=\$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -c ':'); printf '%s\\n' \"\$c\"; ")
         append("echo '@PROC'; ps -e --no-headers 2>/dev/null | wc -l || true")
     }
 
     /** FreeBSD/OpenBSD host metrics via sysctl/df/netstat (no /proc). Per-core/disk-I/O/SMART skipped. */
     val METRICS_BSD = buildString {
+        append(OT_HELPER)
         append("echo '@OS'; uname -s; ")
-        append("echo '@CPU'; top -b -d1 2>/dev/null | grep -i 'CPU:' | head -1 || true; ")
+        append("echo '@CPU'; LANG=C top -b -d1 2>/dev/null | grep -i 'CPU:' | head -1 || true; ")
         append("echo '@SYSMEM'; echo phys \$(sysctl -n hw.physmem 2>/dev/null); ")
         append("echo pagesize \$(sysctl -n hw.pagesize 2>/dev/null); ")
         append("echo free \$(sysctl -n vm.stats.vm.v_free_count 2>/dev/null); ")
         append("echo inactive \$(sysctl -n vm.stats.vm.v_inactive_count 2>/dev/null); ")
         append("echo cache \$(sysctl -n vm.stats.vm.v_cache_count 2>/dev/null); ")
-        append("echo '@DISK'; df -Pk / 2>/dev/null | tail -1 || true; ")
+        append("echo '@DISK'; ot 5 df -Pk / 2>/dev/null | tail -1 || true; ")
         // Appliances built on FreeBSD, so their scripts reach only them.
         append("echo '@PLATFORM'; command -v midclt >/dev/null 2>&1 && echo truenas; ")
         append("grep -qi pfsense /etc/platform 2>/dev/null && echo pfsense; ")
         append("command -v opnsense-version >/dev/null 2>&1 && echo opnsense; true; ")
-        append("echo '@DISKS'; df -Pk 2>/dev/null | tail -n +2 || true; ")
+        append("echo '@DISKS'; ot 5 df -Pk 2>/dev/null | tail -n +2 || true; ")
         append("echo '@LOADAVG'; sysctl -n vm.loadavg 2>/dev/null || true; ")
         append("echo '@BOOT'; sysctl -n kern.boottime 2>/dev/null || true; ")
         append("echo '@NOW'; date +%s 2>/dev/null || true; ")
         append("echo '@NETSTAT'; netstat -ibn 2>/dev/null || true; ")
         append("echo '@TCP'; netstat -an 2>/dev/null | grep -c ESTABLISHED || true; ")
-        append("echo '@PROC'; ps -ax 2>/dev/null | wc -l || true")
+        append("echo '@PROC'; ps -ax 2>/dev/null | tail -n +2 | wc -l || true")
     }
 
     /** macOS host metrics: like BSD but memory from `vm_stat` + `hw.memsize`. */
     val METRICS_DARWIN = buildString {
+        append(OT_HELPER)
         append("echo '@OS'; uname -s; ")
-        append("echo '@CPU'; top -l1 -n0 2>/dev/null | grep -i 'CPU usage' | head -1 || true; ")
+        append("echo '@CPU'; LANG=C top -l1 -n0 2>/dev/null | grep -i 'CPU usage' | head -1 || true; ")
         append("echo '@MEMSIZE'; sysctl -n hw.memsize 2>/dev/null || true; ")
         append("echo '@VMSTAT'; vm_stat 2>/dev/null || true; ")
         // -P: without it macOS adds inode columns, which would end up in the mount point.
-        append("echo '@DISK'; df -Pk / 2>/dev/null | tail -1 || true; ")
-        append("echo '@DISKS'; df -Pk 2>/dev/null | tail -n +2 || true; ")
+        append("echo '@DISK'; ot 5 df -Pk / 2>/dev/null | tail -1 || true; ")
+        append("echo '@DISKS'; ot 5 df -Pk 2>/dev/null | tail -n +2 || true; ")
         append("echo '@LOADAVG'; sysctl -n vm.loadavg 2>/dev/null || true; ")
         append("echo '@BOOT'; sysctl -n kern.boottime 2>/dev/null || true; ")
         append("echo '@NOW'; date +%s 2>/dev/null || true; ")
         append("echo '@NETSTAT'; netstat -ibn 2>/dev/null || true; ")
         append("echo '@TCP'; netstat -an 2>/dev/null | grep -c ESTABLISHED || true; ")
-        append("echo '@PROC'; ps -ax 2>/dev/null | wc -l || true")
+        append("echo '@PROC'; ps -ax 2>/dev/null | tail -n +2 | wc -l || true")
     }
 
     /** Windows (PowerShell) best-effort metrics: CPU load %, memory, logical disks, uptime, procs. */
@@ -1815,7 +1843,7 @@ object RemoteParsers {
             .toList()
 
     /** OpenRC `rc-status -a` line: "  sshd  [  started  ]" (runlevel headers don't match). */
-    private val OPENRC_SERVICE_RE = Regex("""^(\S+)\s*\[\s*(\w+)\s*]""")
+    private val OPENRC_SERVICE_RE = Regex("""^(\S+)\s*\[\s*(\w+)\s*\]""")
 
     fun parseServices(output: String): List<SimService> {
         if (output.contains(RemoteCommands.SERVICE_TABLE_MARKER)) {
@@ -1911,6 +1939,17 @@ object RemoteParsers {
 
     private val JOURNAL_RE = Regex("""^(\S+)\s+(\S+)\s+([^:]+?):\s?(.*)$""")
 
+    // RFC 3164 syslog: "May 30 10:41:22 host sshd[123]: message" (day padded with a space).
+    private val JOURNAL_RFC3164_RE =
+        Regex("""^[A-Z][a-z]{2}\s+\d{1,2}\s+(\d{2}:\d{2}:\d{2})\s+\S+\s+([^:\s]+):\s?(.*)$""")
+
+    // logread/ctime: "Wed May 30 10:41:22 2026 daemon.info sshd[123]: message".
+    private val JOURNAL_CTIME_RE =
+        Regex("""^(?:[A-Z][a-z]{2}\s+)?[A-Z][a-z]{2}\s+\d{1,2}\s+(\d{2}:\d{2}:\d{2})\s+\d{4}\s+\S+\s+([^:\s]+):\s?(.*)$""")
+
+    // Windows event form: "<timestamp> Provider: Message" (two tokens before the colon).
+    private val JOURNAL_WINDOWS_RE = Regex("""^(\S*T\S*)\s+([^:\s]+):\s?(.*)$""")
+
     /** True when the host exposes no readable log source, so the UI can explain rather than show empty. */
     fun journalUnsupported(output: String): Boolean = output.contains("---NOLOGS---")
 
@@ -1994,11 +2033,28 @@ object RemoteParsers {
             // skip "-- Logs begin --" banners and the no-log-source marker
             .filter { it.isNotEmpty() && !it.startsWith("--") && it != "---NOLOGS---" }
             .mapNotNull { line ->
-                val m = JOURNAL_RE.find(line)
-                val (timeRaw, ident, msg) = if (m != null) {
-                    Triple(m.groupValues[1], m.groupValues[3], m.groupValues[4])
-                } else {
-                    Triple("", "", line)
+                // ctime and RFC 3164 first: a month/day/time line would otherwise be read by
+                // JOURNAL_RE as time="May", host="30", ident="10". Then ISO short-iso, then the
+                // Windows two-token form, then the whole line as the message.
+                val ctime = JOURNAL_CTIME_RE.find(line)
+                val rfc3164 = if (ctime == null) JOURNAL_RFC3164_RE.find(line) else null
+                val iso = when {
+                    ctime != null || rfc3164 != null -> null
+                    else -> JOURNAL_RE.find(line)?.takeIf {
+                        it.groupValues[1].contains('T') ||
+                            Regex("""\d{4}-\d{2}-\d{2}.*""").matches(it.groupValues[1])
+                    }
+                }
+                val windows = when {
+                    ctime != null || rfc3164 != null || iso != null -> null
+                    else -> JOURNAL_WINDOWS_RE.find(line)
+                }
+                val (timeRaw, ident, msg) = when {
+                    ctime != null -> Triple(ctime.groupValues[1], ctime.groupValues[2], ctime.groupValues[3])
+                    rfc3164 != null -> Triple(rfc3164.groupValues[1], rfc3164.groupValues[2], rfc3164.groupValues[3])
+                    iso != null -> Triple(iso.groupValues[1], iso.groupValues[3], iso.groupValues[4])
+                    windows != null -> Triple(windows.groupValues[1], windows.groupValues[2], windows.groupValues[3])
+                    else -> Triple("", "", line)
                 }
                 val source = ident.substringBefore('[').trim().ifEmpty { "system" }
                 SimLog(
@@ -2129,7 +2185,7 @@ object RemoteParsers {
     fun hasReliableHealthMetrics(output: String, parsed: HostMetrics = parseMetrics(output)): Boolean {
         val sections = splitSections(output)
         val cpuReading = when (RemoteCommands.normaliseOs(sections["OS"].orEmpty())) {
-            "Windows" -> sections["WINCPU"]?.trim()?.lineSequence()?.firstOrNull()?.trim()?.toFloatOrNull()
+            "Windows" -> sections["WINCPU"]?.trim()?.lineSequence()?.firstOrNull()?.trim()?.let(::decimalOrNull)
             "Darwin", "FreeBSD" -> Regex("""([+-]?[\d.]+)%\s*idle""", RegexOption.IGNORE_CASE)
                 .find(sections["CPU"].orEmpty())?.groupValues?.get(1)?.toFloatOrNull()
             else -> Regex("""([+-]?[\d.]+)\s*%?\s*id""")
@@ -2285,7 +2341,9 @@ object RemoteParsers {
         val memUsed = (memTotal - freeBytes).coerceAtLeast(0L)
         val disks = parseDisks(sections["DISKS"].orEmpty(), blockBytes = 1024L)
         val root = disks.firstOrNull { it.mount == "/" }
-        val load = sections["LOADAVG"].orEmpty().let { Regex("""[\d.]+""").findAll(it).map { m -> m.value.toFloat() }.toList() }
+        val load = sections["LOADAVG"].orEmpty().let {
+            Regex("""[\d.]+""").findAll(it).mapNotNull { m -> m.value.toFloatOrNull() }.toList()
+        }
         val boot = Regex("""sec\s*=\s*(\d+)""").find(sections["BOOT"].orEmpty())?.groupValues?.get(1)?.toLongOrNull()
         val now = sections["NOW"]?.trim()?.toLongOrNull()
         val uptime = if (boot != null && now != null) (now - boot).coerceAtLeast(0L) else 0L
@@ -2300,7 +2358,7 @@ object RemoteParsers {
 
     /** Windows (PowerShell) best-effort: CPU load %, memory, logical disks, uptime, proc count. */
     private fun parseMetricsWindows(sections: Map<String, String>): HostMetrics {
-        val cpu = sections["WINCPU"]?.trim()?.lines()?.firstOrNull()?.trim()?.toFloatOrNull()?.coerceIn(0f, 100f) ?: 0f
+        val cpu = sections["WINCPU"]?.trim()?.lines()?.firstOrNull()?.trim()?.let(::decimalOrNull)?.coerceIn(0f, 100f) ?: 0f
         var memTotal = 0L; var memUsed = 0L
         sections["WINMEM"]?.trim()?.split(Regex("\\s+"))?.let { t ->
             memTotal = t.getOrNull(0)?.toLongOrNull() ?: 0L
@@ -2327,14 +2385,26 @@ object RemoteParsers {
     /** Parse `netstat -ibn` (BSD/macOS) into per-interface RX/TX byte totals (first row per iface). */
     private fun parseBsdNetstat(output: String): List<NetInterface> {
         val map = LinkedHashMap<String, NetInterface>()
+        // FreeBSD puts Idrop between Ierrs and Ibytes (Ibytes 7, Obytes 10); macOS omits it
+        // (Ibytes 6, Obytes 9). Read the columns from the header row instead of fixing indexes.
+        var rxIndex = 7
+        var txIndex = 10
         for (line in output.lineSequence()) {
             val t = line.trim().split(Regex("\\s+"))
-            if (t.size < 11) continue
+            if (t.firstOrNull() == "Name") {
+                val rx = t.indexOf("Ibytes")
+                val tx = t.indexOf("Obytes")
+                if (rx >= 0 && tx >= 0) {
+                    rxIndex = rx
+                    txIndex = tx
+                }
+                continue
+            }
+            if (t.size <= maxOf(rxIndex, txIndex)) continue
             val name = t[0]
-            if (name == "Name" || name == "lo0" || name in map) continue
-            // netstat -ibn: Name Mtu Network Address Ipkts Ierrs Idrop Ibytes Opkts Oerrs Obytes ...
-            val rx = t.getOrNull(7)?.toLongOrNull() ?: continue
-            val tx = t.getOrNull(10)?.toLongOrNull() ?: continue
+            if (name.isEmpty() || name == "lo0" || name in map) continue
+            val rx = t.getOrNull(rxIndex)?.toLongOrNull() ?: continue
+            val tx = t.getOrNull(txIndex)?.toLongOrNull() ?: continue
             map[name] = NetInterface(name, rx, tx)
         }
         return map.values.toList()
@@ -2484,6 +2554,12 @@ object RemoteParsers {
         }
         flush()
         return map
+    }
+
+    /** A decimal that may use a single comma ("12,5" from a localized PowerShell), or null. */
+    private fun decimalOrNull(text: String): Float? {
+        val normalized = if (text.count { it == ',' } == 1 && '.' !in text) text.replace(',', '.') else text
+        return normalized.toFloatOrNull()
     }
 
     private fun extractTime(ts: String): String {

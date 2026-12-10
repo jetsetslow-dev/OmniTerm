@@ -234,6 +234,18 @@ class HostOsCommandsTest {
         }
     }
 
+    @Test
+    fun osTokenIsFoundPastBannerAndErrorLines() {
+        // A banner, motd or shell error can precede the probe's answer; every line is scanned.
+        assertEquals("FreeBSD", RemoteCommands.normaliseOs("Welcome to the lab\nsome notice\nFreeBSD\n/bin/sh\n"))
+        assertEquals("Darwin", RemoteCommands.normaliseOs("Last login: today\nDarwin\n/bin/zsh\n"))
+        assertEquals("Linux", RemoteCommands.normaliseOs("motd line\nLinux\n/bin/bash\n"))
+        assertEquals("Windows", RemoteCommands.normaliseOs("noise first\nMINGW64_NT-10.0-26100\r\n"))
+        // Localized `ver` output names Windows in words, on any line.
+        assertEquals("Windows", RemoteCommands.normaliseOs("\nMicrosoft Windows [Version 10.0.19045]\r\n"))
+        assertEquals("Windows", RemoteCommands.normaliseOs("banner\nMicrosoft Windows [Version 10.0.26100]\n"))
+    }
+
     /** The script inside a [RemoteCommands.powershell] command. */
     private fun powershellScript(command: String): String {
         val prefix = "powershell -NoProfile -NonInteractive -EncodedCommand "
