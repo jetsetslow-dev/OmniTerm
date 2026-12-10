@@ -251,6 +251,7 @@ private fun KubeErrorPanel(viewModel: AppViewModel, serverId: Int, error: String
     RemoteErrorPanel(
         title = stringResource(R.string.kube_could_not_reach_cluster),
         error = error,
+        onRetry = { viewModel.loadKubernetes(viewModel.servers.value.firstOrNull { it.id == serverId }) },
         hint = when {
             error == Kube.NO_KUBECTL -> stringResource(R.string.kube_install_hint)
             hint == Kube.Hint.K3sRootOnly -> stringResource(R.string.kube_k3s_root_only_hint)
