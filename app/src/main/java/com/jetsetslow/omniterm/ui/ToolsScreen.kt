@@ -2730,12 +2730,21 @@ private fun PortScanTab(viewModel: AppViewModel) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
         )
 
+        // Mirrors the ViewModel's filter: comma parts that parse in 1..65535, at least one of them.
+        val rangeParts = viewModel.portScannerRange.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val rangeValid = rangeParts.isNotEmpty() && rangeParts.all { it.toIntOrNull() in 1..65535 }
         OutlinedTextField(
             value = viewModel.portScannerRange,
             onValueChange = { viewModel.portScannerRange = it },
             label = { Text(stringResource(R.string.ports_list_range_comma_split)) },
-            modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
+            modifier = Modifier.fillMaxWidth().testTag("portScan.range"),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+            isError = !rangeValid,
+            supportingText = if (!rangeValid) {
+                { Text(stringResource(R.string.port_scan_range_error)) }
+            } else {
+                null
+            }
         )
 
         Button(
@@ -2743,8 +2752,8 @@ private fun PortScanTab(viewModel: AppViewModel) {
                 dismissKeyboard()
                 viewModel.runPortScanner()
             },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = viewModel.portScannerTarget.isNotBlank() && !viewModel.isPortScannerScanning
+            modifier = Modifier.fillMaxWidth().testTag("portScan.start"),
+            enabled = viewModel.portScannerTarget.isNotBlank() && rangeValid && !viewModel.isPortScannerScanning
         ) {
             if (viewModel.isPortScannerScanning) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -5348,6 +5357,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
     var entries by remember { mutableStateOf(com.jetsetslow.omniterm.data.CrashLog.all(context)) }
     var expandedIndex by remember { mutableStateOf(-1) }
     var feedback by remember { mutableStateOf("") }
+    var feedbackIsError by remember { mutableStateOf(false) }
     // The crash the save dialog is open for, by its time: it survives the screen being rebuilt.
     var savingTime by rememberSaveable { mutableStateOf<Long?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -5358,12 +5368,14 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
         savingTime = null
         if (uri == null || report == null) return@rememberLauncherForActivityResult
         saving = true
+        feedbackIsError = false
         feedback = resources.getString(R.string.crash_report_saving)
         scope.launch {
             val failure = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { com.jetsetslow.omniterm.data.CrashLog.saveReport(context, uri, report) }.exceptionOrNull()
             }
             saving = false
+            feedbackIsError = failure != null
             feedback = if (failure == null) resources.getString(R.string.crash_report_saved)
             else resources.getString(R.string.crash_report_not_saved, failure.message ?: failure.javaClass.simpleName)
         }
@@ -5441,6 +5453,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                                         saveFile.launch(com.jetsetslow.omniterm.data.CrashLog.reportFileName(entry.timeMs))
                                     } catch (_: android.content.ActivityNotFoundException) {
                                         savingTime = null
+                                        feedbackIsError = true
                                         feedback = resources.getString(R.string.no_app_saves_files)
                                     }
                                 },
@@ -5458,6 +5471,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                                         val url = com.jetsetslow.omniterm.data.CrashLog.issueUrl(entry.report)
                                         if (!openLink(context, url, linkOpenInApp, toolbarColor)) {
                                             copyToClipboard(entry.report)
+                                            feedbackIsError = true
                                             feedback = resources.getString(R.string.crash_no_browser_report_copied)
                                         }
                                     },
@@ -5471,7 +5485,10 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                                 OutlinedButton(
                                     onClick = {
                                         runCatching { com.jetsetslow.omniterm.data.CrashLog.shareReport(context, entry.report) }
-                                            .onFailure { feedback = "Couldn't open share sheet." }
+                                            .onFailure {
+                                                feedbackIsError = true
+                                                feedback = "Couldn't open share sheet."
+                                            }
                                     },
                                     modifier = Modifier.weight(1f),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
@@ -5483,6 +5500,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                                 OutlinedButton(
                                     onClick = {
                                         copyToClipboard(entry.report)
+                                        feedbackIsError = false
                                         feedback = "Report copied to clipboard."
                                     },
                                     modifier = Modifier.weight(1f),
@@ -5501,6 +5519,7 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                         com.jetsetslow.omniterm.data.CrashLog.clear(context)
                         entries = emptyList()
                         expandedIndex = -1
+                        feedbackIsError = false
                         feedback = "Crash history cleared."
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -5511,7 +5530,12 @@ private fun CrashHistoryCard(linkOpenInApp: Boolean, toolbarColor: Int) {
                 }
             }
             if (feedback.isNotEmpty()) {
-                Text(feedback, color = OmniTheme.status.ok, fontSize = 12.sp)
+                Text(
+                    feedback,
+                    color = if (feedbackIsError) OmniTheme.status.error else OmniTheme.status.ok,
+                    fontSize = 12.sp,
+                    modifier = Modifier.testTag("crashHistory.feedback"),
+                )
             }
         }
     }
@@ -5913,6 +5937,7 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
             value = viewModel.speedTestUrl,
             onValueChange = { viewModel.speedTestUrl = it },
             label = { Text(stringResource(R.string.download_url)) },
+            enabled = !viewModel.isSpeedTestRunning,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -5956,7 +5981,7 @@ private fun SpeedTestTab(viewModel: AppViewModel) {
                 }
             },
             modifier = Modifier.fillMaxWidth(),
-            enabled = viewModel.speedTestUrl.isNotBlank(),
+            enabled = viewModel.isSpeedTestRunning || viewModel.speedTestUrl.isNotBlank(),
             colors = if (viewModel.isSpeedTestRunning) statusButtonColors(OmniTheme.status.warn) else ButtonDefaults.buttonColors(),
         ) {
             if (viewModel.isSpeedTestRunning) {

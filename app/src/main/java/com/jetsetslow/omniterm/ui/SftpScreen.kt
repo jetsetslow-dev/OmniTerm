@@ -17,8 +17,13 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -542,6 +547,13 @@ internal fun NetworkShareCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (share.protocol.uppercase(Locale.ROOT) in setOf("NFS", "CUSTOM")) {
+                OmniTag(
+                    stringResource(R.string.share_save_only_chip),
+                    modifier = Modifier.testTag("share.saveOnly.${share.id}"),
+                    color = OmniTheme.status.warn,
+                )
+            }
             Text(
                 shareUri(share),
                 fontFamily = OmniFonts.mono,
@@ -1435,6 +1447,14 @@ internal fun NetworkShareDialog(
                             )
                         }
                     }
+                }
+                if (protocol.uppercase(Locale.ROOT) in setOf("NFS", "CUSTOM")) {
+                    Text(
+                        stringResource(R.string.share_save_only_note),
+                        fontSize = 12.sp,
+                        color = OmniTheme.status.warn,
+                        modifier = Modifier.fillMaxWidth().testTag("share.saveOnlyNote"),
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text(stringResource(R.string.address)) }, modifier = Modifier.weight(1f), singleLine = true, colors = omniTextFieldColors())
@@ -2754,10 +2774,24 @@ fun SftpFilesTab(viewModel: AppViewModel) {
 @Composable
 private fun SftpSplitHandle(onReset: () -> Unit, onDrag: (Float) -> Unit) {
     val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val stepPx = with(density) { 24.dp.toPx() }
+    val resizeLabel = stringResource(R.string.split_resize_cd)
+    val growLabel = stringResource(R.string.split_grow_first)
+    val shrinkLabel = stringResource(R.string.split_shrink_first)
+    val resetLabel = stringResource(R.string.split_reset_even)
     Box(
         Modifier
             .fillMaxWidth()
-            .height(22.dp)
+            .height(32.dp)
+            .semantics {
+                contentDescription = resizeLabel
+                customActions = listOf(
+                    CustomAccessibilityAction(growLabel) { onDrag(stepPx); true },
+                    CustomAccessibilityAction(shrinkLabel) { onDrag(-stepPx); true },
+                    CustomAccessibilityAction(resetLabel) { onReset(); true },
+                )
+            }
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragStart = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
@@ -2936,6 +2970,7 @@ private fun formatEta(seconds: Int): String = when {
 @Composable
 fun SftpTransfersTab(viewModel: AppViewModel) {
     var confirmClearTransfers by remember { mutableStateOf(false) }
+    var confirmCancelAllTransfers by remember { mutableStateOf(false) }
     val hasRunningTransfers = viewModel.sftpTransfers.any { it.status == SftpTransferStatus.InProgress }
     if (viewModel.sftpTransfers.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2946,7 +2981,13 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.transfer_log_feed), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (hasRunningTransfers) {
-                    Text(stringResource(R.string.cancel_all), fontSize = 11.sp, color = OmniTheme.status.warn, modifier = Modifier.clickable { viewModel.cancelAllRunningTransfers() })
+                    TextButton(
+                        onClick = { confirmCancelAllTransfers = true },
+                        modifier = Modifier.testTag("sftp.transfers.cancelAll"),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        Text(stringResource(R.string.cancel_all), fontSize = 11.sp, color = OmniTheme.status.warn)
+                    }
                 } else {
                     Text(stringResource(R.string.clear_logs), fontSize = 11.sp, color = OmniTheme.status.error, modifier = Modifier.clickable { confirmClearTransfers = true })
                 }
@@ -3057,6 +3098,26 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearTransfers = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
+    if (confirmCancelAllTransfers) {
+        AlertDialog(
+            onDismissRequest = { confirmCancelAllTransfers = false },
+            title = { Text(stringResource(R.string.cancel_all_transfers_title)) },
+            text = { Text(stringResource(R.string.cancel_all_transfers_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.cancelAllRunningTransfers()
+                        confirmCancelAllTransfers = false
+                    },
+                    modifier = Modifier.testTag("sftp.transfers.cancelAll.confirm"),
+                ) { Text(stringResource(R.string.cancel_all), color = OmniTheme.status.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCancelAllTransfers = false }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }

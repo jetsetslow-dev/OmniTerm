@@ -2281,4 +2281,16 @@
     <string name="discard_subject_key">"this key"</string>
     <string name="discard_subject_schedule">"this schedule"</string>
     <string name="discard_subject_alert_rule">"this alert rule"</string>
+    <string name="paste_preview_label">"First lines of what will be pasted:"</string>
+    <string name="paste_preview_truncated">"Preview shows only the first lines."</string>
+    <string name="cancel_all_transfers_title">"Cancel all running transfers?"</string>
+    <string name="cancel_all_transfers_body">"Running transfers will be cancelled. Finished transfers stay in the log."</string>
+    <string name="share_save_only_chip">"Save only — can't browse yet"</string>
+    <string name="share_save_only_note">"Save only — can't browse yet. OmniTerm cannot browse this protocol yet; saving keeps its details for later."</string>
+    <string name="quick_connect_needs_unlock">"Quick connect needs Unlock OmniTerm — the free build connects through saved hosts"</string>
+    <string name="split_resize_cd">"Resize panes"</string>
+    <string name="split_grow_first">"Grow first pane"</string>
+    <string name="split_shrink_first">"Shrink first pane"</string>
+    <string name="split_reset_even">"Reset panes to an even split"</string>
+    <string name="port_scan_range_error">"Enter ports as a comma list, each 1–65535, e.g. 22,80,443."</string>
 </resources>

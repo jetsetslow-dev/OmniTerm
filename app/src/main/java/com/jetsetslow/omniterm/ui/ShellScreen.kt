@@ -45,7 +45,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -600,18 +602,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                             enabled = actionSession != null && (persistent || connected),
                             modifier = Modifier.weight(1f),
                         ) {
-                            confirm.ask(
-                                title = if (persistent) confirm.str(R.string.leave_session_resumable) else confirm.str(R.string.send_session_to_background),
-                                message = if (persistent) {
-                                    "OmniTerm will detach and close this local SSH connection. The tmux session and anything running inside it stay available to resume."
-                                } else {
-                                    "OmniTerm will keep the SSH session active in the background. This may increase battery consumption."
-                                },
-                                confirmLabel = if (persistent) confirm.str(R.string.leave_resumable) else confirm.str(R.string.send_to_background),
-                                destructive = false,
-                            ) {
-                                actionSession?.let { viewModel.leaveOrBackgroundSession(it.id) }
-                            }
+                            actionSession?.let { confirm.askLeaveOrBackgroundSession(viewModel, it) }
                         }
                         if (viewModel.isMultiSsh) {
                             // Flip side-by-side ↔ stacked, and a way back to single-session view.
@@ -869,6 +860,23 @@ fun InteractiveAuthDialog(viewModel: AppViewModel) {
 }
 
 
+/** The header's leave/background confirmation, shared by the main header and each split pane's chip. */
+private fun ConfirmController.askLeaveOrBackgroundSession(viewModel: AppViewModel, session: ShellSession) {
+    val persistent = session.persistent
+    ask(
+        title = if (persistent) str(R.string.leave_session_resumable) else str(R.string.send_session_to_background),
+        message = if (persistent) {
+            "OmniTerm will detach and close this local SSH connection. The tmux session and anything running inside it stay available to resume."
+        } else {
+            "OmniTerm will keep the SSH session active in the background. This may increase battery consumption."
+        },
+        confirmLabel = if (persistent) str(R.string.leave_resumable) else str(R.string.send_to_background),
+        destructive = false,
+    ) {
+        viewModel.leaveOrBackgroundSession(session.id)
+    }
+}
+
 @Composable
 private fun TerminalHeaderAction(
     label: String,
@@ -1100,6 +1108,16 @@ private fun TerminalOpenPicker(
                     },
                     modifier = Modifier.testTag("terminal.open.serial"),
                 )
+            } else {
+                // No purchase flow is reachable from this menu, so the free build gets one
+                // plain disabled line saying why quick connect is absent, not a dead button.
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.quick_connect_needs_unlock), fontFamily = OmniFonts.mono, fontSize = 12.sp) },
+                    leadingIcon = { Icon(Icons.Filled.FlashOn, contentDescription = null) },
+                    enabled = false,
+                    onClick = {},
+                    modifier = Modifier.testTag("terminal.open.quickConnectLocked"),
+                )
             }
         }
     }
@@ -1193,13 +1211,20 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                 )
             }
             PersistentSessionOptions(srv, viewModel, Modifier.padding(top = 6.dp))
-            // Absent on the free build, like the other Quick connect entries: shown and refused
-            // would be a button that does nothing.
             if (viewModel.isQuickConnectAvailable) {
                 Spacer(Modifier.height(10.dp))
                 TextButton(onClick = { viewModel.quickConnectSheetOpen = true }) {
                     Text(stringResource(R.string.quick_connect_to_another_host), fontSize = 12.sp, color = OmniTheme.status.info)
                 }
+            } else {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    stringResource(R.string.quick_connect_needs_unlock),
+                    fontSize = 12.sp,
+                    color = chrome.mutedText,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("terminal.connectCard.quickConnectLocked"),
+                )
             }
         }
     }
@@ -1577,7 +1602,7 @@ private fun MultiSshTerminalView(viewModel: AppViewModel, confirm: ConfirmContro
             modifier = modifier,
         ) {
             Column(Modifier.fillMaxSize()) {
-                MultiSshPaneHeader(viewModel, paneIndex, session, isFocused)
+                MultiSshPaneHeader(viewModel, confirm, paneIndex, session, isFocused)
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     if (session != null) {
                         PaneTerminal(
@@ -1673,14 +1698,28 @@ fun TerminalPaneFrame(
 private fun SplitHandle(stacked: Boolean, modifier: Modifier = Modifier, onReset: (() -> Unit)? = null, onDrag: (Float) -> Unit) {
     val haptics = LocalHapticFeedback.current
     val chrome = shellChromePalette()
+    val density = LocalDensity.current
+    val stepPx = with(density) { 24.dp.toPx() }
+    val resizeLabel = stringResource(R.string.split_resize_cd)
+    val growLabel = stringResource(R.string.split_grow_first)
+    val shrinkLabel = stringResource(R.string.split_shrink_first)
+    val resetLabel = stringResource(R.string.split_reset_even)
     // A comfortably large touch target (whole strip) wrapping a thin visible grip.
     val strip = if (stacked) {
-        modifier.fillMaxWidth().height(22.dp)
+        modifier.fillMaxWidth().height(32.dp)
     } else {
-        modifier.fillMaxHeight().width(22.dp)
+        modifier.fillMaxHeight().width(32.dp)
     }
     Box(
         strip
+            .semantics {
+                contentDescription = resizeLabel
+                customActions = listOfNotNull(
+                    CustomAccessibilityAction(growLabel) { onDrag(stepPx); true },
+                    CustomAccessibilityAction(shrinkLabel) { onDrag(-stepPx); true },
+                    onReset?.let { reset -> CustomAccessibilityAction(resetLabel) { reset(); true } },
+                )
+            }
             .pointerInput(stacked) {
                 if (stacked) {
                     detectVerticalDragGestures(
@@ -1709,7 +1748,7 @@ private fun SplitHandle(stacked: Boolean, modifier: Modifier = Modifier, onReset
 
 /** Compact per-pane header: focus/server label, focus tap target, and a disconnect action. */
 @Composable
-private fun MultiSshPaneHeader(viewModel: AppViewModel, paneIndex: Int, session: ShellSession?, isFocused: Boolean) {
+private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmController, paneIndex: Int, session: ShellSession?, isFocused: Boolean) {
     val chrome = shellChromePalette()
     val scheme = MaterialTheme.colorScheme
     val servers by viewModel.servers.collectAsStateWithLifecycle()
@@ -1770,7 +1809,7 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, paneIndex: Int, session:
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
                     .clickable {
-                        viewModel.leaveOrBackgroundSession(session.id)
+                        confirm.askLeaveOrBackgroundSession(viewModel, session)
                     }
                     .heightIn(min = 28.dp)
                     .wrapContentHeight(Alignment.CenterVertically)
@@ -2924,15 +2963,42 @@ private fun PaneTerminalContent(
                 viewModel.cancelTerminalPaste(pending.target)
             }
             val characters = pending.text.codePointCount(0, pending.text.length)
+            val pasteLines = pending.text.lines()
+            val previewLines = pasteLines.take(8)
             AlertDialog(
                 onDismissRequest = { cancelPaste() },
                 title = { Text(pluralStringResource(R.plurals.paste_characters, characters, characters)) },
-                text = { Text(when {
-                    pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled ->
-                        pending.target.receivers.orEmpty().size.let { pluralStringResource(R.plurals.typing_paste_confirmation, it, it) }
-                    pending.text.any { it == '\n' || it == '\r' } -> stringResource(R.string.paste_has_line_breaks)
-                    else -> stringResource(R.string.you_re_about_to_paste_a)
-                }) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(when {
+                            pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled ->
+                                pending.target.receivers.orEmpty().size.let { pluralStringResource(R.plurals.typing_paste_confirmation, it, it) }
+                            pending.text.any { it == '\n' || it == '\r' } -> stringResource(R.string.paste_has_line_breaks)
+                            else -> stringResource(R.string.you_re_about_to_paste_a)
+                        })
+                        Text(stringResource(R.string.paste_preview_label), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 160.dp)
+                                .verticalScrollWithIndicators(rememberScrollState())
+                                .testTag("terminal.paste.preview"),
+                        ) {
+                            Text(
+                                previewLines.joinToString("\n"),
+                                fontFamily = OmniFonts.mono,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        if (pasteLines.size > previewLines.size) {
+                            Text(
+                                stringResource(R.string.paste_preview_truncated),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
                 confirmButton = {
                     TextButton(onClick = {
                         viewModel.pendingTerminalPaste = null
