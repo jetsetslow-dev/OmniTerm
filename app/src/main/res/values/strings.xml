@@ -111,6 +111,8 @@
     <string name="volumes">"Volumes"</string>
     <string name="networks">"Networks"</string>
     <string name="could_not_query_containers">"Could not query containers"</string>
+    <string name="monitor_services_failed">"Could not load services"</string>
+    <string name="monitor_logs_failed">"Could not load logs"</string>
     <string name="copy_error">"Copy error"</string>
     <string name="is_docker_or_podman_installed_and">"Is Docker or Podman installed, and can this user access it?"</string>
     <string name="no_containers_found_on_this_host">"No containers found on this host."</string>

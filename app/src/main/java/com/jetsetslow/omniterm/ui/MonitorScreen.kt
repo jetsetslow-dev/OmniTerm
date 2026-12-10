@@ -1125,6 +1125,16 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
     ConfirmHost(confirm)
 
     Column(modifier = Modifier.fillMaxSize()) {
+        val servicesError = viewModel.servicesError
+        if (servicesError != null && simServices.isEmpty() && !viewModel.servicesLoading) {
+            RemoteErrorPanel(
+                title = stringResource(R.string.monitor_services_failed),
+                error = servicesError,
+                hint = null,
+                onRetry = { viewModel.loadServices() },
+            )
+            return@Column
+        }
         if (viewModel.servicesUnsupported && simServices.isEmpty() && !viewModel.servicesLoading) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
@@ -1298,9 +1308,15 @@ fun LogsTab(viewModel: AppViewModel) {
             }
         }
 
-        // A host with no journalctl/logread/syslog (BSD, some minimal images) would otherwise show
-        // an indistinguishable empty pane — say why instead.
-        if (viewModel.logsUnsupported && loadedLogs.isEmpty()) {
+        val logsError = viewModel.logsError
+        if (logsError != null && loadedLogs.isEmpty()) {
+            RemoteErrorPanel(
+                title = stringResource(R.string.monitor_logs_failed),
+                error = logsError,
+                hint = null,
+                onRetry = { viewModel.loadLogs(viewModel.logFilterType) },
+            )
+        } else if (viewModel.logsUnsupported && loadedLogs.isEmpty()) {
             Box(
                 modifier = Modifier.fillMaxWidth().weight(1f).background(Color.Black),
                 contentAlignment = Alignment.Center,
