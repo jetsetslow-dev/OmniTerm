@@ -198,7 +198,7 @@ class E2eVpnTunnelTest {
             composeRule.waitUntil(60_000) { downReason() == null }
             // A Wi-Fi name already saved on one tunnel is offered in another tunnel's editor as a known
             // network. Picking it adds it, and manual typing still works; removing the chip leaves no change.
-            composeRule.onNodeWithTag("vpn.edit.$tunnel").performScrollTo().performClick()
+            composeRule.onNodeWithTag("vpn.edit.${tunnel.id}").performScrollTo().performClick()
             composeRule.waitUntil(10_000) { has("vpn.wifi.name") }
             composeRule.onNodeWithTag("vpn.wifi.known").performScrollTo().performClick()
             composeRule.waitUntil(10_000) { composeRule.showsNode(hasText(wifi)) }
