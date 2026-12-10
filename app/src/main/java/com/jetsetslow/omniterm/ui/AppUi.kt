@@ -34,8 +34,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -1238,8 +1236,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
     val current = viewModel.currentScreen
     // Narrow subscription: the scaffold only needs "is anything configured", not the list
     // itself — collecting the whole list recomposed the scaffold on every telemetry emission.
-    val hasConfiguredServers by viewModel.servers.map { it.isNotEmpty() }.distinctUntilChanged()
-        .collectAsStateWithLifecycle(initialValue = viewModel.servers.value.isNotEmpty())
+    val hasConfiguredServers by viewModel.hasConfiguredServers.collectAsStateWithLifecycle()
     fun activeFor(key: Any) = key == current || (key == Screen.Tools && isToolSubScreen(current))
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val visibleAlertCount = if (viewModel.alertsEnabled) {

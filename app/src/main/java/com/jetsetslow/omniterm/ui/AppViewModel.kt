@@ -1663,6 +1663,10 @@ class AppViewModel @JvmOverloads constructor(
 
     // BACK END DATA PLUMBING
     val servers = repository.serversFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Whether any server is configured, for gates that must not subscribe the scaffold to list churn. */
+    val hasConfiguredServers = servers.map { it.isNotEmpty() }.distinctUntilChanged()
+        .stateIn(safeScope, SharingStarted.WhileSubscribed(5000), false)
     val keys = repository.keysFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val profiles = repository.profilesFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     var knownHosts by mutableStateOf<List<KnownHost>>(emptyList())
