@@ -1786,16 +1786,16 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         ) {
                             Icon(Icons.Filled.Download, contentDescription = stringResource(R.string.download_selected_files))
                         }
-                        IconButton(onClick = { viewModel.sftpClipSelection(move = false) }) {
+                        IconButton(enabled = !viewModel.sftpOpRunning, onClick = { viewModel.sftpClipSelection(move = false) }) {
                             Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy))
                         }
-                        IconButton(onClick = { viewModel.sftpClipSelection(move = true) }) {
+                        IconButton(enabled = !viewModel.sftpOpRunning, onClick = { viewModel.sftpClipSelection(move = true) }) {
                             Icon(Icons.Filled.ContentCut, contentDescription = stringResource(R.string.cut))
                         }
                         // Compress selection → archive (format chosen from a small menu).
                         Box {
                             var archiveMenu by remember { mutableStateOf(false) }
-                            IconButton(onClick = { archiveMenu = true }) {
+                            IconButton(enabled = !viewModel.sftpOpRunning, onClick = { archiveMenu = true }) {
                                 Icon(Icons.Filled.Archive, contentDescription = stringResource(R.string.compress_to_archive))
                             }
                             OverflowDropdownMenu(expanded = archiveMenu, onDismissRequest = { archiveMenu = false }) {
@@ -1827,7 +1827,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 }
                             }
                         }
-                        IconButton(onClick = {
+                        IconButton(enabled = !viewModel.sftpOpRunning, onClick = {
                             val count = viewModel.sftpSelected.size
                             confirm.ask(
                                 confirm.str(R.string.delete_item_s_2, count),
@@ -2368,13 +2368,20 @@ fun SftpFilesTab(viewModel: AppViewModel) {
             }
         } else if (filesList.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.empty_directory), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    viewModel.sftpError ?: stringResource(R.string.empty_directory),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         } else if (displayedFiles.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 Text(stringResource(R.string.no_matches_in_this_folder), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
+            Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            if (viewModel.sftpLoading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
             OverflowLazyColumn(
                 state = fileListState,
                 modifier = Modifier
@@ -2392,7 +2399,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 onClick = {
                                     when {
                                         selectionMode -> viewModel.sftpToggleSelect(file.name)
-                                        file.isDirectory -> viewModel.sftpCd(file.name)
+                                        file.isDirectory -> if (!viewModel.sftpLoading) viewModel.sftpCd(file.name)
                                         else -> selectedFileForOption = file
                                     }
                                 },
@@ -2677,6 +2684,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                     TextButton(onClick = { selectedFileForOption = null }) { Text(stringResource(R.string.dismiss)) }
                 }
             )
+            }
         }
 
         // NOTE: The full-screen text editor is hosted at the top level in MainAppScreen (above
