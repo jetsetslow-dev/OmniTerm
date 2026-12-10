@@ -66,6 +66,11 @@ class TunnelRoutingTest {
         val kinds = mutableListOf<String>()
         val dials = mutableListOf<String>()
         var failStart: String? = null
+        /** A non-IO failure from [start] or [node], as the Go bridge throws. */
+        var failWith: Throwable? = null
+        var failNodeWith: Throwable? = null
+        val slowDialEntered = java.util.concurrent.CountDownLatch(1)
+        val slowDialRelease = java.util.concurrent.CountDownLatch(1)
         val open = mutableListOf<SocketLink>()
         var closed = 0
         /** The state a started tunnel reports, as a Tailscale one signing in would. */
@@ -75,8 +80,12 @@ class TunnelRoutingTest {
         var node: TunnelNode? = null
         override fun check(kind: String, config: String): String? = if (config == "bad") "Line 1: nope." else null
         /** Every Nebula configuration here is one node, as one Nebula address under other settings. */
-        override fun node(kind: String, config: String): String = if (kind == TunnelKinds.NEBULA) "nebula:phone" else ""
+        override fun node(kind: String, config: String): String {
+            failNodeWith?.let { throw it }
+            return if (kind == TunnelKinds.NEBULA) "nebula:phone" else ""
+        }
         override fun start(kind: String, config: String, resolve: (String) -> List<String>, node: TunnelNode): RunningTunnel {
+            failWith?.let { throw it }
             failStart?.let { throw IOException(it) }
             starts += config
             kinds += kind
@@ -86,6 +95,10 @@ class TunnelRoutingTest {
                 override val authUrl: String get() = if (this@FakeEngine.state == TunnelStates.NEEDS_LOGIN) "https://login.example/a/1" else ""
                 override fun dial(host: String, port: Int, timeoutMs: Int): TunnelLink {
                     dials += "$host:$port/$timeoutMs"
+                    if (host == "slow.inside") {
+                        slowDialEntered.countDown()
+                        slowDialRelease.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                    }
                     if (host == "refused.inside") throw IOException("Connection refused through the tunnel")
                     // What the Go library says when nothing answered within the timeout.
                     if (host == "silent.inside") throw IOException("timeout: socket is not established")
@@ -317,6 +330,45 @@ class TunnelRoutingTest {
         TunnelManager.stop(1)
         assertThat(TunnelManager.statuses.value).isEmpty()
         assertThat(TunnelManager.check(TunnelKinds.WIREGUARD, "bad")).isEqualTo("Line 1: nope.")
+    }
+
+    @Test
+    fun anIdleStopSkipsATunnelWithADialInFlight() {
+        val link = arrayOfNulls<TunnelLink>(1)
+        val failure = arrayOfNulls<Throwable>(1)
+        val dialling = thread(isDaemon = true) {
+            runCatching { TunnelManager.dial(1, "slow.inside", 22, 1_000, TunnelUse.SSH) }
+                .onSuccess { link[0] = it }
+                .onFailure { failure[0] = it }
+        }
+        assertThat(engine.slowDialEntered.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+        now += TunnelManager.IDLE_STOP_MS * 2
+        TunnelManager.stopIdle()
+        assertWithMessage("a dial in flight keeps it up").that(TunnelManager.statuses.value).containsKey(1)
+        engine.slowDialRelease.countDown()
+        dialling.join(10_000)
+        assertThat(failure[0]).isNull()
+        link[0]?.close()
+        now += TunnelManager.IDLE_STOP_MS * 2
+        TunnelManager.stopIdle()
+        assertWithMessage("idle once the dial finished").that(TunnelManager.statuses.value).doesNotContainKey(1)
+    }
+
+    @Test
+    fun aNonIoStartFailureIsRecordedAsTheTunnelsProblem() {
+        engine.failWith = IllegalStateException("gomobile exploded")
+        val refused = assertThrows(IOException::class.java) { TunnelManager.start(1) }
+        assertThat(refused.message).contains("gomobile exploded")
+        assertThat(TunnelManager.problems.value[1]).isEqualTo(refused.message)
+        assertThat(TunnelManager.isTunnelDown(refused.message.orEmpty())).isTrue()
+    }
+
+    @Test
+    fun aFailingNodeLookupIsRecordedAsTheTunnelsProblem() {
+        engine.failNodeWith = RuntimeException("node boom")
+        val refused = assertThrows(IOException::class.java) { TunnelManager.start(1) }
+        assertThat(refused.message).contains("node boom")
+        assertThat(TunnelManager.problems.value[1]).isEqualTo(refused.message)
     }
 
     @Test
