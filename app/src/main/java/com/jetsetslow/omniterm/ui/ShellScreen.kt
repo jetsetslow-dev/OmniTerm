@@ -2069,7 +2069,9 @@ private fun PaneTerminalContent(
     var copyDialogTitle by remember { mutableStateOf<String?>(null) }
     var copyDialogText by remember { mutableStateOf("") }
     var hidePasteFeedback by remember(currentSession.pasteFeedback) { mutableStateOf(false) }
-    val viewport = remember(sessionId) { TerminalViewportState() }
+    val viewport = remember(sessionId) {
+        TerminalViewportState().apply { restore(currentSession.viewportFirstRow, currentSession.followTail) }
+    }
     var visibleRowCount by remember(sessionId) { mutableStateOf(1) }
 
     SafeLaunchedEffect(currentSession.terminalOptionsRequestGeneration) {
@@ -2103,6 +2105,17 @@ private fun PaneTerminalContent(
 
     SafeLaunchedEffect(viewport.firstVisibleRow, visibleRowCount, viewport.followTail) {
         viewModel.updateTerminalViewportFor(currentSession, viewport.firstVisibleRow, visibleRowCount, viewport.followTail)
+    }
+
+    // A pending paste confirmation is hosted only by its target pane; if focus or session moves
+    // away, cancel it (with feedback) instead of leaving an orphan that silently swallows
+    // typing and keys in whatever pane is shown next.
+    SafeLaunchedEffect(isFocused, sessionId) {
+        val pending = viewModel.pendingTerminalPaste ?: return@SafeLaunchedEffect
+        if (!isFocused || pending.target.shell !== currentSession) {
+            viewModel.pendingTerminalPaste = null
+            viewModel.cancelTerminalPaste(pending.target)
+        }
     }
 
     // Focus the hidden input immediately so the keyboard is available — but only for the focused
@@ -2239,8 +2252,16 @@ private fun PaneTerminalContent(
                     val action = tuiRouter.onDelta(deltaPx, pagePx)
                     if (startedPending && tuiRouter.awaitingResolution) {
                         tuiRouterScope.launch {
-                            val tui = withTimeoutOrNull(600) { viewModel.isPaneTuiActiveFor(currentSession) } ?: false
-                            applyTuiAction(tuiRouter.resolve(tui, pagePx))
+                            val tui = withTimeoutOrNull(600) { viewModel.isPaneTuiActiveFor(currentSession) }
+                            if (tui == null) {
+                                // No answer in time: replay what buffered into the local
+                                // scroll, then reset so the next delta re-asks instead of
+                                // sticking to LOCAL for the rest of the gesture.
+                                applyTuiAction(tuiRouter.resolve(false, pagePx))
+                                tuiRouter.reset()
+                            } else {
+                                applyTuiAction(tuiRouter.resolve(tui, pagePx))
+                            }
                         }
                     }
                     applyTuiAction(action)
@@ -3227,6 +3248,41 @@ private fun TerminalCanvas(
     val ansiBg = palette.ansiBgOverride
     val findArgb = OmniTheme.status.warn.copy(alpha = 0.4f).toArgb()
     val findBorderArgb = OmniTheme.status.warn.toArgb()
+    // Hoisted out of the draw loop: allocating five Paints (and a Typeface) on every frame of a
+    // streaming terminal is pure GC churn. Per-span attributes (color/skew/underline/strike/
+    // alpha) are reset for every span below before use, and the rest are fixed per remember key.
+    val regularPaint = remember(fontSizePx, foregroundArgb) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = fontSizePx
+            color = foregroundArgb
+            textAlign = Paint.Align.CENTER
+        }
+    }
+    val boldPaint = remember(fontSizePx, foregroundArgb) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textSize = fontSizePx
+            color = foregroundArgb
+            textAlign = Paint.Align.CENTER
+        }
+    }
+    val bgPaint = remember { Paint().apply { style = Paint.Style.FILL } }
+    val cursorPaint = remember(cursorArgb) {
+        Paint().apply {
+            style = Paint.Style.FILL
+            color = cursorArgb
+        }
+    }
+    val findPaint = remember(findArgb) { Paint().apply { style = Paint.Style.FILL; color = findArgb } }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val findBorderPaint = remember(findBorderArgb, density) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = with(density) { 2.dp.toPx() }
+            color = findBorderArgb
+        }
+    }
     Canvas(modifier.background(palette.background)) {
         val rowsToDraw = ceil(size.height / cellHeightPx).toInt().coerceAtLeast(1)
         val end = rowsToDraw.coerceAtMost(snapshot.rows.size)
@@ -3234,30 +3290,6 @@ private fun TerminalCanvas(
             val native = canvas.nativeCanvas
             // CENTER alignment so each glyph can be pinned to the centre of its grid cell (see the
             // per-character draw loop below) — this is what keeps text monospaced on the cell grid.
-            val regularPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = Typeface.MONOSPACE
-                textSize = fontSizePx
-                color = foregroundArgb
-                textAlign = Paint.Align.CENTER
-            }
-            val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                textSize = fontSizePx
-                color = foregroundArgb
-                textAlign = Paint.Align.CENTER
-            }
-            val bgPaint = Paint().apply { style = Paint.Style.FILL }
-            val cursorPaint = Paint().apply {
-                style = Paint.Style.FILL
-                color = cursorArgb
-            }
-            // Laid over the text, light enough to read through; the current match also gets a border.
-            val findPaint = Paint().apply { style = Paint.Style.FILL; color = findArgb }
-            val findBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 2.dp.toPx()
-                color = findBorderArgb
-            }
             val fm = regularPaint.fontMetrics
             val baselineOffset = (cellHeightPx - fm.ascent - fm.descent) / 2f
             native.drawColor(backgroundArgb)
