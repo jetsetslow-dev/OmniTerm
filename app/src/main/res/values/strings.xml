@@ -2142,7 +2142,7 @@
     <string name="mcp_approval_question">"Run %1$s on %2$s?"</string>
     <!-- VPN tunnels (Tools → VPN tunnels, and the host editor) -->
     <string name="vpn_title">"VPN tunnels"</string>
-    <string name="vpn_intro">"Reach hosts and network shares through WireGuard or Tailscale without using the phone's VPN. A tunnel runs inside OmniTerm only: just the connections to the hosts and shares you pick go through it, and it starts when one of them needs it."</string>
+    <string name="vpn_intro">"Reach hosts and network shares through a tunnel — WireGuard, Tailscale, Nebula or Cloudflare Access — without using the phone's VPN. A tunnel runs inside OmniTerm only: just the connections to the hosts and shares you pick go through it, and it starts when one of them needs it."</string>
     <string name="vpn_never_direct">"A host or share with a tunnel always goes through it and never connects directly, even when the tunnel is down. The one exception is a Wi-Fi you list on the tunnel as one it is not needed on."</string>
     <string name="vpn_direct_wifi_header">"Not needed on these Wi-Fi networks"</string>
     <string name="vpn_direct_wifi_help">"On a Wi-Fi listed here, such as your home network, hosts that use this tunnel connect directly, at their own address. On any other network, or when OmniTerm cannot tell which Wi-Fi the phone is on, they go through the tunnel."</string>
@@ -2214,7 +2214,7 @@
     <string name="vpn_import_failed">"That file could not be read as a WireGuard configuration."</string>
     <string name="vpn_privacy">"The configuration, with its private key, is stored encrypted on this phone and goes into encrypted backups with your hosts. OmniTerm talks only to the peer it names. Commands such as PostUp are never run."</string>
     <string name="vpn_host_header">"VPN tunnel"</string>
-    <string name="vpn_host_none_set_up">"Connects directly. Add a WireGuard or Tailscale tunnel under Tools → VPN tunnels to reach this host through one."</string>
+    <string name="vpn_host_none_set_up">"Connects directly. Add a WireGuard, Tailscale, Nebula or Cloudflare Access tunnel under Tools → VPN tunnels to reach this host through one."</string>
     <string name="vpn_host_direct">"None (direct)"</string>
     <string name="vpn_host_direct_help">"Connects directly. To reach the host through a tunnel instead, pick one; switch back to None to connect directly again."</string>
     <string name="vpn_host_never_direct">"Every connection to this host goes through this tunnel and never directly, even when the tunnel is down."</string>
@@ -2293,4 +2293,27 @@
     <string name="split_shrink_first">"Shrink first pane"</string>
     <string name="split_reset_even">"Reset panes to an even split"</string>
     <string name="port_scan_range_error">"Enter ports as a comma list, each 1–65535, e.g. 22,80,443."</string>
+    <string name="nav_servers">"Servers"</string>
+    <string name="nav_fleet">"Fleet"</string>
+    <string name="nav_monitor">"Monitor"</string>
+    <string name="nav_term">"Term"</string>
+    <string name="nav_files">"Files"</string>
+    <string name="nav_containers">"Containers"</string>
+    <string name="nav_tools">"Tools"</string>
+    <string name="fleet_run_on_hosts_count">"RUN ON %1$d HOSTS"</string>
+    <string name="fleet_stop_broadcast">"STOP BROADCAST"</string>
+    <string name="fleet_run_count">"RUN %1$d"</string>
+    <string name="fleet_stop_label">"STOP"</string>
+    <string name="tools_alerts_rules">"Alerts &amp; rules"</string>
+    <string name="tools_network_tools">"Network tools"</string>
+    <string name="tools_auth_keys">"Auth &amp; keys"</string>
+    <string name="tools_app_backup">"App backup"</string>
+    <string name="tools_automation">"Automation"</string>
+    <string name="tools_ai_assistants">"AI assistants"</string>
+    <string name="tools_settings">"Settings"</string>
+    <string name="tools_about_omniterm">"About OmniTerm"</string>
+    <string name="theme_dark_short">"Dark"</string>
+    <string name="theme_light_short">"Light"</string>
+    <string name="theme_system_short">"System"</string>
+    <string name="user_guide">"User guide"</string>
 </resources>

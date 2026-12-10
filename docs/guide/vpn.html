@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VPN tunnels - OmniTerm documentation</title>
-<meta name="description" content="Per-host WireGuard tunnels inside the app.">
+<meta name="description" content="Per-host WireGuard, Tailscale, Nebula and Cloudflare Access tunnels inside the app.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" type="image/png" href="../assets/icon.png">
 <link rel="stylesheet" href="../style.css">
@@ -22,9 +22,9 @@
 <main id="main" class="prose">
 <h1>VPN tunnels</h1>
 
-<p>Reach hosts that are only available over WireGuard, such as a home server, without using Android's VPN.</p>
+<p>Reach hosts and shares that are only available over a tunnel &mdash; WireGuard, Tailscale, Nebula or Cloudflare Access &mdash; such as a home server, without using Android's VPN.</p>
 <ol>
-<li><strong>Add the tunnel once</strong> under <strong>Tools &rarr; VPN tunnels</strong>: paste or import the <code>.conf</code> from your router or VPN server. OmniTerm checks it and explains problems line by line. It never runs <code>PostUp</code> or similar commands.</li>
+<li><strong>Add the tunnel once</strong> under <strong>Tools &rarr; VPN tunnels</strong>, in the kind you use: for WireGuard, paste or import the <code>.conf</code> from your router or VPN server (OmniTerm checks it and explains problems line by line, and never runs <code>PostUp</code> or similar commands); for Tailscale, its control server and sign-in; for Nebula, its YAML configuration; for Cloudflare Access, its hostname and service token.</li>
 <li><strong>Pick it per host</strong> in the host's settings under <strong>VPN tunnel</strong>. Terminal, files, port forwards, Fleet runs and background checks then go through it. If the host has another address inside the tunnel, enter it under <strong>Address through the tunnel</strong>.</li>
 </ol>
 <h2>Behaviour to know</h2>
