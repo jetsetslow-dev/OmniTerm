@@ -2218,6 +2218,8 @@ class AppViewModel @JvmOverloads constructor(
     val activeComposeBaseline: com.jetsetslow.omniterm.ui.ComposeStackDraft? get() = activeComposeSlot?.baseline
     /** Host owning the current draft; prevents delayed Compose effects crossing hosts. */
     val activeComposeServerId: Int? get() = composeHostId?.takeIf { it in composeDrafts }
+    /** Compose (host,path) deploys currently in flight; a second deploy to the same file is refused. */
+    private val composeDeployInFlight = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     /** Unique to one draft on one host, so the Builder re-seeds when either changes. */
     val activeComposeGeneration: Int get() = activeComposeSlot?.generation ?: -1
     val activeComposeRawText: String? get() = activeComposeSlot?.rawText
@@ -7304,6 +7306,11 @@ class AppViewModel @JvmOverloads constructor(
     fun saveProxmoxServer(server: ProxmoxServerEntity, onResult: (Result<Int>) -> Unit) {
         val clean = server.copy(name = server.name.trim(), host = server.host.trim(), tokenId = server.tokenId.trim(), tokenSecret = server.tokenSecret.trim(), tunnelHost = server.tunnelHost.trim())
         Proxmox.problem(clean)?.let { onResult(Result.failure(IllegalArgumentException(it))); return }
+        val tunnel = clean.tunnelId?.let { id -> tunnels.value.firstOrNull { it.id == id } }
+        if (tunnel?.kind == TunnelKinds.CLOUDFLARE_ACCESS) {
+            onResult(Result.failure(IllegalArgumentException("Cloudflare Access tunnels reach only SSH, so they cannot carry Proxmox. Choose a different tunnel or Direct.")))
+            return
+        }
         safeScope.launch {
             val saved = runCatching { withContext(Dispatchers.IO) { repository.insertProxmoxServer(clean).toInt() } }
             saved.onSuccess { proxmoxViews.remove(it) }
@@ -11425,8 +11432,15 @@ class AppViewModel @JvmOverloads constructor(
         }
         val srv = servers.value.find { it.id == expectedServerId }
             ?: return onResult(false, "The Compose file's host is no longer available.")
+        val deployKey = "${srv.id}:$composeFilePath"
+        if (!composeDeployInFlight.add(deployKey)) {
+            return onResult(false, "A deploy to $composeFilePath is already running. Wait for it to finish.")
+        }
         safeScope.launch {
-            if (!requireUnixShell(srv, "Deploying a Compose stack") { onResult(false, it) }) return@launch
+            if (!requireUnixShell(srv, "Deploying a Compose stack") { onResult(false, it) }) {
+                composeDeployInFlight.remove(deployKey)
+                return@launch
+            }
             val operationId = "compose-deploy-${UUID.randomUUID()}"
             LongOperationNotifications.start(
                 getApplication(),
@@ -11466,6 +11480,7 @@ class AppViewModel @JvmOverloads constructor(
                 onResult(false, e.message ?: "Deploy failed.")
             } finally {
                 LongOperationNotifications.finish(getApplication(), operationId, operationSucceeded)
+                composeDeployInFlight.remove(deployKey)
             }
         }
     }
