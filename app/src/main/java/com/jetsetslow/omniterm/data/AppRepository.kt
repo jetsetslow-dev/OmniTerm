@@ -29,8 +29,10 @@ class AppRepository(private val db: AppDatabase) {
             server.id.toLong()
         } else insertServer(server)
     }
-    suspend fun insertServer(server: ServerEntity): Long = db.serverDao().insertServer(encryptServer(server))
-    suspend fun updateServer(server: ServerEntity) = db.serverDao().updateServer(encryptServer(server))
+    suspend fun insertServer(server: ServerEntity): Long =
+        db.serverDao().insertServer(encryptServer(server, if (server.id > 0) db.serverDao().getServerById(server.id) else null))
+    suspend fun updateServer(server: ServerEntity) =
+        db.serverDao().updateServer(encryptServer(server, db.serverDao().getServerById(server.id)))
     suspend fun updateConnectionState(id: Int, status: String, health: Int, latency: Int) =
         db.serverDao().updateConnectionState(id, status, health, latency)
     suspend fun resetAllConnectionStates() = db.serverDao().resetAllConnectionStates()
@@ -97,7 +99,8 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun getAllKeys(): List<SshKeyEntity> = db.sshKeyDao().getAllKeys().map(::decryptKey)
     /** The one key named [alias], decrypted; null when no key has that alias. */
     suspend fun getKeyByAlias(alias: String): SshKeyEntity? = db.sshKeyDao().getByAlias(alias)?.let(::decryptKey)
-    suspend fun insertKey(key: SshKeyEntity) = db.sshKeyDao().insertKey(encryptKey(key))
+    suspend fun insertKey(key: SshKeyEntity) =
+        db.sshKeyDao().insertKey(encryptKey(key, if (key.id > 0) db.sshKeyDao().getById(key.id)?.privateKey else null))
     suspend fun deleteKey(key: SshKeyEntity) = db.sshKeyDao().deleteKey(key)
 
     // Credential Profile functions
@@ -112,7 +115,8 @@ class AppRepository(private val db: AppDatabase) {
             )
             if (conflicts.isNotEmpty()) throw ProfileServerConflictException(conflicts)
         }
-        db.credentialProfileDao().insertProfile(encryptProfile(profile))
+        val existingCipher = if (profile.id > 0) db.credentialProfileDao().getProfileById(profile.id)?.password else null
+        db.credentialProfileDao().insertProfile(encryptProfile(profile, existingCipher))
     }
     suspend fun deleteProfile(profile: CredentialProfileEntity) = db.credentialProfileDao().deleteProfile(profile)
     suspend fun getCredentialProfileById(id: Int): CredentialProfileEntity? = db.credentialProfileDao().getProfileById(id)?.let(::decryptProfile)
@@ -414,7 +418,10 @@ class AppRepository(private val db: AppDatabase) {
     val kubeClustersFlow: Flow<List<KubeClusterEntity>> =
         db.kubeClusterDao().getAllKubeClustersFlow().map { list -> list.map(::decryptKubeCluster) }.flowOn(Dispatchers.Default)
     suspend fun getAllKubeClusters(): List<KubeClusterEntity> = db.kubeClusterDao().getAllKubeClusters().map(::decryptKubeCluster)
-    suspend fun insertKubeCluster(cluster: KubeClusterEntity): Long = db.kubeClusterDao().insertKubeCluster(encryptKubeCluster(cluster))
+    suspend fun insertKubeCluster(cluster: KubeClusterEntity): Long =
+        db.kubeClusterDao().insertKubeCluster(
+            encryptKubeCluster(cluster, if (cluster.id > 0) db.kubeClusterDao().getById(cluster.id) else null),
+        )
     suspend fun deleteKubeCluster(id: Int) = db.kubeClusterDao().deleteKubeCluster(id)
 
     val snmpDevicesFlow: Flow<List<SnmpDeviceEntity>> =
@@ -450,9 +457,13 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun getAllNetworkShares(): List<NetworkShareEntity> =
         db.networkShareDao().getAllNetworkShares().map(::decryptNetworkShare)
     suspend fun insertNetworkShare(share: NetworkShareEntity): Long =
-        db.networkShareDao().insertNetworkShare(encryptNetworkShare(share))
+        db.networkShareDao().insertNetworkShare(
+            encryptNetworkShare(share, if (share.id > 0) db.networkShareDao().getById(share.id)?.password else null),
+        )
     suspend fun updateNetworkShare(share: NetworkShareEntity) =
-        db.networkShareDao().updateNetworkShare(encryptNetworkShare(share))
+        db.networkShareDao().updateNetworkShare(
+            encryptNetworkShare(share, db.networkShareDao().getById(share.id)?.password),
+        )
     suspend fun deleteNetworkShare(share: NetworkShareEntity) = db.networkShareDao().deleteNetworkShare(share)
 
     // App Settings functions
@@ -480,10 +491,25 @@ class AppRepository(private val db: AppDatabase) {
         proxyPassword = SecretStore.decrypt(server.proxyPassword) ?: "",
     )
 
-    private fun encryptServer(server: ServerEntity): ServerEntity = server.copy(
-        authPassword = SecretStore.encrypt(server.authPassword),
-        sudoPassword = SecretStore.encrypt(server.sudoPassword) ?: "",
-        proxyPassword = SecretStore.encrypt(server.proxyPassword) ?: "",
+    /**
+     * Encrypts [incoming] for storage, unless it is blank while [existingCipher] still holds a
+     * ciphertext this phone can no longer decrypt — then the existing ciphertext is kept
+     * verbatim, so an edit-save round trip through a blank (never-rendered-back) password field
+     * cannot destroy a recoverable secret. Typing a new secret (non-blank) always replaces it.
+     */
+    private fun encryptPreserving(incoming: String?, existingCipher: String?): String? {
+        if (incoming.isNullOrEmpty() && !existingCipher.isNullOrEmpty() &&
+            SecretStore.isEncrypted(existingCipher) && SecretStore.decrypt(existingCipher) == null
+        ) {
+            return existingCipher
+        }
+        return SecretStore.encrypt(incoming)
+    }
+
+    private fun encryptServer(server: ServerEntity, existing: ServerEntity? = null): ServerEntity = server.copy(
+        authPassword = encryptPreserving(server.authPassword, existing?.authPassword),
+        sudoPassword = encryptPreserving(server.sudoPassword, existing?.sudoPassword) ?: "",
+        proxyPassword = encryptPreserving(server.proxyPassword, existing?.proxyPassword) ?: "",
     )
 
     // A rule's password is kept only encrypted: one that cannot be encrypted is not saved.
@@ -495,20 +521,23 @@ class AppRepository(private val db: AppDatabase) {
     private fun decryptKey(key: SshKeyEntity): SshKeyEntity =
         key.copy(privateKey = SecretStore.decrypt(key.privateKey) ?: "")
 
-    private fun encryptKey(key: SshKeyEntity): SshKeyEntity =
-        key.copy(privateKey = SecretStore.encrypt(key.privateKey) ?: "")
+    private fun encryptKey(key: SshKeyEntity, existingCipher: String? = null): SshKeyEntity =
+        key.copy(privateKey = encryptPreserving(key.privateKey, existingCipher) ?: "")
 
     private fun decryptProfile(profile: CredentialProfileEntity): CredentialProfileEntity =
         profile.copy(password = SecretStore.decrypt(profile.password))
 
-    private fun encryptProfile(profile: CredentialProfileEntity): CredentialProfileEntity =
-        profile.copy(password = SecretStore.encrypt(profile.password))
+    private fun encryptProfile(profile: CredentialProfileEntity, existingCipher: String? = null): CredentialProfileEntity =
+        profile.copy(password = encryptPreserving(profile.password, existingCipher))
 
     private fun decryptKubeCluster(cluster: KubeClusterEntity): KubeClusterEntity =
         cluster.copy(clientKeyPem = SecretStore.decrypt(cluster.clientKeyPem) ?: "", token = SecretStore.decrypt(cluster.token) ?: "")
 
-    private fun encryptKubeCluster(cluster: KubeClusterEntity): KubeClusterEntity =
-        cluster.copy(clientKeyPem = SecretStore.encrypt(cluster.clientKeyPem) ?: "", token = SecretStore.encrypt(cluster.token) ?: "")
+    private fun encryptKubeCluster(cluster: KubeClusterEntity, existing: KubeClusterEntity? = null): KubeClusterEntity =
+        cluster.copy(
+            clientKeyPem = encryptPreserving(cluster.clientKeyPem, existing?.clientKeyPem) ?: "",
+            token = encryptPreserving(cluster.token, existing?.token) ?: "",
+        )
 
     val proxmoxServersFlow: Flow<List<ProxmoxServerEntity>> =
         db.proxmoxServerDao().getAllFlow().map { list -> list.map(::decryptProxmoxServer) }
@@ -544,8 +573,8 @@ class AppRepository(private val db: AppDatabase) {
     private fun decryptNetworkShare(share: NetworkShareEntity): NetworkShareEntity =
         share.copy(password = SecretStore.decrypt(share.password) ?: "")
 
-    private fun encryptNetworkShare(share: NetworkShareEntity): NetworkShareEntity =
-        share.copy(password = SecretStore.encrypt(share.password) ?: "")
+    private fun encryptNetworkShare(share: NetworkShareEntity, existingCipher: String? = null): NetworkShareEntity =
+        share.copy(password = encryptPreserving(share.password, existingCipher) ?: "")
 
     private fun decryptSetting(setting: AppSettingEntity): AppSettingEntity =
         if (setting.key in secureSettingKeys) setting.copy(value = SecretStore.decrypt(setting.value) ?: "") else setting
