@@ -22,8 +22,17 @@ class AppRepository(private val db: AppDatabase) {
     }
 
     suspend fun saveUniqueServer(server: ServerEntity, update: Boolean = false): Long = db.withTransaction {
-        val existing = findMatchingServer(server)
-        require(existing == null) { duplicateServerMessage(existing?.name) }
+        val profiles = getAllProfiles()
+        val identity = serverIdentity(server, profiles)
+        val existing = if (identity == null) null else getAllServers().firstOrNull {
+            it.id != server.id && serverIdentity(it, profiles) == identity
+        }
+        if (existing != null) {
+            // An update that keeps the saved row's identity creates no new collision (rows
+            // sharing an endpoint, e.g. a persistent-session twin, must stay editable).
+            val savedIdentity = if (update) db.serverDao().getServerById(server.id)?.let { serverIdentity(it, profiles) } else null
+            require(identity == savedIdentity) { duplicateServerMessage(existing.name) }
+        }
         if (update) {
             updateServer(server)
             server.id.toLong()
