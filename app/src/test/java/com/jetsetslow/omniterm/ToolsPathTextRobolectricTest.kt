@@ -40,6 +40,7 @@ class ToolsPathTextRobolectricTest {
 
     @Test
     fun `every Tools path in the README names a Tools tile`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
         val readme = generateSequence(File("").absoluteFile) { it.parentFile }
             .map { File(it, "README.md") }
             .first { it.isFile }
