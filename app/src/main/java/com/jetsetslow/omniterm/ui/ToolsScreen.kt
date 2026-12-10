@@ -243,21 +243,21 @@ internal fun copySensitiveClipboard(
     }
 }
 
-/** The Tools tiles. Text that sends the user to "Tools → …" names one of these labels. */
+/** The Tools tiles: destination, label string resource, icon. Text that sends the user to "Tools → …" names one of these labels. */
 internal val toolsItems = listOf(
-    Triple(Screen.Alerts, "Alerts & rules", Icons.Filled.Notifications),
-    Triple(Screen.QuickScripts, "Scripts", Icons.Filled.Code),
-    Triple(Screen.Network, "Network tools", Icons.Filled.Lan),
-    Triple(Screen.AuthKeys, "Auth & keys", Icons.Filled.Key),
-    Triple(Screen.Backup, "App backup", Icons.Filled.Backup),
-    Triple(Screen.HealthScoring, "Health scoring", Icons.Filled.MonitorHeart),
-    Triple(Screen.Automation, "Automation", Icons.Filled.SmartToy),
-    Triple(Screen.Mcp, "AI assistants", Icons.Filled.Hub),
-    Triple(Screen.VpnTunnels, "VPN tunnels", Icons.Filled.VpnLock),
-    Triple(Screen.Snmp, "SNMP devices", Icons.Filled.Router),
-    Triple(Screen.Proxmox, "Proxmox VE", Icons.Filled.ViewInAr),
-    Triple(Screen.Settings, "Settings", Icons.Filled.Settings),
-    Triple(Screen.About, "About OmniTerm", Icons.Filled.Info)
+    Triple(Screen.Alerts, R.string.tools_alerts_rules, Icons.Filled.Notifications),
+    Triple(Screen.QuickScripts, R.string.scripts, Icons.Filled.Code),
+    Triple(Screen.Network, R.string.tools_network_tools, Icons.Filled.Lan),
+    Triple(Screen.AuthKeys, R.string.tools_auth_keys, Icons.Filled.Key),
+    Triple(Screen.Backup, R.string.tools_app_backup, Icons.Filled.Backup),
+    Triple(Screen.HealthScoring, R.string.health_scoring, Icons.Filled.MonitorHeart),
+    Triple(Screen.Automation, R.string.tools_automation, Icons.Filled.SmartToy),
+    Triple(Screen.Mcp, R.string.tools_ai_assistants, Icons.Filled.Hub),
+    Triple(Screen.VpnTunnels, R.string.vpn_title, Icons.Filled.VpnLock),
+    Triple(Screen.Snmp, R.string.snmp_title, Icons.Filled.Router),
+    Triple(Screen.Proxmox, R.string.proxmox_title, Icons.Filled.ViewInAr),
+    Triple(Screen.Settings, R.string.tools_settings, Icons.Filled.Settings),
+    Triple(Screen.About, R.string.tools_about_omniterm, Icons.Filled.Info)
 )
 
 @Composable
@@ -272,7 +272,8 @@ fun ToolsScreen(viewModel: AppViewModel) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize().padding(12.dp)
         ) {
-            items(toolsItems) { (scr, label, icon) ->
+            items(toolsItems) { (scr, labelRes, icon) ->
+                val label = stringResource(labelRes)
                 OmniCard(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -4817,7 +4818,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
                             var expanded by remember { mutableStateOf(false) }
                             Box {
                                 TextButton(onClick = { expanded = true }) {
-                                    Text(when (draftDark) { true -> "Dark"; false -> "Light"; null -> "System" })
+                                    Text(stringResource(when (draftDark) { true -> R.string.theme_dark_short; false -> R.string.theme_light_short; null -> R.string.theme_system_short }))
                                 }
                                 OverflowDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                                     DropdownMenuItem(text = { Text(stringResource(R.string.system_default)) }, onClick = { draftDark = null; expanded = false })
@@ -5292,6 +5293,18 @@ fun AboutToolView(viewModel: AppViewModel) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.privacy_policy))
                     }
+                    OutlinedButton(
+                        onClick = {
+                            if (!openLink(context, USER_GUIDE_URL, viewModel.linkOpenInApp, aboutToolbarColor)) {
+                                linkFeedback = "No browser app found."
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.MenuBook, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.user_guide))
+                    }
                     Text(GITHUB_URL, fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     Text(CODEBERG_URL, fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     if (linkFeedback.isNotEmpty()) {
@@ -5587,6 +5600,7 @@ fun deviceDiagnostics(): String =
 
 private const val GITHUB_URL = "https://github.com/jetsetslow-dev/OmniTerm"
 private const val CODEBERG_URL = "https://codeberg.org/jetsetslow-dev/OmniTerm"
+private const val USER_GUIDE_URL = "https://omniterm.jetsetslow.com/guide/"
 
 private fun Float.fmtTier(): String =
     if (this == toLong().toFloat()) toLong().toString() else toString()

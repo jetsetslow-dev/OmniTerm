@@ -1213,17 +1213,24 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
     // up front rather than only surfacing when the user hits it.
     val showMonetizationUi = licenseState.enabled && !licenseState.loading
 
-    val navItems = remember {
+    val navServers = stringResource(R.string.nav_servers)
+    val navFleet = stringResource(R.string.nav_fleet)
+    val navMonitor = stringResource(R.string.nav_monitor)
+    val navTerm = stringResource(R.string.nav_term)
+    val navFiles = stringResource(R.string.nav_files)
+    val navContainers = stringResource(R.string.nav_containers)
+    val navTools = stringResource(R.string.nav_tools)
+    val navItems = remember(navServers, navFleet, navMonitor, navTerm, navFiles, navContainers, navTools) {
         listOf(
-            OmniNavItem(Screen.Servers, "Servers", Icons.Filled.Dns),
-            OmniNavItem(Screen.Fleet, "Fleet", Icons.Filled.Hub),
-            OmniNavItem(Screen.Monitor, "Monitor", Icons.Filled.Speed),
-            OmniNavItem(Screen.Shell, "Term", Icons.Filled.Terminal),
+            OmniNavItem(Screen.Servers, navServers, Icons.Filled.Dns),
+            OmniNavItem(Screen.Fleet, navFleet, Icons.Filled.Hub),
+            OmniNavItem(Screen.Monitor, navMonitor, Icons.Filled.Speed),
+            OmniNavItem(Screen.Shell, navTerm, Icons.Filled.Terminal),
             // The screen is more than SFTP now (transfers, cross-endpoint bookmarks, SMB/FTP/
             // WebDAV shares) — "Files" names what it does; SFTP is its first subtab.
-            OmniNavItem(Screen.SFTP, "Files", Icons.Filled.FolderZip),
-            OmniNavItem(Screen.Infra, "Containers", Icons.Filled.Layers),
-            OmniNavItem(Screen.Tools, "Tools", Icons.Filled.Build),
+            OmniNavItem(Screen.SFTP, navFiles, Icons.Filled.FolderZip),
+            OmniNavItem(Screen.Infra, navContainers, Icons.Filled.Layers),
+            OmniNavItem(Screen.Tools, navTools, Icons.Filled.Build),
         )
     }
     val current = viewModel.currentScreen
@@ -2104,7 +2111,7 @@ fun ServersMainView(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
     val srvList by viewModel.servers.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var showAddSheet by remember { mutableStateOf(false) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
     var sshConfigFile by remember { mutableStateOf<SshConfigFile?>(null) }
     val pickSshConfig = rememberTextFilePicker { text -> sshConfigFile = SshConfigParser.parse(text) }
     // The "New host" static launcher shortcut lands here with a one-shot request flag.
@@ -3131,7 +3138,7 @@ fun AddServerSheet(
     onDismiss: () -> Unit,
 ) {
     val dismissKeyboard = rememberDismissKeyboard()
-    var activeTab by remember { mutableStateOf(0) } // 0: Connect, 1: Auth, 2: Adv
+    var activeTab by rememberSaveable { mutableStateOf(0) } // 0: Connect, 1: Auth, 2: Adv
 
     // Source for pre-filling non-secret fields: the edited host, else a duplicate's source, else none.
     val src = serverToEdit ?: prefillFrom
@@ -3147,9 +3154,11 @@ fun AddServerSheet(
             },
         )
     }
-    var host by remember { mutableStateOf(src?.host ?: prefillAddress?.host ?: "") }
-    var port by remember { mutableStateOf((src?.port ?: prefillAddress?.port ?: 22).toString()) }
-    var user by remember { mutableStateOf(src?.username ?: prefillAddress?.username ?: "") }
+    // Non-secret fields only: host/port/username/tab survive process death and rotation.
+    // Passwords, keys and PINs below stay plain remember on purpose.
+    var host by rememberSaveable { mutableStateOf(src?.host ?: prefillAddress?.host ?: "") }
+    var port by rememberSaveable { mutableStateOf((src?.port ?: prefillAddress?.port ?: 22).toString()) }
+    var user by rememberSaveable { mutableStateOf(src?.username ?: prefillAddress?.username ?: "") }
     var group by remember { mutableStateOf(src?.groupName ?: "Default") }
     var tags by remember { mutableStateOf(src?.tags.orEmpty()) }
     var inFleet by remember { mutableStateOf(src?.inFleet ?: true) }
