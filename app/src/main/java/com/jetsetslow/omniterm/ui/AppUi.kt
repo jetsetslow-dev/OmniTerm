@@ -34,6 +34,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -1234,7 +1236,10 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
         )
     }
     val current = viewModel.currentScreen
-    val configuredServers by viewModel.servers.collectAsStateWithLifecycle()
+    // Narrow subscription: the scaffold only needs "is anything configured", not the list
+    // itself — collecting the whole list recomposed the scaffold on every telemetry emission.
+    val hasConfiguredServers by viewModel.servers.map { it.isNotEmpty() }.distinctUntilChanged()
+        .collectAsStateWithLifecycle(initialValue = viewModel.servers.value.isNotEmpty())
     fun activeFor(key: Any) = key == current || (key == Screen.Tools && isToolSubScreen(current))
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val visibleAlertCount = if (viewModel.alertsEnabled) {
@@ -1667,7 +1672,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         android.os.Build.VERSION.SDK_INT >= 37 &&
                             !hasLocalNetworkPermission &&
                             (
-                                configuredServers.isNotEmpty() ||
+                                hasConfiguredServers ||
                                     current in setOf(Screen.Network, Screen.SFTP, Screen.Fleet, Screen.Monitor)
                             )
 
@@ -2246,7 +2251,7 @@ fun ServersMainView(viewModel: AppViewModel) {
             }
 
             // Horizontal Filters (Groups chips list)
-            val distinctGroups = listOf("All") + srvList.mapNotNull { it.groupName }.distinct()
+            val distinctGroups = remember(srvList) { listOf("All") + srvList.mapNotNull { it.groupName }.distinct() }
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2313,18 +2318,24 @@ fun ServersMainView(viewModel: AppViewModel) {
                 }
             }
 
-            // Srv Cards Layout Feed
-            val filteredList = sortHosts(
-                srvList.filter {
-                    val matchesSearch = hostMatchesSearch(it, viewModel.serverSearchText)
-                    val matchesGroup = viewModel.selectedGroupChip == "All" || it.groupName == viewModel.selectedGroupChip
-                    matchesSearch && matchesGroup
-                },
-                viewModel.hostSort,
-                health = { viewModel.currentHealthScore(it) },
-                live = { viewModel.currentMetricsForServer(it.id) },
-                direction = viewModel.hostSortDirection,
-            )
+            // Srv Cards Layout Feed. derivedStateOf caches the filter/sort across unrelated
+            // recompositions; it recomputes when the list, search, group or sort inputs change,
+            // or when the health/live snapshot reads inside the sort lambdas change.
+            val filteredList by remember(srvList, viewModel.serverSearchText, viewModel.selectedGroupChip, viewModel.hostSort, viewModel.hostSortDirection) {
+                derivedStateOf {
+                    sortHosts(
+                        srvList.filter {
+                            val matchesSearch = hostMatchesSearch(it, viewModel.serverSearchText)
+                            val matchesGroup = viewModel.selectedGroupChip == "All" || it.groupName == viewModel.selectedGroupChip
+                            matchesSearch && matchesGroup
+                        },
+                        viewModel.hostSort,
+                        health = { viewModel.currentHealthScore(it) },
+                        live = { viewModel.currentMetricsForServer(it.id) },
+                        direction = viewModel.hostSortDirection,
+                    )
+                }
+            }
 
             if (filteredList.isEmpty()) {
                 Box(
