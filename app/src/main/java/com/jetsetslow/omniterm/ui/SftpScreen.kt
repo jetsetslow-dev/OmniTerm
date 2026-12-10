@@ -1,5 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -607,7 +609,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
 
-    var pendingDownloadName by remember { mutableStateOf<String?>(null) }
+    var pendingDownloadName by rememberSaveable { mutableStateOf<String?>(null) }
     val downloadLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
@@ -619,8 +621,8 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     // so a big multi-file upload/download warns identically on both browsers.
     val largeBatchFileThreshold = viewModel.sftpLargeBatchFileThreshold
     val largeBatchBytesThreshold = viewModel.sftpLargeBatchBytesThreshold
-    var pendingLargeUploadUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
-    var pendingLargeDownloadConfirm by remember { mutableStateOf(false) }
+    var pendingLargeUploadUris by rememberSaveable(saver = listSaver(save = { state -> state.value.map(android.net.Uri::toString) }, restore = { saved -> mutableStateOf(saved.map(android.net.Uri::parse)) })) { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    var pendingLargeDownloadConfirm by rememberSaveable { mutableStateOf(false) }
 
     val uploadLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
@@ -1673,8 +1675,8 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     var renameInput by remember { mutableStateOf("") }
 
     var selectedFileForOption by remember { mutableStateOf<SftpFile?>(null) }
-    var pendingLargeDownloadConfirm by remember { mutableStateOf(false) }
-    var pendingLargeUploadUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    var pendingLargeDownloadConfirm by rememberSaveable { mutableStateOf(false) }
+    var pendingLargeUploadUris by rememberSaveable(saver = listSaver(save = { state -> state.value.map(android.net.Uri::toString) }, restore = { saved -> mutableStateOf(saved.map(android.net.Uri::parse)) })) { mutableStateOf<List<android.net.Uri>>(emptyList()) }
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     PasteConflictDialog(viewModel)
@@ -1690,7 +1692,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     }
 
     // Real download-to-device: remember which remote file the SAF picker is saving.
-    var pendingDownloadName by remember { mutableStateOf<String?>(null) }
+    var pendingDownloadName by rememberSaveable { mutableStateOf<String?>(null) }
     val downloadLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
@@ -1716,7 +1718,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
     ) { uris -> uploadFromDevice(uris) }
 
-    var pendingFolderDownloadNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingFolderDownloadNames by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     val downloadFolderLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
