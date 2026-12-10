@@ -6109,6 +6109,12 @@ private fun TunnelsTab(viewModel: AppViewModel) {
     }
 }
 
+/** True when [host] binds only this phone (loopback), so no other device can reach the forward. */
+private fun isLoopbackBind(host: String): Boolean {
+    val h = host.trim().lowercase()
+    return h == "localhost" || h == "::1" || h.startsWith("127.")
+}
+
 private fun tunnelSummary(pf: PortForwardEntity): String = when (pf.kind) {
     "remote" -> "-R ${pf.bindHost}:${pf.bindPort} → ${HostDisplay.sensitive(pf.destHost)}:${pf.destPort}"
     "dynamic" -> "-D ${pf.bindHost}:${pf.bindPort} (SOCKS5)"
@@ -6134,6 +6140,7 @@ private fun TunnelEditorDialog(
     var saving by remember { mutableStateOf(false) }
     var serverMenu by remember { mutableStateOf(false) }
     var kindMenu by remember { mutableStateOf(false) }
+    val confirm = rememberConfirm()
 
     // savePortForward() rejects these too, but surfacing them on the fields keeps Save disabled
     // instead of letting a tap fail. A dynamic (SOCKS) forward has no destination.
@@ -6196,6 +6203,13 @@ private fun TunnelEditorDialog(
                         supportingText = bindPortError?.let { { Text(it) } },
                     )
                 }
+                if (!isLoopbackBind(bindHost)) {
+                    Text(
+                        stringResource(R.string.bind_host_lan_warning, bindHost.trim()),
+                        color = OmniTheme.status.warn,
+                        fontSize = 12.sp,
+                    )
+                }
                 if (kind != "dynamic") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
@@ -6242,14 +6256,14 @@ private fun TunnelEditorDialog(
             }
         },
         confirmButton = {
-            Button(enabled = tunnelValid && !saving, onClick = {
+            fun doSave() {
                 val pf = PortForwardEntity(
                     id = existing?.id ?: 0,
                     serverId = serverId,
                     name = name.trim(),
                     kind = kind,
                     bindHost = bindHost.trim().ifBlank { "127.0.0.1" },
-                    bindPort = bindPort.trim().toIntOrNull() ?: return@Button,
+                    bindPort = bindPort.trim().toIntOrNull() ?: return,
                     destHost = destHost.trim(),
                     destPort = destPort.trim().toIntOrNull() ?: 0,
                     autoStart = autoStart,
@@ -6263,6 +6277,18 @@ private fun TunnelEditorDialog(
                         error = err
                     }
                 }
+            }
+            Button(enabled = tunnelValid && !saving, onClick = {
+                val h = bindHost.trim().ifBlank { "127.0.0.1" }
+                if (!isLoopbackBind(h)) {
+                    confirm.ask(
+                        title = confirm.str(R.string.bind_host_lan_confirm_title),
+                        message = confirm.str(R.string.bind_host_lan_warning, h),
+                        confirmLabel = confirm.str(R.string.save),
+                    ) { doSave() }
+                } else {
+                    doSave()
+                }
             }) {
                 if (saving) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -6273,4 +6299,5 @@ private fun TunnelEditorDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
+    ConfirmHost(confirm)
 }

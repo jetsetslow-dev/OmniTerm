@@ -1348,6 +1348,8 @@
     <string name="edit_tunnel">"Edit tunnel"</string>
     <string name="remote_bind_host">"Remote bind host"</string>
     <string name="bind_host">"Bind host"</string>
+    <string name="bind_host_lan_warning">"Bound to %1$s: any device on this network can use this forward without a password. Bind 127.0.0.1 to keep it on this phone only."</string>
+    <string name="bind_host_lan_confirm_title">"Bind to the network?"</string>
     <string name="could_not_save_the_widget_configuration">"Could not save the widget configuration."</string>
     <string name="show_dotfiles">"Show dotfiles"</string>
     <string name="hide_dotfiles">"Hide dotfiles"</string>
