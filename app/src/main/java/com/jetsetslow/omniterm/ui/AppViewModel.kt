@@ -5643,17 +5643,20 @@ class AppViewModel @JvmOverloads constructor(
         when (currentScreen) {
             Screen.Servers, Screen.Fleet -> refreshAllServers()
             // Monitor refreshes what the active subtab is actually showing, not just host metrics.
-            Screen.Monitor -> pullSpin {
+            Screen.Monitor -> {
+                val srv = selectedServer
                 when (MonitorTab.entries.getOrNull(activeMonitorTab)) {
-                    MonitorTab.Specs -> selectedServer?.let { loadSystemSpecs(it) }
-                    MonitorTab.Processes -> loadProcesses()
-                    MonitorTab.Services -> loadServices()
-                    MonitorTab.Logs -> loadLogs(logFilterType)
-                    MonitorTab.Cron -> loadCron()
-                    MonitorTab.Overview, MonitorTab.Scripts, null -> selectedServer?.let { refreshServer(it.id, markChecking = false) }
+                    MonitorTab.Specs -> if (srv != null) pullSpin({ loadSystemSpecs(srv) }, { systemSpecs[srv.id]?.loading == true })
+                    MonitorTab.Processes -> pullSpin({ loadProcesses() }, { processesLoading })
+                    MonitorTab.Services -> pullSpin({ loadServices() }, { servicesLoading })
+                    MonitorTab.Logs -> pullSpin({ loadLogs(logFilterType) }, { logsLoading })
+                    MonitorTab.Cron -> pullSpin({ loadCron() }, { cronLoading })
+                    MonitorTab.Overview, MonitorTab.Scripts, null -> if (srv != null) {
+                        pullSpin({ refreshServer(srv.id, markChecking = false) }, { false })
+                    }
                 }
             }
-            Screen.Infra -> pullSpin { loadDocker() }
+            Screen.Infra -> pullSpin({ loadDocker() }, { dockerLoading })
             Screen.SFTP -> refreshSftpSubtab()
             // Alerts are evaluated on each metrics pass, so refreshing metrics refreshes alerts.
             Screen.Alerts -> refreshAllServers()
@@ -5665,18 +5668,32 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    private val PULL_SPIN_MIN_MS = 300L
+    private val PULL_SPIN_MAX_MS = 15_000L
+    private val PULL_SPIN_POLL_MS = 50L
+
     /**
-     * Wrap a fire-and-forget loader in the shared pull-to-refresh spinner. The loaders keep their
-     * own fine-grained loading flags; this just acknowledges the pull gesture visibly with a fixed
-     * lag so every tab responds consistently. `refreshAllServers` deliberately does not use this —
-     * it waits for its probes to reach a verdict so it can report one.
+     * Wrap a fire-and-forget loader in the shared pull-to-refresh spinner. The spinner lasts
+     * until the loader's own loading flag clears (bounded by [PULL_SPIN_MIN_MS] so the gesture
+     * is always acknowledged visibly, and [PULL_SPIN_MAX_MS] so a stuck loader cannot spin
+     * forever), instead of a fixed lag that ignored how long the load actually took. Loaders
+     * with no flag (Monitor Overview's probe, share-availability checks) pass `{ false }` and
+     * get the minimum only; their own per-item status still updates as results land.
+     * `refreshAllServers` deliberately does not use this — it waits for its probes to reach a
+     * verdict so it can report one.
      */
-    private fun pullSpin(work: () -> Unit) {
+    private fun pullSpin(work: () -> Unit, isLoading: () -> Boolean) {
         safeScope.launch {
             isRefreshing = true
             try {
                 work()
-                delay(1200)
+                val startedAt = System.nanoTime()
+                while (true) {
+                    val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+                    if (elapsedMs >= PULL_SPIN_MAX_MS) break
+                    if (elapsedMs >= PULL_SPIN_MIN_MS && !isLoading()) break
+                    delay(PULL_SPIN_POLL_MS)
+                }
             } finally {
                 isRefreshing = false
             }
@@ -5689,10 +5706,11 @@ class AppViewModel @JvmOverloads constructor(
      */
     private fun refreshSftpSubtab() {
         when (activeSftpTab) {
-            1 -> pullSpin { loadSftp(clearError = true) }
-            2 -> pullSpin {
-                if (browsingShare != null) loadShareDir(sharePath, clearError = true)
-                else refreshNetworkSharesAvailability()
+            1 -> pullSpin({ loadSftp(clearError = true) }, { sftpLoading })
+            2 -> if (browsingShare != null) {
+                pullSpin({ loadShareDir(sharePath, clearError = true) }, { shareLoading })
+            } else {
+                pullSpin({ refreshNetworkSharesAvailability() }, { false })
             }
             else -> {}
         }
