@@ -23,14 +23,16 @@ internal class KeyPairIdentity(private val keyPair: KeyPair, private val name: S
  * a `-cert.pub` file beside the key.
  */
 internal class CertificateIdentity(private val inner: Identity, private val certificate: SshCertificate) : Identity {
-    // SHA-1 RSA (ssh-rsa-cert) is refused by OpenSSH 8.8 and later; offer the SHA-512 form.
-    override fun getAlgName(): String =
-        if (certificate.keyType == "ssh-rsa") RSA_SHA512_CERT else certificate.type
+    // JSch 2.x admits an identity by exact getAlgName() match: only "ssh-rsa-cert-v01@openssh.com"
+    // enters its RSA-certificate path, after which it offers the negotiated rsa-sha2-*-cert
+    // methods from PubkeyAcceptedAlgorithms. The SHA-2 choice therefore belongs in
+    // getSignature, not in the advertised name.
+    override fun getAlgName(): String = certificate.type
 
     override fun getPublicKeyBlob(): ByteArray = certificate.blob
 
     override fun getSignature(data: ByteArray): ByteArray? =
-        if (certificate.keyType == "ssh-rsa") getSignature(data, algName) else inner.getSignature(data)
+        if (certificate.keyType == "ssh-rsa") getSignature(data, RSA_SHA512_CERT) else inner.getSignature(data)
 
     override fun getSignature(data: ByteArray, alg: String): ByteArray? =
         inner.getSignature(data, signatureAlgorithm(alg))
