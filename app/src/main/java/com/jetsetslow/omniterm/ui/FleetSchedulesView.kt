@@ -221,6 +221,21 @@ private fun FleetScheduleEditor(
     var dayOfWeek by remember { mutableStateOf(initial.dayOfWeek) }
     var notify by remember { mutableStateOf(RunNotify.of(initial.notify)) }
     var pickingScript by remember { mutableStateOf(false) }
+    val confirm = rememberConfirm()
+    ConfirmHost(confirm)
+    val seedTargets = if (initial.id == 0) viewModel.broadcastTargets else FleetTargets.of(initial)
+    val dirty = name != initial.name || scriptId != initial.scriptId || targets != seedTargets ||
+        repeat != initial.repeat || everyMinutes != initial.everyMinutes ||
+        timeText != FleetScheduleTiming.formatTime(initial.minuteOfDay) ||
+        dayOfWeek != initial.dayOfWeek || notify != RunNotify.of(initial.notify)
+    val discardSubject = stringResource(R.string.discard_subject_schedule)
+    fun attemptDismiss() {
+        if (dirty) {
+            confirm.askDiscardUnsavedEdits(discardSubject) { onDismiss() }
+        } else {
+            onDismiss()
+        }
+    }
 
     val script = scripts.firstOrNull { it.id == scriptId }
     val problem = script?.let { UnattendedScripts.problem(it, commandDangerHits(it.command), UnattendedScripts.Runner.SCHEDULE) }
@@ -230,7 +245,7 @@ private fun FleetScheduleEditor(
     val canSave = name.isNotBlank() && script != null && problem == null && !targets.isEmpty && (!needsTime || minuteOfDay != null)
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { attemptDismiss() },
         title = { Text(stringResource(if (initial.id == 0) R.string.fleet_schedule_new else R.string.fleet_schedule_edit_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScrollWithIndicators(rememberScrollState())) {
@@ -378,6 +393,6 @@ private fun FleetScheduleEditor(
                 modifier = Modifier.testTag("fleet.schedule.save"),
             ) { Text(stringResource(R.string.save)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = { TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) } },
     )
 }

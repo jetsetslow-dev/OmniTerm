@@ -2270,4 +2270,15 @@
         <item quantity="one">Paste into %1$d terminal? This text has several lines or is long. Commands may run as soon as they arrive. Check the selected host before continuing.</item>
         <item quantity="other">Paste into %1$d terminals? This text has several lines or is long. Commands may run as soon as they arrive. Check the selected hosts before continuing.</item>
     </plurals>
+    <string name="pin_setup_error">"Enter a PIN of 4 to 8 digits."</string>
+    <string name="pin_setup_confirm_label">"Confirm PIN"</string>
+    <string name="pin_mismatch_error">"The PINs do not match."</string>
+    <string name="alert_severity">"Severity"</string>
+    <string name="alert_severity_critical">"CRITICAL"</string>
+    <string name="alert_severity_warning">"WARNING"</string>
+    <string name="discard_subject_wol_target">"this Wake-on-LAN target"</string>
+    <string name="discard_subject_cron_entry">"this cron entry"</string>
+    <string name="discard_subject_key">"this key"</string>
+    <string name="discard_subject_schedule">"this schedule"</string>
+    <string name="discard_subject_alert_rule">"this alert rule"</string>
 </resources>

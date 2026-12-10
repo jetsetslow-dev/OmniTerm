@@ -546,6 +546,15 @@ fun ConfirmHost(controller: ConfirmController) {
     )
 }
 
+/** Asks before discarding unsaved edits to [subject] ("this schedule", say), then runs [onDiscard]. */
+fun ConfirmController.askDiscardUnsavedEdits(subject: String, onDiscard: () -> Unit) {
+    ask(
+        str(R.string.discard_changes),
+        str(R.string.you_have_unsaved_edits_to_discard, subject),
+        confirmLabel = str(R.string.discard),
+    ) { onDiscard() }
+}
+
 /**
  * The host delete dialog's text: [lead], then what else OmniTerm deletes with the hosts. Counted
  * rows are listed only when there are some.
