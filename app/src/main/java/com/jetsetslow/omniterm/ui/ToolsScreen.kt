@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm.ui
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
+import com.jetsetslow.omniterm.ui.theme.TERMINAL_SCHEMES
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -317,7 +318,7 @@ fun ToolScaffold(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
             }
             Spacer(modifier = Modifier.width(4.dp))
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = OmniFonts.display, modifier = Modifier.weight(1f))
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 18.sp, fontFamily = OmniFonts.ui, modifier = Modifier.weight(1f))
 
             if (onAdd != null) {
                 IconButton(onClick = onAdd, enabled = addEnabled) {
@@ -4756,13 +4757,9 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         Text(stringResource(R.string.theme), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         @OptIn(ExperimentalLayoutApi::class)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf(
-                                "system" to "App theme",
-                                "omni_dark" to "Omni Dark",
-                                "solarized_dark" to "Solarized",
-                                "matrix" to "Matrix",
-                                "light" to "Light",
-                            ).forEach { (key, label) ->
+                            TERMINAL_SCHEMES.forEach { scheme ->
+                                val key = scheme.key
+                                val label = scheme.label
                                 FilterChip(
                                     selected = draftTerminalTheme == key,
                                     onClick = { draftTerminalTheme = key },
