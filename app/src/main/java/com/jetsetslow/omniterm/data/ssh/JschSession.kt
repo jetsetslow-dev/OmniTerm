@@ -118,6 +118,17 @@ private fun acceptedAlgorithms(extra: List<String>): String =
     (extra + JSch.getConfig("PubkeyAcceptedAlgorithms").split(",")).distinct().joinToString(",")
 
 /**
+ * Key exchange, hybrid ML-KEM first (verified negotiated against OpenSSH 10.2 with JSch 2.28.9 +
+ * Bouncy Castle 1.87), then the classical fallbacks. Explicit so the posture does not silently
+ * depend on library defaults; unknown names are skipped during negotiation, never fatal.
+ */
+private const val KEX_ALGORITHMS =
+    "mlkem768x25519-sha256,curve25519-sha256,curve25519-sha256@libssh.org," +
+        "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521," +
+        "diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512," +
+        "diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
+
+/**
  * The sign-in methods tried for [creds], in order: the key first when there is one. With
  * [SshCredentials.keyOnly] only the key, so without one nothing else is tried either.
  */
@@ -167,6 +178,7 @@ internal fun buildJschSession(
     applyProxy(session, creds)
     session.setConfig(Properties().apply {
         put("StrictHostKeyChecking", "yes")
+        put("KexAlgorithms", KEX_ALGORITHMS)
         if (algorithms.isNotEmpty()) put("PubkeyAcceptedAlgorithms", acceptedAlgorithms(algorithms))
         put("PreferredAuthentications", preferredAuthentications(creds))
         put(
@@ -281,6 +293,7 @@ internal fun buildJumpedJschSession(
     jump.userInfo = jumpSignIn
     jump.setConfig(Properties().apply {
         put("StrictHostKeyChecking", "yes")
+        put("KexAlgorithms", KEX_ALGORITHMS)
         if (jumpAlgorithms.isNotEmpty()) put("PubkeyAcceptedAlgorithms", acceptedAlgorithms(jumpAlgorithms))
         put(
             "PreferredAuthentications",

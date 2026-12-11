@@ -61,19 +61,25 @@ class SshCertificateTest {
 
     @Test
     fun aCertificateSignsWithItsKeyAndOffersSha512ForRsa() {
+        // (key type, advertised algName, algorithm the library passes to getSignature, signature algorithm)
         for ((type, expected) in listOf(
-            KeyPair.ED25519 to ("ssh-ed25519-cert-v01@openssh.com" to "ssh-ed25519"),
-            KeyPair.ECDSA to ("ecdsa-sha2-nistp256-cert-v01@openssh.com" to "ecdsa-sha2-nistp256"),
-            // OpenSSH 8.8+ refuses SHA-1 (ssh-rsa-cert) RSA certificates.
-            KeyPair.RSA to ("rsa-sha2-512-cert-v01@openssh.com" to "rsa-sha2-512"),
+            KeyPair.ED25519 to Triple("ssh-ed25519-cert-v01@openssh.com", "ssh-ed25519-cert-v01@openssh.com", "ssh-ed25519"),
+            KeyPair.ECDSA to Triple("ecdsa-sha2-nistp256-cert-v01@openssh.com", "ecdsa-sha2-nistp256-cert-v01@openssh.com", "ecdsa-sha2-nistp256"),
+            // JSch 2.x admits RSA certs only by the raw cert type name, then negotiates the
+            // rsa-sha2-*-cert method OpenSSH 8.8+ requires (SHA-1 ssh-rsa-cert is refused).
+            KeyPair.RSA to Triple(
+                "ssh-rsa-cert-v01@openssh.com",
+                "rsa-sha2-512-cert-v01@openssh.com",
+                "rsa-sha2-512",
+            ),
         )) {
             val key = KeyPair.genKeyPair(JSch(), type, if (type == KeyPair.RSA) 2048 else 256)
             val cert = SshCertificate.parse(certificate(key, KeyPair.genKeyPair(JSch(), KeyPair.ED25519)))
             val identity = CertificateIdentity(KeyPairIdentity(key, "test"), cert)
             assertThat(identity.algName).isEqualTo(expected.first)
             assertThat(identity.publicKeyBlob).isEqualTo(cert.blob)
-            val signature = identity.getSignature("session data".toByteArray(), identity.algName)!!
-            assertThat(SshReader(signature).string()).isEqualTo(expected.second)
+            val signature = identity.getSignature("session data".toByteArray(), expected.second)!!
+            assertThat(SshReader(signature).string()).isEqualTo(expected.third)
         }
     }
 
