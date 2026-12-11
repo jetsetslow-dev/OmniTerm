@@ -45,7 +45,7 @@ workflow, step_id = sys.argv[1], sys.argv[2]
 lines = open(workflow).read().splitlines(True)
 start = None
 for i, line in enumerate(lines):
-    if line.strip() == "- id: %s" % step_id:
+    if line.strip() in ("- id: %s" % step_id, "id: %s" % step_id):
         start = i
         break
 if start is None:
@@ -155,6 +155,7 @@ filler() { # filler <count> <prefix>
 DETECTORS=(
   ".github/workflows/codeql.yml|decide|app/build.gradle.kts|docs/app/build.gradle.kts"
   ".github/workflows/android-pr-check.yml|filter|app/build.gradle.kts|docs/app/build.gradle.kts"
+  ".github/workflows/dependency-review.yml|build-changes|app/build.gradle.kts|docs/app/build.gradle.kts"
   ".github/workflows/flutter-pr-check.yml|filter|flutter_app/lib/main.dart|docs/flutter_app/lib/main.dart"
 )
 
@@ -245,7 +246,7 @@ done
 # ---------------------------------------------------------------------------
 echo
 echo "== Go tunnel library =="
-for entry in ".github/workflows/codeql.yml|decide" ".github/workflows/android-pr-check.yml|filter"; do
+for entry in ".github/workflows/codeql.yml|decide" ".github/workflows/android-pr-check.yml|filter" ".github/workflows/dependency-review.yml|build-changes"; do
   IFS='|' read -r workflow step_id <<< "$entry"
   name="$(basename "$workflow")"
   script="$(extract_run "$REPO_ROOT/$workflow" "$step_id")" || { fail "$name: could not extract $step_id"; continue; }
