@@ -394,7 +394,14 @@ jobs:
       # dispatch that TerminalNavigationRobolectricTest's hard-coded 5s withTimeout blew its budget
       # reproducibly here (twice, same test, same line) despite passing cleanly moments earlier in
       # PR Check on the identical commit.
+      #
+      # Skipped only for workflow_run releases: the CodeQL push aggregate that triggered this run
+      # already executed this identical unit/lint gate (scripts/ci-gradle-gate.sh) on this exact
+      # SHA as the publication precondition, so repeating it here bought no signal for ~25 minutes
+      # (backlog 2026-12-07, owner-requested CI deduplication 2026-12-11). Tag pushes and manual
+      # runs keep the independent gate.
       - name: Run release unit tests and Android lint
+        if: github.event_name != 'workflow_run'
         run: >-
           ./gradlew
           testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest
