@@ -133,8 +133,10 @@ jobs:
     runs-on: ubuntu-latest
     # The job took 36 to 45 minutes in the runs before 2026-12-07 (the unit tests and lint 22 to 26,
     # the signed build 11 to 15), and run 47821899059 hit the old 45-minute limit while the AAB was
-    # still uploading to Play. 75 leaves room; the Play upload has its own limit below.
-    timeout-minutes: 75
+    # still uploading to Play. 75 leaves room; the Play upload has its own limit below. 105 since
+    # 2026-12-11: each attestation now carries a bounded Rekor wait (scripts/wait-for-rekor.sh,
+    # 600s) plus a retry, three attestations worst-case inside that wait.
+    timeout-minutes: 105
     permissions:
       attestations: write
       contents: write
@@ -530,7 +532,12 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      # Rekor entry uploads fail in multi-minute waves (2026-12-11: storage-limit 500s killed
+      # three release attempts at successive attestation steps while builds succeeded). Each
+      # attestation therefore gets one retry behind scripts/wait-for-rekor.sh's bounded probe:
+      # attempt (continue-on-error) -> wait -> retry, which fails the job if it also fails.
       - name: Attest release artifact provenance
+        continue-on-error: true
         if: env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -538,18 +545,54 @@ jobs:
             github-artifacts/*
             playstore-artifacts/*
 
+      - name: Wait for Rekor transparency log (provenance retry)
+        if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        run: ./scripts/wait-for-rekor.sh
+
+      - name: Retry attestation of release artifact provenance
+        if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            github-artifacts/*
+            playstore-artifacts/*
+
       - name: Attest AAB dependency SBOM
+        continue-on-error: true
         if: env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
         with:
           subject-path: playstore-artifacts/OmniTerm-PlayStore-${{ env.RELEASE_LABEL }}.aab
           sbom-path: github-artifacts/OmniTerm-PlayStore-${{ env.RELEASE_LABEL }}.cdx.json
 
+      - name: Wait for Rekor transparency log (AAB SBOM retry)
+        if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        run: ./scripts/wait-for-rekor.sh
+
+      - name: Retry attestation of AAB dependency SBOM
+        if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
+        with:
+          subject-path: playstore-artifacts/OmniTerm-PlayStore-${{ env.RELEASE_LABEL }}.aab
+          sbom-path: github-artifacts/OmniTerm-PlayStore-${{ env.RELEASE_LABEL }}.cdx.json
+
       - name: Attest source-available APK dependency SBOM
+        continue-on-error: true
         if: env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_apk)
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
         with:
           # The universal APK and each architecture's (a glob, which attest-sbom takes).
+          subject-path: github-artifacts/OmniTerm-OpenSource-${{ env.RELEASE_LABEL }}*.apk
+          sbom-path: github-artifacts/OmniTerm-SourceAvailable-${{ env.RELEASE_LABEL }}.cdx.json
+
+      - name: Wait for Rekor transparency log (APK SBOM retry)
+        if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        run: ./scripts/wait-for-rekor.sh
+
+      - name: Retry attestation of source-available APK dependency SBOM
+        if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
+        with:
           subject-path: github-artifacts/OmniTerm-OpenSource-${{ env.RELEASE_LABEL }}*.apk
           sbom-path: github-artifacts/OmniTerm-SourceAvailable-${{ env.RELEASE_LABEL }}.cdx.json
 
