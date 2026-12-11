@@ -34,7 +34,48 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      # The same build-affecting path test as PR Check's change filter. It decides only whether
+      # this job checks main's already-submitted release graphs below: on a build-affecting pull
+      # request PR Check builds and checks that pull request's own graphs, so main's older graph
+      # must not be checked here (it would fail the very pull request that fixes it).
+      - name: Detect whether this pull request changes the build
+        id: build-changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          if ! changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null); then
+            echo "git diff failed; treating the pull request as build-affecting."
+            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Match against a file, never a pipe into grep -q: grep exits at its first match and
+          # can close the pipe before a long changed-path list is written, turning a match into
+          # a SIGPIPE failure under pipefail (scripts/test-change-detectors.sh pins this).
+          if ! changed_list="$(mktemp)"; then
+            echo "mktemp failed; treating the pull request as build-affecting."
+            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if ! printf '%s\n' "$changed" > "$changed_list"; then
+            echo "writing the changed-path list failed; treating the pull request as build-affecting."
+            rm -f "$changed_list"
+            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          match=0
+          grep -qE '^(app/|tunnel/|benchmark/|gradle/|scripts/|\.github/actions/|\.github/cyclonedx\.init\.gradle\.kts$|\.github/workflows/(android-pr-check|android-release|android-debug|codeql|dependabot-verification-metadata|dependency-review)\.yml$|gradle\.properties|build\.gradle\.kts|settings\.gradle\.kts|gradlew$|gradlew\.bat$)' "$changed_list" || match=$?
+          rm -f "$changed_list"
+          if [ "$match" -eq 0 ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          elif [ "$match" -eq 1 ]; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "grep failed with status $match; treating the pull request as build-affecting."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Reject newly introduced vulnerable dependencies
         if: github.event_name == 'pull_request'
@@ -71,10 +112,15 @@ jobs:
           python3 -I scripts/check-dependency-advisories.py
           --go-mod tunnel/go.mod --go-package tunnel --actions .github
 
-      # The weekly run has no pull request to build release graphs for; GitHub's export of main's
-      # dependency graph holds the same two release classpaths (dependency-submission.yml).
+      # Scheduled and manual runs have no pull request to build release graphs for. A pull request
+      # that changes no build-affecting file is in the same position: PR Check's SBOM job skips it
+      # and its release graphs are main's, so GitHub's export of main's dependency graph (the same
+      # two release classpaths, dependency-submission.yml) is checked here with one API call. On a
+      # build-affecting pull request this deliberately does not run: PR Check checks that pull
+      # request's own graphs, and checking main's older graph would fail a fix for a vulnerability
+      # main still has.
       - name: Check main's release Maven graph against GitHub's advisories
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' || steps.build-changes.outputs.code == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           SBOM: ${{ runner.temp }}/main-dependency-graph.spdx.json

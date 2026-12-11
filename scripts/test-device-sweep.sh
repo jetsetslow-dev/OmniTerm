@@ -7,8 +7,9 @@
 # down as not run, runs a script suite (the crash smoke) last on its own clean install with the
 # pinned serial, never again, failing the sweep when it fails and skipping it with a note when the
 # script is not on the branch, does not run a suite whose short-lived fixture credentials (the Nebula
-# lab's certificates, the tailnet key) end before it could finish and names the renew command, and
-# prints the table and the results file.
+# lab's certificates, the tailnet key) end before it could finish and names the renew command (with
+# --renew-fixtures it renews only through the known test-hosts commands, rechecks, and still leaves
+# a suite not run when renewal fails), and prints the table and the results file.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,6 +42,19 @@ if [[ "$1" == status ]]; then
   for name in $UP; do echo "$name Up 1 hour"; done
   exit 0
 fi
+case "$1" in
+  tailnet-phone)
+    echo "renew tailnet-phone" >>"$CALLS"
+    [[ ${RENEW_FAIL:-} == 1 ]] && { echo "tailnet-phone renewal refused" >&2; exit 1; }
+    printf 'OMNITERM_TEST_TS_PHONE_KEY_EXPIRES=%s\n' $(( $(date +%s) + 86400 )) >"$(dirname "$0")/test-hosts/.env"
+    exit 0 ;;
+  nebula)
+    echo "renew nebula" >>"$CALLS"
+    [[ ${RENEW_FAIL:-} == 1 ]] && { echo "nebula renewal refused" >&2; exit 1; }
+    cp "$(dirname "$0")/test-hosts/.nebula/phone.json.fresh" \
+       "$(dirname "$0")/test-hosts/.nebula/phone.json"
+    exit 0 ;;
+esac
 echo "suite $2 serial=$ANDROID_SERIAL ${*:3}" >>"$CALLS"
 seen="$(grep -c "^suite $2 " "$CALLS")"
 case "$2" in
@@ -180,6 +194,9 @@ PY
 NOW=$(date +%s)
 mkdir -p "$TREE/scripts/test-hosts/.nebula"
 NEBULA_UP="$ALL_UP omniterm-test-nebula omniterm-test-headscale omniterm-test-tailnet-router"
+# The fresh configuration the stand-in's `nebula` renewal copies into place.
+nebula_config $((NOW + 86400)) $((NOW + 82800))
+mv "$TREE/scripts/test-hosts/.nebula/phone.json" "$TREE/scripts/test-hosts/.nebula/phone.json.fresh"
 # An expired CA (the negative control): not run, nothing sent to the device for it.
 nebula_config $((NOW - 3600)) $((NOW + 86400))
 : >"$LOG"
@@ -216,6 +233,31 @@ printf 'OMNITERM_TEST_TS_PHONE_KEY_EXPIRES=%s\n' $((NOW + 86400)) >"$TREE/script
 : >"$LOG"
 rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite tailscale --no-build 2>&1)" || rc=$?
 [[ $rc -eq 0 ]] && grep -q '^suite E2eTailscaleTunnelTest' "$LOG" || fail "a fresh tailnet key did not run the suite (exit $rc): $out"
+# Opt-in renewal: both credentials expired, --renew-fixtures renews each through test-hosts.sh,
+# rechecks, and only then runs the suites.
+nebula_config $((NOW - 3600)) $((NOW + 86400))
+printf 'OMNITERM_TEST_TS_PHONE_KEY_EXPIRES=%s\n' $((NOW - 60)) >"$TREE/scripts/test-hosts/.env"
+: >"$LOG"
+rc=0; out="$(UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite nebula --suite tailscale --renew-fixtures --no-build 2>&1)" || rc=$?
+[[ $rc -eq 0 ]] || fail "renewed fixture credentials did not run their suites (exit $rc): $out"
+grep -q '^renew tailnet-phone$' "$LOG" || fail "the tailnet key was not renewed: $(cat "$LOG")"
+grep -q '^renew nebula$' "$LOG" || fail "the Nebula credential was not renewed: $(cat "$LOG")"
+awk '/^renew tailnet-phone$/{t=NR} /^renew nebula$/{n=NR} /^suite E2eTailscaleTunnelTest/{ts=NR} /^suite E2eNebulaTunnelTest/{ns=NR} END { exit !(t && n && ts && ns && t < ts && n < ns) }' "$LOG" ||
+  fail "a suite ran before its credential was renewed: $(cat "$LOG")"
+grep -q '| nebula | .* | passed |' <<<"$out" || fail "the renewed Nebula suite did not pass: $out"
+grep -q '| tailscale | .* | passed |' <<<"$out" || fail "the renewed tailnet suite did not pass: $out"
+grep -q 'fixture credentials expired (nebula_config' <<<"$out" && fail "a renewed Nebula credential was still reported expired: $out"
+# Renewal failing (the negative control): the suite is still not run, never failed as an app failure.
+printf 'OMNITERM_TEST_TS_PHONE_KEY_EXPIRES=%s\n' $((NOW - 60)) >"$TREE/scripts/test-hosts/.env"
+: >"$LOG"
+rc=0; out="$(RENEW_FAIL=1 UP="$NEBULA_UP" ANDROID_SERIAL=emulator-5582 sweep --suite tailscale --renew-fixtures --no-build 2>&1)" || rc=$?
+[[ $rc -eq 2 ]] || fail "a failed fixture renewal must leave the sweep incomplete, not failed (exit $rc): $out"
+grep -q '^renew tailnet-phone$' "$LOG" || fail "the failed tailnet renewal was not attempted: $(cat "$LOG")"
+grep -q '^suite E2eTailscaleTunnelTest' "$LOG" && fail "ran a suite whose renewal failed"
+grep -q 'device-sweep: renewing ts_key with ./scripts/test-hosts.sh tailnet-phone failed' <<<"$out" ||
+  fail "the failed renewal is not reported: $out"
+grep -q '| tailscale | .* | not run: fixture credentials expired — run ./scripts/test-hosts.sh tailnet-phone (ts_key valid until ' <<<"$out" ||
+  fail "the failed-renewal row: $out"
 rm -rf "$TREE/scripts/test-hosts/.nebula" "$TREE/scripts/test-hosts/.env"
 
 # --list and --prepare need no table; --prepare still refuses an unpinned run.

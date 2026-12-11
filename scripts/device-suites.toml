@@ -246,11 +246,376 @@ seconds = 600
 
 # Every area with screens also runs the crash smoke; the Go library alone (tunnels) has none, and
 # the app's own tunnel screens and code get [area.smoke] beside it (the rule below).
+[suite.alert-forwarding]
+run = "E2eAlertForwardingTest"
+args = ["omniterm_e2e_alert_forwarding=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.alert-lifecycle-stress]
+run = "E2eAlertLifecycleStressTest"
+args = ["omniterm_e2e_alerts=yes", "network_host"]
+fixtures = ["omniterm-test-shares"]
+lab_host = false
+seconds = 120
+
+[suite.alert-runbook]
+run = "E2eAlertRunbookTest"
+args = ["omniterm_e2e_alert_runbook=yes", "host"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.app-lock-biometric-cancel-pin]
+run = "E2eAppLockBiometricCancelPinTest"
+args = ["omniterm_e2e_applock_bio=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.automation]
+run = "E2eAutomationTest"
+args = ["omniterm_e2e_automation=yes", "host"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.backup-cancellation-feedback]
+run = "E2eBackupCancellationFeedbackTest"
+args = ["omniterm_e2e_backup_cancellation=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.backup-checks]
+run = "E2eBackupChecksTest"
+args = ["omniterm_e2e_backup_checks=yes", "backup_pass", "port"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.backup-selection-feedback]
+run = "E2eBackupSelectionFeedbackTest"
+args = ["omniterm_e2e_backup_selection=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.biometric-prompt-visual]
+run = "E2eBiometricPromptVisualTest"
+args = ["omniterm_e2e_biometric_visual=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.code-editor-cursor-visibility]
+run = "E2eCodeEditorCursorVisibilityTest"
+args = ["omniterm_e2e_editor_cursor=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.code-editor-gutter]
+run = "E2eCodeEditorGutterTest"
+args = ["omniterm_e2e_editor_gutter=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.compose-builder-ui-stress]
+run = "E2eComposeBuilderUiStressTest"
+args = ["omniterm_e2e_compose_ui=yes"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 180
+
+[suite.compose-deploy-stress]
+run = "E2eComposeDeployStressTest"
+args = ["omniterm_e2e_compose_deploy=yes", "host", "port", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker", "omniterm-test-runtime-podman"]
+lab_host = true
+seconds = 300
+
+[suite.container-action-without-compose]
+run = "E2eContainerActionWithoutComposeTest"
+args = ["omniterm_e2e_container_actions=yes", "host", "port"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.direct-ssh-failure-feedback]
+run = "E2eDirectSshFailureFeedbackTest"
+args = ["omniterm_e2e_ssh_failure=yes"]
+fixtures = []
+lab_host = false
+seconds = 60
+
+[suite.docs-screenshots]
+run = "E2eDocsScreenshotsTest"
+args = ["omniterm_e2e_docs_screenshots=yes", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.file-transfer-lifecycle-stress]
+run = "E2eFileTransferLifecycleStressTest"
+args = ["omniterm_e2e_transfer_lifecycle=yes", "network_host", "pass", "user"]
+fixtures = ["omniterm-test-shares", "omniterm-test-runtime-docker"]
+lab_host = false
+seconds = 120
+
+[suite.files-ui-stress]
+run = "E2eFilesUiStressTest"
+args = ["omniterm_e2e_files_protocol=yes", "omniterm_e2e_files_ui=yes"]
+fixtures = []
+lab_host = true
+seconds = 120
+
+[suite.fleet-diagnostic-actions]
+run = "E2eFleetDiagnosticActionsTest"
+args = ["omniterm_e2e_fleet_diagnostics=yes", "host", "port"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.fleet-push]
+run = "E2eFleetPushTest"
+args = ["omniterm_e2e_fleet_push=yes", "host"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.fleet-schedule]
+run = "E2eFleetScheduleTest"
+args = ["omniterm_e2e_fleet_schedule=yes", "host"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.fleet-sudo]
+run = "E2eFleetSudoTest"
+args = ["omniterm_e2e_fleet_sudo=yes", "pass"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.foreground-service-proof]
+run = "E2eForegroundServiceProofTest"
+args = ["omniterm_e2e_foreground_proof=yes", "omniterm_e2e_foreground_essential=yes"]
+fixtures = ["omniterm-test-demo"]
+lab_host = false
+seconds = 60
+
+[suite.host-checks]
+run = "E2eHostChecksTest"
+args = ["omniterm_e2e_host_checks=yes", "host", "port"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.image-tags]
+run = "E2eImageTagsTest"
+args = ["omniterm_e2e_image_tags=yes", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = false
+seconds = 60
+
+[suite.image-updates]
+run = "E2eImageUpdatesTest"
+args = ["omniterm_e2e_image_updates=yes", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.incoming]
+run = "E2eIncomingTest"
+args = ["omniterm_e2e_incoming=yes", "host"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.key-install]
+run = "E2eKeyInstallTest"
+args = ["omniterm_e2e_key_install=yes", "host"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.kotlin-connection-fixes]
+run = "E2eKotlinConnectionFixesTest"
+args = ["omniterm_e2e_connection_fixes=yes", "omniterm_e2e_sftp_home"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.kubernetes-cluster]
+run = "E2eKubernetesClusterTest"
+args = ["omniterm_e2e_kube=yes", "host", "port", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.markdown-preview]
+run = "E2eMarkdownPreviewTest"
+args = ["omniterm_e2e_markdown_preview=yes", "host", "port", "user", "pass", "omniterm_e2e_sftp_home"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.mcp]
+run = "E2eMcpTest"
+args = ["omniterm_e2e_mcp=yes", "host"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.network-tools]
+run = "E2eNetworkToolsTest"
+args = ["omniterm_e2e_network=yes", "host"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.phone-checks]
+run = "E2ePhoneChecksTest"
+args = ["omniterm_e2e_phone_checks=yes", "host", "port"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.play-store-screenshot-fixture]
+run = "E2ePlayStoreScreenshotFixture"
+args = ["omniterm_e2e_screenshots=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.predictive-back-popup]
+run = "E2ePredictiveBackPopupTest"
+args = ["omniterm_e2e_predictive_back=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.pull-to-refresh-strand]
+run = "E2ePullToRefreshStrandTest"
+args = ["omniterm_e2e_refresh_strand=yes"]
+fixtures = []
+lab_host = false
+seconds = 60
+
+[suite.remote-files-stress]
+run = "E2eRemoteFilesStressTest"
+args = ["omniterm_e2e_remote_files=yes"]
+fixtures = []
+lab_host = true
+seconds = 120
+
+[suite.rolling-fleet]
+run = "E2eRollingFleetTest"
+args = ["omniterm_e2e_rolling_fleet=yes", "host", "port"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.script-check]
+run = "E2eScriptCheckTest"
+args = ["omniterm_e2e_script_check=yes", "host"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.script-params-fleet]
+run = "E2eScriptParamsFleetTest"
+args = ["omniterm_e2e_script_params=yes", "host", "port"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.settings-state-stress]
+run = "E2eSettingsStateStressTest"
+args = ["omniterm_e2e_settings_state=yes", "host", "pass", "user"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = false
+seconds = 120
+
+[suite.term-scope]
+run = "E2eTermScopeTest"
+args = ["omniterm_e2e_term_scope=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.terminal-lifecycle-stress]
+run = "E2eTerminalLifecycleStressTest"
+args = ["omniterm_e2e_terminal_lifecycle=yes"]
+fixtures = []
+lab_host = true
+seconds = 120
+
+[suite.terminal-navigation-matrix]
+run = "E2eTerminalNavigationMatrixTest"
+args = ["omniterm_e2e_terminal_nav_matrix=yes"]
+fixtures = []
+lab_host = false
+seconds = 60
+
+[suite.terminal-network-recovery-stress]
+run = "E2eTerminalNetworkRecoveryStressTest"
+args = ["omniterm_e2e_terminal_network=yes", "network_host", "port", "user", "pass"]
+fixtures = ["omniterm-test-shares", "omniterm-test-runtime-docker"]
+lab_host = false
+seconds = 120
+
+[suite.terminal-options]
+run = "E2eTerminalOptionsTest"
+args = ["omniterm_e2e_terminal_options=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.terminal-paste-ownership]
+run = "E2eTerminalPasteOwnershipTest"
+args = ["omniterm_e2e_paste_ownership=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.terminal-repaint]
+run = "E2eTerminalRepaintTest"
+args = ["omniterm_e2e_repaint=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.terminal-scroll-history-repro]
+run = "E2eTerminalScrollHistoryReproTest"
+args = ["omniterm_e2e_scroll_repro=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
+[suite.terminal-typing]
+run = "E2eTerminalTypingTest"
+args = ["omniterm_e2e_terminal_typing=yes", "host", "port", "second_port"]
+fixtures = ["omniterm-test-direct", "omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.tmux-recovery-retention]
+run = "E2eTmuxRecoveryRetentionTest"
+args = ["omniterm_e2e_tmux_retention=yes"]
+fixtures = []
+lab_host = false
+seconds = 60
+
+
 [area.tunnels]
-suites = ["vpn", "tailscale", "nebula", "access", "share-wireguard", "share-tailscale", "share-nebula", "proxmox-tailnet"]
+suites = ["vpn", "tailscale", "nebula", "access", "share-wireguard", "share-tailscale", "share-nebula", "proxmox-tailnet", "incoming", "direct-ssh-failure-feedback"]
 
 [area.shares]
-suites = ["share-wireguard", "share-tailscale", "share-nebula", "crash-smoke"]
+suites = ["share-wireguard", "share-tailscale", "share-nebula", "crash-smoke", "file-transfer-lifecycle-stress", "files-ui-stress", "remote-files-stress"]
 
 [area.discovery]
 suites = ["discovery", "crash-smoke"]
@@ -262,28 +627,43 @@ suites = ["snmp", "discovery", "crash-smoke"]
 suites = ["proxmox", "proxmox-tailnet", "discovery", "crash-smoke"]
 
 [area.terminal]
-suites = ["terminal", "paste-confirm", "term-hosts", "app-surfaces", "crash-smoke"]
+suites = ["terminal", "paste-confirm", "term-hosts", "app-surfaces", "crash-smoke", "term-scope", "terminal-lifecycle-stress", "terminal-navigation-matrix", "terminal-network-recovery-stress", "terminal-options", "terminal-paste-ownership", "terminal-repaint", "terminal-scroll-history-repro", "terminal-typing", "tmux-recovery-retention"]
 
 [area.ping]
 suites = ["ping", "crash-smoke"]
 
 [area.applock]
-suites = ["applock-window", "crash-smoke"]
+suites = ["applock-window", "crash-smoke", "app-lock-biometric-cancel-pin", "biometric-prompt-visual"]
 
 [area.theme]
 suites = ["colours", "app-surfaces", "theme-tour", "crash-smoke"]
 
 [area.fleet]
-suites = ["fleet-tags", "host-sort", "ux-screens", "crash-smoke"]
+suites = ["fleet-tags", "host-sort", "ux-screens", "crash-smoke", "automation", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet"]
 
 [area.alerts]
-suites = ["alert-pause", "crash-smoke"]
+suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-stress", "alert-runbook"]
 
 [area.monitor]
-suites = ["auto-refresh", "host-sort", "crash-smoke"]
+suites = ["auto-refresh", "host-sort", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
 
 [area.smoke]
-suites = ["app-surfaces", "crash-smoke"]
+suites = ["app-surfaces", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
+
+[area.containers]
+suites = ["compose-builder-ui-stress", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke"]
+
+[area.kubernetes]
+suites = ["kubernetes-cluster", "crash-smoke"]
+
+[area.backup]
+suites = ["backup-cancellation-feedback", "backup-checks", "backup-selection-feedback", "crash-smoke"]
+
+[area.editor]
+suites = ["code-editor-cursor-visibility", "code-editor-gutter", "markdown-preview", "crash-smoke"]
+
+[area.screenshots]
+suites = ["docs-screenshots", "play-store-screenshot-fixture", "crash-smoke"]
 
 # Paths. App code lives under app/src/main/java/com/jetsetslow/omniterm/ (abbreviated below only
 # in these comments; the globs spell it out).
@@ -436,6 +816,34 @@ areas = []
 
 # Libraries. A runtime library a feature relies on runs that feature's suites; any other runtime
 # library runs [area.smoke].
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/ui/InfraScreen.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/ComposeBuilder.kt",
+]
+areas = ["containers"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/ui/KubernetesTab.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/Kube.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/KubeApi.kt",
+]
+areas = ["kubernetes"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/ui/BackupHistory.kt",
+]
+areas = ["backup"]
+
+[[rule]]
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/ui/CodeEditor.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/markdown/**",
+]
+areas = ["editor"]
 
 [[library]]
 match = ["com.hierynomus:smbj", "io.github.daveboy:smbj-rpc", "commons-net:commons-net"]

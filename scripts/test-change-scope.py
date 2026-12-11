@@ -45,7 +45,7 @@ def suites(paths, libraries=()):
 
 TUNNELS = scope.ordered(CONFIG["area"]["tunnels"]["suites"], CONFIG)
 SMOKE = scope.ordered(CONFIG["area"]["smoke"]["suites"], CONFIG)
-SHARES = ["share-wireguard", "share-tailscale", "share-nebula"]
+SHARES = [s for s in scope.ordered(CONFIG["area"]["shares"]["suites"], CONFIG) if s != "crash-smoke"]
 # A tunnel change selects the tunnel suites (the negative control the gate's brief asks for), and
 # its Go modules do too, unless it is govulncheck's tools module.
 expect(suites(["tunnel/omnitunnel/tailscale.go"]), TUNNELS, "a tunnel change")
