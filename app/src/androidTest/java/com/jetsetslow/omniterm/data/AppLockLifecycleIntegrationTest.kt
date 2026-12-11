@@ -91,6 +91,15 @@ class AppLockLifecycleIntegrationTest {
             scenario.recreate()
             // The recreated Activity is a new instance and does not inherit the flag.
             showOverKeyguard(scenario)
+            // Synchronize on the lifecycle itself, not main-thread idleness: recreate() can
+            // return while the new instance is still below RESUMED on a loaded emulator.
+            // Without this, the moveToState(CREATED) below can be a no-op — no onStop, so
+            // no grace window ever opens — and the warm relock times out. Re-fetching the
+            // ViewModel also guards the instance swap recreate() performs.
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            scenario.onActivity { activity ->
+                viewModel = ViewModelProvider(activity)[AppViewModel::class.java]
+            }
             instrumentation.waitForIdleSync()
             assertFalse("configuration change re-locked the app", viewModel.isAppLocked)
 
