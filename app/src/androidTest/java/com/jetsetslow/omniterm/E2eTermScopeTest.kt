@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -94,10 +95,16 @@ class E2eTermScopeTest {
 
             // The "i" next to Attach in control mode: a tap opens what it does; Close closes it.
             // The choice itself now lives in the new-session host picker (per persistent host).
+            // Both the provisioned Split Persistent host and this suite's copy are persistent,
+            // so the picker shows two hints; the copy's is last in saved-host order, and it
+            // sits below the picker's fold, so scroll it in first.
             composeRule.onNodeWithText("New session…").performClick()
             composeRule.waitUntil(5_000) { composeRule.showsNode(hasTestTag(INFO_HINT_TAG)) }
-            composeRule.onNodeWithTag(INFO_HINT_TAG).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
-            composeRule.onNodeWithTag(INFO_HINT_TAG).performClick()
+            val hintCount = composeRule.onAllNodesWithTag(INFO_HINT_TAG).fetchSemanticsNodes().size
+            composeRule.onAllNodesWithTag(INFO_HINT_TAG)[hintCount - 1].performScrollTo()
+            composeRule.onAllNodesWithTag(INFO_HINT_TAG)[hintCount - 1]
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+            composeRule.onAllNodesWithTag(INFO_HINT_TAG)[hintCount - 1].performClick()
             composeRule.waitUntil(5_000) { composeRule.showsNode(hasTestTag(INFO_HINT_TEXT_TAG)) }
             // The title is the checkbox's own words, so the dialog is told apart by its text.
             composeRule.onNodeWithTag(INFO_HINT_TEXT_TAG).assertTextContains("Keeps every line of output", substring = true)
