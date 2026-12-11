@@ -64,14 +64,14 @@ fun MonitorScreen(viewModel: AppViewModel) {
             onlineOnly = true,
             leadingContent = {
                 Box(
-                    modifier = Modifier.clickable { showScoreDialog = true }.padding(end = 4.dp),
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).clickable { showScoreDialog = true }.padding(end = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     HealthScoreText(score = viewModel.currentHealthScore(srv))
                 }
             },
             trailingContent = {
-                UpdatedAgoText(viewModel.lastTelemetryStartMs)
+                UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true)
                 IconButton(onClick = { showRebootDialog = true }, enabled = srv.status == "online", modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
                 }
@@ -739,7 +739,6 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
     val currentMetrics = viewModel.currentMetricsForServer(srv.id)
     val metricsAvailable = currentMetrics != null
     val m = currentMetrics ?: HostMetrics.EMPTY
-    val accent = getServerColor(srv)
     val spark = viewModel.fetchCachedSparkline(srv.id)
     val ramSpark = viewModel.fetchCachedRamSparkline(srv.id)
     val sparkTimes = viewModel.fetchCachedSparklineTimestamps(srv.id)
@@ -978,11 +977,7 @@ fun ProcessesTab(viewModel: AppViewModel, srv: ServerEntity) {
         // the sort chips then would show CPU and MEM alone and add DISK and GPU a moment later.
         val firstRead = viewModel.processesLoading && simProcesses.isEmpty()
         if (firstRead) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.height(10.dp))
-                Text(stringResource(R.string.reading_the_process_list), fontSize = 12.sp)
-            }
+            LoadingState(label = stringResource(R.string.reading_the_process_list))
         } else if (viewModel.processesLoading) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -1161,9 +1156,7 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
             return@Column
         }
         if (viewModel.servicesLoading && simServices.isEmpty()) {
-            Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-            }
+            LoadingState()
         } else if (viewModel.servicesLoading) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),

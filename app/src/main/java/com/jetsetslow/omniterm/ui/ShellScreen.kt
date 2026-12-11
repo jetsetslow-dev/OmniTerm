@@ -602,13 +602,6 @@ fun ShellScreen(viewModel: AppViewModel) {
                         val keepScreenOnDescription = stringResource(
                             if (viewModel.isKeepScreenOnEnabled) R.string.disable_keep_screen_on else R.string.enable_keep_screen_on,
                         )
-                        val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
-                        val visibleAlertCount = if (viewModel.alertsEnabled) {
-                            val nowMs = System.currentTimeMillis()
-                            alerts.count { OpenAlerts.isFiring(it, nowMs) }
-                        } else {
-                            0
-                        }
                         TerminalOpenPicker(viewModel, actionSession, modifier = Modifier.weight(1f))
                         Box {
                             IconButton(onClick = { showSessionMenu = true }) {
@@ -621,11 +614,20 @@ fun ShellScreen(viewModel: AppViewModel) {
                                 fun dismiss() {
                                     showSessionMenu = false
                                 }
+                                // Collected here so alert emissions only recompose the open
+                                // menu, not the whole header, and the count is fresh on open.
+                                val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
+                                val visibleAlertCount = if (viewModel.alertsEnabled) {
+                                    val nowMs = System.currentTimeMillis()
+                                    alerts.count { OpenAlerts.isFiring(it, nowMs) }
+                                } else {
+                                    0
+                                }
                                 // Disconnect is ALWAYS available whenever a session exists — including
                                 // mid-reconnect (it cancels any in-flight reconnect and tears the
                                 // session down) — but lives behind the menu as the destructive item.
                                 DropdownMenuItem(
-                                    text = { Text(if (persistent) "Leave resumable" else "Send to background") },
+                                    text = { Text(stringResource(if (persistent) R.string.term_menu_leave_resumable else R.string.term_menu_send_background)) },
                                     enabled = actionSession != null && (persistent || connected),
                                     onClick = {
                                         dismiss()
@@ -637,7 +639,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                 )
                                 if (viewModel.isMultiSsh) {
                                     DropdownMenuItem(
-                                        text = { Text(if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) "Stack panes" else "Side by side") },
+                                        text = { Text(stringResource(if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) R.string.term_menu_stack_panes else R.string.term_menu_side_by_side)) },
                                         onClick = {
                                             dismiss()
                                             viewModel.multiSshLayout =
@@ -649,7 +651,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         },
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Single terminal") },
+                                        text = { Text(stringResource(R.string.term_menu_single)) },
                                         onClick = {
                                             dismiss()
                                             viewModel.exitMultiSsh()
@@ -658,7 +660,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     )
                                 } else {
                                     DropdownMenuItem(
-                                        text = { Text("Split terminal") },
+                                        text = { Text(stringResource(R.string.term_menu_split)) },
                                         enabled = !viewModel.isTerminalConnecting,
                                         onClick = {
                                             dismiss()
@@ -668,7 +670,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     )
                                 }
                                 DropdownMenuItem(
-                                    text = { Text(if (viewModel.terminalReadOnly) "Allow input" else "Read-only view") },
+                                    text = { Text(stringResource(if (viewModel.terminalReadOnly) R.string.term_menu_allow_input else R.string.term_menu_readonly_view)) },
                                     onClick = {
                                         dismiss()
                                         val newReadOnly = !viewModel.terminalReadOnly
@@ -679,11 +681,12 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         }
                                     },
                                     modifier = Modifier.semantics {
-                                        contentDescription = if (viewModel.terminalReadOnly) "Enable read-only terminal mode" else "Disable read-only terminal mode"
+                                        // The description names the action, matching the visible text.
+                                        contentDescription = if (viewModel.terminalReadOnly) "Disable read-only terminal mode" else "Enable read-only terminal mode"
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Terminal options") },
+                                    text = { Text(stringResource(R.string.term_menu_options)) },
                                     enabled = actionSession != null,
                                     onClick = {
                                         dismiss()
@@ -696,7 +699,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                 // leaving the terminal view.
                                 if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null) {
                                     DropdownMenuItem(
-                                        text = { Text("Reconnect") },
+                                        text = { Text(stringResource(R.string.reconnect)) },
                                         onClick = {
                                             dismiss()
                                             viewModel.retrySession(actionSession.id)
@@ -705,7 +708,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     )
                                 }
                                 DropdownMenuItem(
-                                    text = { Text(if (viewModel.isKeepScreenOnEnabled) "Keep screen on: on" else "Keep screen on: off") },
+                                    text = { Text(stringResource(if (viewModel.isKeepScreenOnEnabled) R.string.term_menu_keep_on else R.string.term_menu_keep_off)) },
                                     onClick = {
                                         dismiss()
                                         viewModel.requestKeepScreenOnToggle()
@@ -715,7 +718,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Alerts") },
+                                    text = { Text(stringResource(R.string.alerts)) },
                                     onClick = {
                                         dismiss()
                                         viewModel.openAlertsPopup()
@@ -725,7 +728,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Disconnect", color = OmniTheme.status.error) },
+                                    text = { Text(stringResource(R.string.disconnect), color = OmniTheme.status.error) },
                                     enabled = actionSession != null,
                                     onClick = {
                                         dismiss()

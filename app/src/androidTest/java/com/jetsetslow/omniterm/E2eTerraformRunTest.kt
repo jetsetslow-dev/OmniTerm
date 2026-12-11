@@ -61,7 +61,7 @@ class E2eTerraformRunTest {
             // files synced; the stub proves it by echoing them.
             assertTrue(
                 "both files synced: $plan",
-                stubbed && plan.contains("e2e marker") && plan.contains("test-region") ||
+                stubbed && plan.contains("e2e marker") && plan.contains("variable \"region\"") ||
                     !stubbed && plan.contains("e2e_region"),
             )
             val apply = vm.applyTerraform(id)

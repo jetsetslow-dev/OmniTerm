@@ -46,7 +46,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -145,6 +147,9 @@ fun FleetSummaryBar(viewModel: AppViewModel, srvList: List<ServerEntity>) {
                 Text(stringResource(R.string.fleet_2), fontWeight = FontWeight.SemiBold, fontFamily = OmniFonts.ui, fontSize = 16.sp)
                 Text(stringResource(R.string.avg_score, if (avgScore < 0) "—" else avgScore), fontSize = 12.sp, color = healthScoreColor(avgScore), fontWeight = FontWeight.Bold)
                 Text(stringResource(R.string.online_2, online, total), fontSize = 12.sp, color = if (critical > 0) OmniTheme.status.error else OmniTheme.status.ok)
+                if (critical > 0) {
+                    Text("· " + stringResource(R.string.critical_count, critical), fontSize = 12.sp, color = OmniTheme.status.error, fontWeight = FontWeight.Bold)
+                }
             }
             UpdatedAgoText(viewModel.lastTelemetryStartMs)
         }
@@ -176,7 +181,7 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IdentitySwatch(accentColor)
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -188,7 +193,10 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                             Text(text = "${HostDisplay.userAtHost(s)}:${s.port}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
 
-                        Box(modifier = Modifier.clickable { scoreDialogServer = s }) {
+                        Box(
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).clickable { scoreDialogServer = s },
+                            contentAlignment = Alignment.Center,
+                        ) {
                             HealthScoreText(score = viewModel.currentHealthScore(s))
                         }
                     }
@@ -719,7 +727,13 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             modifier = modifier.fillMaxWidth().padding(top = 6.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            if (shownResults.isEmpty()) item { EmptyState(stringResource(R.string.broadcast_no_output)) }
+            if (shownResults.isEmpty()) item {
+                EmptyState(
+                    stringResource(
+                        if (viewModel.broadcastResults.isEmpty()) R.string.broadcast_no_output else R.string.no_matching_broadcast_results,
+                    ),
+                )
+            }
             uniqueItems(FleetOutputGroups.group(shownResults), key = { it.first().serverId }) { same ->
                 val item = same.first()
                 BroadcastResultCard(
@@ -1097,20 +1111,34 @@ private fun BroadcastTargetPicker(
         }
 
         // Direction A: current picks as removable chips, so the dialog picker's state is
-        // visible (and undoable) without reopening it. Removing calls the same toggles.
+        // visible (and undoable) without reopening it. Only the active mode's picks show —
+        // dormant picks from other modes stay in their pickers, not in this strip.
+        // Removing calls the same toggles.
         val pickedHostsPlus = srvList + offlinePicks
         val pickedChips: List<Pair<String, () -> Unit>> =
-            viewModel.broadcastTargetServerIds.mapNotNull { id ->
-                val host = pickedHostsPlus.firstOrNull { it.id == id } ?: return@mapNotNull null
-                val label = if (viewModel.isFleetPickable(host)) host.name else "${host.name} (offline)"
-                label to { viewModel.broadcastTargetServerIds.remove(id); Unit }
-            } +
-                viewModel.broadcastTargetGroups.map { group ->
-                    group to { viewModel.broadcastTargetGroups.remove(group); Unit }
-                } +
-                viewModel.broadcastTargetTags.map { tag ->
-                    tag to { viewModel.broadcastTargetTags.removeAll { it.equals(tag, ignoreCase = true) }; Unit }
+            (if (mode == FleetTargetMode.Servers) {
+                viewModel.broadcastTargetServerIds.mapNotNull { id ->
+                    val host = pickedHostsPlus.firstOrNull { it.id == id } ?: return@mapNotNull null
+                    val label = if (viewModel.isFleetPickable(host)) host.name else "${host.name} (offline)"
+                    label to { viewModel.broadcastTargetServerIds.remove(id); Unit }
                 }
+            } else {
+                emptyList()
+            }) +
+                (if (mode == FleetTargetMode.Groups) {
+                    viewModel.broadcastTargetGroups.map { group ->
+                        group to { viewModel.broadcastTargetGroups.remove(group); Unit }
+                    }
+                } else {
+                    emptyList()
+                }) +
+                (if (mode == FleetTargetMode.Tags) {
+                    viewModel.broadcastTargetTags.map { tag ->
+                        tag to { viewModel.broadcastTargetTags.removeAll { it.equals(tag, ignoreCase = true) }; Unit }
+                    }
+                } else {
+                    emptyList()
+                })
         if (pickedChips.isNotEmpty()) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -1121,7 +1149,7 @@ private fun BroadcastTargetPicker(
                     FilterChip(
                         selected = true,
                         onClick = onRemove,
-                        label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+                        label = { Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         trailingIcon = {
                             Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.remove_target, label), modifier = Modifier.size(14.dp))
                         },
@@ -1333,9 +1361,6 @@ private fun FleetPushDialog(viewModel: AppViewModel, targetCount: Int, onPush: (
  * the labels are the window's ends. Without one, points are evenly spaced (a live sparkline).
  * [countText] replaces the "N samples" heading, and the chart is read out as what it holds.
  */
-/** A chart point picked by tap/drag inspection: normalized position plus the raw reading. */
-private data class InspectedChartPoint(val x: Float, val y: Float, val value: Float, val timestamp: Long?)
-
 @Composable
 fun MetricLineChart(
     points: List<Float>,
@@ -1359,36 +1384,35 @@ fun MetricLineChart(
         }
     }
     // Tap/drag inspection: the nearest reading to the touch, shown in the header and marked
-    // on the chart. Cleared when the data changes under the finger.
+    // on the chart. Cleared when the data changes under the finger. Window-mode points are
+    // resolved once per data change (not per drag event); live sparklines resolve by index.
+    val timedPoints = remember(points, timestamps, window) {
+        window?.let { (start, end) ->
+            points.zip(timestamps) { value, ts -> TimedMetricPoint(ts, value) }
+                .filter { it.timestamp in start..end }
+                .sortedBy { it.timestamp }
+        } ?: emptyList()
+    }
     var inspected by remember(points, timestamps, window) { mutableStateOf<InspectedChartPoint?>(null) }
     fun inspectAt(fraction: Float): InspectedChartPoint? {
         val f = fraction.coerceIn(0f, 1f)
         if (window != null) {
-            val (start, end) = window
-            val span = (end - start).coerceAtLeast(1L).toFloat()
-            val candidate = points.zip(timestamps) { value, ts -> TimedMetricPoint(ts, value) }
-                .filter { it.timestamp in start..end }
-                .minByOrNull { kotlin.math.abs((it.timestamp - start) / span - f) } ?: return null
-            return InspectedChartPoint(
-                x = ((candidate.timestamp - start) / span).coerceIn(0f, 1f),
-                y = (candidate.value / maxY).coerceIn(0f, 1f),
-                value = candidate.value,
-                timestamp = candidate.timestamp,
-            )
+            return nearestTimedChartPoint(timedPoints, window.first, window.second, maxY, f)
         }
-        if (points.isEmpty()) return null
+        if (points.size < 2) return null
         val index = (f * (points.size - 1)).roundToInt().coerceIn(0, points.size - 1)
         return InspectedChartPoint(
-            x = if (points.size == 1) 0f else index.toFloat() / (points.size - 1),
+            x = index.toFloat() / (points.size - 1),
             y = (points[index] / maxY).coerceIn(0f, 1f),
             value = points[index],
             timestamp = timestamps.getOrNull(index),
         )
     }
     val inspectedPoint = inspected
-    val inspectedTime = remember(inspectedPoint?.timestamp, window) {
+    val inspectedTime = remember(inspectedPoint?.timestamp, window, timestamps) {
         inspectedPoint?.timestamp?.let { ts ->
-            val span = window?.let { it.second - it.first } ?: 0L
+            val span = window?.let { it.second - it.first }
+                ?: if (timestamps.size >= 2) timestamps.last() - timestamps.first() else 0L
             val pattern = when {
                 span >= DAY_MS -> "MMM d HH:mm"
                 span < HOUR_MS -> "HH:mm:ss"
@@ -1406,6 +1430,9 @@ fun MetricLineChart(
                 fontSize = 10.sp,
                 color = axisColor,
                 fontFamily = OmniFonts.mono,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
             Text(
                 if (inspectedPoint != null) {
@@ -1415,6 +1442,13 @@ fun MetricLineChart(
                     points.lastOrNull()?.let { "${it.toInt()}$unit" } ?: "—"
                 },
                 fontSize = 10.sp, color = color, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (inspectedPoint != null) {
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                } else {
+                    Modifier
+                },
             )
         }
         Spacer(Modifier.height(2.dp))
@@ -1439,8 +1473,9 @@ fun MetricLineChart(
                 )
             }
             val described = if (description != null) Modifier.semantics { contentDescription = description } else Modifier
-            Canvas(
-                Modifier.fillMaxHeight().weight(1f).then(described)
+            var chartModifier = Modifier.fillMaxHeight().weight(1f).then(described)
+            if (points.isNotEmpty() && (window == null || timedPoints.isNotEmpty())) {
+                chartModifier = chartModifier
                     .pointerInput(points, timestamps, window, maxY) {
                         detectTapGestures { offset -> inspected = inspectAt(offset.x / size.width) }
                     }
@@ -1448,12 +1483,16 @@ fun MetricLineChart(
                         detectHorizontalDragGestures(
                             onDragStart = { offset -> inspected = inspectAt(offset.x / size.width) },
                             onHorizontalDrag = { change, _ ->
-                                inspected = inspectAt(change.position.x / size.width)
-                                change.consume()
+                                val hit = inspectAt(change.position.x / size.width)
+                                if (hit != null) {
+                                    inspected = hit
+                                    change.consume()
+                                }
                             },
                         )
-                    },
-            ) {
+                    }
+            }
+            Canvas(chartModifier) {
                 // Spans with no data, under everything else.
                 layout?.gaps?.forEach { (from, to) ->
                     drawRect(gapShade, topLeft = Offset(from * size.width, 0f), size = Size((to - from) * size.width, size.height))

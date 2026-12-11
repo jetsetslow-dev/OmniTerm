@@ -1593,9 +1593,9 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             text = {
                                 Text(
                                     if (session?.persistent == true) {
-                                        "This disconnects the local SSH session and terminates its remote tmux session, stopping anything running inside it. Use Leave in the terminal toolbar when you want to resume it later."
+                                        "This disconnects the local SSH session and terminates its remote tmux session, stopping anything running inside it. Use Leave in the terminal session menu when you want to resume it later."
                                     } else {
-                                        "Disconnect ${session?.serverName ?: "this terminal session"} and stop anything running in that terminal? Use Background in the terminal toolbar to keep it connected."
+                                        "Disconnect ${session?.serverName ?: "this terminal session"} and stop anything running in that terminal? Use Background in the terminal session menu to keep it connected."
                                     }
                                 )
                             },
@@ -2201,7 +2201,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 // Compact auto-refresh countdown lives inline in the toolbar (no dedicated row).
-                UpdatedAgoText(viewModel.lastTelemetryStartMs)
+                UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true)
                 Spacer(modifier = Modifier.width(4.dp))
                 // One entry per order, with an arrow on the one in use; a second tap turns it round (owner, 2026-12-08).
                 SortMenu(
@@ -2241,10 +2241,14 @@ fun ServersMainView(viewModel: AppViewModel) {
 
             // Horizontal Filters: status chips with counts, then group chips.
             val distinctGroups = remember(srvList) { listOf("All") + srvList.mapNotNull { it.groupName }.distinct() }
+            // "Other" is the residual the first two chips don't cover: connecting hosts and
+            // auto-refresh-off hosts that were never probed (they are not proven offline).
+            val otherHosts = totalHosts - onlineHosts - offlineHosts
             val statusChips = listOf(
                 Triple("All", stringResource(R.string.term_sessions_all_hosts), totalHosts),
                 Triple("Online", stringResource(R.string.online_3), onlineHosts),
                 Triple("Offline", stringResource(R.string.offline), offlineHosts),
+                Triple("Other", stringResource(R.string.servers_chip_other), otherHosts),
             )
             LazyRow(
                 modifier = Modifier
@@ -2264,7 +2268,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                     FilterChip(
                         selected = selected,
                         onClick = { viewModel.selectedGroupChip = grp },
-                        label = { Text(grp) }
+                        label = { Text(if (grp == "All") stringResource(R.string.all_groups) else grp) }
                     )
                 }
             }
@@ -2332,6 +2336,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             val matchesStatus = when (viewModel.serversStatusChip) {
                                 "Online" -> it.status == "online"
                                 "Offline" -> probedOffline
+                                "Other" -> it.status != "online" && !probedOffline
                                 else -> true
                             }
                             matchesSearch && matchesGroup && matchesStatus
@@ -2459,7 +2464,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 Spacer(modifier = Modifier.width(8.dp))
                                             }
                                             val pausedUnchecked = !server.autoRefresh && !viewModel.probedServerIds.containsKey(server.id)
-                                            StatusDot(
+                                            StatusMark(
                                                 state = when {
                                                     server.status == "connecting" -> DotState.Warning
                                                     server.status != "online" && pausedUnchecked -> DotState.Unknown
@@ -2467,7 +2472,6 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                     liveMetrics == null -> DotState.Unknown
                                                     else -> DotState.Online
                                                 },
-                                                size = 8.dp,
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Text(
@@ -2499,7 +2503,10 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            Box(modifier = Modifier.clickable { scoreDialogServer = server }) {
+                                            Box(
+                                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).clickable { scoreDialogServer = server },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
                                                 HealthScoreText(score = viewModel.currentHealthScore(server))
                                             }
                                             if (server.status == "online") {

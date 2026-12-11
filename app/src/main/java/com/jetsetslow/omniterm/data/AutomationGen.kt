@@ -100,6 +100,10 @@ fun generatePlaybookYaml(form: PlaybookForm): String = buildString {
         append("  become: true\n")
         if (form.becomeUser.isNotBlank()) append("  become_user: ").append(quoted(form.becomeUser)).append('\n')
     }
+    if (form.tasks.isEmpty()) {
+        append("  tasks: []\n")
+        return@buildString
+    }
     append("  tasks:\n")
     for (task in form.tasks) {
         append("    - name: ").append(quoted(task.name)).append('\n')
@@ -137,6 +141,13 @@ fun parsePlaybookYaml(yaml: String): ParsedPlaybook {
     var becomeUser = ""
     val tasks = mutableListOf<AnsibleTask>()
     var complete = true
+    var plays = 0
+    // Scalar styles the generator never emits (single-quoted, block literals/folded): the
+    // visual form would regenerate them wrongly, so they mark the parse incomplete.
+    fun badStyle(raw: String): Boolean {
+        val v = raw.trim()
+        return v.startsWith("'") || v.startsWith("|") || v.startsWith(">")
+    }
     val lines = yaml.lines()
     var i = 0
     while (i < lines.size) {
@@ -144,12 +155,33 @@ fun parsePlaybookYaml(yaml: String): ParsedPlaybook {
         i++
         val playName = line.removePrefix("- name:").takeIf { line.startsWith("- name:") }
         when {
-            playName != null && name.isEmpty() -> name = unquoted(playName)
-            line.startsWith("  hosts:") -> group = unquoted(line.removePrefix("  hosts:"))
+            // Exactly one play: a second silently merged (hosts overwritten, tasks pooled)
+            // and round-tripped wrong before this was guarded.
+            playName != null && plays >= 1 -> {
+                complete = false
+                break
+            }
+            playName != null -> {
+                plays++
+                if (badStyle(playName)) complete = false
+                name = unquoted(playName)
+            }
+            line.isBlank() || line == "---" -> Unit
+            line.trimStart().startsWith("#") -> complete = false
+            line.startsWith("  hosts:") -> {
+                if (badStyle(line.removePrefix("  hosts:"))) complete = false
+                group = unquoted(line.removePrefix("  hosts:"))
+            }
+            line.startsWith("  become_user:") -> {
+                if (badStyle(line.removePrefix("  become_user:"))) complete = false
+                becomeUser = unquoted(line.removePrefix("  become_user:"))
+            }
             line.startsWith("  become:") -> become = line.substringAfter(":").trim() == "true"
-            line.startsWith("  become_user:") -> becomeUser = unquoted(line.removePrefix("  become_user:"))
+            line.startsWith("  tasks:") -> Unit
             line.startsWith("    - name:") -> {
-                val taskName = unquoted(line.removePrefix("    - name:"))
+                val rawTaskName = line.removePrefix("    - name:")
+                if (badStyle(rawTaskName)) complete = false
+                val taskName = unquoted(rawTaskName)
                 // The module line follows; absent or unknown means the subset was left.
                 var module: String? = null
                 val fields = mutableMapOf<String, String>()
@@ -157,23 +189,50 @@ fun parsePlaybookYaml(yaml: String): ParsedPlaybook {
                     val sub = lines[i]
                     i++
                     if (sub.isBlank()) continue
+                    if (sub.trimStart().startsWith("#")) {
+                        complete = false
+                        continue
+                    }
                     if (module == null) {
                         module = sub.substringBefore(":").trim()
                         // shell carries its command on the module line itself.
-                        if (module == "shell") fields["shell"] = unquoted(sub.substringAfter(":", "").trim())
+                        if (module == "shell") {
+                            val raw = sub.substringAfter(":", "").trim()
+                            if (badStyle(raw)) complete = false
+                            fields["shell"] = unquoted(raw)
+                        }
                     } else if (sub.startsWith("        ")) {
                         val key = sub.substringBefore(":").trim()
-                        fields[key] = unquoted(sub.substringAfter(":", "").trim())
-                    } else if (!sub.startsWith("      ")) {
-                        break
+                        val raw = sub.substringAfter(":", "").trim()
+                        if (badStyle(raw)) complete = false
+                        fields[key] = unquoted(raw)
+                    } else {
+                        // A second six-space key (when:, become:, args: …) is outside the subset.
+                        complete = false
                     }
                 }
+                val allowedFields = when (module) {
+                    "copy" -> setOf("dest", "content")
+                    "service" -> setOf("name", "state", "enabled")
+                    "package" -> setOf("name", "state")
+                    "shell" -> setOf("shell")
+                    else -> emptySet()
+                }
+                if ((fields.keys - allowedFields).isNotEmpty()) complete = false
                 when (module) {
                     "shell" -> tasks += AnsibleTask.Shell(taskName, fields["shell"].orEmpty())
                     "copy" -> tasks += AnsibleTask.Copy(taskName, fields["dest"].orEmpty(), fields["content"].orEmpty())
                     "service" -> tasks += AnsibleTask.ServiceTask(
                         taskName, fields["name"].orEmpty(), fields["state"].orEmpty(),
-                        fields["enabled"]?.toBooleanStrictOrNull(),
+                        when (fields["enabled"]?.trim()?.lowercase()) {
+                            "true", "yes" -> true
+                            "false", "no" -> false
+                            null -> null
+                            else -> {
+                                complete = false
+                                null
+                            }
+                        },
                     )
                     "package" -> tasks += AnsibleTask.PackageTask(
                         taskName, fields["name"].orEmpty(), fields["state"]?.ifBlank { "present" } ?: "present",
@@ -181,8 +240,8 @@ fun parsePlaybookYaml(yaml: String): ParsedPlaybook {
                     else -> complete = false
                 }
             }
-            line.isBlank() || line == "---" || line.startsWith("  tasks:") -> Unit
-            line.startsWith("  ") && name.isNotEmpty() -> complete = false
+            // Any other play-level key (vars:, gather_facts:, …) is outside the subset.
+            else -> complete = false
         }
     }
     // Generated shell commands ride on the module line ("shell: \"...\""); recover them.
@@ -240,7 +299,9 @@ fun buildInventory(group: String, hosts: List<InventoryHost>): InventoryFiles {
     val entries = StringBuilder()
     for (host in hosts) {
         val alias = inventoryAlias(host.name, used)
-        entries.append("        ").append(alias).append(":\n")
+        // Quoted: bare `true`/`yes`/`123` aliases would parse as boolean/integer keys in
+        // YAML 1.1 and collide/overwrite each other in the parsed inventory.
+        entries.append("        ").append(quoted(alias)).append(":\n")
         if (host.local) {
             entries.append("          ansible_connection: local\n")
             host.becomePassword?.let { entries.append("          ansible_become_password: ").append(quoted(it)).append('\n') }
@@ -254,9 +315,17 @@ fun buildInventory(group: String, hosts: List<InventoryHost>): InventoryFiles {
             val keyPath = "keys/$alias.pem"
             files[keyPath] = pem
             entries.append("          ansible_ssh_private_key_file: ").append(quoted(keyPath)).append('\n')
-            entries.append("          ansible_ssh_common_args: ").append(quoted("-o IdentitiesOnly=yes")).append('\n')
-            host.certPem?.let { files["keys/$alias-cert.pub"] = it }
+            // OpenSSH finds a key's certificate at "<key path>-cert.pub", suffix included.
+            host.certPem?.let { files["$keyPath-cert.pub"] = it }
         }
+        // Host-key verification uses only keys this phone has pinned (synced as the run's
+        // known_hosts; see the caller) — never StrictHostKeyChecking=no. Key hosts also
+        // restrict to the synced identity.
+        val commonArgs = buildString {
+            append("-o UserKnownHostsFile=known_hosts -o StrictHostKeyChecking=yes")
+            if (host.keyPem != null) append(" -o IdentitiesOnly=yes")
+        }
+        entries.append("          ansible_ssh_common_args: ").append(quoted(commonArgs)).append('\n')
         host.becomePassword?.let { entries.append("          ansible_become_password: ").append(quoted(it)).append('\n') }
     }
     // Ansible forbids a group named "all" under all.children ("can't add group to itself"),
@@ -287,16 +356,57 @@ fun buildInventory(group: String, hosts: List<InventoryHost>): InventoryFiles {
 /** One Terraform variable in the visual form. */
 data class TfVariable(val name: String, val defaultValue: String, val sensitive: Boolean = false)
 
+/**
+ * Quote a scalar for HCL: like [quoted], plus HCL template sequences (`${…}`, `%{…}`) are
+ * doubled so a default is a literal string, never an interpolation.
+ */
+internal fun hclQuoted(value: String): String =
+    quoted(value).replace("\${", "\$\${").replace("%{", "%%{")
+
 /** Render variables as `variables.tf` content (string-typed, defaults quoted). */
 fun generateVariablesTf(variables: List<TfVariable>): String {
     val blocks = variables.filter { it.name.isNotBlank() }.joinToString("\n\n") { variable ->
         buildString {
-            append("variable ").append(quoted(variable.name)).append(" {\n")
+            append("variable ").append(hclQuoted(variable.name)).append(" {\n")
             append("  type = string\n")
-            append("  default = ").append(quoted(variable.defaultValue)).append('\n')
+            append("  default = ").append(hclQuoted(variable.defaultValue)).append('\n')
             if (variable.sensitive) append("  sensitive = true\n")
             append('}')
         }
     }
     return if (blocks.isEmpty()) "" else "$blocks\n"
+}
+
+/**
+ * Read variables back from [generateVariablesTf]'s output (the editor's form). Decoding is
+ * the same single pass as [unquoted] — a backslash-n stays backslash-n, never a newline.
+ * HCL template doubling is undone first (`$${` → `${`, `%%{` → `%{`).
+ */
+fun parseVariablesTf(tf: String): List<TfVariable> {
+    val result = mutableListOf<TfVariable>()
+    var currentName: String? = null
+    var currentDefault = ""
+    var currentSensitive = false
+    fun flush() {
+        currentName?.let { result += TfVariable(it, currentDefault, currentSensitive) }
+        currentName = null
+        currentDefault = ""
+        currentSensitive = false
+    }
+    fun hclUnquote(raw: String): String =
+        unquoted(raw.trim().replace("\$\${", "\${").replace("%%{", "%{"))
+    tf.lines().forEach { line ->
+        val trimmed = line.trim()
+        when {
+            trimmed.startsWith("variable ") -> {
+                flush()
+                currentName = hclUnquote(trimmed.removePrefix("variable ").substringBefore(" {"))
+            }
+            trimmed.startsWith("default = ") -> currentDefault = hclUnquote(trimmed.removePrefix("default = "))
+            trimmed == "sensitive = true" -> currentSensitive = true
+            trimmed == "}" -> flush()
+        }
+    }
+    flush()
+    return result
 }

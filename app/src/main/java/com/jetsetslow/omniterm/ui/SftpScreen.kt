@@ -256,7 +256,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
             OverflowLazyColumn(
                 // Keyed by share id: a device suite scrolls to one share's card by its id.
                 modifier = Modifier.fillMaxWidth().weight(1f).testTag("shares.list"),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
                 uniqueItems(shares, key = { it.id }) { share ->
                     val authProfile = share.authProfileId?.let { credentialProfilesById[it] }
@@ -3398,7 +3398,7 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
             }
         } else OverflowLazyColumn(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             uniqueItems(viewModel.allBookmarks, key = { "${it.serverId}|${it.shareId}|${it.path}" }) { bmk ->
                 val share = bmk.shareId?.let { id -> shares.firstOrNull { it.id == id } }

@@ -2216,7 +2216,6 @@ internal fun HostScanPanel(viewModel: AppViewModel, networkTools: Boolean = true
         items(hosts) { host ->
             ScannedHostCard(
                 host = host,
-                accent = if (host.isOnline) OmniTheme.status.ok else MaterialTheme.colorScheme.onSurfaceVariant,
                 trailingIcon = Icons.Filled.MoreVert,
                 trailingDesc = "Actions for this host",
                 onClick = { actionsFor = host },
@@ -2279,7 +2278,6 @@ private fun hostScanOutcomeText(outcome: AppViewModel.LanScanOutcome): String = 
 @Composable
 private fun ScannedHostCard(
     host: AppViewModel.ScannedHost,
-    accent: Color,
     onClick: () -> Unit,
     trailingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     trailingDesc: String? = null,
@@ -2593,7 +2591,6 @@ private fun LanHostPickerDialog(
                     items(hosts) { host ->
                         ScannedHostCard(
                             host = host,
-                            accent = if (viewModel.portScannerTarget == host.ip) OmniTheme.status.info else if (host.isOnline) OmniTheme.status.ok else MaterialTheme.colorScheme.onSurfaceVariant,
                             onClick = { onPick(host.ip) },
                         )
                     }

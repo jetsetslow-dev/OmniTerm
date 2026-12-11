@@ -269,30 +269,33 @@ fun HealthScoreText(score: Int, modifier: Modifier = Modifier) {
 
 /**
  * When the poller's last cycle started, as ticking "Updated N s ago" text (Direction A: the
- * host bar shows words instead of rings). The tick is scoped to this leaf, so a 250 ms cadence
- * never recomposes the host screen around it.
+ * host bar shows words instead of rings). [short] drops the "Updated" word for crowded bars
+ * (toolbars, host bars). The tick is scoped to this leaf and runs at the display's own
+ * 1-second cadence, so it never recomposes the host screen around it.
  */
 @Composable
 fun UpdatedAgoText(
     lastStartMs: Long,
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    short: Boolean = false,
 ) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     SafeLaunchedEffect(lastStartMs) {
         while (true) {
             now = System.currentTimeMillis()
-            kotlinx.coroutines.delay(250)
+            kotlinx.coroutines.delay(1_000)
         }
     }
     val secs = ((now - lastStartMs).coerceAtLeast(0) / 1000).toInt()
-    val text = stringResource(R.string.updated_seconds_ago, secs)
+    val text = stringResource(if (short) R.string.updated_seconds_ago_short else R.string.updated_seconds_ago, secs)
     Text(
         text,
         color = color,
         fontFamily = OmniFonts.mono,
         fontSize = 11.sp,
         maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = modifier.semantics { contentDescription = text },
     )
 }
@@ -336,7 +339,7 @@ fun OmniBadge(label: String, modifier: Modifier = Modifier, color: Color = OmniT
             .background(color.copy(alpha = 0.14f))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
-        Text(label, color = color, fontFamily = OmniFonts.ui, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1)
+        Text(label, color = color, fontFamily = OmniFonts.ui, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -490,7 +493,7 @@ fun OmniActionButton(
             shape = OmniShapes.control,
             colors = statusButtonColors(containerColor),
             contentPadding = padding,
-        ) { Text(label, style = textStyle, maxLines = 1) }
+        ) { Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         OmniButtonRole.Tonal -> FilledTonalButton(
             onClick = onClick,
             modifier = buttonModifier,
@@ -501,7 +504,7 @@ fun OmniActionButton(
                 contentColor = containerColor,
             ),
             contentPadding = padding,
-        ) { Text(label, style = textStyle, maxLines = 1) }
+        ) { Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         OmniButtonRole.Text -> TextButton(
             onClick = onClick,
             modifier = buttonModifier,
@@ -509,7 +512,7 @@ fun OmniActionButton(
             shape = OmniShapes.control,
             colors = ButtonDefaults.textButtonColors(contentColor = containerColor),
             contentPadding = padding,
-        ) { Text(label, style = textStyle, maxLines = 1) }
+        ) { Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
 }
 
@@ -529,10 +532,10 @@ fun MetricBar(
     contentDescription: String? = null,
 ) {
     val desc = contentDescription ?: "$label: $value"
-    Column(modifier.semantics { this.contentDescription = desc }) {
+    Column(modifier.semantics(mergeDescendants = true) { this.contentDescription = desc }) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui, fontWeight = FontWeight.Medium, fontSize = 11.sp, maxLines = 1)
-            Text(value, color = color, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui, fontWeight = FontWeight.Medium, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(value, color = color, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (percent != null) {
             Spacer(Modifier.height(3.dp))
@@ -581,6 +584,8 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: (@Comp
             fontWeight = FontWeight.SemiBold,
             fontSize = 14.sp,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
         if (trailing != null) {
             Spacer(Modifier.weight(1f))

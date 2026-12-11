@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -86,6 +87,9 @@ class E2eTerminalPasteOwnershipTest {
             val marker = "PENDING-PASTE-OWNER-" + "x".repeat(170)
             composeRule.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("fixture", marker)) }
             composeRule.onNodeWithContentDescription("Session actions").performClick()
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodesWithContentDescription("Open terminal options").fetchSemanticsNodes().isNotEmpty()
+            }
             composeRule.onNodeWithContentDescription("Open terminal options").performClick()
             composeRule.onNodeWithText("Paste from clipboard").performClick()
             composeRule.onNodeWithText("Paste ${marker.length} characters?").assertIsDisplayed()
@@ -112,6 +116,9 @@ class E2eTerminalPasteOwnershipTest {
             val delivered = "PASTE-RECEIPT-OK"
             composeRule.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("fixture", delivered)) }
             composeRule.onNodeWithContentDescription("Session actions").performClick()
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodesWithContentDescription("Open terminal options").fetchSemanticsNodes().isNotEmpty()
+            }
             composeRule.onNodeWithContentDescription("Open terminal options").performClick()
             composeRule.onNodeWithText("Paste from clipboard").performClick()
             // Sent: a short notice, not a dialog that opens after the text is already there.

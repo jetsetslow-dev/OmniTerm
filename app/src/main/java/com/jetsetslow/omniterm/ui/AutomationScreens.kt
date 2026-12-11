@@ -35,7 +35,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +55,7 @@ import com.jetsetslow.omniterm.data.TfVariable
 import com.jetsetslow.omniterm.data.generatePlaybookYaml
 import com.jetsetslow.omniterm.data.generateVariablesTf
 import com.jetsetslow.omniterm.data.parsePlaybookYaml
+import com.jetsetslow.omniterm.data.parseVariablesTf
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import kotlinx.coroutines.launch
@@ -123,7 +123,7 @@ private fun ControlHostPicker(
         OverflowDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             hosts.forEach { host ->
                 DropdownMenuItem(
-                    text = { Text(host.name) },
+                    text = { Text("${host.name} (${HostDisplay.userAtHost(host)}:${host.port})") },
                     onClick = {
                         onPick(host)
                         open = false
@@ -145,7 +145,7 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
     val playbooks = allPlaybooks.filter { it.controlHostId == host.id }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("Automation")
     var editing by remember { mutableStateOf<AnsiblePlaybookEntity?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var confirmingRun by remember { mutableStateOf<Pair<AnsiblePlaybookEntity, Boolean>?>(null) }
@@ -205,10 +205,12 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                             }
                             TextButton(
                                 onClick = { confirmingRun = playbook to false },
+                                enabled = !viewModel.automationBusy,
                                 modifier = Modifier.testTag("automation.playbook.run.${playbook.id}"),
                             ) { Text(stringResource(R.string.automation_run)) }
                             TextButton(
                                 onClick = { confirmingRun = playbook to true },
+                                enabled = !viewModel.automationBusy,
                                 modifier = Modifier.testTag("automation.playbook.check.${playbook.id}"),
                             ) { Text(stringResource(R.string.automation_check_mode)) }
                             IconButton(onClick = {
@@ -297,7 +299,7 @@ private fun AnsiblePlaybookEditorDialog(
     hosts: List<ServerEntity>,
     onDismiss: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("Automation")
     val confirm = rememberConfirm()
     val parsed = remember(initial) { initial?.let { parsePlaybookYaml(it.rawYaml) } }
     var name by remember(initial) { mutableStateOf(initial?.name ?: parsed?.form?.name ?: "") }
@@ -324,14 +326,28 @@ private fun AnsiblePlaybookEditorDialog(
         if (dirty) confirm.askDiscardUnsavedEdits(discardSubject) { onDismiss() }
         else onDismiss()
     }
-    val canSave = name.isNotBlank() && controlHostId != null
+    // A control host deleted while this editor is open must not leave a stale selection
+    // that saves an orphan config the host-scoped list can never show again.
+    SafeLaunchedEffect(controlHostId, hosts) {
+        val id = controlHostId
+        if (id != null && hosts.none { it.id == id }) controlHostId = null
+    }
+    val tasksValid = tasks.isNotEmpty() && tasks.all { task ->
+        when (task) {
+            is AnsibleTask.Shell -> task.command.isNotBlank()
+            is AnsibleTask.Copy -> task.dest.isNotBlank()
+            is AnsibleTask.ServiceTask -> task.service.isNotBlank() && task.state.lowercase() in SERVICE_STATES
+            is AnsibleTask.PackageTask -> task.pkg.isNotBlank() && task.state.lowercase() in PACKAGE_STATES
+        }
+    }
+    val canSave = name.isNotBlank() && controlHostId != null && (rawMode || tasksValid)
 
     AlertDialog(
         onDismissRequest = { attemptDismiss() },
         title = {
             Text(
                 stringResource(
-                    if (initial?.id?.let { it > 0 } == true) R.string.automation_new_playbook else R.string.automation_new_playbook,
+                    if (initial?.id?.let { it > 0 } == true) R.string.automation_edit_playbook else R.string.automation_new_playbook,
                 ),
             )
         },
@@ -340,7 +356,7 @@ private fun AnsiblePlaybookEditorDialog(
                 Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                AutomationNameField(name, { name = it }, "automation.playbook.name")
+                AutomationNameField(name, { name = it }, "automation.playbook.name", enabled = !rawMode)
                 Text(stringResource(R.string.automation_control_host), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 ControlHostPicker(hosts, controlHostId, { controlHostId = it.id }, "automation.playbook.control")
                 OutlinedTextField(
@@ -348,6 +364,7 @@ private fun AnsiblePlaybookEditorDialog(
                     onValueChange = { group = it },
                     label = { Text(stringResource(R.string.automation_target_group)) },
                     singleLine = true,
+                    enabled = !rawMode,
                     modifier = Modifier.fillMaxWidth().testTag("automation.playbook.group"),
                 )
                 Text(
@@ -441,9 +458,18 @@ private fun AnsiblePlaybookEditorDialog(
             TextButton(
                 enabled = canSave,
                 onClick = {
+                    // Raw YAML is authoritative in raw mode: derive the stored name/group
+                    // from it so the entity can never describe a different run than the
+                    // YAML Ansible receives.
+                    val (saveName, saveGroup) = if (rawMode) {
+                        val reparsed = parsePlaybookYaml(rawText)
+                        reparsed.form.name.ifBlank { name } to reparsed.form.group
+                    } else {
+                        name to group
+                    }
                     val yaml = if (rawMode) rawText else generatePlaybookYaml(currentForm())
                     scope.launch {
-                        viewModel.saveAnsiblePlaybook(initial?.id?.takeIf { it > 0 }, name, controlHostId!!, group, yaml)
+                        viewModel.saveAnsiblePlaybook(initial?.id?.takeIf { it > 0 }, saveName, controlHostId!!, saveGroup, yaml)
                         onDismiss()
                     }
                 },
@@ -456,14 +482,19 @@ private fun AnsiblePlaybookEditorDialog(
     )
 }
 
+/** States the visual task form accepts (anything else only fails remotely, after the run). */
+private val SERVICE_STATES = setOf("started", "stopped", "restarted", "reloaded")
+private val PACKAGE_STATES = setOf("present", "absent", "latest")
+
 /** The name field both automation editors share (label, one line, full width). */
 @Composable
-private fun AutomationNameField(value: String, onValueChange: (String) -> Unit, testTag: String) {
+private fun AutomationNameField(value: String, onValueChange: (String) -> Unit, testTag: String, enabled: Boolean = true) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(stringResource(R.string.automation_name)) },
         singleLine = true,
+        enabled = enabled,
         modifier = Modifier.fillMaxWidth().testTag(testTag),
     )
 }
@@ -517,14 +548,23 @@ private fun TaskEditorRow(task: AnsibleTask, onChange: (AnsibleTask) -> Unit, on
                             text = { Text(module) },
                             onClick = {
                                 pickingModule = false
-                                onChange(
-                                    when (module) {
-                                        "copy" -> AnsibleTask.Copy(task.name, "", "")
-                                        "service" -> AnsibleTask.ServiceTask(task.name, "", "started")
-                                        "package" -> AnsibleTask.PackageTask(task.name, "")
-                                        else -> AnsibleTask.Shell(task.name, "")
-                                    },
-                                )
+                                // Re-picking the current module must not wipe its fields.
+                                val current = when (task) {
+                                    is AnsibleTask.Shell -> "shell"
+                                    is AnsibleTask.Copy -> "copy"
+                                    is AnsibleTask.ServiceTask -> "service"
+                                    is AnsibleTask.PackageTask -> "package"
+                                }
+                                if (module != current) {
+                                    onChange(
+                                        when (module) {
+                                            "copy" -> AnsibleTask.Copy(task.name, "", "")
+                                            "service" -> AnsibleTask.ServiceTask(task.name, "", "started")
+                                            "package" -> AnsibleTask.PackageTask(task.name, "")
+                                            else -> AnsibleTask.Shell(task.name, "")
+                                        },
+                                    )
+                                }
                             },
                         )
                     }
@@ -597,7 +637,7 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
     val configs = allConfigs.filter { it.controlHostId == host.id }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("Automation")
     var editing by remember { mutableStateOf<TerraformConfigEntity?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var confirmingApply by remember { mutableStateOf<TerraformConfigEntity?>(null) }
@@ -662,10 +702,12 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                                             .onFailure { viewModel.appendAutomationOutput("\n" + (it.message ?: "Plan failed")) }
                                     }
                                 },
+                                enabled = !viewModel.automationBusy,
                                 modifier = Modifier.testTag("automation.terraform.plan.${config.id}"),
                             ) { Text(stringResource(R.string.automation_plan)) }
                             TextButton(
                                 onClick = { confirmingApply = config },
+                                enabled = !viewModel.automationBusy,
                                 modifier = Modifier.testTag("automation.terraform.apply.${config.id}"),
                             ) { Text(stringResource(R.string.automation_apply)) }
                             IconButton(onClick = {
@@ -747,12 +789,14 @@ private fun TerraformConfigEditorDialog(
     hosts: List<ServerEntity>,
     onDismiss: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberSafeCoroutineScope("Automation")
     val confirm = rememberConfirm()
     var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
     var controlHostId by remember(initial) { mutableStateOf<Int?>(initial?.controlHostId?.takeIf { it > 0 }) }
     var mainTf by remember(initial) { mutableStateOf(initial?.mainTf ?: "") }
-    val variables = remember(initial) { mutableStateListOf<TfVariable>() }
+    val variables = remember(initial) {
+        mutableStateListOf<TfVariable>().apply { addAll(parseVariablesTf(initial?.variablesTf ?: "")) }
+    }
     val dirty = remember(name, controlHostId, mainTf, variables.toList()) {
         name != (initial?.name ?: "") || controlHostId != (initial?.controlHostId?.takeIf { it > 0 }) ||
             mainTf != (initial?.mainTf ?: "") || variables.toList() != parseVariablesTf(initial?.variablesTf ?: "")
@@ -762,11 +806,26 @@ private fun TerraformConfigEditorDialog(
         if (dirty) confirm.askDiscardUnsavedEdits(discardSubject) { onDismiss() }
         else onDismiss()
     }
-    val canSave = name.isNotBlank() && controlHostId != null
+    // A control host deleted while this editor is open must not leave a stale selection.
+    SafeLaunchedEffect(controlHostId, hosts) {
+        val id = controlHostId
+        if (id != null && hosts.none { it.id == id }) controlHostId = null
+    }
+    val duplicateVarNames = variables.map { it.name.trim() }.filter { it.isNotBlank() }
+        .groupingBy { it }.eachCount().values.any { it > 1 }
+    val canSave = name.isNotBlank() && controlHostId != null && !duplicateVarNames
+    val hostChanged = initial?.id?.let { it > 0 } == true && controlHostId != null &&
+        controlHostId != initial.controlHostId
 
     AlertDialog(
         onDismissRequest = { attemptDismiss() },
-        title = { Text(stringResource(R.string.automation_new_terraform)) },
+        title = {
+            Text(
+                stringResource(
+                    if (initial?.id?.let { it > 0 } == true) R.string.automation_edit_terraform else R.string.automation_new_terraform,
+                ),
+            )
+        },
         text = {
             Column(
                 Modifier.verticalScrollWithIndicators(rememberScrollState()),
@@ -775,6 +834,13 @@ private fun TerraformConfigEditorDialog(
                 AutomationNameField(name, { name = it }, "automation.terraform.name")
                 Text(stringResource(R.string.automation_control_host), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 ControlHostPicker(hosts, controlHostId, { controlHostId = it.id }, "automation.terraform.control")
+                if (hostChanged) {
+                    Text(
+                        stringResource(R.string.automation_tf_host_change_warning),
+                        fontSize = 12.sp,
+                        color = OmniTheme.status.warn,
+                    )
+                }
                 Text(stringResource(R.string.automation_variables), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 variables.forEachIndexed { index, variable ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -804,6 +870,13 @@ private fun TerraformConfigEditorDialog(
                             fontSize = 12.sp,
                         )
                     }
+                }
+                if (duplicateVarNames) {
+                    Text(
+                        stringResource(R.string.automation_duplicate_variables),
+                        fontSize = 12.sp,
+                        color = OmniTheme.status.warn,
+                    )
                 }
                 OutlinedButton(
                     onClick = { variables += TfVariable("", "") },
@@ -840,43 +913,4 @@ private fun TerraformConfigEditorDialog(
             TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) }
         },
     )
-}
-
-/** Variables as generated by [generateVariablesTf], read back for the editor form. */
-private fun parseVariablesTf(tf: String): List<TfVariable> {
-    val result = mutableListOf<TfVariable>()
-    var currentName: String? = null
-    var currentDefault = ""
-    var currentSensitive = false
-    fun flush() {
-        currentName?.let { result += TfVariable(it, currentDefault, currentSensitive) }
-        currentName = null
-        currentDefault = ""
-        currentSensitive = false
-    }
-    tf.lines().forEach { line ->
-        val trimmed = line.trim()
-        when {
-            trimmed.startsWith("variable ") -> {
-                flush()
-                currentName = trimmed.removePrefix("variable ").substringBefore(" {").trim().trim('"')
-            }
-            trimmed.startsWith("default = ") -> currentDefault = unquotedTf(trimmed.removePrefix("default = "))
-            trimmed == "sensitive = true" -> currentSensitive = true
-            trimmed == "}" -> flush()
-        }
-    }
-    flush()
-    return result
-}
-
-private fun unquotedTf(value: String): String {
-    val text = value.trim()
-    if (text.length < 2 || text.first() != '"' || text.last() != '"') return text
-    return text.substring(1, text.length - 1)
-        .replace("\\\"", "\"")
-        .replace("\\n", "\n")
-        .replace("\\r", "\r")
-        .replace("\\t", "\t")
-        .replace("\\\\", "\\")
 }

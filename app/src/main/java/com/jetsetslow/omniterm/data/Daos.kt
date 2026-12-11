@@ -327,6 +327,12 @@ interface AnsiblePlaybookDao {
 
     @Delete
     suspend fun delete(playbook: AnsiblePlaybookEntity)
+
+    @Query("DELETE FROM ansible_playbooks WHERE controlHostId = :serverId")
+    suspend fun deleteForControlHost(serverId: Int)
+
+    @Query("DELETE FROM ansible_playbooks WHERE controlHostId NOT IN (:ids)")
+    suspend fun deleteExceptControlHosts(ids: List<Int>)
 }
 
 @Dao
@@ -345,6 +351,12 @@ interface TerraformConfigDao {
 
     @Delete
     suspend fun delete(config: TerraformConfigEntity)
+
+    @Query("DELETE FROM terraform_configs WHERE controlHostId = :serverId")
+    suspend fun deleteForControlHost(serverId: Int)
+
+    @Query("DELETE FROM terraform_configs WHERE controlHostId NOT IN (:ids)")
+    suspend fun deleteExceptControlHosts(ids: List<Int>)
 }
 
 @Dao

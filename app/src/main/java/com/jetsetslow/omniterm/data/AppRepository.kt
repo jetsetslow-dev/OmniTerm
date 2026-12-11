@@ -61,6 +61,8 @@ class AppRepository(private val db: AppDatabase) {
         db.portForwardDao().deleteForServer(serverId)
         db.stackRegistryDao().deleteForServer(serverId)
         db.persistentSessionDao().deleteForServer(serverId)
+        db.ansiblePlaybookDao().deleteForControlHost(serverId)
+        db.terraformConfigDao().deleteForControlHost(serverId)
         db.appSettingDao().deleteSetting("sftp_bookmarks_$serverId")
         db.serverDao().deleteById(serverId)
     }
@@ -89,6 +91,8 @@ class AppRepository(private val db: AppDatabase) {
             db.portForwardDao().deleteExceptServers(ids)
             db.stackRegistryDao().deleteExceptServers(ids)
             db.persistentSessionDao().deleteExceptServers(ids)
+            db.ansiblePlaybookDao().deleteExceptControlHosts(ids)
+            db.terraformConfigDao().deleteExceptControlHosts(ids)
             db.appSettingDao().deleteSftpBookmarksExcept(ids.map { "sftp_bookmarks_$it" })
             db.serverDao().deleteServersExcept(ids)
         }

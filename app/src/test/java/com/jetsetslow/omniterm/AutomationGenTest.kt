@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.data.buildInventory
 import com.jetsetslow.omniterm.data.generatePlaybookYaml
 import com.jetsetslow.omniterm.data.generateVariablesTf
 import com.jetsetslow.omniterm.data.parsePlaybookYaml
+import com.jetsetslow.omniterm.data.parseVariablesTf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -61,16 +62,17 @@ class AutomationGenTest {
             ),
         )
         assertTrue(files.inventoryYaml.contains("\"web servers\":"))
-        // Aliases sanitised and deduped in order.
-        assertTrue(files.inventoryYaml.contains("Web_1:"))
-        assertTrue(files.inventoryYaml.contains("Web-1:"))
-        assertTrue(files.inventoryYaml.contains("Web_1_2:"))
+        // Aliases sanitised, deduped in order, and quoted (YAML 1.1 boolean/number keys).
+        assertTrue(files.inventoryYaml.contains("\"Web_1\":"))
+        assertTrue(files.inventoryYaml.contains("\"Web-1\":"))
+        assertTrue(files.inventoryYaml.contains("\"Web_1_2\":"))
         assertTrue(files.inventoryYaml.contains("ansible_password: \"s3cret\""))
         assertTrue(files.inventoryYaml.contains("ansible_become_password: \"sudo1\""))
         assertTrue(files.inventoryYaml.contains("ansible_port: 2222"))
         assertFalse(files.inventoryYaml.contains("ansible_port: 22\n"))
         assertEquals("KEYDATA", files.files["keys/Web-1.pem"])
-        assertEquals("CERTDATA", files.files["keys/Web-1-cert.pub"])
+        // OpenSSH looks for "<key>-cert.pub" (suffix applies to the whole path).
+        assertEquals("CERTDATA", files.files["keys/Web-1.pem-cert.pub"])
         assertTrue(files.inventoryYaml.contains("keys/Web-1.pem"))
     }
 
@@ -82,7 +84,7 @@ class AutomationGenTest {
         )
         assertTrue(files.inventoryYaml.contains("\n  hosts:\n"))
         assertFalse(files.inventoryYaml.contains("children:"))
-        assertTrue(files.inventoryYaml.contains("    Solo:"))
+        assertTrue(files.inventoryYaml.contains("    \"Solo\":"))
     }
 
     @Test
@@ -99,6 +101,70 @@ class AutomationGenTest {
         assertFalse(files.inventoryYaml.contains("2205"))
         assertTrue(files.inventoryYaml.contains("ansible_password: \"target-pw\""))
         assertTrue(files.files.isEmpty())
+    }
+
+    @Test
+    fun secondPlayMarksTheParseIncompleteInsteadOfMerging() {
+        val yaml = generatePlaybookYaml(form) + generatePlaybookYaml(form.copy(name = "Second", group = "db"))
+        val parsed = parsePlaybookYaml(yaml)
+        assertFalse(parsed.complete)
+        assertEquals("web servers", parsed.form.group)
+    }
+
+    @Test
+    fun unknownPlayAndTaskKeysMarkTheParseIncomplete() {
+        val withPlayKey = generatePlaybookYaml(form).replace("  hosts:", "  gather_facts: false\n  hosts:")
+        assertFalse(parsePlaybookYaml(withPlayKey).complete)
+        val withTaskKey = generatePlaybookYaml(form).replace("      shell:", "      when: true\n      shell:")
+        // `when:` at task level precedes the module line in this construction; the module
+        // seen first wins, so use the field form instead:
+        val withExtraField = generatePlaybookYaml(form).replace(
+            "        content:",
+            "        mode: \"0644\"\n        content:",
+        )
+        assertFalse(parsePlaybookYaml(withExtraField).complete)
+        assertFalse(parsePlaybookYaml(withTaskKey).complete)
+    }
+
+    @Test
+    fun blockScalarMarksTheParseIncomplete() {
+        val yaml = generatePlaybookYaml(form).replace("content: \"key=value\\nsecond line\"", "content: |")
+        assertFalse(parsePlaybookYaml(yaml).complete)
+    }
+
+    @Test
+    fun emptyTaskListGeneratesEmptyTasksAndRoundTrips() {
+        val yaml = generatePlaybookYaml(form.copy(tasks = emptyList()))
+        assertTrue(yaml.contains("  tasks: []\n"))
+        val parsed = parsePlaybookYaml(yaml)
+        assertTrue(parsed.complete)
+        assertTrue(parsed.form.tasks.isEmpty())
+    }
+
+    @Test
+    fun booleanLikeHostNamesStayDistinctQuotedAliases() {
+        val files = buildInventory(
+            "",
+            listOf(
+                InventoryHost("true", "10.0.0.1", 22, "a", password = "1"),
+                InventoryHost("yes", "10.0.0.2", 22, "a", password = "2"),
+                InventoryHost("123", "10.0.0.3", 22, "a", password = "3"),
+            ),
+        )
+        assertTrue(files.inventoryYaml.contains("\"true\":"))
+        assertTrue(files.inventoryYaml.contains("\"yes\":"))
+        assertTrue(files.inventoryYaml.contains("\"123\":"))
+    }
+
+    @Test
+    fun variablesTfRoundTripsIncludingLiteralBackslashAndTemplates() {
+        val vars = listOf(
+            TfVariable("path", "C:\\new\\temp"),
+            TfVariable("tmpl", "\${not_a_var} and %{ if x }"),
+            TfVariable("token", "s3cr3t", sensitive = true),
+        )
+        val tf = generateVariablesTf(vars)
+        assertEquals(vars, parseVariablesTf(tf))
     }
 
     @Test

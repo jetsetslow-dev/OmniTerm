@@ -1701,6 +1701,9 @@ class AppViewModel @JvmOverloads constructor(
     fun appendAutomationOutput(text: String) {
         automationOutput += text
     }
+
+    /** One automation run at a time: runs share the busy/output state and Terraform dirs. */
+    private val automationRunMutex = Mutex()
     /** Fleet's run history, newest first (see [FleetRunHistory]). */
     val fleetRunHistory = repository.fleetRunsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val automationGrants = repository.automationGrantsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -10740,14 +10743,18 @@ class AppViewModel @JvmOverloads constructor(
         targetGroup: String,
         rawYaml: String,
     ): Long {
+        check(servers.value.any { it.id == controlHostId }) { "Its control host no longer exists. Pick another in the editor." }
         val now = System.currentTimeMillis()
         val existing = existingId?.let { repository.getAnsiblePlaybook(it) }
+        // "all" is the blank group's name everywhere else; store it blank so the stored
+        // entity, the filter and the inventory all mean the same thing.
+        val group = targetGroup.trim().takeIf { it != "all" } ?: ""
         return repository.insertAnsiblePlaybook(
             AnsiblePlaybookEntity(
                 id = existingId ?: 0,
                 name = name.trim(),
                 controlHostId = controlHostId,
-                targetGroup = targetGroup.trim(),
+                targetGroup = group,
                 rawYaml = rawYaml,
                 createdAt = existing?.createdAt ?: now,
                 updatedAt = now,
@@ -10765,6 +10772,7 @@ class AppViewModel @JvmOverloads constructor(
         mainTf: String,
         variablesTf: String,
     ): Long {
+        check(servers.value.any { it.id == controlHostId }) { "Its control host no longer exists. Pick another in the editor." }
         val now = System.currentTimeMillis()
         val existing = existingId?.let { repository.getTerraformConfig(it) }
         return repository.insertTerraformConfig(
@@ -10780,8 +10788,22 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
-    suspend fun deleteTerraformConfig(config: TerraformConfigEntity) =
+    suspend fun deleteTerraformConfig(config: TerraformConfigEntity) {
+        // The remote dir holds Terraform state (which can carry secrets): deleting the
+        // config deletes it too, best-effort, while the control host is still known.
+        servers.value.find { it.id == config.controlHostId }?.let { control ->
+            runCatching {
+                val home = executeSshCommand(control, "pwd").trim().lines().firstOrNull()?.trim().orEmpty()
+                if (home.startsWith("/")) {
+                    executeSshCommand(control, "rm -rf ${RemoteCommands.shellQuote("$home/${remoteTfDir(config.id)}")}")
+                }
+            }
+        }
         repository.deleteTerraformConfig(config)
+    }
+
+    /** The control host's persistent dir for config [configId] (`omniterm-tf/config-<id>` under home). */
+    private fun remoteTfDir(configId: Int) = ".omniterm-tf/config-$configId"
 
     /**
      * Sync [files] (relative paths) into [dir] under the control host's home and return the
@@ -10801,12 +10823,14 @@ class AppViewModel @JvmOverloads constructor(
         }.distinct()
         executeSshCommand(
             control,
-            (listOf(base) + subdirs.map { "$base/$it" }).joinToString(" ") { "mkdir -p ${RemoteCommands.shellQuote(it)}" },
+            (listOf(base) + subdirs.map { "$base/$it" }).joinToString(" ") { "mkdir -p ${RemoteCommands.shellQuote(it)}" } +
+                " && chmod 700 " +
+                (listOf(base) + subdirs.map { "$base/$it" }).joinToString(" ") { RemoteCommands.shellQuote(it) },
         )
         for ((path, content) in files) {
             val out = executeSshCommand(
                 control,
-                "cat > ${RemoteCommands.shellQuote("$base/$path")} && printf 'OT-WRITTEN\\n'",
+                "umask 077; cat > ${RemoteCommands.shellQuote("$base/$path")} && printf 'OT-WRITTEN\\n'",
                 stdin = content,
             )
             check("OT-WRITTEN" in out) { "Writing $path on ${control.name} failed: ${out.take(200)}" }
@@ -10819,6 +10843,11 @@ class AppViewModel @JvmOverloads constructor(
         val creds = loginShellCredentials(srv)
         val out = sshTransport.execStream(creds, command, null) { chunk ->
             automationOutput += chunk
+            // Bound the live UI string (a verbose run must not grow it without limit);
+            // the transport's own capped result still replaces it at the end.
+            if (automationOutput.length > 256_000) {
+                automationOutput = automationOutput.takeLast(200_000)
+            }
         }
         noteCommandsRoute(srv, creds, out)
         return out
@@ -10844,65 +10873,119 @@ class AppViewModel @JvmOverloads constructor(
      * Throws IllegalStateException with a readable message on setup failures.
      */
     suspend fun runAnsiblePlaybook(playbookId: Int, checkMode: Boolean): String {
-        val playbook = repository.getAnsiblePlaybook(playbookId)
-            ?: error("That playbook no longer exists.")
-        val control = servers.value.find { it.id == playbook.controlHostId }
-            ?: error("Its control host no longer exists. Pick another in the editor.")
-        val targets = fleetHosts(servers.value)
-            .filter { playbook.targetGroup.isBlank() || it.groupName == playbook.targetGroup }
-        check(targets.isNotEmpty()) {
-            if (playbook.targetGroup.isBlank()) "No saved hosts to target."
-            else "No saved hosts in group '${playbook.targetGroup}'."
-        }
-        val inventoryHosts = targets.map { srv ->
-            if (srv.id == control.id) {
-                // The control host targeting itself runs over a local connection: the address
-                // saved for it may only be reachable from this phone (tunnels, emulator
-                // port reversals), and no credentials need to leave the run dir for it.
-                InventoryHost(
-                    name = srv.name,
-                    address = "",
-                    port = 22,
-                    user = "",
-                    becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
-                    local = true,
-                )
-            } else {
-                val creds = HostCredentials.build(repository, srv, posixShell = true)
-                InventoryHost(
-                    name = srv.name,
-                    address = creds.host,
-                    port = creds.port,
-                    user = creds.username,
-                    password = creds.password,
-                    keyPem = creds.privateKeyPem,
-                    certPem = creds.certificate,
-                    becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() && it != creds.password },
-                )
-            }
-        }
-        val inventory = buildInventory(playbook.targetGroup, inventoryHosts)
-        val dir = ".omniterm-ansible/run-${System.currentTimeMillis()}-$playbookId"
         automationBusy = true
-        automationRunTitle = "Ansible: ${playbook.name}" + if (checkMode) " (check mode)" else ""
         automationOutput = ""
-        var base: String? = null
+        if (!automationRunMutex.tryLock()) {
+            automationBusy = false
+            error("An automation run is already in progress.")
+        }
         try {
-            base = writeRemoteFiles(
-                control, dir,
-                mapOf("playbook.yml" to playbook.rawYaml, "inventory.yml" to inventory.inventoryYaml) + inventory.files,
-            )
-            val secretPaths = listOf("$base/inventory.yml") + inventory.files.keys.map { "$base/$it" }
-            executeSshCommand(control, "chmod 600 ${secretPaths.joinToString(" ") { RemoteCommands.shellQuote(it) }}")
-            val checkArgs = if (checkMode) " --check --diff" else ""
-            val command = "cd ${RemoteCommands.shellQuote(base)} && " +
-                "ansible-playbook -i inventory.yml playbook.yml$checkArgs; echo OMNITERM_RC=\$?"
-            val (output, _) = automationExit(execStreamToAutomation(control, command))
-            automationOutput = output
-            return output
+            val playbook = repository.getAnsiblePlaybook(playbookId)
+                ?: error("That playbook no longer exists.")
+            automationRunTitle = "Ansible: ${playbook.name}" + if (checkMode) " (check mode)" else ""
+            val control = servers.value.find { it.id == playbook.controlHostId }
+                ?: error("Its control host no longer exists. Pick another in the editor.")
+            val targets = fleetHosts(servers.value)
+                .filter {
+                    playbook.targetGroup.isBlank() || playbook.targetGroup == "all" ||
+                        it.groupName == playbook.targetGroup
+                }
+            check(targets.isNotEmpty()) {
+                if (playbook.targetGroup.isBlank() || playbook.targetGroup == "all") "No saved hosts to target."
+                else "No saved hosts in group '${playbook.targetGroup}'."
+            }
+            val inventoryHosts = targets.map { srv ->
+                if (srv.id == control.id) {
+                    // The control host targeting itself runs over a local connection: the address
+                    // saved for it may only be reachable from this phone (tunnels, emulator
+                    // port reversals), and no credentials need to leave the run dir for it.
+                    InventoryHost(
+                        name = srv.name,
+                        address = "",
+                        port = 22,
+                        user = "",
+                        becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
+                        local = true,
+                    )
+                } else {
+                    val creds = HostCredentials.build(repository, srv, posixShell = true)
+                    InventoryHost(
+                        name = srv.name,
+                        address = creds.host,
+                        port = creds.port,
+                        user = creds.username,
+                        password = creds.password,
+                        keyPem = creds.privateKeyPem,
+                        certPem = creds.certificate,
+                        becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() && it != creds.password },
+                    )
+                }
+            }
+            // Host-key verification from the control host uses only keys this phone has
+            // already pinned (never StrictHostKeyChecking=no): sync them as a per-run
+            // known_hosts and point SSH at it (see buildInventory's common args). A target
+            // with no pin fails closed with the note below.
+            val pinned = SshHostKeyTrust.exportEntries()
+            fun aliasesOf(host: String, port: Int) = setOf(host, "$host:$port", "[$host]:$port")
+            val knownHostLines = inventoryHosts.filter { !it.local }.flatMap { h ->
+                val aliases = aliasesOf(h.address, h.port)
+                val pattern = if (h.port == 22) h.address else "[${h.address}]:${h.port}"
+                pinned.entries
+                    .filter { (key, _) -> aliases.any { key.startsWith("$it|") } }
+                    .map { (key, value) -> "$pattern ${key.substringAfter('|')} $value" }
+            }.distinct()
+            val unpinned = inventoryHosts.filter { !it.local }.filter { h ->
+                val aliases = aliasesOf(h.address, h.port)
+                pinned.keys.none { key -> aliases.any { key.startsWith("$it|") } }
+            }
+            if (unpinned.isNotEmpty()) {
+                automationOutput += "No pinned host key for ${unpinned.joinToString(", ") { it.name }}: " +
+                    "connect to it from OmniTerm first so its key is trusted.\n"
+            }
+            val inventory = buildInventory(playbook.targetGroup, inventoryHosts)
+            val dir = ".omniterm-ansible/run-${System.currentTimeMillis()}-${(10000..99999).random()}-$playbookId"
+            var base: String? = null
+            try {
+                val syncFiles = buildMap {
+                    put("playbook.yml", playbook.rawYaml)
+                    put("inventory.yml", inventory.inventoryYaml)
+                    putAll(inventory.files)
+                    if (knownHostLines.isNotEmpty()) put("known_hosts", knownHostLines.joinToString("\n") + "\n")
+                }
+                base = writeRemoteFiles(control, dir, syncFiles)
+                val secretPaths = listOf("$base/inventory.yml") +
+                    inventory.files.keys.map { "$base/$it" } +
+                    listOfNotNull(if (knownHostLines.isNotEmpty()) "$base/known_hosts" else null)
+                executeSshCommand(control, "chmod 600 ${secretPaths.joinToString(" ") { RemoteCommands.shellQuote(it) }}")
+                val checkArgs = if (checkMode) " --check --diff" else ""
+                val command = "cd ${RemoteCommands.shellQuote(base)} && " +
+                    "ansible-playbook -i inventory.yml playbook.yml$checkArgs; echo OMNITERM_RC=\$?"
+                val (output, code) = automationExit(execStreamToAutomation(control, command))
+                automationOutput = output
+                if (code != null && code != 0) {
+                    automationOutput += "\nRun failed (exit $code on ${control.name}).\n"
+                }
+                return automationOutput
+            } finally {
+                // Delete even when the sync died midway (base may not be assigned yet):
+                // recompute from home, and never let cancellation skip the cleanup.
+                withContext(NonCancellable) {
+                    runCatching {
+                        val targetBase = base ?: run {
+                            val home = executeSshCommand(control, "pwd").trim().lines().firstOrNull()?.trim().orEmpty()
+                            if (home.startsWith("/")) "$home/$dir" else null
+                        }
+                        if (targetBase != null) {
+                            executeSshCommand(control, "rm -rf ${RemoteCommands.shellQuote(targetBase)}")
+                        }
+                    }.onFailure {
+                        automationOutput += "\nCleanup of the run directory failed: ${it.message}\n"
+                    }
+                }
+            }
         } finally {
             automationBusy = false
-            base?.let { runCatching { executeSshCommand(control, "rm -rf ${RemoteCommands.shellQuote(it)}") } }
+            automationRunMutex.unlock()
         }
     }
 
@@ -10915,34 +10998,65 @@ class AppViewModel @JvmOverloads constructor(
     /**
      * Sync config [configId] to its persistent control-host dir (`omniterm-tf/config-<id>`,
      * state survives between runs there) and run init + plan/apply with streamed output.
+     * Init runs separately so its failure is visible instead of a plan against stale state;
+     * a blank variables set removes the synced variables.tf rather than leaving stale defaults.
      */
     private suspend fun runTerraform(configId: Int, apply: Boolean): String {
-        val config = repository.getTerraformConfig(configId)
-            ?: error("That Terraform config no longer exists.")
-        val control = servers.value.find { it.id == config.controlHostId }
-            ?: error("Its control host no longer exists. Pick another in the editor.")
-        val dir = ".omniterm-tf/config-$configId"
         automationBusy = true
-        automationRunTitle = "Terraform ${if (apply) "apply" else "plan"}: ${config.name}"
         automationOutput = ""
+        if (!automationRunMutex.tryLock()) {
+            automationBusy = false
+            error("An automation run is already in progress.")
+        }
         try {
-            val files = buildMap {
-                put("main.tf", config.mainTf)
-                if (config.variablesTf.isNotBlank()) put("variables.tf", config.variablesTf)
+            val config = repository.getTerraformConfig(configId)
+                ?: error("That Terraform config no longer exists.")
+            automationRunTitle = "Terraform ${if (apply) "apply" else "plan"}: ${config.name}"
+            val control = servers.value.find { it.id == config.controlHostId }
+                ?: error("Its control host no longer exists. Pick another in the editor.")
+            var base: String? = null
+            try {
+                val files = buildMap {
+                    put("main.tf", config.mainTf)
+                    if (config.variablesTf.isNotBlank()) put("variables.tf", config.variablesTf)
+                }
+                base = writeRemoteFiles(control, remoteTfDir(configId), files)
+                if ("variables.tf" in files) {
+                    executeSshCommand(control, "chmod 600 ${RemoteCommands.shellQuote("$base/variables.tf")}")
+                } else {
+                    executeSshCommand(control, "rm -f ${RemoteCommands.shellQuote("$base/variables.tf")}")
+                }
+                val initCommand = "cd ${RemoteCommands.shellQuote(base)} && " +
+                    "terraform init -input=false -no-color; echo OMNITERM_RC=\$?"
+                val (initOutput, initCode) = automationExit(execStreamToAutomation(control, initCommand))
+                if (initCode != null && initCode != 0) {
+                    automationOutput = initOutput + "\nterraform init failed (exit $initCode on ${control.name}).\n"
+                    return automationOutput
+                }
+                val verb = if (apply) "apply -auto-approve" else "plan"
+                val command = "cd ${RemoteCommands.shellQuote(base)} && " +
+                    "terraform $verb -input=false -no-color; echo OMNITERM_RC=\$?"
+                val (output, code) = automationExit(execStreamToAutomation(control, command))
+                automationOutput = output
+                if (code != null && code != 0) {
+                    automationOutput += "\n${if (apply) "Apply" else "Plan"} failed (exit $code on ${control.name}).\n"
+                }
+                return automationOutput
+            } finally {
+                // State can carry secrets and lives on indefinitely: tighten it after runs.
+                base?.let { b ->
+                    runCatching {
+                        executeSshCommand(
+                            control,
+                            "chmod 600 ${RemoteCommands.shellQuote("$b/terraform.tfstate")} " +
+                                "${RemoteCommands.shellQuote("$b/terraform.tfstate.backup")} 2>/dev/null; true",
+                        )
+                    }
+                }
             }
-            val base = writeRemoteFiles(control, dir, files)
-            if ("variables.tf" in files) {
-                executeSshCommand(control, "chmod 600 ${RemoteCommands.shellQuote("$base/variables.tf")}")
-            }
-            val verb = if (apply) "apply -auto-approve" else "plan"
-            val command = "cd ${RemoteCommands.shellQuote(base)} && " +
-                "terraform init -input=false -no-color >/dev/null 2>&1; " +
-                "terraform $verb -input=false -no-color; echo OMNITERM_RC=\$?"
-            val (output, _) = automationExit(execStreamToAutomation(control, command))
-            automationOutput = output
-            return output
         } finally {
             automationBusy = false
+            automationRunMutex.unlock()
         }
     }
 
@@ -18418,7 +18532,7 @@ class AppViewModel @JvmOverloads constructor(
             "activeAlerts", "alertHistory", "wolTargets", "networkShares", "portForwards",
             "crashLogs", "telnetHosts", "kubeClusters", "snmpDevices", "proxmoxServers", "vpnTunnels",
             "tmuxSessions", "composeStacks", "monitoringHistory", "fleetRuns", "assistantCalls",
-            "fleetTargetSets", "fleetSchedules",
+            "fleetTargetSets", "fleetSchedules", "ansiblePlaybooks", "terraformConfigs",
         )
         arrays.forEach { name ->
             require(!root.has(name) || root.opt(name) is org.json.JSONArray) {
@@ -18485,13 +18599,14 @@ class AppViewModel @JvmOverloads constructor(
         for (i in 0 until playbookArr.length()) {
             val o = playbookArr.getJSONObject(i)
             val newControl = serverIdMap[o.optInt("controlHostId", 0)] ?: continue
-            val name = o.optString("name")
+            val name = o.optString("name").trim()
             if (name.isBlank() || (newControl to name) in existingPlaybooks) continue
+            val group = o.optString("targetGroup").trim().takeIf { it != "all" } ?: ""
             repository.insertAnsiblePlaybook(
                 AnsiblePlaybookEntity(
                     name = name,
                     controlHostId = newControl,
-                    targetGroup = o.optString("targetGroup"),
+                    targetGroup = group,
                     rawYaml = o.optString("rawYaml"),
                     createdAt = o.optLong("createdAt", 0L),
                     updatedAt = o.optLong("updatedAt", 0L),
@@ -18505,7 +18620,7 @@ class AppViewModel @JvmOverloads constructor(
         for (i in 0 until terraformArr.length()) {
             val o = terraformArr.getJSONObject(i)
             val newControl = serverIdMap[o.optInt("controlHostId", 0)] ?: continue
-            val name = o.optString("name")
+            val name = o.optString("name").trim()
             if (name.isBlank() || (newControl to name) in existingConfigs) continue
             repository.insertTerraformConfig(
                 TerraformConfigEntity(

@@ -64,7 +64,7 @@ class E2eAnsiblePlaybookTest {
             assertTrue("playbook task ran: $output", output.contains("Say hello"))
             assertTrue(
                 "inventory reached ansible: $output",
-                stubbed && output.contains("ansible_user") ||
+                stubbed && output.contains("ansible_connection: local") ||
                     output.contains("E2E_Ansible_Control") && output.contains("failed=0"),
             )
         } finally {

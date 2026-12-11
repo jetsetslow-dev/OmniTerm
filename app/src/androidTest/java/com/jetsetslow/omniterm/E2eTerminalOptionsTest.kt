@@ -102,6 +102,10 @@ class E2eTerminalOptionsTest {
                     }
                     composeRule.waitForIdle()
                     composeRule.onNodeWithContentDescription("Session actions").performClick()
+                    composeRule.waitUntil(10_000) {
+                        composeRule.onAllNodesWithContentDescription("Open terminal options")
+                            .fetchSemanticsNodes().isNotEmpty()
+                    }
                     composeRule.waitForIdle()
                     composeRule.onNodeWithContentDescription("Open terminal options").performClick()
                     composeRule.waitForIdle()

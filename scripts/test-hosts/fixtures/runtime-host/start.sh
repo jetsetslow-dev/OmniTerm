@@ -73,6 +73,8 @@ echo "E2E-STUB ansible-playbook args: $*"
 for a in "$@"; do
   case "$a" in
     -*) ;;
+    *inventory.yml) [ -f "$a" ] && { echo "--- $a"; grep -E 'ansible_(connection|user|host|port):' "$a" || true; } ;;
+    *known_hosts|keys/*) [ -f "$a" ] && echo "--- $a present" ;;
     *) [ -f "$a" ] && { echo "--- $a"; cat "$a"; } ;;
   esac
 done
@@ -86,7 +88,14 @@ if ! command -v terraform >/dev/null 2>&1; then
 #!/bin/sh
 echo "E2E-STUB terraform $*"
 case "$1" in
-  plan|apply) for f in *.tf; do [ -f "$f" ] && { echo "--- $f"; cat "$f"; }; done ;;
+  plan|apply) for f in *.tf; do
+    [ -f "$f" ] || continue
+    echo "--- $f"
+    case "$f" in
+      variables.tf) grep -E '^variable ' "$f" || true ;;
+      *) cat "$f" ;;
+    esac
+  done ;;
 esac
 exit 0
 STUB
