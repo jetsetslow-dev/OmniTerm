@@ -34,8 +34,14 @@ OmniTerm uses open-source libraries and assets. Third-party copyrights remain wi
 
 - JetBrains Mono font: SIL Open Font License 1.1. The copyright notice and full
   license are packaged in the app as `res/raw/font_licenses.txt`.
-- Oxanium font: SIL Open Font License 1.1. The copyright notice and full license
-  are packaged in the app as `res/raw/font_licenses.txt`.
+- Public Sans font (the app's text, Regular, Medium and SemiBold): SIL Open Font License 1.1,
+  Copyright 2015 The Public Sans Project Authors. Public Sans is the U.S. General Services
+  Administration's modified version of Libre Franklin; GSA's changes are dedicated to the public
+  domain (CC0 1.0), and the combined font is used under the OFL. The copyright notice and full
+  license are packaged in the app as `res/raw/font_licenses.txt`.
+- Terminal colour schemes: xterm's 16 ANSI colours (MIT/X11 licence, https://invisible-island.net/xterm/)
+  and Solarized (MIT licence, Ethan Schoonover, https://ethanschoonover.com/solarized/); the
+  Console, light and High Contrast sets are OmniTerm's own, tuned from xterm's hues.
 - Launcher icons and app artwork in this repository are project assets unless noted otherwise.
 
 ## Source Links
@@ -57,4 +63,5 @@ OmniTerm uses open-source libraries and assets. Third-party copyrights remain wi
 - Robolectric: https://robolectric.org/
 - Roborazzi: https://github.com/takahirom/roborazzi
 - JetBrains Mono: https://www.jetbrains.com/lp/mono/
-- Oxanium: https://github.com/sevmeyer/oxanium
+- Public Sans: https://github.com/uswds/public-sans (fork of Libre Franklin, https://github.com/impallari/Libre-Franklin)
+- Solarized: https://ethanschoonover.com/solarized/

@@ -14,8 +14,10 @@
 # triggers on pull_request_target, which GitHub blocks in public repositories by default since
 # 2026-12-02 (startup_failure: no job and no check, as on #164). The Dependabot checksum fixup runs on
 # pull_request for Dependabot's own Gradle branches only, checks out main and never the pull
-# request's ref. Each rule is also shown failing on a copy of the workflow broken the way it guards
-# against.
+# request's ref. PR Check's unit tests, their repeats (on every processor and on one) and the
+# local gate run screenshot tests in Roborazzi's verify mode: without it a screenshot test draws
+# and compares nothing. Each rule is also shown failing on a copy of the workflow broken the way
+# it guards against.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,6 +26,7 @@ RELEASE="$ROOT/.github/workflows/android-release.yml"
 REVIEW="$ROOT/.github/workflows/dependency-review.yml"
 PR_CHECK="$ROOT/.github/workflows/android-pr-check.yml"
 FIXUP="$ROOT/.github/workflows/dependabot-verification-metadata.yml"
+LOCAL_GATE="$ROOT/scripts/local-pr-check.sh"
 
 check() {
   python3 -I - "$1" <<'PY'
@@ -314,12 +317,41 @@ sys.exit(1 if problems else 0)
 PY
 }
 
+# check_screenshots <android-pr-check.yml> <local-pr-check.sh>: every step that runs the unit
+# tests passes Roborazzi's verify flag, so screenshot tests compare against their committed
+# pictures instead of re-recording them in the checkout and passing unread.
+check_screenshots() {
+  python3 -I - "$1" "$2" <<'PY'
+import re, sys
+FLAG = "-Proborazzi.test.verify=true"
+problems = []
+text = open(sys.argv[1]).read()
+for name in ("Run unit tests and Android lint", "Repeat changed unit tests",
+             "Repeat changed unit tests on one processor"):
+    m = re.search(r"\n      - name: " + re.escape(name) + r"\n(.*?)(?=\n      - name: |\n  [\w-]+:\n|\Z)", text, re.S)
+    body = "\n".join(l for l in (m.group(1).splitlines() if m else []) if not l.lstrip().startswith("#"))
+    if m is None:
+        problems.append(f"android-pr-check.yml: no '{name}' step")
+    elif FLAG not in body:
+        problems.append(f"android-pr-check.yml '{name}': screenshot tests do not verify ({FLAG} missing)")
+gate = open(sys.argv[2]).read()
+args = re.search(r"^GRADLE_ARGS=\((.*?)^\)", gate, re.S | re.M)
+gate_args = "\n".join(l for l in (args.group(1).splitlines() if args else []) if not l.lstrip().startswith("#"))
+if FLAG not in gate_args:
+    problems.append(f"local-pr-check.sh: GRADLE_ARGS does not pass {FLAG}")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+}
+
 check "$WORKFLOW"
 check_repeats "$PR_CHECK"
 check_triggers "$FIXUP" "$ROOT"/.github/workflows/*.yml
 check_release "$RELEASE"
 check_release_scan "$RELEASE"
 check_scans "$REVIEW" "$PR_CHECK"
+check_screenshots "$PR_CHECK" "$LOCAL_GATE"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -334,6 +366,8 @@ expect_failure() {
     --pr-check) checker=check_scans source="$PR_CHECK"; shift ;;
     --repeats) checker=check_repeats source="$PR_CHECK"; shift ;;
     --triggers) checker=check_triggers source="$FIXUP"; shift ;;
+    --screens) checker=check_screenshots source="$PR_CHECK"; shift ;;
+    --screens-gate) checker=check_screenshots source="$LOCAL_GATE"; shift ;;
   esac
   local name="$1" broken="$work/$1.yml"
   python3 -I -c "$2" "$source" "$broken"
@@ -344,6 +378,9 @@ expect_failure() {
   local args=("$broken")
   if [[ "$source" == "$REVIEW" ]]; then args=("$broken" "$PR_CHECK"); fi
   if [[ "$source" == "$PR_CHECK" && "$checker" == check_scans ]]; then args=("$REVIEW" "$broken"); fi
+  if [[ "$checker" == check_screenshots ]]; then
+    if [[ "$source" == "$PR_CHECK" ]]; then args=("$broken" "$LOCAL_GATE"); else args=("$PR_CHECK" "$broken"); fi
+  fi
   if "$checker" "${args[@]}" >/dev/null; then
     echo "test-workflow-guards: '$name' passed the check" >&2
     exit 1
@@ -504,5 +541,26 @@ $TRIGGER_EDIT"
 expect_failure --triggers fetch-pr-head "OLD = '          set -euo pipefail\n          gh api'
 NEW = '          set -euo pipefail\n          git fetch origin \"\$HEAD_SHA\" && git checkout FETCH_HEAD -- gradle\n          gh api'
 $TRIGGER_EDIT"
+
+# Screenshot tests that verify nothing: the flag dropped from PR Check's unit tests, from either
+# repeat step, or from the local gate.
+expect_failure --screens unit-tests-record-nothing "
+import sys
+s = open(sys.argv[1]).read()
+line = '          -Proborazzi.test.verify=true\n'
+assert s.count(line) == 1, 'the unit test step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(line, ''))"
+expect_failure --screens repeats-record-nothing "
+import sys
+s = open(sys.argv[1]).read()
+tail = ' -Dorg.gradle.jvmargs=-Xmx4g -Proborazzi.test.verify=true\n'
+assert s.count(tail) == 2, 'the repeat steps changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(tail, ' -Dorg.gradle.jvmargs=-Xmx4g\n'))"
+expect_failure --screens-gate gate-records-nothing "
+import sys
+s = open(sys.argv[1]).read()
+line = '  -Proborazzi.test.verify=true\n'
+assert s.count(line) == 1, 'GRADLE_ARGS changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(line, ''))"
 
 echo "test-workflow-guards: workflow wiring checks passed"

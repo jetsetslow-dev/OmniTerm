@@ -113,7 +113,7 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.term.TermRow
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.data.term.TerminalSnapshot
-import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.OmniShapes
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -142,7 +142,7 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
     val restorableSessions = viewModel.resumableSavedSessions.inTermScope(scope, srv.id) { it.serverId }
     val ageNowMs = rememberSessionAgeClock(active = true)
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text(stringResource(R.string.active_sessions), color = chrome.text, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.display, fontSize = 20.sp)
+        Text(stringResource(R.string.active_sessions), color = chrome.text, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.ui, fontSize = 20.sp)
         Spacer(Modifier.height(4.dp))
         Text(stringResource(R.string.tap_a_session_to_resume_or), color = chrome.mutedText, fontSize = 12.sp)
         TermSessionScopeChips(viewModel)
@@ -335,16 +335,21 @@ private data class ShellChromePalette(
     val mutedText: Color,
     val disabledText: Color,
     val border: Color,
+    val keyEdge: Color,
+    val latched: Color,
+    val onLatched: Color,
+    val latchedEdge: Color,
     val actionBackground: Color,
 )
 
 @Composable
 private fun shellChromePalette(): ShellChromePalette {
     val scheme = MaterialTheme.colorScheme
-    val isLight = relativeLuminance(scheme.background.toArgb()) > 0.5f
+    // Console: the session bar and the key row sit on the page (bars = background); keys are one
+    // tone up with a hairline, quiet, and a latched modifier takes the accent's container.
     return ShellChromePalette(
         background = scheme.background,
-        bar = if (isLight) scheme.surface else scheme.surfaceContainerHigh,
+        bar = scheme.surface,
         paneBackground = scheme.background,
         paneHeader = scheme.surfaceContainer,
         paneHeaderFocused = scheme.surfaceContainerHigh,
@@ -355,6 +360,10 @@ private fun shellChromePalette(): ShellChromePalette {
         mutedText = scheme.onSurfaceVariant,
         disabledText = scheme.onSurfaceVariant.copy(alpha = 0.58f),
         border = scheme.outline,
+        keyEdge = scheme.outlineVariant,
+        latched = scheme.primaryContainer,
+        onLatched = scheme.onPrimaryContainer,
+        latchedEdge = scheme.primary,
         actionBackground = scheme.surfaceContainerHighest,
     )
 }
@@ -3473,11 +3482,11 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     listOf("~", "_", ".", ":", ";", "'", "\"", "`", "\$", "&", "*", "(", ")", "[", "]", "{", "}", "|").forEach { symbol ->
                         KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                     }
-                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) {
+                    KeyCap("SYM", Modifier.weight(1f)) {
                         showSymbols = false
                         viewModel.isFunctionSetVisible = false
                     }
-                    KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) {
+                    KeyCap("FN", Modifier.weight(1f)) {
                         showSymbols = false
                         viewModel.isFunctionSetVisible = true
                     }
@@ -3497,11 +3506,11 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     KeyCap("END", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.END) }
                     KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
                     KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
-                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) {
+                    KeyCap("SYM", Modifier.weight(1f)) {
                         viewModel.isFunctionSetVisible = false
                         showSymbols = true
                     }
-                    KeyCap("NAV", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) { viewModel.isFunctionSetVisible = false }
+                    KeyCap("NAV", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = false }
                 }
                 else -> {
                     // Same left-to-right zone order as the two-row bar, flattened onto one line. An
@@ -3531,8 +3540,8 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
                     KeyCap("DEL", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DELETE) }
                     KeyCap("↵", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ENTER) }
-                    KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) { showSymbols = true }
-                    KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) { viewModel.isFunctionSetVisible = true }
+                    KeyCap("SYM", Modifier.weight(1f)) { showSymbols = true }
+                    KeyCap("FN", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = true }
                 }
             }
         }
@@ -3553,7 +3562,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 listOf("~", "_", ".", ":", ";", "'", "\"", "`", "|", "\\").forEach { symbol ->
                     KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                 }
-                KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) {
+                KeyCap("FN", Modifier.weight(1f)) {
                     showSymbols = false
                     viewModel.isFunctionSetVisible = true
                 }
@@ -3563,7 +3572,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 listOf("\$", "&", "*", "(", ")", "[", "]", "{", "}", "!").forEach { symbol ->
                     KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
                 }
-                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) {
+                KeyCap("SYM", Modifier.weight(1f)) {
                     showSymbols = false
                     viewModel.isFunctionSetVisible = false
                 }
@@ -3595,7 +3604,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("PGUP", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_UP) }
                 KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
                 KeyCap("DEL", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DELETE) }
-                KeyCap("FN", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) { viewModel.isFunctionSetVisible = true }
+                KeyCap("FN", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = true }
             }
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
@@ -3609,7 +3618,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("PGDN", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_DOWN) }
                 KeyCap("↵", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ENTER) }
                 KeyCap("SHFT", Modifier.weight(1f), active = viewModel.isShiftPressed) { viewModel.isShiftPressed = !viewModel.isShiftPressed }
-                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) { showSymbols = true }
+                KeyCap("SYM", Modifier.weight(1f)) { showSymbols = true }
             }
         } else {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
@@ -3623,7 +3632,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("HOME", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.HOME) }
                 KeyCap("↑", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.UP) }
                 KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
-                KeyCap("NAV", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.warn) { viewModel.isFunctionSetVisible = false }
+                KeyCap("NAV", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = false }
             }
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
@@ -3637,7 +3646,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("END", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.END) }
                 KeyCap("↓", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DOWN) }
                 KeyCap("⌫", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.BACKSPACE) }
-                KeyCap("SYM", Modifier.weight(1f), active = true, activeColor = OmniTheme.status.accent) {
+                KeyCap("SYM", Modifier.weight(1f)) {
                     viewModel.isFunctionSetVisible = false
                     showSymbols = true
                 }
@@ -3651,7 +3660,6 @@ private fun KeyCap(
     label: String,
     modifier: Modifier = Modifier,
     active: Boolean = false,
-    activeColor: Color = OmniTheme.status.warn,
     repeatable: Boolean = false,
     onClick: () -> Unit
 ) {
@@ -3663,8 +3671,8 @@ private fun KeyCap(
         modifier = modifier
             .padding(horizontal = 2.dp)
             .height(34.dp)
-            .background(if (active) activeColor else chrome.keyCap, RoundedCornerShape(5.dp))
-            .border(1.dp, if (active) activeColor else chrome.border, RoundedCornerShape(5.dp))
+            .background(if (active) chrome.latched else chrome.keyCap, OmniShapes.key)
+            .border(1.dp, if (active) chrome.latchedEdge else chrome.keyEdge, OmniShapes.key)
             .then(
                 if (repeatable) {
                     Modifier.pointerInput(Unit) {
@@ -3699,9 +3707,9 @@ private fun KeyCap(
         }
         Text(
             label,
-            color = if (active) Color.Black else chrome.keyText,
+            color = if (active) chrome.onLatched else chrome.keyText,
             fontSize = fs,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.Medium,
             fontFamily = OmniFonts.mono,
             maxLines = 1,
         )

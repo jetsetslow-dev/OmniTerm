@@ -99,6 +99,7 @@ import com.jetsetslow.omniterm.data.term.TmuxControlCommands
 import com.jetsetslow.omniterm.data.term.TmuxControlEvent
 import com.jetsetslow.omniterm.data.term.TmuxControlParser
 import com.jetsetslow.omniterm.ui.theme.OmniColors
+import com.jetsetslow.omniterm.ui.theme.knownTerminalScheme
 import androidx.compose.runtime.mutableStateMapOf
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
@@ -3208,7 +3209,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun saveTerminalTheme(theme: String) {
-        val next = if (theme in setOf("system", "omni_dark", "solarized_dark", "matrix", "light")) theme else "system"
+        val next = knownTerminalScheme(theme)
         terminalTheme = next
         safeScope.launch { repository.insertSetting("terminal_theme", next) }
     }
@@ -3589,9 +3590,7 @@ class AppViewModel @JvmOverloads constructor(
                 sftpLargeBatchBytesThreshold = list.find { it.key == "sftp_large_batch_bytes_threshold" }
                     ?.value?.toLongOrNull()?.coerceAtLeast(1_000_000_000L) ?: 1_000_000_000L
                 list.find { it.key == "terminal_font_size" }?.value?.toIntOrNull()?.let { terminalFontSize = it.coerceIn(8, 28) }
-                terminalTheme = list.find { it.key == "terminal_theme" }?.value
-                    ?.takeIf { it in setOf("system", "omni_dark", "solarized_dark", "matrix", "light") }
-                    ?: "system"
+                terminalTheme = knownTerminalScheme(list.find { it.key == "terminal_theme" }?.value)
                 list.find { it.key == "terminal_scrollback_limit" }?.value?.toIntOrNull()?.let {
                     terminalScrollbackLimit = it.coerceIn(1_000, 50_000)
                 }

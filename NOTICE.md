@@ -46,6 +46,14 @@ features. No code from them is included; see the README's Acknowledgements for w
 - string-width — https://github.com/sindresorhus/string-width
 - unicode-width — https://github.com/unicode-rs/unicode-width
 
+## Fonts
+
+The app's text is set in Public Sans (https://github.com/uswds/public-sans, Copyright 2015 The
+Public Sans Project Authors, a modified version of Libre Franklin) and its data and terminal in
+JetBrains Mono (https://github.com/JetBrains/JetBrainsMono, Copyright 2020 The JetBrains Mono
+Project Authors). Both are under the SIL Open Font License 1.1, shipped as separate font files with
+the licence in `app/src/main/res/raw/font_licenses.txt`.
+
 ## Markdown parser
 
 The file editor's Markdown preview reads Markdown with JetBrains Markdown

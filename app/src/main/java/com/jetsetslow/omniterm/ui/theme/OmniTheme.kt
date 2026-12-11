@@ -23,13 +23,14 @@ fun omniThemeKind(darkTheme: Boolean, highContrast: Boolean, amoled: Boolean): O
 }
 
 /**
- * Colours that mean something: a state (ok, warning, error, running/info), the app's second accent,
- * and the neutral marks drawn behind values (a gauge's empty track, a chart's gridlines, muted text
- * and the ring of a host with no score yet). Each theme has its own set, so the same meaning stays
- * readable on its surfaces: text 4.5:1 or more, dots, rings and bars 3:1 or more.
+ * Colours that mean something: a state (ok, warning, error, running/info), a neutral second ink,
+ * and the marks drawn behind values (a bar in its normal range, a gauge's empty track, a chart's
+ * gridlines, muted text). Each theme has its own set ([OmniPalette.toStatusColors]), so the same
+ * meaning stays readable on its surfaces: text 4.5:1 or more (7:1 in High Contrast), bars and
+ * marks 3:1 or more.
  *
- * Screens read them through [OmniTheme.status], never from [OmniColors]: a fixed neon green on
- * white was 1.5:1 (`StatusColorGuardTest` keeps new code from painting one directly).
+ * Screens read them through [OmniTheme.status], never as raw colours: a fixed neon green on white
+ * was 1.5:1 (`StatusColorGuardTest` keeps new code from painting one directly).
  */
 @Immutable
 data class OmniStatusColors(
@@ -39,74 +40,26 @@ data class OmniStatusColors(
     val warn: Color,
     /** Failed, offline, critical, destructive. */
     val error: Color,
-    /** Running, informational, the app's first accent. */
+    /** Running, informational: the theme's accent. */
     val info: Color,
-    /** The app's second accent (no state). */
+    /** A second, neutral ink for marks that carry no state (no colour of its own in Console). */
     val accent: Color,
-    /** A milder alarm than [error], between it and [warn]. */
+    /** A milder alarm than [error]. Console spends one colour on warnings, so it equals [warn] there. */
     val caution: Color,
     /** Muted text, and a host with no reading yet ("unknown"). */
     val muted: Color,
-    /** The empty part of a gauge or ring. */
+    /** The empty part of a gauge or bar. */
     val track: Color,
     /** Chart gridlines: 3:1 on every surface, a low-chroma grey so no host's line is taken for one. */
     val grid: Color,
+    /** A metric bar in its normal range: grey, so colour is left for the warning and critical ranges. */
+    val bar: Color,
 )
 
-// Dark and AMOLED keep the neon hues. Red and purple are lifted slightly (same hue) to reach 4.5:1
-// on the raised dark cards; muted, the track and the gridlines are brighter than the old border.
-// Muted is text, so it is 4.5:1 on every dark surface too (#5F7B9E was 3.96:1 on a card).
-internal val DarkStatusColors = OmniStatusColors(
-    ok = OmniColors.green,
-    warn = OmniColors.amber,
-    error = Color(0xFFFF4468),
-    info = OmniColors.cyan,
-    accent = Color(0xFFE23AFF),
-    caution = OmniColors.orange,
-    muted = Color(0xFF758EAC),
-    track = OmniColors.border,
-    grid = Color(0xFF637187),
-)
-
-// The same hues, deep enough for white and pale grey surfaces; muted text too (#6B778A was 3.55:1
-// on the deepest light surface).
-internal val LightStatusColors = OmniStatusColors(
-    ok = Color(0xFF00733B),
-    warn = Color(0xFF885B00),
-    error = Color(0xFFC3002B),
-    info = Color(0xFF006F7C),
-    accent = Color(0xFFAA00C7),
-    caution = Color(0xFFA74700),
-    muted = Color(0xFF5B6676),
-    track = Color(0xFFD5DCE6),
-    grid = Color(0xFF78808C),
-)
-
-// Darker again: 7:1 or more on every High Contrast Light surface.
-internal val HighContrastLightStatusColors = OmniStatusColors(
-    ok = Color(0xFF00572D),
-    warn = Color(0xFF664400),
-    error = Color(0xFF9A001E),
-    info = Color(0xFF00525C),
-    accent = Color(0xFF820098),
-    caution = Color(0xFF7D3500),
-    muted = Color(0xFF5C5C5C),
-    track = Color(0xFFC4C4C4),
-    grid = Color(0xFF767676),
-)
-
-// Brighter than Dark's: 7:1 or more on black, 4.5:1 or more on every raised High Contrast Dark surface.
-internal val HighContrastDarkStatusColors = OmniStatusColors(
-    ok = Color(0xFF4DFF9A),
-    warn = Color(0xFFFFC233),
-    error = Color(0xFFFF6B7F),
-    info = Color(0xFF4DF0FF),
-    accent = Color(0xFFEE8AFF),
-    caution = Color(0xFFFF9749),
-    muted = Color(0xFFA3A3A3),
-    track = Color(0xFF3D3D3D),
-    grid = Color(0xFF9E9E9E),
-)
+internal val DarkStatusColors = ConsoleDark.toStatusColors()
+internal val LightStatusColors = ConsoleLight.toStatusColors()
+internal val HighContrastLightStatusColors = HighContrastLight.toStatusColors()
+internal val HighContrastDarkStatusColors = HighContrastDark.toStatusColors()
 
 /** The status colours of [kind]. Dark and AMOLED share one set. */
 fun omniStatusColors(kind: OmniThemeKind): OmniStatusColors = when (kind) {
@@ -126,6 +79,10 @@ object OmniTheme {
 
     val kind: OmniThemeKind
         @Composable @ReadOnlyComposable get() = LocalOmniThemeKind.current
+
+    /** The type scale: screen title, row name, section, body, label, data. */
+    val type: OmniTypeScale
+        @Composable @ReadOnlyComposable get() = LocalOmniType.current
 }
 
 /** WCAG 2.1 contrast ratio between two opaque colours (1 to 21). */

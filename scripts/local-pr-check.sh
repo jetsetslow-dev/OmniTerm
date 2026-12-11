@@ -97,7 +97,14 @@ rm -f "$OMNITERM_GATE_SNAPSHOT"
 "${SCOPE[@]}" snapshot "$OMNITERM_GATE_SNAPSHOT"
 FROM="$(git merge-base "$BASE" HEAD 2>/dev/null || git rev-parse --verify "$BASE^{commit}")"
 
-GRADLE_ARGS=(--no-daemon --no-configuration-cache -Pomniterm.lowResourceBuild=false)
+GRADLE_ARGS=(
+  --no-daemon
+  --no-configuration-cache
+  -Pomniterm.lowResourceBuild=false
+  # Screenshot tests compare against their committed pictures, as PR Check does; without it they
+  # draw and check nothing (scripts/test-workflow-guards.sh keeps both sides passing it).
+  -Proborazzi.test.verify=true
+)
 OS_NAME="$(uname -s)" ARCH_NAME="$(uname -m)"
 if [[ "$OS_NAME" == Linux && ( "$ARCH_NAME" == aarch64 || "$ARCH_NAME" == arm64 ) ]]; then
   # A Raspberry Pi-class host's memory. build.gradle.kts excludes the Robolectric classes whose
