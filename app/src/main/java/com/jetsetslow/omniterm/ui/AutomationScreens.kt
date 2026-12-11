@@ -337,13 +337,7 @@ private fun AnsiblePlaybookEditorDialog(
                 Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text(stringResource(R.string.automation_name)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("automation.playbook.name"),
-                )
+                AutomationNameField(name, { name = it }, "automation.playbook.name")
                 Text(stringResource(R.string.automation_control_host), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 ControlHostPicker(hosts, controlHostId, { controlHostId = it.id }, "automation.playbook.control")
                 OutlinedTextField(
@@ -459,6 +453,43 @@ private fun AnsiblePlaybookEditorDialog(
     )
 }
 
+/** The name field both automation editors share (label, one line, full width). */
+@Composable
+private fun AutomationNameField(value: String, onValueChange: (String) -> Unit, testTag: String) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(stringResource(R.string.automation_name)) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag(testTag),
+    )
+}
+
+/** The name-plus-state field pair the service and package task editors share. */
+@Composable
+private fun AutomationNamedStateFields(
+    firstValue: String,
+    firstLabel: String,
+    onFirst: (String) -> Unit,
+    stateValue: String,
+    onState: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = firstValue,
+        onValueChange = onFirst,
+        label = { Text(firstLabel) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = stateValue,
+        onValueChange = onState,
+        label = { Text(stringResource(R.string.automation_task_state)) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
 @Composable
 private fun TaskEditorRow(task: AnsibleTask, onChange: (AnsibleTask) -> Unit, onRemove: () -> Unit) {
     var pickingModule by remember { mutableStateOf(false) }
@@ -529,38 +560,20 @@ private fun TaskEditorRow(task: AnsibleTask, onChange: (AnsibleTask) -> Unit, on
                     modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
                 )
             }
-            is AnsibleTask.ServiceTask -> {
-                OutlinedTextField(
-                    value = task.service,
-                    onValueChange = { onChange(task.copy(service = it)) },
-                    label = { Text(stringResource(R.string.automation_task_service)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = task.state,
-                    onValueChange = { onChange(task.copy(state = it)) },
-                    label = { Text(stringResource(R.string.automation_task_state)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            is AnsibleTask.PackageTask -> {
-                OutlinedTextField(
-                    value = task.pkg,
-                    onValueChange = { onChange(task.copy(pkg = it)) },
-                    label = { Text(stringResource(R.string.automation_task_package)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = task.state,
-                    onValueChange = { onChange(task.copy(state = it)) },
-                    label = { Text(stringResource(R.string.automation_task_state)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            is AnsibleTask.ServiceTask -> AutomationNamedStateFields(
+                firstValue = task.service,
+                firstLabel = stringResource(R.string.automation_task_service),
+                onFirst = { onChange(task.copy(service = it)) },
+                stateValue = task.state,
+                onState = { onChange(task.copy(state = it)) },
+            )
+            is AnsibleTask.PackageTask -> AutomationNamedStateFields(
+                firstValue = task.pkg,
+                firstLabel = stringResource(R.string.automation_task_package),
+                onFirst = { onChange(task.copy(pkg = it)) },
+                stateValue = task.state,
+                onState = { onChange(task.copy(state = it)) },
+            )
         }
     }
 }
@@ -754,13 +767,7 @@ private fun TerraformConfigEditorDialog(
                 Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text(stringResource(R.string.automation_name)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("automation.terraform.name"),
-                )
+                AutomationNameField(name, { name = it }, "automation.terraform.name")
                 Text(stringResource(R.string.automation_control_host), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 ControlHostPicker(hosts, controlHostId, { controlHostId = it.id }, "automation.terraform.control")
                 Text(stringResource(R.string.automation_variables), fontWeight = FontWeight.Bold, fontSize = 13.sp)
