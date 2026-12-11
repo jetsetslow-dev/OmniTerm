@@ -123,6 +123,24 @@ class KubeTest {
     }
 
     @Test
+    fun setupRejectsAKubectlTheScriptNeverPrints() {
+        // Only the three commands the setup script itself resolves may be taken as the kubectl;
+        // anything else in that slot would be typed into later commands as if it were kubectl.
+        for (hostile in listOf("kubectl; rm -rf /", "/usr/bin/kubectl", "docker", "kubectl --kubeconfig=/etc/shadow")) {
+            assertThat(Kube.parseSetup("@@kubectl $hostile\n@@kubeconfig \n@@current\n@@namespace\n")).isNull()
+        }
+        for (known in listOf("kubectl", "k3s kubectl", "microk8s kubectl")) {
+            assertThat(Kube.parseSetup("@@kubectl $known\n@@kubeconfig \n@@current\n@@namespace\n")!!.kubectl)
+                .isEqualTo(known)
+        }
+        // The k3s config copy lands by temp file + mv, never by truncating the live config.
+        assertThat(Kube.K3S_COPY_CONFIG).contains("> ~/.kube/.config.omniterm-tmp")
+        assertThat(Kube.K3S_COPY_CONFIG).contains("mv ~/.kube/.config.omniterm-tmp ~/.kube/config")
+        assertThat(Kube.K3S_COPY_CONFIG).doesNotContain("> ~/.kube/config ")
+        assertThat(Kube.K3S_COPY_CONFIG).doesNotContain("> ~/.kube/config &&")
+    }
+
+    @Test
     fun timesAgesAndErrors() {
         val t = Kube.parseTime("2026-11-02T10:00:00Z")!!
         assertThat(Kube.parseTime("2026-11-02T12:00:00.123456+02:00")).isEqualTo(t)

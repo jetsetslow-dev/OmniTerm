@@ -104,9 +104,14 @@ class TuiScrollRouter {
             pageRemainderPx += effectivePagePx
             pages--
         }
+        // Cap only this event's emission; un-emitted pages stay in the remainder and are
+        // carried into subsequent deltas instead of being dropped (a hard fling that should
+        // page 10 screens must eventually page 10, just not in one burst).
+        val emit = pages.coerceIn(-MAX_PAGES_PER_EVENT, MAX_PAGES_PER_EVENT)
+        pageRemainderPx += (pages - emit) * effectivePagePx
         return when {
-            pages > 0 -> Action.Pages(up = true, count = pages.coerceAtMost(MAX_PAGES_PER_EVENT))
-            pages < 0 -> Action.Pages(up = false, count = (-pages).coerceAtMost(MAX_PAGES_PER_EVENT))
+            emit > 0 -> Action.Pages(up = true, count = emit)
+            emit < 0 -> Action.Pages(up = false, count = -emit)
             else -> Action.Pages(up = true, count = 0)
         }
     }

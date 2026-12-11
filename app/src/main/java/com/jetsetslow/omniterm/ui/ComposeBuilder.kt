@@ -328,7 +328,11 @@ private fun isValidComposeName(value: String): Boolean =
 private fun yamlPlainOrSingleQuoted(value: String): String {
     val trimmed = value.trim()
     if (trimmed.isEmpty()) return "''"
-    val risky = trimmed.any { it == '\n' || it == '\r' || it == '\t' } ||
+    val hasControl = trimmed.any { it.code < 0x20 || it.code == 0x7F }
+    // Control characters and a leading quote cannot go in a single-quoted (or plain) scalar:
+    // single quotes have no escapes, so \n, \r, \t and other C0 controls need double quotes.
+    if (hasControl || trimmed.startsWith("'") || trimmed.startsWith("\"")) return yamlDoubleQuoted(trimmed)
+    val risky =
         trimmed.startsWith("#") || trimmed.startsWith("- ") || trimmed.startsWith("? ") ||
         trimmed.startsWith(": ") || trimmed.startsWith("{") || trimmed.startsWith("[") ||
         trimmed.startsWith("&") || trimmed.startsWith("*") || trimmed.startsWith("!") ||
@@ -339,8 +343,26 @@ private fun yamlPlainOrSingleQuoted(value: String): String {
     return if (risky) "'${trimmed.replace("'", "''")}'" else trimmed
 }
 
-private fun yamlDoubleQuoted(value: String): String =
-    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+private fun yamlDoubleQuoted(value: String): String {
+    val out = StringBuilder(value.length + 2)
+    out.append('"')
+    for (c in value) {
+        when (c) {
+            '\\' -> out.append("\\\\")
+            '"' -> out.append("\\\"")
+            '\n' -> out.append("\\n")
+            '\r' -> out.append("\\r")
+            '\t' -> out.append("\\t")
+            else -> if (c.code < 0x20 || c.code == 0x7F) {
+                out.append("\\u").append(c.code.toString(16).padStart(4, '0').uppercase())
+            } else {
+                out.append(c)
+            }
+        }
+    }
+    out.append('"')
+    return out.toString()
+}
 
 // A list row as written to a file: ports always double-quoted (YAML 1.1 reads 22:22 as a number in
 // base 60), anything else plain unless it needs quoting to stay one string.
@@ -597,6 +619,23 @@ fun validateComposeDraft(draft: ComposeStackDraft, baseline: ComposeStackDraft? 
         draft.podmanPodName.isNotBlank() && !isValidComposeName(draft.podmanPodName)
     ) {
         issues += "Pod name has invalid characters. Use letters, numbers, dots, dashes, or underscores."
+    }
+    // Compose project and stack names are lowercase-led words; an existing file's project name
+    // (usually its directory's) is left alone, but a new stack's is chosen here, so it must fit.
+    val composeProjectName = Regex("""^[a-z0-9][a-z0-9_-]*$""")
+    val stackName = draft.stackName.trim()
+    if (stackName.isNotEmpty() && !composeProjectName.matches(stackName)) {
+        issues += "Stack name $stackName is invalid. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."
+    }
+    if (baseline == null) {
+        val projectName = draft.projectName.trim()
+        if (!composeProjectName.matches(projectName)) {
+            issues += if (projectName.isEmpty()) {
+                "A new stack needs a project name. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."
+            } else {
+                "Project name $projectName is invalid. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."
+            }
+        }
     }
     return issues.distinct()
 }

@@ -1,7 +1,9 @@
 package com.jetsetslow.omniterm.data
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 class AppRepository(private val db: AppDatabase) {
@@ -9,7 +11,7 @@ class AppRepository(private val db: AppDatabase) {
 
     // Server functions
     val serversFlow: Flow<List<ServerEntity>> =
-        db.serverDao().getAllServersFlow().map { list -> list.map(::decryptServer) }
+        db.serverDao().getAllServersFlow().map { list -> list.map(::decryptServer) }.flowOn(Dispatchers.Default)
     suspend fun getAllServers(): List<ServerEntity> = db.serverDao().getAllServers().map(::decryptServer)
     suspend fun getServerById(id: Int): ServerEntity? = db.serverDao().getServerById(id)?.let(::decryptServer)
     suspend fun getServerByName(name: String): ServerEntity? = db.serverDao().getServerByName(name)?.let(::decryptServer)
@@ -20,15 +22,26 @@ class AppRepository(private val db: AppDatabase) {
     }
 
     suspend fun saveUniqueServer(server: ServerEntity, update: Boolean = false): Long = db.withTransaction {
-        val existing = findMatchingServer(server)
-        require(existing == null) { duplicateServerMessage(existing?.name) }
+        val profiles = getAllProfiles()
+        val identity = serverIdentity(server, profiles)
+        val existing = if (identity == null) null else getAllServers().firstOrNull {
+            it.id != server.id && serverIdentity(it, profiles) == identity
+        }
+        if (existing != null) {
+            // An update that keeps the saved row's identity creates no new collision (rows
+            // sharing an endpoint, e.g. a persistent-session twin, must stay editable).
+            val savedIdentity = if (update) db.serverDao().getServerById(server.id)?.let { serverIdentity(it, profiles) } else null
+            require(identity == savedIdentity) { duplicateServerMessage(existing.name) }
+        }
         if (update) {
             updateServer(server)
             server.id.toLong()
         } else insertServer(server)
     }
-    suspend fun insertServer(server: ServerEntity): Long = db.serverDao().insertServer(encryptServer(server))
-    suspend fun updateServer(server: ServerEntity) = db.serverDao().updateServer(encryptServer(server))
+    suspend fun insertServer(server: ServerEntity): Long =
+        db.serverDao().insertServer(encryptServer(server, if (server.id > 0) db.serverDao().getServerById(server.id) else null))
+    suspend fun updateServer(server: ServerEntity) =
+        db.serverDao().updateServer(encryptServer(server, db.serverDao().getServerById(server.id)))
     suspend fun updateConnectionState(id: Int, status: String, health: Int, latency: Int) =
         db.serverDao().updateConnectionState(id, status, health, latency)
     suspend fun resetAllConnectionStates() = db.serverDao().resetAllConnectionStates()
@@ -91,14 +104,17 @@ class AppRepository(private val db: AppDatabase) {
 
     // SSH Key functions
     val keysFlow: Flow<List<SshKeyEntity>> =
-        db.sshKeyDao().getAllKeysFlow().map { list -> list.map(::decryptKey) }
+        db.sshKeyDao().getAllKeysFlow().map { list -> list.map(::decryptKey) }.flowOn(Dispatchers.Default)
     suspend fun getAllKeys(): List<SshKeyEntity> = db.sshKeyDao().getAllKeys().map(::decryptKey)
-    suspend fun insertKey(key: SshKeyEntity) = db.sshKeyDao().insertKey(encryptKey(key))
+    /** The one key named [alias], decrypted; null when no key has that alias. */
+    suspend fun getKeyByAlias(alias: String): SshKeyEntity? = db.sshKeyDao().getByAlias(alias)?.let(::decryptKey)
+    suspend fun insertKey(key: SshKeyEntity) =
+        db.sshKeyDao().insertKey(encryptKey(key, if (key.id > 0) db.sshKeyDao().getById(key.id)?.privateKey else null))
     suspend fun deleteKey(key: SshKeyEntity) = db.sshKeyDao().deleteKey(key)
 
     // Credential Profile functions
     val profilesFlow: Flow<List<CredentialProfileEntity>> =
-        db.credentialProfileDao().getAllProfilesFlow().map { list -> list.map(::decryptProfile) }
+        db.credentialProfileDao().getAllProfilesFlow().map { list -> list.map(::decryptProfile) }.flowOn(Dispatchers.Default)
     suspend fun getAllProfiles(): List<CredentialProfileEntity> = db.credentialProfileDao().getAllProfiles().map(::decryptProfile)
     suspend fun insertProfile(profile: CredentialProfileEntity): Long = db.withTransaction {
         if (profile.id > 0) {
@@ -108,13 +124,15 @@ class AppRepository(private val db: AppDatabase) {
             )
             if (conflicts.isNotEmpty()) throw ProfileServerConflictException(conflicts)
         }
-        db.credentialProfileDao().insertProfile(encryptProfile(profile))
+        val existingCipher = if (profile.id > 0) db.credentialProfileDao().getProfileById(profile.id)?.password else null
+        db.credentialProfileDao().insertProfile(encryptProfile(profile, existingCipher))
     }
     suspend fun deleteProfile(profile: CredentialProfileEntity) = db.credentialProfileDao().deleteProfile(profile)
     suspend fun getCredentialProfileById(id: Int): CredentialProfileEntity? = db.credentialProfileDao().getProfileById(id)?.let(::decryptProfile)
 
     // Alert Rule functions
-    val rulesFlow: Flow<List<AlertRuleEntity>> = db.alertRuleDao().getAllRulesFlow().map { list -> list.map(::decryptRule) }
+    val rulesFlow: Flow<List<AlertRuleEntity>> =
+        db.alertRuleDao().getAllRulesFlow().map { list -> list.map(::decryptRule) }.flowOn(Dispatchers.Default)
     suspend fun getAllRules(): List<AlertRuleEntity> = db.alertRuleDao().getAllRules().map(::decryptRule)
     suspend fun getRulesForServer(serverId: Int): List<AlertRuleEntity> = db.alertRuleDao().getRulesForServer(serverId).map(::decryptRule)
     suspend fun insertRule(rule: AlertRuleEntity) = db.alertRuleDao().insertRule(encryptRule(rule))
@@ -407,13 +425,16 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun deleteTelnetHost(host: TelnetHostEntity) = db.telnetHostDao().deleteTelnetHost(host)
 
     val kubeClustersFlow: Flow<List<KubeClusterEntity>> =
-        db.kubeClusterDao().getAllKubeClustersFlow().map { list -> list.map(::decryptKubeCluster) }
+        db.kubeClusterDao().getAllKubeClustersFlow().map { list -> list.map(::decryptKubeCluster) }.flowOn(Dispatchers.Default)
     suspend fun getAllKubeClusters(): List<KubeClusterEntity> = db.kubeClusterDao().getAllKubeClusters().map(::decryptKubeCluster)
-    suspend fun insertKubeCluster(cluster: KubeClusterEntity): Long = db.kubeClusterDao().insertKubeCluster(encryptKubeCluster(cluster))
+    suspend fun insertKubeCluster(cluster: KubeClusterEntity): Long =
+        db.kubeClusterDao().insertKubeCluster(
+            encryptKubeCluster(cluster, if (cluster.id > 0) db.kubeClusterDao().getById(cluster.id) else null),
+        )
     suspend fun deleteKubeCluster(id: Int) = db.kubeClusterDao().deleteKubeCluster(id)
 
     val snmpDevicesFlow: Flow<List<SnmpDeviceEntity>> =
-        db.snmpDeviceDao().getAllSnmpDevicesFlow().map { list -> list.map(::decryptSnmpDevice) }
+        db.snmpDeviceDao().getAllSnmpDevicesFlow().map { list -> list.map(::decryptSnmpDevice) }.flowOn(Dispatchers.Default)
     suspend fun getAllSnmpDevices(): List<SnmpDeviceEntity> = db.snmpDeviceDao().getAllSnmpDevices().map(::decryptSnmpDevice)
     suspend fun insertSnmpDevice(device: SnmpDeviceEntity): Long = db.snmpDeviceDao().insertSnmpDevice(encryptSnmpDevice(device))
     suspend fun deleteSnmpDevice(id: Int) = db.withTransaction {
@@ -441,13 +462,17 @@ class AppRepository(private val db: AppDatabase) {
 
     // Network share functions
     val networkSharesFlow: Flow<List<NetworkShareEntity>> =
-        db.networkShareDao().getAllNetworkSharesFlow().map { list -> list.map(::decryptNetworkShare) }
+        db.networkShareDao().getAllNetworkSharesFlow().map { list -> list.map(::decryptNetworkShare) }.flowOn(Dispatchers.Default)
     suspend fun getAllNetworkShares(): List<NetworkShareEntity> =
         db.networkShareDao().getAllNetworkShares().map(::decryptNetworkShare)
     suspend fun insertNetworkShare(share: NetworkShareEntity): Long =
-        db.networkShareDao().insertNetworkShare(encryptNetworkShare(share))
+        db.networkShareDao().insertNetworkShare(
+            encryptNetworkShare(share, if (share.id > 0) db.networkShareDao().getById(share.id)?.password else null),
+        )
     suspend fun updateNetworkShare(share: NetworkShareEntity) =
-        db.networkShareDao().updateNetworkShare(encryptNetworkShare(share))
+        db.networkShareDao().updateNetworkShare(
+            encryptNetworkShare(share, db.networkShareDao().getById(share.id)?.password),
+        )
     suspend fun deleteNetworkShare(share: NetworkShareEntity) = db.networkShareDao().deleteNetworkShare(share)
 
     // App Settings functions
@@ -475,10 +500,25 @@ class AppRepository(private val db: AppDatabase) {
         proxyPassword = SecretStore.decrypt(server.proxyPassword) ?: "",
     )
 
-    private fun encryptServer(server: ServerEntity): ServerEntity = server.copy(
-        authPassword = SecretStore.encrypt(server.authPassword),
-        sudoPassword = SecretStore.encrypt(server.sudoPassword) ?: "",
-        proxyPassword = SecretStore.encrypt(server.proxyPassword) ?: "",
+    /**
+     * Encrypts [incoming] for storage, unless it is blank while [existingCipher] still holds a
+     * ciphertext this phone can no longer decrypt — then the existing ciphertext is kept
+     * verbatim, so an edit-save round trip through a blank (never-rendered-back) password field
+     * cannot destroy a recoverable secret. Typing a new secret (non-blank) always replaces it.
+     */
+    private fun encryptPreserving(incoming: String?, existingCipher: String?): String? {
+        if (incoming.isNullOrEmpty() && !existingCipher.isNullOrEmpty() &&
+            SecretStore.isEncrypted(existingCipher) && SecretStore.decrypt(existingCipher) == null
+        ) {
+            return existingCipher
+        }
+        return SecretStore.encrypt(incoming)
+    }
+
+    private fun encryptServer(server: ServerEntity, existing: ServerEntity? = null): ServerEntity = server.copy(
+        authPassword = encryptPreserving(server.authPassword, existing?.authPassword),
+        sudoPassword = encryptPreserving(server.sudoPassword, existing?.sudoPassword) ?: "",
+        proxyPassword = encryptPreserving(server.proxyPassword, existing?.proxyPassword) ?: "",
     )
 
     // A rule's password is kept only encrypted: one that cannot be encrypted is not saved.
@@ -490,20 +530,23 @@ class AppRepository(private val db: AppDatabase) {
     private fun decryptKey(key: SshKeyEntity): SshKeyEntity =
         key.copy(privateKey = SecretStore.decrypt(key.privateKey) ?: "")
 
-    private fun encryptKey(key: SshKeyEntity): SshKeyEntity =
-        key.copy(privateKey = SecretStore.encrypt(key.privateKey) ?: "")
+    private fun encryptKey(key: SshKeyEntity, existingCipher: String? = null): SshKeyEntity =
+        key.copy(privateKey = encryptPreserving(key.privateKey, existingCipher) ?: "")
 
     private fun decryptProfile(profile: CredentialProfileEntity): CredentialProfileEntity =
         profile.copy(password = SecretStore.decrypt(profile.password))
 
-    private fun encryptProfile(profile: CredentialProfileEntity): CredentialProfileEntity =
-        profile.copy(password = SecretStore.encrypt(profile.password))
+    private fun encryptProfile(profile: CredentialProfileEntity, existingCipher: String? = null): CredentialProfileEntity =
+        profile.copy(password = encryptPreserving(profile.password, existingCipher))
 
     private fun decryptKubeCluster(cluster: KubeClusterEntity): KubeClusterEntity =
         cluster.copy(clientKeyPem = SecretStore.decrypt(cluster.clientKeyPem) ?: "", token = SecretStore.decrypt(cluster.token) ?: "")
 
-    private fun encryptKubeCluster(cluster: KubeClusterEntity): KubeClusterEntity =
-        cluster.copy(clientKeyPem = SecretStore.encrypt(cluster.clientKeyPem) ?: "", token = SecretStore.encrypt(cluster.token) ?: "")
+    private fun encryptKubeCluster(cluster: KubeClusterEntity, existing: KubeClusterEntity? = null): KubeClusterEntity =
+        cluster.copy(
+            clientKeyPem = encryptPreserving(cluster.clientKeyPem, existing?.clientKeyPem) ?: "",
+            token = encryptPreserving(cluster.token, existing?.token) ?: "",
+        )
 
     val proxmoxServersFlow: Flow<List<ProxmoxServerEntity>> =
         db.proxmoxServerDao().getAllFlow().map { list -> list.map(::decryptProxmoxServer) }
@@ -539,8 +582,8 @@ class AppRepository(private val db: AppDatabase) {
     private fun decryptNetworkShare(share: NetworkShareEntity): NetworkShareEntity =
         share.copy(password = SecretStore.decrypt(share.password) ?: "")
 
-    private fun encryptNetworkShare(share: NetworkShareEntity): NetworkShareEntity =
-        share.copy(password = SecretStore.encrypt(share.password) ?: "")
+    private fun encryptNetworkShare(share: NetworkShareEntity, existingCipher: String? = null): NetworkShareEntity =
+        share.copy(password = encryptPreserving(share.password, existingCipher) ?: "")
 
     private fun decryptSetting(setting: AppSettingEntity): AppSettingEntity =
         if (setting.key in secureSettingKeys) setting.copy(value = SecretStore.decrypt(setting.value) ?: "") else setting

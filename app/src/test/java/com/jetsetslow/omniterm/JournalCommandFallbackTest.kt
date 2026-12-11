@@ -31,9 +31,12 @@ class JournalCommandFallbackTest {
     @Test
     fun sourcesFallThroughOnEmptyOutput() {
         val command = linux()
+        // The ot helper legitimately uses elif internally (timeout -> gtimeout -> perl
+        // fallback); the assertion is about the journal source chain after it.
+        val chain = command.removePrefix(RemoteCommands.OT_HELPER)
         assertFalse(
             "an elif chain stops at the first source that exists, not the first that works",
-            command.contains("elif"),
+            chain.contains("elif"),
         )
         // Every source after the first is guarded on the accumulated output still being empty.
         val guards = Regex(Regex.escape("[ -z \"\$L\" ]")).findAll(command).count()

@@ -12,6 +12,8 @@ import com.jetsetslow.omniterm.data.TunnelEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.FleetTargetMode
 import com.jetsetslow.omniterm.ui.FleetTargets
+import com.jetsetslow.omniterm.ui.MonitorTab
+import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -154,6 +156,29 @@ class AutoRefreshRobolectricTest {
         assertNull(withTimeout(10_000) { saved.await() })
         withTimeout(10_000) { while (!second.closed.value) delay(20) }
         assertNull("no new connection through the tunnel by itself", withTimeoutOrNull(4_000) { transport.shells.receive() })
+    }
+
+
+    @Test
+    fun pullRefreshSpinnerFollowsLoaderInsteadOfFixedLag() {
+        withModel(RecordingShellTransport { _, _ -> "" }) { model, main, repo, _ ->
+            repo.insertServer(ServerEntity(name = "live", host = "127.0.0.1", port = 22, username = "fixture", groupName = "lab"))
+            waitWhileOnMain(main, 10_000) { model.servers.value.isEmpty() }
+            waitWhileOnMain(main, 10_000) { model.selectedServer == null }
+            withContext(main) {
+                model.navigateTo(Screen.Monitor)
+                model.activeMonitorTab = MonitorTab.Processes.ordinal
+            }
+            val startedAt = System.nanoTime()
+            withContext(main) { model.refreshCurrentScreen() }
+            waitWhileOnMain(main, 10_000) { model.isRefreshing }
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+            assertTrue(
+                "spinner should follow the finished load, not the old fixed 1200ms lag (took ${elapsedMs}ms)",
+                elapsedMs < 1000,
+            )
+            assertFalse(model.processesLoading)
+        }
     }
 
     private fun withModel(

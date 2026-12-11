@@ -19,20 +19,20 @@ object HostCredentials {
     suspend fun build(repository: AppRepository, srv: ServerEntity, posixShell: Boolean): SshCredentials {
         // Read keys and profiles from the database, never from a screen's flow: with no screen
         // collecting it, such a flow is still empty, and the private key was silently dropped,
-        // which surfaced as "invalid credentials" for key and profile sign-in.
-        val allKeys = repository.getAllKeys()
-        val profile = if (srv.authType == "profile") repository.getAllProfiles().find { it.id == srv.authProfileId } else null
+        // which surfaced as "invalid credentials" for key and profile sign-in. Only the one key
+        // (and profile) this host uses is read and decrypted, not every key on the phone.
+        val profile = if (srv.authType == "profile") srv.authProfileId?.let { repository.getCredentialProfileById(it) } else null
         val user = loginName(srv, profile)
         var pass: String? = srv.authPassword
         var key: SshKeyEntity? = null
         when (srv.authType) {
-            "key" -> key = allKeys.find { it.alias == srv.authKeyAlias }
+            "key" -> key = srv.authKeyAlias?.let { repository.getKeyByAlias(it) }
             "profile" -> profile?.let { p ->
                 if (p.authType == "password") pass = p.password
-                else key = allKeys.find { it.alias == p.keyAlias }
+                else key = p.keyAlias?.let { repository.getKeyByAlias(it) }
             }
         }
-        val proxyKey = srv.proxyKeyAlias?.let { a -> allKeys.find { it.alias == a } }
+        val proxyKey = srv.proxyKeyAlias?.let { repository.getKeyByAlias(it) }
         // Through its tunnel, or directly on a Wi-Fi the tunnel is not needed on: decided here, for
         // every connection the app makes to the host.
         val tunnelNow = com.jetsetslow.omniterm.data.tunnel.HostRoute.tunnelNow(repository, srv.tunnelId)

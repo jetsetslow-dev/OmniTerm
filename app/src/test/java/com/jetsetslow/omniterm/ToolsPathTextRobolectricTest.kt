@@ -23,7 +23,7 @@ class ToolsPathTextRobolectricTest {
     @Test
     fun `every Tools path names a Tools tile`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val labels = toolsItems.map { it.second }
+        val labels = toolsItems.map { context.getString(it.second) }
         val paths = R.string::class.java.fields.mapNotNull { field ->
             val text = context.getString(field.getInt(null))
             text.substringAfter("Tools ", "").takeIf { it.isNotEmpty() }?.let { field.name to it }
@@ -40,10 +40,11 @@ class ToolsPathTextRobolectricTest {
 
     @Test
     fun `every Tools path in the README names a Tools tile`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
         val readme = generateSequence(File("").absoluteFile) { it.parentFile }
             .map { File(it, "README.md") }
             .first { it.isFile }
-        val labels = toolsItems.map { it.second }
+        val labels = toolsItems.map { context.getString(it.second) }
         val paths = Regex("""\*\*Tools → ([^*]+)\*\*""").findAll(readme.readText()).map { it.groupValues[1] }.toList()
         assertTrue("the README names Tools paths", paths.size >= 5)
         // The README may go on into a tile's own tabs and sections.

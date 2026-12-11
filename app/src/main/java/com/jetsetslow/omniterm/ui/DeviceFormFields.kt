@@ -20,6 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jetsetslow.omniterm.data.TunnelKinds
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
@@ -88,14 +89,36 @@ internal fun NameAddressPortFields(
  * [note] explains what a tunnel means for this kind of thing, under the chips while one is picked.
  */
 @Composable
-internal fun TunnelChoice(viewModel: AppViewModel, tunnelId: Int?, onChange: (Int?) -> Unit, note: String, tagPrefix: String) {
+internal fun TunnelChoice(
+    viewModel: AppViewModel,
+    tunnelId: Int?,
+    onChange: (Int?) -> Unit,
+    note: String,
+    tagPrefix: String,
+    excludeSshOnly: Boolean = false,
+) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
     if (tunnels.isEmpty()) return
+    // SSH-only tunnels (Cloudflare Access) can carry SSH but nothing else, so a non-SSH
+    // consumer must not offer them; a previously saved selection is shown disabled with the
+    // note instead of vanishing silently.
+    val visible = if (excludeSshOnly) tunnels.filter { it.kind != TunnelKinds.CLOUDFLARE_ACCESS } else tunnels
+    val selectedExcluded = if (excludeSshOnly) tunnels.firstOrNull { it.id == tunnelId && it.kind == TunnelKinds.CLOUDFLARE_ACCESS } else null
+    if (visible.isEmpty() && selectedExcluded == null) return
     Text(stringResource(R.string.snmp_tunnel), fontSize = 12.sp)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilterChip(tunnelId == null, { onChange(null) }, label = { Text(stringResource(R.string.snmp_direct)) }, modifier = Modifier.testTag("$tagPrefix.tunnel.none"))
-        tunnels.forEach { t ->
+        visible.forEach { t ->
             FilterChip(tunnelId == t.id, { onChange(t.id) }, label = { Text(t.name) }, modifier = Modifier.testTag("$tagPrefix.tunnel.${t.id}"))
+        }
+        if (selectedExcluded != null) {
+            FilterChip(
+                selected = true,
+                onClick = {},
+                enabled = false,
+                label = { Text(selectedExcluded.name) },
+                modifier = Modifier.testTag("$tagPrefix.tunnel.${selectedExcluded.id}"),
+            )
         }
     }
     if (tunnelId != null) Text(note, fontSize = 11.sp, color = OmniTheme.status.warn)

@@ -92,6 +92,9 @@ object CrashLog {
             .filter { it.timeMs !in existingTimes && it.report.isNotBlank() }
             .sortedByDescending { it.timeMs }
             .take(freeSlots)
+            // Redacted at this storage boundary too: a restored backup's reports are not trusted
+            // to have been sanitized when they were written elsewhere.
+            .map { it.copy(report = redactSensitive(it.report)) }
         if (toAdd.isEmpty()) return@synchronized 0
         // Keep the whole list newest-first for display; existing entries are all retained.
         val combined = (existing + toAdd).sortedByDescending { it.timeMs }
@@ -102,7 +105,7 @@ object CrashLog {
     /** Replace the crash-history snapshot when compensating a failed backup restore. */
     fun replace(context: Context, entries: List<Entry>) = synchronized(lock) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        write(prefs, entries.take(MAX_ENTRIES), durable = true)
+        write(prefs, entries.take(MAX_ENTRIES).map { it.copy(report = redactSensitive(it.report)) }, durable = true)
     }
 
     private const val ISSUES_URL = "https://github.com/jetsetslow-dev/OmniTerm/issues/new"
