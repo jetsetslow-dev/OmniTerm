@@ -312,6 +312,20 @@ fixtures = []
 lab_host = true
 seconds = 60
 
+[suite.compose-builder-ui-stress]
+run = "E2eComposeBuilderUiStressTest"
+args = ["omniterm_e2e_compose_ui=yes"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 180
+
+[suite.compose-deploy-stress]
+run = "E2eComposeDeployStressTest"
+args = ["omniterm_e2e_compose_deploy=yes", "host", "port", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker", "omniterm-test-runtime-podman"]
+lab_host = true
+seconds = 300
+
 [suite.container-action-without-compose]
 run = "E2eContainerActionWithoutComposeTest"
 args = ["omniterm_e2e_container_actions=yes", "host", "port"]
@@ -626,7 +640,7 @@ suites = ["auto-refresh", "host-sort", "crash-smoke", "host-checks", "network-to
 suites = ["app-surfaces", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
 
 [area.containers]
-suites = ["container-action-without-compose", "image-tags", "image-updates", "crash-smoke"]
+suites = ["compose-builder-ui-stress", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke"]
 
 [area.kubernetes]
 suites = ["kubernetes-cluster", "crash-smoke"]
