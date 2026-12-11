@@ -1694,6 +1694,11 @@ class AppViewModel @JvmOverloads constructor(
     /** Live output of the current/last automation run, appended as chunks arrive. */
     var automationOutput by mutableStateOf("")
         private set
+
+    /** Append a failure line to the automation run output (run methods own the rest). */
+    fun appendAutomationOutput(text: String) {
+        automationOutput += text
+    }
     /** Fleet's run history, newest first (see [FleetRunHistory]). */
     val fleetRunHistory = repository.fleetRunsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val automationGrants = repository.automationGrantsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())

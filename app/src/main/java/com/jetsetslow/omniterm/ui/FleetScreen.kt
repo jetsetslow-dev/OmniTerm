@@ -61,6 +61,8 @@ internal enum class FleetTab(@StringRes val label: Int, val testTag: String) {
     Dashboard(R.string.dashboard, "fleet.tab.dashboard"),
     Broadcast(R.string.broadcast, "fleet.tab.broadcast"),
     Schedules(R.string.fleet_tab_schedules, "fleet.tab.schedules"),
+    Playbooks(R.string.fleet_tab_playbooks, "fleet.tab.playbooks"),
+    Terraform(R.string.fleet_tab_terraform, "fleet.tab.terraform"),
 }
 
 @Composable
@@ -101,6 +103,8 @@ fun FleetScreen(viewModel: AppViewModel) {
                     // Hosts with auto refresh off can be picked by name: OmniTerm does not check them, so it cannot say they are down.
                     FleetTab.Broadcast -> FleetBroadcastView(viewModel, srvList.filter { viewModel.isFleetPickable(it) }, allHosts = srvList)
                     FleetTab.Schedules -> FleetSchedulesView(viewModel, allHosts = srvList)
+                    FleetTab.Playbooks -> AnsiblePlaybooksView(viewModel)
+                    FleetTab.Terraform -> TerraformConfigsView(viewModel)
                     FleetTab.Dashboard, null -> FleetDashboardView(viewModel, onlineSrvList, allHosts = srvList)
                 }
             }
