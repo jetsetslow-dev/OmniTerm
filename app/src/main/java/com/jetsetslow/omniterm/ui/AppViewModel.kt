@@ -1180,6 +1180,8 @@ data class BackupContents(
     // 1 when the backup has the AI assistant's settings.
     val assistantSettings: Int = 0,
     val fleetSchedules: Int = 0,
+    val ansiblePlaybooks: Int = 0,
+    val terraformConfigs: Int = 0,
 )
 
 data class BackupHostOption(
@@ -18214,6 +18216,30 @@ class AppViewModel @JvmOverloads constructor(
         // Saved Fleet targets go with the hosts they name; schedules go with automation, by script and host.
         val fleetTargetSetArr = BackupFleetTargets.json(if (closedSelection.servers) fleetTargetSets else emptyList(), exportedServerIds)
         val fleetScheduleArr = BackupFleetSchedules.json(history.fleetSchedules, { id -> scriptRef(id) }, exportedServerIds)
+        // Ansible playbooks and Terraform configs travel with their control hosts (no
+        // credentials in them: those resolve from the restored hosts at run time).
+        val playbookArr = org.json.JSONArray()
+        if (closedSelection.servers) {
+            for (p in history.ansiblePlaybooks) {
+                if (p.controlHostId !in exportedServerIds) continue
+                playbookArr.put(org.json.JSONObject().apply {
+                    put("name", p.name); put("controlHostId", p.controlHostId)
+                    put("targetGroup", p.targetGroup); put("rawYaml", p.rawYaml)
+                    put("createdAt", p.createdAt); put("updatedAt", p.updatedAt)
+                })
+            }
+        }
+        val terraformArr = org.json.JSONArray()
+        if (closedSelection.servers) {
+            for (c in history.terraformConfigs) {
+                if (c.controlHostId !in exportedServerIds) continue
+                terraformArr.put(org.json.JSONObject().apply {
+                    put("name", c.name); put("controlHostId", c.controlHostId)
+                    put("mainTf", c.mainTf); put("variablesTf", c.variablesTf)
+                    put("createdAt", c.createdAt); put("updatedAt", c.updatedAt)
+                })
+            }
+        }
 
         return org.json.JSONObject()
             .put("format", "omniterm-backup")
@@ -18228,6 +18254,8 @@ class AppViewModel @JvmOverloads constructor(
             .put("servers", serverArr)
             .put("fleetTargetSets", fleetTargetSetArr)
             .put("fleetSchedules", fleetScheduleArr)
+            .put("ansiblePlaybooks", playbookArr)
+            .put("terraformConfigs", terraformArr)
             .put("sshKeys", keyArr)
             .put("credentialProfiles", profileArr)
             .put("quickScripts", scriptArr)
@@ -18260,6 +18288,8 @@ class AppViewModel @JvmOverloads constructor(
             automationGrants = if (selection.automation) repository.getAutomationGrants() else emptyList(),
             automationUses = if (selection.automation) repository.automationUsesForBackup() else emptyMap(),
             fleetSchedules = if (selection.automation) repository.fleetSchedules() else emptyList(),
+            ansiblePlaybooks = if (selection.servers) repository.getAllAnsiblePlaybooks() else emptyList(),
+            terraformConfigs = if (selection.servers) repository.getAllTerraformConfigs() else emptyList(),
         )
     }
 
@@ -18423,6 +18453,54 @@ class AppViewModel @JvmOverloads constructor(
     private class RestoredDevices(val snmp: Int = 0, val proxmox: Int = 0, val subjects: Map<Int, Int> = emptyMap())
 
     /** Restores a backup's SNMP devices and Proxmox servers, before the alert rules about them. */
+    /**
+     * Ansible playbooks and Terraform configs from a backup, pointed at this phone's control
+     * hosts. Dedup by control host + name; a config whose control host was not restored is
+     * skipped rather than failing the restore.
+     */
+    private suspend fun restoreAutomationConfigs(root: org.json.JSONObject, serverIdMap: Map<Int, Int>) {
+        val playbookArr = root.optJSONArray("ansiblePlaybooks") ?: org.json.JSONArray()
+        val existingPlaybooks = repository.getAllAnsiblePlaybooks()
+            .map { it.controlHostId to it.name }.toMutableSet()
+        for (i in 0 until playbookArr.length()) {
+            val o = playbookArr.getJSONObject(i)
+            val newControl = serverIdMap[o.optInt("controlHostId", 0)] ?: continue
+            val name = o.optString("name")
+            if (name.isBlank() || (newControl to name) in existingPlaybooks) continue
+            repository.insertAnsiblePlaybook(
+                AnsiblePlaybookEntity(
+                    name = name,
+                    controlHostId = newControl,
+                    targetGroup = o.optString("targetGroup"),
+                    rawYaml = o.optString("rawYaml"),
+                    createdAt = o.optLong("createdAt", 0L),
+                    updatedAt = o.optLong("updatedAt", 0L),
+                ),
+            )
+            existingPlaybooks.add(newControl to name)
+        }
+        val terraformArr = root.optJSONArray("terraformConfigs") ?: org.json.JSONArray()
+        val existingConfigs = repository.getAllTerraformConfigs()
+            .map { it.controlHostId to it.name }.toMutableSet()
+        for (i in 0 until terraformArr.length()) {
+            val o = terraformArr.getJSONObject(i)
+            val newControl = serverIdMap[o.optInt("controlHostId", 0)] ?: continue
+            val name = o.optString("name")
+            if (name.isBlank() || (newControl to name) in existingConfigs) continue
+            repository.insertTerraformConfig(
+                TerraformConfigEntity(
+                    name = name,
+                    controlHostId = newControl,
+                    mainTf = o.optString("mainTf"),
+                    variablesTf = o.optString("variablesTf"),
+                    createdAt = o.optLong("createdAt", 0L),
+                    updatedAt = o.optLong("updatedAt", 0L),
+                ),
+            )
+            existingConfigs.add(newControl to name)
+        }
+    }
+
     private suspend fun restoreDevices(root: org.json.JSONObject, tunnelIdMap: Map<Int, Int>): RestoredDevices {
         val subjects = mutableMapOf<Int, Int>()
         val snmp = restoreSnmpDevices(root, tunnelIdMap, subjects)
@@ -18523,6 +18601,8 @@ class AppViewModel @JvmOverloads constructor(
             automationGrants = BackupAccess.grantCount(root.optJSONObject("automation")),
             assistantSettings = if (BackupAccess.hasAssistant(root.optJSONObject("automation"))) 1 else 0,
             fleetSchedules = root.optJSONArray("fleetSchedules")?.length() ?: 0,
+            ansiblePlaybooks = root.optJSONArray("ansiblePlaybooks")?.length() ?: 0,
+            terraformConfigs = root.optJSONArray("terraformConfigs")?.length() ?: 0,
         )
     }
 
@@ -19056,6 +19136,10 @@ class AppViewModel @JvmOverloads constructor(
                             existingScripts.add(scriptKey)
                             importedScripts++
                         }
+
+                        // Ansible playbooks and Terraform configs, with their control hosts
+                        // (in a function of its own: this restore method has hit the JVM limit).
+                        if (closedSelection.servers) restoreAutomationConfigs(root, serverIdMap)
 
                         // SNMP devices and Proxmox servers, with the hosts, before the alert rules about
                         // them (in functions of their own: this one is at the JVM's size limit for a method).
