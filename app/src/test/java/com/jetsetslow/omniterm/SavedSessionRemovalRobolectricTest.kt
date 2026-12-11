@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
@@ -217,6 +218,29 @@ class SavedSessionRemovalRobolectricTest {
         assertTrue(byName.getValue("Second fixture").error?.contains("timed out") == true)
         onMain { model.dismissBulkTestResults() }
         assertTrue(model.bulkTestResults.isEmpty())
+    }
+
+    @Test
+    fun editingATokensScopeKeepsTheTokenAndItsScript() = withSavedSession(
+        before = { repository ->
+            repository.insertAutomationGrant(
+                AutomationGrantEntity(
+                    scriptId = 9, serverIds = "1", tokenHash = "hash", label = "Old name", createdAt = 5,
+                ),
+            )
+        },
+    ) { model, repository, _, id ->
+        val grant = repository.getAutomationGrants().single()
+        onMain { model.updateAutomationGrantScope(grant.id, listOf(id), " New name ") }
+        awaitTrue {
+            val saved = repository.automationGrantById(grant.id)
+            saved != null && saved.label == "New name" && saved.serverIds == id.toString()
+        }
+        val saved = checkNotNull(repository.automationGrantById(grant.id))
+        assertEquals("hash", saved.tokenHash)
+        assertEquals(9, saved.scriptId)
+        assertEquals(5L, saved.createdAt)
+        assertEquals(null, saved.lastUsedAt)
     }
 
     @Test

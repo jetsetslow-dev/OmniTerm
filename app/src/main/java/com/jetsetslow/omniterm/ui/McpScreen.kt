@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -77,6 +78,21 @@ fun McpToolView(viewModel: AppViewModel) {
                         fontSize = 13.sp,
                         modifier = Modifier.testTag("mcp.token.state"),
                     )
+                    if (config.tokenHash != null) {
+                        // The scope is editable below at any time (hosts, any-command); say
+                        // what it currently is here, where the token itself is.
+                        Text(
+                            pluralStringResource(
+                                R.plurals.mcp_token_scope,
+                                config.hostIds.size,
+                                config.hostIds.size,
+                                stringResource(if (config.anyCommand) R.string.mcp_token_scope_any else R.string.mcp_token_scope_saved),
+                            ),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("mcp.token.scope"),
+                        )
+                    }
                     Row {
                         TextButton(onClick = { makingToken = true }, modifier = Modifier.testTag("mcp.token.make")) {
                             Text(stringResource(if (config.tokenHash != null) R.string.mcp_token_replace else R.string.mcp_token_make))
