@@ -6,10 +6,12 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -88,18 +90,32 @@ class E2eTermScopeTest {
             composeRule.waitUntil(10_000) { composeRule.showsNode(hasTestTag("term.scope.${TermSessionScope.All.settingValue}")) }
             composeRule.onNodeWithTag("term.scope.${TermSessionScope.All.settingValue}").assertIsSelected()
             composeRule.waitUntil(10_000) { composeRule.showsNode(hasText(HOST)) }
-            composeRule.waitUntil(10_000) { composeRule.showsNode(hasText("NEW SESSION → $COPY", substring = true)) }
+            composeRule.waitUntil(10_000) { composeRule.showsNode(hasText("New session…", substring = true)) }
             composeRule.saveScreen("term-scope-1-all-hosts")
 
             // The "i" next to Attach in control mode: a tap opens what it does; Close closes it.
-            composeRule.onNodeWithTag(INFO_HINT_TAG).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
-            composeRule.onNodeWithTag(INFO_HINT_TAG).performClick()
+            // The choice itself now lives in the new-session host picker (per persistent host).
+            // Both the provisioned Split Persistent host and this suite's copy are persistent,
+            // so the picker shows two hints; the copy's is last in saved-host order, and it
+            // sits below the picker's fold, so scroll it in first.
+            composeRule.onNodeWithText("New session…").performClick()
+            composeRule.waitUntil(5_000) { composeRule.showsNode(hasTestTag(INFO_HINT_TAG)) }
+            val hintCount = composeRule.onAllNodesWithTag(INFO_HINT_TAG).fetchSemanticsNodes().size
+            composeRule.onAllNodesWithTag(INFO_HINT_TAG)[hintCount - 1].performScrollTo()
+            composeRule.onAllNodesWithTag(INFO_HINT_TAG)[hintCount - 1]
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+            composeRule.onAllNodesWithTag(INFO_HINT_TAG)[hintCount - 1].performClick()
             composeRule.waitUntil(5_000) { composeRule.showsNode(hasTestTag(INFO_HINT_TEXT_TAG)) }
             // The title is the checkbox's own words, so the dialog is told apart by its text.
             composeRule.onNodeWithTag(INFO_HINT_TEXT_TAG).assertTextContains("Keeps every line of output", substring = true)
             composeRule.saveScreen("term-scope-2-control-mode-explained")
             composeRule.onNodeWithText("Close").performClick()
             composeRule.waitUntil(5_000) { !composeRule.showsNode(hasTestTag(INFO_HINT_TEXT_TAG)) }
+            // Dismiss the host picker too, so the scope chips below are reachable again.
+            composeRule.onNodeWithText("Cancel").performClick()
+            composeRule.waitUntil(5_000) {
+                composeRule.onAllNodesWithTag("term.newSession.host.$copyId").fetchSemanticsNodes().isEmpty()
+            }
 
             // This host: the other host has no session of its own, so the same list, empty, with
             // the way back to every host's sessions (owner, 2026-12-08); it was the connect card.
