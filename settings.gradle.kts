@@ -7,6 +7,15 @@ pluginManagement {
         includeGroupByRegex("androidx.*")
       }
     }
+    // Google's read-only mirror of Maven Central, first: Sonatype rate-limits the
+    // shared GitHub-hosted runner egress IPs (403/429 since 2026, worsening with
+    // retries), which surfaced here as plugin "not found" failures (the portal
+    // redirects non-hosted artifacts to Maven Central). Same artifacts and
+    // checksums, different host; Maven Central stays as fallback for anything
+    // the mirror has not synced yet.
+    maven {
+      url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+    }
     mavenCentral()
     gradlePluginPortal()
   }
@@ -52,6 +61,10 @@ dependencyResolutionManagement {
   repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
   repositories {
     google()
+    // Mirror first, as in pluginManagement above.
+    maven {
+      url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+    }
     mavenCentral()
   }
 }
