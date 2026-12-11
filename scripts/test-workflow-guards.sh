@@ -76,7 +76,7 @@ def first(test):
     return next((i for i, (_, body) in enumerate(steps)
                  if any(test(l) for l in body if not l.lstrip().startswith("#"))), None)
 problems = []
-build = first(lambda l: "./gradlew" in l and "TASKS" in l)
+build = first(lambda l: ("./gradlew" in l or "gradle-with-offline-fallback.sh" in l) and "TASKS" in l)
 if build is None or not any("-Pomniterm.abiSplits=true" in l for l in steps[build][1]):
     problems.append("the release build does not pass -Pomniterm.abiSplits=true, so no APK per architecture is built")
 verify = first(lambda l: re.search(r"python3 (-I )?scripts/verify-release-apks\.py", l))

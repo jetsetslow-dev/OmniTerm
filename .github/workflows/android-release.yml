@@ -403,7 +403,7 @@ jobs:
       - name: Run release unit tests and Android lint
         if: github.event_name != 'workflow_run'
         run: >-
-          ./gradlew
+          ./scripts/gradle-with-offline-fallback.sh
           testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest
           lintOpenSourceDebug lintPlayStoreDebug
           --no-daemon --no-configuration-cache
@@ -450,7 +450,7 @@ jobs:
           # -Xmx4g, as the test step above: the Kotlin daemon takes Gradle's heap, and at 2g both
           # flavors' release compilations ran out of memory after 28 minutes ("Not enough memory to
           # run compilation"), measured on this build before it was raised.
-          ./gradlew "${TASKS[@]}" --no-daemon \
+          ./scripts/gradle-with-offline-fallback.sh "${TASKS[@]}" --no-daemon \
             -Dorg.gradle.jvmargs=-Xmx4g -Domniterm.publishScan=true -Pomniterm.abiSplits=true
 
       # Signing is done; remove the decoded keystore immediately so no later step (artifact
@@ -495,7 +495,7 @@ jobs:
         run: |
           SBOM_CONFIGURATION=playStoreReleaseRuntimeClasspath \
             SBOM_COMPONENT_NAME="OmniTerm Play Store" \
-            ./gradlew cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon
+            ./scripts/gradle-with-offline-fallback.sh cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon
           python3 scripts/verify-native-sbom-baselines.py build/reports/cyclonedx/bom.json \
             --configuration playStoreReleaseRuntimeClasspath
           PLAY_SBOM="github-artifacts/OmniTerm-PlayStore-${RELEASE_LABEL}.cdx.json"
@@ -511,7 +511,7 @@ jobs:
           if [ -d app/build/outputs/apk/openSource/release ]; then
             SBOM_CONFIGURATION=openSourceReleaseRuntimeClasspath \
               SBOM_COMPONENT_NAME="OmniTerm Source Available" \
-              ./gradlew cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon
+              ./scripts/gradle-with-offline-fallback.sh cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon
             python3 scripts/verify-native-sbom-baselines.py build/reports/cyclonedx/bom.json \
               --configuration openSourceReleaseRuntimeClasspath
             OSS_SBOM="github-artifacts/OmniTerm-SourceAvailable-${RELEASE_LABEL}.cdx.json"

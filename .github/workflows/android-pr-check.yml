@@ -125,6 +125,7 @@ jobs:
           ./scripts/test-local-pr-check.sh
           ./scripts/test-retry-network.sh
           ./scripts/test-wait-for-rekor.sh
+          ./scripts/test-gradle-offline-fallback.sh
           ./scripts/test-tunnel.sh
           python3 -I -B ./scripts/test-check-tunnel-seam.py
           python3 -I -B ./scripts/test-verify-release-apks.py
@@ -154,7 +155,7 @@ jobs:
       # it they draw and check nothing, as the greeting golden saved as text showed (2026-11-30).
       - name: Run unit tests and Android lint
         run: >-
-          ./gradlew
+          ./scripts/gradle-with-offline-fallback.sh
           testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest
           lintOpenSourceDebug lintPlayStoreDebug
           --no-daemon --no-configuration-cache
@@ -292,7 +293,7 @@ jobs:
           # coverage is therefore a local API 34+ gate; see "Open every screen you touched on a real
           # device" in AGENTS.md. Widen this once a stable emulator boots API >= 36 on hosted CI.
           script: |
-            ./gradlew connectedOpenSourceDebugAndroidTest --no-daemon -Domniterm.publishScan=true -Pandroid.testInstrumentationRunnerArguments.package=com.jetsetslow.omniterm.data
+            ./scripts/gradle-with-offline-fallback.sh connectedOpenSourceDebugAndroidTest --no-daemon -Domniterm.publishScan=true -Pandroid.testInstrumentationRunnerArguments.package=com.jetsetslow.omniterm.data
             ./scripts/check-connected-test-results.sh app/build/outputs/androidTest-results/connected
 
       - name: Delete debug keystore
