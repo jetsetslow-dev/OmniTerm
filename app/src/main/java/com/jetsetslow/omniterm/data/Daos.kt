@@ -312,6 +312,42 @@ interface QuickScriptDao {
 }
 
 @Dao
+interface AnsiblePlaybookDao {
+    @Query("SELECT * FROM ansible_playbooks ORDER BY updatedAt DESC, name ASC")
+    fun getAllFlow(): Flow<List<AnsiblePlaybookEntity>>
+
+    @Query("SELECT * FROM ansible_playbooks ORDER BY updatedAt DESC, name ASC")
+    suspend fun getAll(): List<AnsiblePlaybookEntity>
+
+    @Query("SELECT * FROM ansible_playbooks WHERE id = :id")
+    suspend fun getById(id: Int): AnsiblePlaybookEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(playbook: AnsiblePlaybookEntity): Long
+
+    @Delete
+    suspend fun delete(playbook: AnsiblePlaybookEntity)
+}
+
+@Dao
+interface TerraformConfigDao {
+    @Query("SELECT * FROM terraform_configs ORDER BY updatedAt DESC, name ASC")
+    fun getAllFlow(): Flow<List<TerraformConfigEntity>>
+
+    @Query("SELECT * FROM terraform_configs ORDER BY updatedAt DESC, name ASC")
+    suspend fun getAll(): List<TerraformConfigEntity>
+
+    @Query("SELECT * FROM terraform_configs WHERE id = :id")
+    suspend fun getById(id: Int): TerraformConfigEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(config: TerraformConfigEntity): Long
+
+    @Delete
+    suspend fun delete(config: TerraformConfigEntity)
+}
+
+@Dao
 interface PortForwardDao {
     @Query("SELECT * FROM port_forwards ORDER BY name ASC")
     fun getAllPortForwardsFlow(): Flow<List<PortForwardEntity>>
