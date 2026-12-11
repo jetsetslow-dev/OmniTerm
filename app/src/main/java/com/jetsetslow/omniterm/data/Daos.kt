@@ -82,18 +82,23 @@ interface MetricHistoryDao {
 
     /**
      * Tier-2 hourly aggregation in SQL: one row per local-clock hour since [since], with the
-     * hour's average CPU/RAM/temperature. The bucket start is the local hour's epoch ms
-     * (start-of-day + hour-of-day), matching `localHourStart` in MonitorHistory.kt — a parity
-     * test covers DST transitions instead of trusting the equivalence. Temperature averages
-     * ignore null readings (SQL AVG), exactly like the in-Kotlin path.
+     * hour's average CPU/RAM/temperature. The bucket is the local hour floor computed with
+     * each row's own UTC offset (`off`), matching `localHourStart` in MonitorHistory.kt even
+     * on DST transition days (a start-of-day-plus-hour formula drifts by an hour after the
+     * jump). Temperature averages ignore null readings (SQL AVG), exactly like the
+     * in-Kotlin path. A device parity test covers both DST transitions.
      */
     @Query(
         """
-        SELECT CAST(strftime('%s', datetime(timestamp/1000, 'unixepoch', 'localtime', 'start of day')) AS INTEGER) * 1000
-        + CAST(strftime('%H', datetime(timestamp/1000, 'unixepoch', 'localtime')) AS INTEGER) * 3600000 AS bucketStart,
+        SELECT ((ts + off) - ((ts + off) % 3600) - off) * 1000 AS bucketStart,
         AVG(cpuUsage) AS avgCpu, AVG(ramUsage) AS avgRam, AVG(cpuTemperatureC) AS avgTemp
-        FROM metric_history
-        WHERE serverId = :serverId AND timestamp >= :since
+        FROM (
+            SELECT timestamp / 1000 AS ts, cpuUsage, ramUsage, cpuTemperatureC,
+            CAST(strftime('%s', datetime(timestamp / 1000, 'unixepoch', 'localtime')) AS INTEGER)
+            - timestamp / 1000 AS off
+            FROM metric_history
+            WHERE serverId = :serverId AND timestamp >= :since
+        )
         GROUP BY bucketStart
         ORDER BY bucketStart ASC
         """
