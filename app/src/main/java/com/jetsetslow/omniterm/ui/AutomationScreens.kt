@@ -135,6 +135,15 @@ private fun ControlHostPicker(
     }
 }
 
+/** Clears a stale control-host selection if that host was deleted while an editor is open. */
+@Composable
+private fun ClearStaleControlHostSelection(hosts: List<ServerEntity>, controlHostId: Int?, onClear: () -> Unit) {
+    SafeLaunchedEffect(controlHostId, hosts) {
+        val id = controlHostId
+        if (id != null && hosts.none { it.id == id }) onClear()
+    }
+}
+
 // ── Ansible playbooks ──
 
 @Composable
@@ -326,12 +335,7 @@ private fun AnsiblePlaybookEditorDialog(
         if (dirty) confirm.askDiscardUnsavedEdits(discardSubject) { onDismiss() }
         else onDismiss()
     }
-    // A control host deleted while this editor is open must not leave a stale selection
-    // that saves an orphan config the host-scoped list can never show again.
-    SafeLaunchedEffect(controlHostId, hosts) {
-        val id = controlHostId
-        if (id != null && hosts.none { it.id == id }) controlHostId = null
-    }
+    ClearStaleControlHostSelection(hosts, controlHostId) { controlHostId = null }
     val tasksValid = tasks.isNotEmpty() && tasks.all { task ->
         when (task) {
             is AnsibleTask.Shell -> task.command.isNotBlank()
@@ -806,11 +810,7 @@ private fun TerraformConfigEditorDialog(
         if (dirty) confirm.askDiscardUnsavedEdits(discardSubject) { onDismiss() }
         else onDismiss()
     }
-    // A control host deleted while this editor is open must not leave a stale selection.
-    SafeLaunchedEffect(controlHostId, hosts) {
-        val id = controlHostId
-        if (id != null && hosts.none { it.id == id }) controlHostId = null
-    }
+    ClearStaleControlHostSelection(hosts, controlHostId) { controlHostId = null }
     val duplicateVarNames = variables.map { it.name.trim() }.filter { it.isNotBlank() }
         .groupingBy { it }.eachCount().values.any { it > 1 }
     val canSave = name.isNotBlank() && controlHostId != null && !duplicateVarNames
