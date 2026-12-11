@@ -3064,9 +3064,8 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     var authFeedback by remember { mutableStateOf("") }
     var authFeedbackOk by remember { mutableStateOf(true) }
     var showAuthOption by remember { mutableStateOf(false) }
-    var generatedKeyResult by remember { mutableStateOf<Triple<String, String, String>?>(null) } // alias, priv, pub
+    var generatedKeyResult by remember { mutableStateOf<GeneratedKey?>(null) }
     // The generated key is on a security key: its "private key" is a key file holding no secret.
-    var generatedOnSecurityKey by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val clipboardScope = rememberSafeCoroutineScope("ToolsScreen")
 
@@ -3231,135 +3230,19 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     }
 
     if (showCreateProfile) {
-        var pName by remember { mutableStateOf("") }
-        var pUser by remember { mutableStateOf("") }
-        var pPass by remember { mutableStateOf("") }
-        var saving by remember { mutableStateOf(false) }
-        var saveError by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { if (!saving) showCreateProfile = false },
-            title = { Text(stringResource(R.string.create_credential_profile)) },
-            text = {
-                Column(modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(value = pName, onValueChange = { pName = it }, enabled = !saving, label = { Text(stringResource(R.string.profile_name)) }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = pUser, onValueChange = { pUser = it }, enabled = !saving, label = { Text(stringResource(R.string.username)) }, modifier = Modifier.fillMaxWidth())
-                    OmniPasswordField(value = pPass, onValueChange = { if (!saving) pPass = it }, label = stringResource(R.string.password), modifier = Modifier.fillMaxWidth())
-                    saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !saving && pName.isNotBlank() && pUser.isNotBlank() && pPass.isNotBlank(),
-                    onClick = {
-                    saving = true
-                    saveError = null
-                    viewModel.addCredentialProfile(pName, pUser, "password", pPass, null) { ok, msg ->
-                        saving = false
-                        saveError = if (ok) null else msg
-                        authFeedbackOk = ok
-                        authFeedback = msg
-                        if (ok) showCreateProfile = false
-                    }
-                }) {
-                    if (saving) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(stringResource(if (saving) R.string.saving else R.string.save_profile))
-                }
-            },
-            dismissButton = { TextButton(enabled = !saving, onClick = { showCreateProfile = false }) { Text(stringResource(R.string.cancel)) } }
+        CreateCredentialProfileDialog(
+            viewModel = viewModel,
+            onDismiss = { showCreateProfile = false },
+            onFeedback = { ok, msg -> authFeedbackOk = ok; authFeedback = msg },
         )
     }
 
     if (showCreateKey) {
-        var alias by remember { mutableStateOf("") }
-        // null: RSA on this phone; otherwise a key made on a security key.
-        var securityKeyType by remember { mutableStateOf<SkKeyType?>(null) }
-        var requirePin by remember { mutableStateOf(false) }
-
-        AlertDialog(
-            onDismissRequest = { showCreateKey = false },
-            title = { Text(stringResource(R.string.generate_cryptographic_keypair)) },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
-                ) {
-                    OutlinedTextField(value = alias, onValueChange = { alias = it }, label = { Text(stringResource(R.string.key_alias_name)) }, modifier = Modifier.fillMaxWidth())
-                    Text(stringResource(R.string.key_kind), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    listOf(
-                        null to R.string.key_kind_rsa,
-                        SkKeyType.Ed25519 to R.string.key_kind_ed25519_sk,
-                        SkKeyType.EcdsaP256 to R.string.key_kind_ecdsa_sk,
-                    ).forEach { (kind, label) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { securityKeyType = kind }
-                                .testTag("authKeys.kind.${kind?.name ?: "Rsa"}"),
-                        ) {
-                            RadioButton(selected = securityKeyType == kind, onClick = { securityKeyType = kind })
-                            Text(stringResource(label), fontSize = 13.sp)
-                        }
-                    }
-                    if (securityKeyType == null) {
-                        Text(stringResource(R.string.omniterm_will_generate_a_real_rsa), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        Text(stringResource(R.string.security_key_explainer), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().clickable { requirePin = !requirePin },
-                        ) {
-                            Checkbox(checked = requirePin, onCheckedChange = { requirePin = it }, modifier = Modifier.testTag("authKeys.requirePin"))
-                            Text(stringResource(R.string.security_key_require_pin), fontSize = 13.sp)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                // Keygen (especially RSA) runs for seconds. Keep the dialog open with a spinner in
-                // the button rather than dismissing immediately, which looked like nothing happened.
-                Button(
-                    enabled = alias.isNotBlank() && !viewModel.sshKeygenRunning,
-                    onClick = {
-                        val onSecurityKey = securityKeyType
-                        val done = { ok: Boolean, msg: String, priv: String?, pub: String? ->
-                            authFeedbackOk = ok
-                            authFeedback = msg
-                            if (ok && priv != null && pub != null) {
-                                generatedOnSecurityKey = onSecurityKey != null
-                                generatedKeyResult = Triple(alias, priv, pub)
-                            }
-                            showCreateKey = false
-                        }
-                        if (onSecurityKey == null) {
-                            viewModel.generateSshKey(alias, "RSA", done)
-                        } else {
-                            viewModel.generateSecurityKey(alias, onSecurityKey, requirePin, done)
-                        }
-                    }
-                ) {
-                    if (viewModel.sshKeygenRunning) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.generating))
-                    } else {
-                        Text(stringResource(R.string.generate_keys))
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !viewModel.sshKeygenRunning,
-                    onClick = { showCreateKey = false },
-                ) { Text(stringResource(R.string.cancel)) }
-            }
+        GenerateKeyDialog(
+            viewModel = viewModel,
+            onDismiss = { showCreateKey = false },
+            onGenerated = { generatedKeyResult = it },
+            onFinished = { ok, msg -> authFeedbackOk = ok; authFeedback = msg },
         )
     }
 
@@ -3585,62 +3468,8 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
         )
     }
 
-    generatedKeyResult?.let { (alias, priv, pub) ->
-        val copyToClipboard = rememberClipboardCopy()
-        AlertDialog(
-            onDismissRequest = { generatedKeyResult = null },
-            title = { Text(stringResource(R.string.generated_key, alias)) },
-            text = {
-                Column(modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (generatedOnSecurityKey) {
-                        Text(stringResource(R.string.security_key_file), fontWeight = FontWeight.Bold)
-                        Text(stringResource(R.string.security_key_file_explainer), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        Text(stringResource(R.string.warning_private_key_is_shown_only), color = OmniTheme.status.error, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text(stringResource(R.string.private_key), fontWeight = FontWeight.Bold)
-                    }
-                    OutlinedTextField(value = priv, onValueChange = {}, readOnly = true, modifier = Modifier.fillMaxWidth().height(150.dp), textStyle = androidx.compose.ui.text.TextStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 10.sp))
-                    Button(onClick = { copySensitiveClipboard(context, clipboardScope, "OmniTerm private key", priv) }) {
-                        Text(stringResource(if (generatedOnSecurityKey) R.string.copy_key_file else R.string.copy_private_key))
-                    }
-
-                    Text(stringResource(R.string.public_key), fontWeight = FontWeight.Bold)
-                    OutlinedTextField(value = pub, onValueChange = {}, readOnly = true, modifier = Modifier.fillMaxWidth().height(100.dp), textStyle = androidx.compose.ui.text.TextStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 10.sp))
-                    Button(onClick = { copyToClipboard(pub) }) { Text(stringResource(R.string.copy_public_key)) }
-
-                    Text(stringResource(R.string.install_on_your_server), fontWeight = FontWeight.Bold)
-                    Text(
-                        stringResource(R.string.the_server_only_accepts_this_key),
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    val installCmd = "mkdir -p ~/.ssh && chmod 700 ~/.ssh && " +
-                        "echo '${pub.trim()}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
-                    OutlinedTextField(
-                        value = installCmd,
-                        onValueChange = {},
-                        readOnly = true,
-                        modifier = Modifier.fillMaxWidth().height(100.dp),
-                        textStyle = androidx.compose.ui.text.TextStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 10.sp),
-                    )
-                    Button(onClick = { copyToClipboard(installCmd) }) { Text(stringResource(R.string.copy_install_command)) }
-                    Text(stringResource(R.string.from_a_computer_with_ssh_installed),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Button(
-                        onClick = {
-                            generatedKeyResult = null
-                            viewModel.openKeyInstall(keyAlias = alias)
-                        },
-                        modifier = Modifier.testTag("authKeys.generated.install"),
-                    ) { Text(stringResource(R.string.key_install_on_hosts)) }
-                }
-            },
-            confirmButton = {
-                Button(onClick = { generatedKeyResult = null }) { Text(stringResource(R.string.done)) }
-            }
-        )
+    generatedKeyResult?.let { generated ->
+        GeneratedKeyDialog(viewModel = viewModel, generated = generated, onDismiss = { generatedKeyResult = null })
     }
 }
 
