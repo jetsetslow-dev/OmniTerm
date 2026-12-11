@@ -32,8 +32,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -1325,6 +1333,9 @@ private fun FleetPushDialog(viewModel: AppViewModel, targetCount: Int, onPush: (
  * the labels are the window's ends. Without one, points are evenly spaced (a live sparkline).
  * [countText] replaces the "N samples" heading, and the chart is read out as what it holds.
  */
+/** A chart point picked by tap/drag inspection: normalized position plus the raw reading. */
+private data class InspectedChartPoint(val x: Float, val y: Float, val value: Float, val timestamp: Long?)
+
 @Composable
 fun MetricLineChart(
     points: List<Float>,
@@ -1347,6 +1358,45 @@ fun MetricLineChart(
             chartLayout(points.zip(timestamps) { value, ts -> TimedMetricPoint(ts, value) }, start, end, bucketMs, maxY)
         }
     }
+    // Tap/drag inspection: the nearest reading to the touch, shown in the header and marked
+    // on the chart. Cleared when the data changes under the finger.
+    var inspected by remember(points, timestamps, window) { mutableStateOf<InspectedChartPoint?>(null) }
+    fun inspectAt(fraction: Float): InspectedChartPoint? {
+        val f = fraction.coerceIn(0f, 1f)
+        if (window != null) {
+            val (start, end) = window
+            val span = (end - start).coerceAtLeast(1L).toFloat()
+            val candidate = points.zip(timestamps) { value, ts -> TimedMetricPoint(ts, value) }
+                .filter { it.timestamp in start..end }
+                .minByOrNull { kotlin.math.abs((it.timestamp - start) / span - f) } ?: return null
+            return InspectedChartPoint(
+                x = ((candidate.timestamp - start) / span).coerceIn(0f, 1f),
+                y = (candidate.value / maxY).coerceIn(0f, 1f),
+                value = candidate.value,
+                timestamp = candidate.timestamp,
+            )
+        }
+        if (points.isEmpty()) return null
+        val index = (f * (points.size - 1)).roundToInt().coerceIn(0, points.size - 1)
+        return InspectedChartPoint(
+            x = if (points.size == 1) 0f else index.toFloat() / (points.size - 1),
+            y = (points[index] / maxY).coerceIn(0f, 1f),
+            value = points[index],
+            timestamp = timestamps.getOrNull(index),
+        )
+    }
+    val inspectedPoint = inspected
+    val inspectedTime = remember(inspectedPoint?.timestamp, window) {
+        inspectedPoint?.timestamp?.let { ts ->
+            val span = window?.let { it.second - it.first } ?: 0L
+            val pattern = when {
+                span >= DAY_MS -> "MMM d HH:mm"
+                span < HOUR_MS -> "HH:mm:ss"
+                else -> "HH:mm"
+            }
+            SimpleDateFormat(pattern, Locale.getDefault()).apply { timeZone = TimeZone.getDefault() }.format(Date(ts))
+        }
+    }
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             // "1 samples" is the first thing shown after connecting to a host, which is exactly
@@ -1358,7 +1408,12 @@ fun MetricLineChart(
                 fontFamily = OmniFonts.mono,
             )
             Text(
-                points.lastOrNull()?.let { "${it.toInt()}$unit" } ?: "—",
+                if (inspectedPoint != null) {
+                    val base = "${inspectedPoint.value.toInt()}$unit"
+                    if (inspectedTime != null) "$base · $inspectedTime" else base
+                } else {
+                    points.lastOrNull()?.let { "${it.toInt()}$unit" } ?: "—"
+                },
                 fontSize = 10.sp, color = color, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold,
             )
         }
@@ -1384,7 +1439,21 @@ fun MetricLineChart(
                 )
             }
             val described = if (description != null) Modifier.semantics { contentDescription = description } else Modifier
-            Canvas(Modifier.fillMaxHeight().weight(1f).then(described)) {
+            Canvas(
+                Modifier.fillMaxHeight().weight(1f).then(described)
+                    .pointerInput(points, timestamps, window, maxY) {
+                        detectTapGestures { offset -> inspected = inspectAt(offset.x / size.width) }
+                    }
+                    .pointerInput(points, timestamps, window, maxY) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset -> inspected = inspectAt(offset.x / size.width) },
+                            onHorizontalDrag = { change, _ ->
+                                inspected = inspectAt(change.position.x / size.width)
+                                change.consume()
+                            },
+                        )
+                    },
+            ) {
                 // Spans with no data, under everything else.
                 layout?.gaps?.forEach { (from, to) ->
                     drawRect(gapShade, topLeft = Offset(from * size.width, 0f), size = Size((to - from) * size.width, size.height))
@@ -1419,6 +1488,13 @@ fun MetricLineChart(
                         if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                     }
                     drawPath(path, color = color, style = Stroke(width = 1.5.dp.toPx()))
+                }
+                inspected?.let { p ->
+                    val x = p.x * size.width
+                    val y = size.height - p.y * size.height
+                    drawLine(color.copy(alpha = 0.5f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx())
+                    drawCircle(color.copy(alpha = 0.25f), radius = 5.dp.toPx(), center = Offset(x, y))
+                    drawCircle(color, radius = 3.dp.toPx(), center = Offset(x, y))
                 }
             }
         }
