@@ -149,6 +149,8 @@ jobs:
 
       # CodeQL already assembles both debug APK flavors on every PR for compiler tracing. Keep one
       # Gradle process here for the complementary unit/lint gate and publish its diagnostic scan.
+      # Screenshot tests compare against their committed pictures (Roborazzi's verify mode): without
+      # it they draw and check nothing, as the greeting golden saved as text showed (2026-11-30).
       - name: Run unit tests and Android lint
         run: >-
           ./gradlew
@@ -156,6 +158,7 @@ jobs:
           lintOpenSourceDebug lintPlayStoreDebug
           --no-daemon --no-configuration-cache
           -Dorg.gradle.jvmargs=-Xmx4g
+          -Proborazzi.test.verify=true
           -Domniterm.publishScan=true
 
       # A test that depends on timing can pass once here and fail on main afterwards, as
@@ -168,7 +171,7 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           ./scripts/repeat-changed-tests.sh --base "$BASE_SHA" --runs 5 -- \
-            --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx4g
+            --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx4g -Proborazzi.test.verify=true
 
       - name: Delete debug keystore
         if: always()
@@ -209,7 +212,7 @@ jobs:
         run: |
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           ./scripts/repeat-changed-tests.sh --base "$BASE_SHA" --runs 5 --cpus 1 -- \
-            --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx4g
+            --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx4g -Proborazzi.test.verify=true
 
       - name: Delete debug keystore
         if: always()

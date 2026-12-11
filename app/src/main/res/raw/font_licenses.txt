@@ -2,9 +2,14 @@ JetBrains Mono
 Copyright 2020 The JetBrains Mono Project Authors
 (https://github.com/JetBrains/JetBrainsMono)
 
-Oxanium
-Copyright 2019 The Oxanium Project Authors
-(https://github.com/sevmeyer/oxanium)
+Public Sans
+Copyright 2015 The Public Sans Project Authors
+(https://github.com/uswds/public-sans)
+Public Sans is a modified version of Libre Franklin
+(https://github.com/impallari/Libre-Franklin). The modifications by the
+U.S. General Services Administration are dedicated to the public domain
+under CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/); the
+combined font is used under the SIL Open Font License, Version 1.1.
 
 Both fonts are licensed under the SIL Open Font License, Version 1.1.
 

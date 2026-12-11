@@ -102,6 +102,17 @@ fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 95
 
+[suite.theme-tour]
+# The main screens in all five app themes, saved as pictures (tour-*.png in the app's files
+# folder) for a person to look at after a change to the look; the terminal leg prints the 16 ANSI
+# colours in each theme. A picture tool first, a regression suite second: it fails only if a
+# screen does not open.
+run = "E2eThemeTourTest"
+args = ["omniterm_e2e_theme_tour=yes", "tour_label=default", "terminal=yes"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 180
+
 [suite.applock-window]
 run = "E2eAppLockWindowTest"
 args = ["omniterm_e2e_applock_window=yes"]
@@ -625,7 +636,7 @@ suites = ["ping", "crash-smoke"]
 suites = ["applock-window", "crash-smoke", "app-lock-biometric-cancel-pin", "biometric-prompt-visual"]
 
 [area.theme]
-suites = ["colours", "app-surfaces", "crash-smoke"]
+suites = ["colours", "app-surfaces", "theme-tour", "crash-smoke"]
 
 [area.fleet]
 suites = ["fleet-tags", "host-sort", "ux-screens", "crash-smoke", "automation", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet"]

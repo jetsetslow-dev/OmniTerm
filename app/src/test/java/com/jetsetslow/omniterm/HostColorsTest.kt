@@ -30,7 +30,7 @@ class HostColorsTest {
 
     @Test
     fun hostChoicesDoNotClusterAroundTheSameHue() {
-        for (background in listOf(OmniColors.bg2, Color.White)) {
+        for (background in listOf(OmniColors.defaultHostSurface, Color.White)) {
             val choices = OmniColors.namedHostColors(background)
             choices.forEachIndexed { i, (name, color) ->
                 choices.drop(i + 1).forEach { (otherName, other) ->
@@ -104,7 +104,7 @@ class HostColorsTest {
             "pink" to "Pink", "Default" to "Default", "" to "Default", "unknown" to "Default", "Slate" to "Slate",
         )
         expected.forEach { (saved, name) -> assertEquals(saved, name, OmniColors.hostColorName(saved)) }
-        for (background in listOf(OmniColors.bg2, Color.White)) {
+        for (background in listOf(OmniColors.defaultHostSurface, Color.White)) {
             val colors = OmniColors.namedHostColors(background).toMap()
             expected.filterValues { it != "Default" }.forEach { (saved, name) ->
                 assertEquals(colors.getValue(name), getServerColor(host(7, color = saved), background))
@@ -129,7 +129,7 @@ class HostColorsTest {
     @Test
     fun aHostOnDefaultIsColouredByItsIdSoARenameKeepsItsColour() {
         val web = host(3, name = "web")
-        for (background in listOf(OmniColors.bg2, Color.White)) {
+        for (background in listOf(OmniColors.defaultHostSurface, Color.White)) {
             assertEquals(getServerColor(web, background), getServerColor(web.copy(name = "web renamed"), background))
             assertNotEquals("neighbouring hosts differ", getServerColor(web, background), getServerColor(host(4, name = "web"), background))
             assertTrue(getServerColor(web, background) in OmniColors.namedHostColors(background).map { it.second })
@@ -141,7 +141,7 @@ class HostColorsTest {
     @Test
     fun cardsHoldingOnlyAHostIdShowTheHostsOwnColour() {
         val servers = listOf(host(1, color = "Pink"), host(2))
-        for (background in listOf(OmniColors.bg2, Color.White)) {
+        for (background in listOf(OmniColors.defaultHostSurface, Color.White)) {
             assertEquals(OmniColors.serverAccent("Rose", 1, background), hostAccent(servers, 1, background))
             assertEquals(getServerColor(servers[1], background), hostAccent(servers, 2, background))
             assertEquals("A host no longer listed keeps its ID", OmniColors.hostColor(9, background), hostAccent(servers, 9, background))

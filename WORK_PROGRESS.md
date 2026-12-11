@@ -866,6 +866,14 @@ touching.
 The record of this pull request, from main after #162: two crashes the owner hit on the
 v0.9.300-main.1 prerelease (Samsung SM-S918B, Android 17), and two changes that make a crash report
 easy to send. Lane: app fix. Review and merge remain the owner's.
+- The app's text is set in Public Sans and data (addresses, values, commands) in JetBrains Mono, both
+  bundled, so Android and iOS will look alike; the Oxanium display face is gone.
+- New colours in every theme: calm greys, one teal accent for the selected tab and main actions, and
+  green, amber and red only for state. Dark is a very dark grey; AMOLED's page and bars are black
+  with rows a faint step up. High Contrast keeps its 7:1 colours.
+- The terminal: red, magenta and grey text read clearly on dark terminals (they were 2.3 to 4.1:1),
+  High Contrast Light has its own colours at 7:1, and the extra keys are quiet, with a latched Ctrl,
+  Alt or Shift shown in the accent.
 
 ## User-visible changes
 
@@ -1005,6 +1013,38 @@ API 35 emulator (AVD `paste-api35`, serial `emulator-5584`, Gboard), the reposit
 - During an earlier device batch the emulator itself crashed twice in its SwiftShader renderer
   ("Failed to find ColorBuffer"), once as the suite started; the suite then ran on a restart with
   the guest's Vulkan off. An emulator fault, not the app's.
+### Phase 1: tokens and the terminal's colours
+
+- `ui/theme`: `OmniPalette.kt` (one palette per theme, mapped onto Material's roles and the status
+  colours, with a grey `bar` role), `Type.kt` (the type scale from two families), `Fonts.kt` (Public
+  Sans and JetBrains Mono from resources), `Shape.kt` (radii and spacing), `OmniMotion.kt` (press,
+  expand, sheet and metric timings added). The neon primitives in `Color.kt` are gone; it keeps the
+  host palette (`Math.floorMod` became `mod`).
+- `ThemePortabilityTest`: nothing Android- or JVM-only in `ui/theme` outside `Theme.kt` and
+  `Fonts.kt`, with a planted-violation control. `ThemeContrastTest`: every role pair of every theme
+  (text 4.5:1, High Contrast main text 7:1, edges and bars 3:1), with a broken-palette control.
+- Terminal: the audit table is in `docs/design/UI_DIRECTION.md` section 4.6; `TerminalPaletteTest`
+  checks every scheme in every theme (Solarized excepted by design), with xterm's own colours as the
+  control. One list of schemes (`TERMINAL_SCHEMES`) replaces the two copies of the key set in
+  `AppViewModel` and the list in Settings.
+- Screenshot tests now compare against their pictures in PR Check, its repeats and the gate
+  (`-Proborazzi.test.verify=true`, kept by `scripts/test-workflow-guards.sh`);
+  `ThemeTokensScreenshotTest` draws the tokens in all five themes.
+- Public Sans is credited in `NOTICE.md`, `THIRD_PARTY_NOTICES.md` and `res/raw/font_licenses.txt`,
+  with xterm's and Solarized's colours.
+- Taken onto current main (2026-12-11, branch `ui-console-phase1`): the tracked diff applied with
+  only three conflicts (the backlog, the gate script and its workflow guards), each resolved by
+  keeping main's newer structure and adding the verify flag and the `check_screenshots` guard to
+  it. Validation: the seven theme test classes pass in verify mode (34 tests, 0 skipped); swapping
+  the dark golden over the light one fails `light()` and was restored; the theme tour on the API 35
+  emulator saved all 40 pictures at font scale 1.0 and 40 at 2.0 (all five themes, eight screens),
+  inspected by eye (`unitUI-2026-11-30/phase1/` in the private handover); the debug APK grows by
+  106,256 bytes against main (three Public Sans faces in, Oxanium out). The push gate's device
+  step failed on two instrumentation tests that also fail on unmodified main in this environment
+  (`AppLockLifecycleIntegrationTest` relock times out on a clean main install too;
+  `GlobalAlertsPopupTest` failed once in the full package and passes alone on both), so they are
+  not this change's; every other gate step passed. The tour test itself was adapted to the paste
+  confirmation and the navigation decision dialogs that landed after it was written.
 
 # Fix round: the owner's 2026-11-22 report
 

@@ -236,7 +236,7 @@ fun ScoreRing(score: Int, modifier: Modifier = Modifier, size: Dp = 44.dp, conte
         Text(
             if (score < 0) "—" else "$score",
             color = color,
-            fontFamily = OmniFonts.display,
+            fontFamily = OmniFonts.ui,
             fontWeight = FontWeight.Bold,
             fontSize = (size.value * 0.30f).sp,
         )
@@ -571,7 +571,7 @@ fun OmniAppBar(
             Spacer(Modifier.width(8.dp))
             Text(stringResource(R.string.omniterm_2),
                 color = MaterialTheme.colorScheme.onSurface,
-                fontFamily = OmniFonts.display,
+                fontFamily = OmniFonts.ui,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
                 letterSpacing = 2.sp,
@@ -711,7 +711,7 @@ fun OmniLandscapeNav(
             Text(
                 "OT",
                 color = selected,
-                fontFamily = OmniFonts.display,
+                fontFamily = OmniFonts.ui,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.5.sp,
             )
