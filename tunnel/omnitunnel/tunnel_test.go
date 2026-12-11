@@ -1,6 +1,7 @@
 package omnitunnel
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -218,6 +219,48 @@ func TestAWrongPeerKeyNeverConnects(t *testing.T) {
 	}
 	if tun.LastHandshake() != 0 {
 		t.Fatal("no handshake")
+	}
+}
+
+// blockingResolver never answers until released: the phone's DNS on a dead network.
+type blockingResolver struct{ release chan struct{} }
+
+func (r blockingResolver) Resolve(host string) (string, error) {
+	<-r.release
+	return "127.0.0.1", nil
+}
+
+func TestAResolverThatNeverAnswersStopsTheDialLookup(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	w := &wireGuard{resolver: blockingResolver{release}}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := w.lookup(ctx, "box.lab")
+	if err == nil || !strings.Contains(err.Error(), "box.lab could not be found") {
+		t.Fatalf("lookup: %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("lookup waited %v for a resolver that never answered", time.Since(start))
+	}
+}
+
+func TestAResolverThatNeverAnswersStopsTheStart(t *testing.T) {
+	old := wireGuardResolveTimeout
+	wireGuardResolveTimeout = 100 * time.Millisecond
+	defer func() { wireGuardResolveTimeout = old }()
+	release := make(chan struct{})
+	defer close(release)
+	client := newKeys(t)
+	p := startPeer(t, client)
+	start := time.Now()
+	_, err := StartWireGuard(clientConf(client, p, "peer.lab", ""), blockingResolver{release})
+	if err == nil || !strings.Contains(err.Error(), "peer.lab could not be found") {
+		t.Fatalf("start: %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("start waited %v for a resolver that never answered", time.Since(start))
 	}
 }
 

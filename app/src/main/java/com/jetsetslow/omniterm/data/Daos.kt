@@ -140,6 +140,12 @@ interface SshKeyDao {
     @Query("SELECT * FROM ssh_keys ORDER BY alias ASC")
     suspend fun getAllKeys(): List<SshKeyEntity>
 
+    @Query("SELECT * FROM ssh_keys WHERE alias = :alias LIMIT 1")
+    suspend fun getByAlias(alias: String): SshKeyEntity?
+
+    @Query("SELECT * FROM ssh_keys WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Int): SshKeyEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertKey(key: SshKeyEntity)
 
@@ -380,6 +386,9 @@ interface KubeClusterDao {
     @Query("SELECT * FROM kube_clusters ORDER BY name COLLATE NOCASE ASC")
     suspend fun getAllKubeClusters(): List<KubeClusterEntity>
 
+    @Query("SELECT * FROM kube_clusters WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Int): KubeClusterEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertKubeCluster(cluster: KubeClusterEntity): Long
 
@@ -439,6 +448,9 @@ interface NetworkShareDao {
 
     @Query("SELECT * FROM network_shares ORDER BY name ASC")
     suspend fun getAllNetworkShares(): List<NetworkShareEntity>
+
+    @Query("SELECT * FROM network_shares WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Int): NetworkShareEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNetworkShare(share: NetworkShareEntity): Long

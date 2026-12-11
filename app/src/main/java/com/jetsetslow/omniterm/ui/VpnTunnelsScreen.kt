@@ -175,6 +175,8 @@ internal fun TunnelCard(
     onDelete: () -> Unit,
 ) {
     val tailscale = tunnel.kind == TunnelKinds.TAILSCALE
+    var signInError by remember(tunnel.id) { mutableStateOf<String?>(null) }
+    val noBrowser = stringResource(R.string.no_app_on_this_device_can)
     OmniCard(modifier = Modifier.fillMaxWidth().testTag("vpn.item.${tunnel.id}")) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(tunnel.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -231,7 +233,13 @@ internal fun TunnelCard(
                 val signIn = status?.authUrl.orEmpty()
                 if (tailscale && signIn.isNotEmpty()) {
                     val uri = LocalUriHandler.current
-                    TextButton(onClick = { runCatching { uri.openUri(signIn) } }, modifier = Modifier.testTag("vpn.signin.${tunnel.id}")) {
+                    TextButton(
+                        onClick = {
+                            runCatching { uri.openUri(signIn) }
+                                .onFailure { signInError = noBrowser }
+                        },
+                        modifier = Modifier.testTag("vpn.signin.${tunnel.id}"),
+                    ) {
                         Text(stringResource(R.string.vpn_ts_sign_in))
                     }
                 }
@@ -247,6 +255,9 @@ internal fun TunnelCard(
                 TextButton(onClick = onDelete, modifier = Modifier.testTag("vpn.delete.${tunnel.id}")) {
                     Text(stringResource(R.string.vpn_delete), color = MaterialTheme.colorScheme.error)
                 }
+            }
+            signInError?.let {
+                Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("vpn.signinError.${tunnel.id}"))
             }
         }
     }

@@ -209,6 +209,45 @@ class ShareTunnelEditorRobolectricTest {
         }
     }
 
+    @Test
+    fun anNfsShareCardShowsTheSaveOnlyChipAndAnSmbShareDoesNot() {
+        compose.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                Column {
+                    card(NetworkShareEntity(id = NFS_SHARE, name = "exports", protocol = "NFS", address = "nas.invalid", port = 2049, sharePath = "exports", lastStatus = "online"), null) {}
+                    card(NetworkShareEntity(id = THROUGH, name = "media", address = "nas.invalid", sharePath = "media", tunnelId = HOME, lastStatus = "online"), null) {}
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNode(hasTestTag("share.saveOnly.$NFS_SHARE"), useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Save only — can't browse yet").assertExists()
+        assertEquals(
+            "only the save-only protocol carries the chip",
+            0,
+            compose.onAllNodes(hasTestTag("share.saveOnly.$THROUGH")).fetchSemanticsNodes().size,
+        )
+    }
+
+    @Test
+    fun theShareEditorNotesThatAnNfsShareCanOnlyBeSaved() {
+        compose.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                NetworkShareDialog(
+                    initial = NetworkShareEntity(id = NFS_SHARE, name = "exports", protocol = "NFS", address = "nas.invalid", port = 2049, sharePath = "exports"),
+                    protocols = listOf("SMB", "FTP", "SFTP", "NFS", "WEBDAV", "CUSTOM"),
+                    credentialProfiles = emptyList(),
+                    tunnels = TUNNELS,
+                    defaultPort = { 2049 },
+                    onDismiss = {},
+                    onSave = {},
+                )
+            }
+        }
+        compose.onNodeWithTag("share.saveOnlyNote").performScrollTo()
+            .assert(hasText("Save only — can't browse yet", substring = true))
+    }
+
     private fun save() = compose.onNode(hasText("Save") and hasClickAction())
 
     private fun badges() = compose.onAllNodesWithContentDescription("Connected through tunnel office-wg", useUnmergedTree = true).fetchSemanticsNodes().size
@@ -225,6 +264,7 @@ class ShareTunnelEditorRobolectricTest {
         const val THROUGH = 11
         const val DOWN = 12
         const val DIRECT = 13
+        const val NFS_SHARE = 21
         const val REASON = "Tunnel \"office-wg\" is not signed in. Sign it in under Tools, VPN tunnels."
         val TUNNELS = listOf(
             TunnelEntity(id = HOME, name = "office-wg", config = ""),

@@ -1,5 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -17,8 +19,13 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -542,6 +549,13 @@ internal fun NetworkShareCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (share.protocol.uppercase(Locale.ROOT) in setOf("NFS", "CUSTOM")) {
+                OmniTag(
+                    stringResource(R.string.share_save_only_chip),
+                    modifier = Modifier.testTag("share.saveOnly.${share.id}"),
+                    color = OmniTheme.status.warn,
+                )
+            }
             Text(
                 shareUri(share),
                 fontFamily = OmniFonts.mono,
@@ -595,7 +609,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
 
-    var pendingDownloadName by remember { mutableStateOf<String?>(null) }
+    var pendingDownloadName by rememberSaveable { mutableStateOf<String?>(null) }
     val downloadLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
@@ -607,8 +621,8 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     // so a big multi-file upload/download warns identically on both browsers.
     val largeBatchFileThreshold = viewModel.sftpLargeBatchFileThreshold
     val largeBatchBytesThreshold = viewModel.sftpLargeBatchBytesThreshold
-    var pendingLargeUploadUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
-    var pendingLargeDownloadConfirm by remember { mutableStateOf(false) }
+    var pendingLargeUploadUris by rememberSaveable(saver = listSaver(save = { state -> state.value.map(android.net.Uri::toString) }, restore = { saved -> mutableStateOf(saved.map(android.net.Uri::parse)) })) { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    var pendingLargeDownloadConfirm by rememberSaveable { mutableStateOf(false) }
 
     val uploadLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
@@ -1436,6 +1450,14 @@ internal fun NetworkShareDialog(
                         }
                     }
                 }
+                if (protocol.uppercase(Locale.ROOT) in setOf("NFS", "CUSTOM")) {
+                    Text(
+                        stringResource(R.string.share_save_only_note),
+                        fontSize = 12.sp,
+                        color = OmniTheme.status.warn,
+                        modifier = Modifier.fillMaxWidth().testTag("share.saveOnlyNote"),
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text(stringResource(R.string.address)) }, modifier = Modifier.weight(1f), singleLine = true, colors = omniTextFieldColors())
                     OutlinedTextField(
@@ -1653,8 +1675,8 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     var renameInput by remember { mutableStateOf("") }
 
     var selectedFileForOption by remember { mutableStateOf<SftpFile?>(null) }
-    var pendingLargeDownloadConfirm by remember { mutableStateOf(false) }
-    var pendingLargeUploadUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    var pendingLargeDownloadConfirm by rememberSaveable { mutableStateOf(false) }
+    var pendingLargeUploadUris by rememberSaveable(saver = listSaver(save = { state -> state.value.map(android.net.Uri::toString) }, restore = { saved -> mutableStateOf(saved.map(android.net.Uri::parse)) })) { mutableStateOf<List<android.net.Uri>>(emptyList()) }
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     PasteConflictDialog(viewModel)
@@ -1670,7 +1692,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     }
 
     // Real download-to-device: remember which remote file the SAF picker is saving.
-    var pendingDownloadName by remember { mutableStateOf<String?>(null) }
+    var pendingDownloadName by rememberSaveable { mutableStateOf<String?>(null) }
     val downloadLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
@@ -1696,7 +1718,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
     ) { uris -> uploadFromDevice(uris) }
 
-    var pendingFolderDownloadNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingFolderDownloadNames by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     val downloadFolderLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -1766,16 +1788,16 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         ) {
                             Icon(Icons.Filled.Download, contentDescription = stringResource(R.string.download_selected_files))
                         }
-                        IconButton(onClick = { viewModel.sftpClipSelection(move = false) }) {
+                        IconButton(enabled = !viewModel.sftpOpRunning, onClick = { viewModel.sftpClipSelection(move = false) }) {
                             Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy))
                         }
-                        IconButton(onClick = { viewModel.sftpClipSelection(move = true) }) {
+                        IconButton(enabled = !viewModel.sftpOpRunning, onClick = { viewModel.sftpClipSelection(move = true) }) {
                             Icon(Icons.Filled.ContentCut, contentDescription = stringResource(R.string.cut))
                         }
                         // Compress selection → archive (format chosen from a small menu).
                         Box {
                             var archiveMenu by remember { mutableStateOf(false) }
-                            IconButton(onClick = { archiveMenu = true }) {
+                            IconButton(enabled = !viewModel.sftpOpRunning, onClick = { archiveMenu = true }) {
                                 Icon(Icons.Filled.Archive, contentDescription = stringResource(R.string.compress_to_archive))
                             }
                             OverflowDropdownMenu(expanded = archiveMenu, onDismissRequest = { archiveMenu = false }) {
@@ -1807,7 +1829,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 }
                             }
                         }
-                        IconButton(onClick = {
+                        IconButton(enabled = !viewModel.sftpOpRunning, onClick = {
                             val count = viewModel.sftpSelected.size
                             confirm.ask(
                                 confirm.str(R.string.delete_item_s_2, count),
@@ -2348,13 +2370,20 @@ fun SftpFilesTab(viewModel: AppViewModel) {
             }
         } else if (filesList.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.empty_directory), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    viewModel.sftpError ?: stringResource(R.string.empty_directory),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         } else if (displayedFiles.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 Text(stringResource(R.string.no_matches_in_this_folder), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
+            Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            if (viewModel.sftpLoading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
             OverflowLazyColumn(
                 state = fileListState,
                 modifier = Modifier
@@ -2372,7 +2401,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 onClick = {
                                     when {
                                         selectionMode -> viewModel.sftpToggleSelect(file.name)
-                                        file.isDirectory -> viewModel.sftpCd(file.name)
+                                        file.isDirectory -> if (!viewModel.sftpLoading) viewModel.sftpCd(file.name)
                                         else -> selectedFileForOption = file
                                     }
                                 },
@@ -2657,6 +2686,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                     TextButton(onClick = { selectedFileForOption = null }) { Text(stringResource(R.string.dismiss)) }
                 }
             )
+            }
         }
 
         // NOTE: The full-screen text editor is hosted at the top level in MainAppScreen (above
@@ -2754,10 +2784,24 @@ fun SftpFilesTab(viewModel: AppViewModel) {
 @Composable
 private fun SftpSplitHandle(onReset: () -> Unit, onDrag: (Float) -> Unit) {
     val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val stepPx = with(density) { 24.dp.toPx() }
+    val resizeLabel = stringResource(R.string.split_resize_cd)
+    val growLabel = stringResource(R.string.split_grow_first)
+    val shrinkLabel = stringResource(R.string.split_shrink_first)
+    val resetLabel = stringResource(R.string.split_reset_even)
     Box(
         Modifier
             .fillMaxWidth()
-            .height(22.dp)
+            .height(32.dp)
+            .semantics {
+                contentDescription = resizeLabel
+                customActions = listOf(
+                    CustomAccessibilityAction(growLabel) { onDrag(stepPx); true },
+                    CustomAccessibilityAction(shrinkLabel) { onDrag(-stepPx); true },
+                    CustomAccessibilityAction(resetLabel) { onReset(); true },
+                )
+            }
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragStart = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
@@ -2936,6 +2980,7 @@ private fun formatEta(seconds: Int): String = when {
 @Composable
 fun SftpTransfersTab(viewModel: AppViewModel) {
     var confirmClearTransfers by remember { mutableStateOf(false) }
+    var confirmCancelAllTransfers by remember { mutableStateOf(false) }
     val hasRunningTransfers = viewModel.sftpTransfers.any { it.status == SftpTransferStatus.InProgress }
     if (viewModel.sftpTransfers.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2946,7 +2991,13 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.transfer_log_feed), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (hasRunningTransfers) {
-                    Text(stringResource(R.string.cancel_all), fontSize = 11.sp, color = OmniTheme.status.warn, modifier = Modifier.clickable { viewModel.cancelAllRunningTransfers() })
+                    TextButton(
+                        onClick = { confirmCancelAllTransfers = true },
+                        modifier = Modifier.testTag("sftp.transfers.cancelAll"),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        Text(stringResource(R.string.cancel_all), fontSize = 11.sp, color = OmniTheme.status.warn)
+                    }
                 } else {
                     Text(stringResource(R.string.clear_logs), fontSize = 11.sp, color = OmniTheme.status.error, modifier = Modifier.clickable { confirmClearTransfers = true })
                 }
@@ -3057,6 +3108,26 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearTransfers = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
+    if (confirmCancelAllTransfers) {
+        AlertDialog(
+            onDismissRequest = { confirmCancelAllTransfers = false },
+            title = { Text(stringResource(R.string.cancel_all_transfers_title)) },
+            text = { Text(stringResource(R.string.cancel_all_transfers_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.cancelAllRunningTransfers()
+                        confirmCancelAllTransfers = false
+                    },
+                    modifier = Modifier.testTag("sftp.transfers.cancelAll.confirm"),
+                ) { Text(stringResource(R.string.cancel_all), color = OmniTheme.status.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCancelAllTransfers = false }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }

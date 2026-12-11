@@ -510,14 +510,33 @@ private fun CronScheduleDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
-    var name by remember(initial?.raw) { mutableStateOf(initial?.command?.substringAfter("# OmniTerm:", "")?.trim()?.takeIf { it.isNotBlank() } ?: "") }
-    var command by remember(initial?.raw) { mutableStateOf(initial?.command?.substringBefore("# OmniTerm:")?.trim() ?: "") }
+    val seedName = initial?.command?.substringAfter("# OmniTerm:", "")?.trim()?.takeIf { it.isNotBlank() } ?: ""
+    val seedCommand = initial?.command?.substringBefore("# OmniTerm:")?.trim() ?: ""
+    val seedMinute = initial?.expression?.cronPart(0) ?: "0"
+    val seedHour = initial?.expression?.cronPart(1) ?: "2"
+    val seedDay = initial?.expression?.cronPart(2) ?: "*"
+    val seedMonth = initial?.expression?.cronPart(3) ?: "*"
+    val seedWeekday = initial?.expression?.cronPart(4) ?: "*"
+    var name by remember(initial?.raw) { mutableStateOf(seedName) }
+    var command by remember(initial?.raw) { mutableStateOf(seedCommand) }
     var preset by remember(initial?.raw) { mutableStateOf(cronPresetFor(initial?.expression)) }
-    var minute by remember(initial?.raw) { mutableStateOf(initial?.expression?.cronPart(0) ?: "0") }
-    var hour by remember(initial?.raw) { mutableStateOf(initial?.expression?.cronPart(1) ?: "2") }
-    var day by remember(initial?.raw) { mutableStateOf(initial?.expression?.cronPart(2) ?: "*") }
-    var month by remember(initial?.raw) { mutableStateOf(initial?.expression?.cronPart(3) ?: "*") }
-    var weekday by remember(initial?.raw) { mutableStateOf(initial?.expression?.cronPart(4) ?: "*") }
+    var minute by remember(initial?.raw) { mutableStateOf(seedMinute) }
+    var hour by remember(initial?.raw) { mutableStateOf(seedHour) }
+    var day by remember(initial?.raw) { mutableStateOf(seedDay) }
+    var month by remember(initial?.raw) { mutableStateOf(seedMonth) }
+    var weekday by remember(initial?.raw) { mutableStateOf(seedWeekday) }
+    val confirm = rememberConfirm()
+    ConfirmHost(confirm)
+    val discardSubject = stringResource(R.string.discard_subject_cron_entry)
+    val dirty = name != seedName || command != seedCommand || minute != seedMinute ||
+        hour != seedHour || day != seedDay || month != seedMonth || weekday != seedWeekday
+    fun attemptDismiss() {
+        if (dirty) {
+            confirm.askDiscardUnsavedEdits(discardSubject) { onDismiss() }
+        } else {
+            onDismiss()
+        }
+    }
 
     fun applyPreset(next: String) {
         preset = next
@@ -537,7 +556,7 @@ private fun CronScheduleDialog(
         isCronPartValid(weekday, 0, 7)
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { attemptDismiss() },
         title = { Text(title) },
         text = {
             Column(
@@ -587,7 +606,7 @@ private fun CronScheduleDialog(
                 },
             ) { Text(stringResource(R.string.save)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = { TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
@@ -1106,6 +1125,16 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
     ConfirmHost(confirm)
 
     Column(modifier = Modifier.fillMaxSize()) {
+        val servicesError = viewModel.servicesError
+        if (servicesError != null && simServices.isEmpty() && !viewModel.servicesLoading) {
+            RemoteErrorPanel(
+                title = stringResource(R.string.monitor_services_failed),
+                error = servicesError,
+                hint = null,
+                onRetry = { viewModel.loadServices() },
+            )
+            return@Column
+        }
         if (viewModel.servicesUnsupported && simServices.isEmpty() && !viewModel.servicesLoading) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
@@ -1279,9 +1308,15 @@ fun LogsTab(viewModel: AppViewModel) {
             }
         }
 
-        // A host with no journalctl/logread/syslog (BSD, some minimal images) would otherwise show
-        // an indistinguishable empty pane — say why instead.
-        if (viewModel.logsUnsupported && loadedLogs.isEmpty()) {
+        val logsError = viewModel.logsError
+        if (logsError != null && loadedLogs.isEmpty()) {
+            RemoteErrorPanel(
+                title = stringResource(R.string.monitor_logs_failed),
+                error = logsError,
+                hint = null,
+                onRetry = { viewModel.loadLogs(viewModel.logFilterType) },
+            )
+        } else if (viewModel.logsUnsupported && loadedLogs.isEmpty()) {
             Box(
                 modifier = Modifier.fillMaxWidth().weight(1f).background(Color.Black),
                 contentAlignment = Alignment.Center,

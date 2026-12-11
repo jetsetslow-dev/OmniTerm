@@ -26,7 +26,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -120,7 +119,7 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
             }
             Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        OverflowDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(
                 text = { Text(viaHost, fontSize = 13.sp) },
                 onClick = {
@@ -252,6 +251,7 @@ private fun KubeErrorPanel(viewModel: AppViewModel, serverId: Int, error: String
     RemoteErrorPanel(
         title = stringResource(R.string.kube_could_not_reach_cluster),
         error = error,
+        onRetry = { viewModel.loadKubernetes(viewModel.servers.value.firstOrNull { it.id == serverId }) },
         hint = when {
             error == Kube.NO_KUBECTL -> stringResource(R.string.kube_install_hint)
             hint == Kube.Hint.K3sRootOnly -> stringResource(R.string.kube_k3s_root_only_hint)
@@ -387,7 +387,7 @@ private fun KubePicker(
             }
             Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        OverflowDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             options.forEach { (pick, text) ->
                 DropdownMenuItem(
                     text = { Text(text, fontFamily = OmniFonts.mono, fontSize = 13.sp) },
@@ -496,7 +496,7 @@ private fun PodShellButton(enabled: Boolean, containers: List<String>, onOpen: (
             small = true,
             enabled = enabled,
         )
-        DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+        OverflowDropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
             Text(
                 stringResource(R.string.kube_choose_container),
                 fontSize = 11.sp,

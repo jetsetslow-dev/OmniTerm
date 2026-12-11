@@ -167,7 +167,7 @@ object HostChecks {
                 if (head.groupValues[2] == "inactive") problems += "$array (inactive)"
                 continue
             }
-            val members = Regex("""\[\d+/\d+]\s*\[([U_]+)]""").find(line)?.groupValues?.get(1) ?: continue
+            val members = Regex("""\[\d+/\d+\]\s*\[([U_]+)\]""").find(line)?.groupValues?.get(1) ?: continue
             if ('_' in members && array != null) problems += "$array (degraded)"
         }
         return problems.distinct()

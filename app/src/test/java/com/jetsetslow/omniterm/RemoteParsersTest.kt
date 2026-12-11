@@ -500,4 +500,186 @@ class RemoteParsersTest {
         // Unicode passes through untouched.
         assertEquals("'café_日本'", q.invoke("café_日本"))
     }
+
+    @Test
+    fun parsesOpenRcServices() {
+        val svcs = RemoteParsers.parseServices("---OPENRC---\n  sshd  [  started  ]\n  cron  [  crashed  ]\n* runlevel headers do not match\n")
+        assertEquals(listOf("sshd", "cron"), svcs.map { it.name })
+        assertEquals("running", svcs[0].status)
+        assertEquals("failed", svcs[1].status)
+    }
+
+    @Test
+    fun mdArrayProblemsReadBracketedMemberState() {
+        val problems = com.jetsetslow.omniterm.data.HostChecks.mdArrayProblems(
+            listOf("md0 : active raid1 sda[0] sdb[1]", "      [2/2] [U_]"))
+        assertEquals(listOf("md0 (degraded)"), problems)
+    }
+
+    @Test
+    fun proxmoxAcceptsBracketedIpv6Host() {
+        val base = com.jetsetslow.omniterm.data.ProxmoxServerEntity(
+            name = "pve", host = "[2001:db8::1]", tokenId = "root@pam!phone", tokenSecret = "secret")
+        assertNull(com.jetsetslow.omniterm.data.Proxmox.problem(base))
+        assertNull(com.jetsetslow.omniterm.data.Proxmox.problem(base.copy(host = "2001:db8::1")))
+    }
+
+    @Test
+    fun parsesRfc3164Journal() {
+        val logs = RemoteParsers.parseJournal("May 30 10:41:22 myhost sshd[123]: Accepted publickey for deploy")
+        assertEquals(1, logs.size)
+        assertEquals("10:41:22", logs[0].time)
+        assertEquals("sshd", logs[0].source)
+        assertContainsMsg(logs[0].message, "Accepted publickey")
+    }
+
+    @Test
+    fun parsesLogreadCtimeJournal() {
+        val logs = RemoteParsers.parseJournal("Wed May 30 10:41:22 2026 daemon.err nginx[9]: connect() failed (111: refused)")
+        assertEquals(1, logs.size)
+        assertEquals("10:41:22", logs[0].time)
+        assertEquals("nginx", logs[0].source)
+        assertEquals("ERROR", logs[0].level)
+    }
+
+    @Test
+    fun parsesWindowsTwoTokenJournal() {
+        val logs = RemoteParsers.parseJournal("2026-05-30T10:41:22.0000000+01:00 Microsoft-Windows-DNS-Client: Something failed")
+        assertEquals(1, logs.size)
+        assertEquals("10:41:22", logs[0].time)
+        assertEquals("Microsoft-Windows-DNS-Client", logs[0].source)
+        assertContainsMsg(logs[0].message, "Something failed")
+    }
+
+    private fun assertContainsMsg(message: String, needle: String) =
+        assertTrue("expected '$needle' in '$message'", message.contains(needle))
+
+    @Test
+    fun bsdLoadavgWithDotsDoesNotThrow() {
+        val out = """
+            @OS
+            FreeBSD
+            @CPU
+            CPU:  5.0% user,  5.0% sys, 90.0% idle
+            @SYSMEM
+            phys 8000000000
+            pagesize 4096
+            free 100000
+            inactive 0
+            cache 0
+            @DISKS
+            /dev/gpt/root 100000000 50000000 50000000 50% /
+            @LOADAVG
+            { .. 1.50 2.50 3.50 }
+            @BOOT
+            { sec = 1000, usec = 0 }
+            @NOW
+            2000
+            @NETSTAT
+            Name Mtu Network Address Ipkts Ierrs Idrop Ibytes Opkts Oerrs Obytes
+            em0 1500 eth0 aa:bb:cc:dd:ee:ff 10 0 0 777000 20 0 888000
+            @TCP
+            3
+            @PROC
+            42
+        """.trimIndent()
+        val m = RemoteParsers.parseMetrics(out)
+        assertEquals(1.5f, m.load1, 0.001f)
+        assertEquals(2.5f, m.load5, 0.001f)
+        assertEquals(3.5f, m.load15, 0.001f)
+        // FreeBSD's Idrop column puts Ibytes at 7 and Obytes at 10.
+        assertEquals(777000L, m.netInterfaces.single().rxBytes)
+        assertEquals(888000L, m.netInterfaces.single().txBytes)
+    }
+
+    @Test
+    fun darwinNetstatReadsBytesFromHeaderRow() {
+        val out = """
+            @OS
+            Darwin
+            @CPU
+            CPU usage: 20% user, 10% sys, 70% idle
+            @MEMSIZE
+            8000000000
+            @VMSTAT
+            Mach Virtual Memory Statistics: (page size of 4096 bytes)
+            Pages free:                              100000.
+            Pages inactive:                            0.
+            Pages speculative:                         0.
+            @DISKS
+            /dev/disk3s1 100000000 50000000 50000000 50% /
+            @LOADAVG
+            { 1.00 2.00 3.00 }
+            @BOOT
+            { sec = 1000, usec = 0 }
+            @NOW
+            2000
+            @NETSTAT
+            Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll
+            en0 1500 <Link#6> aa:bb:cc:dd:ee:ff 111 2 123456 222 3 654321 4
+            @TCP
+            5
+            @PROC
+            42
+        """.trimIndent()
+        val m = RemoteParsers.parseMetrics(out)
+        // macOS omits Idrop: Ibytes is column 6 and Obytes column 9, not the FreeBSD 7 and 10
+        // (which would read Opkts 222 and Coll 4 here).
+        assertEquals(123456L, m.netInterfaces.single().rxBytes)
+        assertEquals(654321L, m.netInterfaces.single().txBytes)
+    }
+
+    @Test
+    fun windowsCpuAcceptsCommaDecimal() {
+        val out = """
+            @OS
+            Windows
+            @WINCPU
+            12,5
+            @WINMEM
+            8000000000 6000000000
+            @WINDISK
+            C: 100000000000 40000000000
+            @WINUP
+            3600
+            @WINPROC
+            123
+        """.trimIndent()
+        val m = RemoteParsers.parseMetrics(out)
+        assertEquals(12.5f, m.cpuPercent, 0.001f)
+        assertTrue(RemoteParsers.hasReliableHealthMetrics(out))
+    }
+
+    @Test
+    fun remoteCommandsGateSystemdBoundFallbacksAndLocaliseProbes() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        // timeout, then gtimeout, then a perl alarm: a wedged command is bounded on every host.
+        assertTrue(c.OT_HELPER.contains("command -v gtimeout"))
+        assertTrue(c.OT_HELPER.contains("perl -e 'alarm shift; exec @ARGV'"))
+        // systemctl only where systemd is PID 1; an OpenRC host with the binary falls through.
+        assertTrue(c.SERVICES.contains("[ -d /run/systemd/system ] && command -v systemctl"))
+        assertTrue(c.serviceAction("nginx", "restart", "", "Linux").contains("[ -d /run/systemd/system ] && command -v systemctl"))
+        // ps/top in C locale so decimal separators parse on localized hosts.
+        assertTrue(c.PROCESSES.contains("LANG=C ps -eo"))
+        assertTrue(c.PROCESSES_BSD.contains("LANG=C ps -axo"))
+        assertTrue(c.METRICS_BSD.contains("LANG=C top"))
+        assertTrue(c.METRICS_DARWIN.contains("LANG=C top"))
+        // BSD/macOS df bounded too, and the ps header is not counted as a process.
+        assertTrue(c.METRICS_BSD.contains("ot 5 df -Pk"))
+        assertTrue(c.METRICS_DARWIN.contains("ot 5 df -Pk"))
+        assertTrue(c.METRICS_BSD.contains("ps -ax 2>/dev/null | tail -n +2 | wc -l"))
+        assertTrue(c.METRICS_DARWIN.contains("ps -ax 2>/dev/null | tail -n +2 | wc -l"))
+        // The ss count is tested, so the /proc fallback can actually run.
+        assertTrue(c.METRICS.contains("[ \"\$c\" -gt 0 ]"))
+        assertTrue(c.METRICS.contains("/proc/net/tcp /proc/net/tcp6"))
+        // No runtime: prune says so and fails instead of an empty success.
+        for (prune in listOf(c.dockerPruneImages(), c.dockerPruneVolumes(), c.dockerPruneNetworks())) {
+            assertTrue(prune, prune.contains(c.NO_CONTAINER_RUNTIME))
+            assertTrue(prune, prune.contains("exit 1"))
+            assertTrue(prune, prune.contains("found=0"))
+        }
+        assertTrue(c.dockerPruneImages().contains("docker image prune -a -f"))
+        assertTrue(c.dockerPruneVolumes().contains("docker volume prune -a -f"))
+        assertTrue(c.dockerPruneNetworks().contains("docker network prune -f"))
+    }
 }

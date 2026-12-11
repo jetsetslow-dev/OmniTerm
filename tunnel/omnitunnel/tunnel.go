@@ -90,19 +90,25 @@ type wireGuard struct {
 	addrs    string
 }
 
+// wireGuardResolveTimeout bounds every peer Endpoint resolution at a start, across all peers:
+// the phone's resolver can block indefinitely on a dead network, and the start must not.
+var wireGuardResolveTimeout = 15 * time.Second
+
 // StartWireGuard brings a WireGuard tunnel up from a wg-quick configuration.
 func StartWireGuard(conf string, resolver Resolver) (*Tunnel, error) {
 	c, err := parseWireGuard(conf)
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), wireGuardResolveTimeout)
+	defer cancel()
 	endpoints := make([]string, len(c.peers))
 	for i, p := range c.peers {
 		if p.endpoint == "" {
 			continue
 		}
 		host, port, _ := splitEndpoint(p.endpoint)
-		addr, err := resolveOne(host, resolver)
+		addr, err := resolveOneCtx(ctx, host, resolver)
 		if err != nil {
 			return nil, fmt.Errorf("The peer's Endpoint %s could not be found.", host)
 		}
@@ -304,8 +310,11 @@ func (w *wireGuard) lookup(ctx context.Context, host string) ([]netip.Addr, erro
 	if w.resolver == nil {
 		return nil, fmt.Errorf("%s could not be found.", host)
 	}
-	text, err := w.resolver.Resolve(host)
+	text, err := resolveText(ctx, host, w.resolver)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("%s could not be found within the time allowed.", host)
+		}
 		return nil, fmt.Errorf("%s could not be found.", host)
 	}
 	addrs := parseAddrs(strings.Split(text, ","))
@@ -334,16 +343,41 @@ func isHostName(s string) bool {
 	return true
 }
 
+// resolveText is resolver's answer for host, abandoning the wait when ctx ends. The resolver
+// itself (the phone's DNS over gomobile) cannot be cancelled, so it runs in a goroutine whose
+// result nobody reads after a deadline; the buffered channel keeps that goroutine from blocking.
+func resolveText(ctx context.Context, host string, resolver Resolver) (string, error) {
+	type result struct {
+		text string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		text, err := resolver.Resolve(host)
+		done <- result{text, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case r := <-done:
+		return r.text, r.err
+	}
+}
+
 // resolveOne is host's address: host itself when it is one, else the phone's own DNS's answer
 // through resolver, an IPv4 address first. Never the tunnel's DNS or Go's own resolver.
 func resolveOne(host string, resolver Resolver) (netip.Addr, error) {
+	return resolveOneCtx(context.Background(), host, resolver)
+}
+
+func resolveOneCtx(ctx context.Context, host string, resolver Resolver) (netip.Addr, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
 		return a.Unmap(), nil
 	}
 	if resolver == nil {
 		return netip.Addr{}, errors.New("no resolver")
 	}
-	text, err := resolver.Resolve(host)
+	text, err := resolveText(ctx, host, resolver)
 	if err != nil {
 		return netip.Addr{}, err
 	}

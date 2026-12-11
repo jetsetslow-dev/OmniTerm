@@ -65,6 +65,22 @@ class CrashGuardRobolectricTest {
     }
 
     @Test
+    fun mergeAndReplaceRedactAtTheStorageBoundary() {
+        val raw = "java.lang.IllegalStateException: password=merge-secret-123 host 192.0.2.99\n\tat com.example.Frame.run(Frame.kt:7)"
+        assertEquals(1, CrashLog.merge(context, listOf(CrashLog.Entry(System.currentTimeMillis() - 1_000, raw))))
+        val merged = CrashLog.all(context).single().report
+        assertTrue(merged, !merged.contains("merge-secret-123"))
+        assertTrue(merged, !merged.contains("192.0.2.99"))
+        assertTrue(merged, merged.contains("at com.example.Frame.run(Frame.kt:7)"))
+
+        CrashLog.replace(context, listOf(CrashLog.Entry(System.currentTimeMillis(), raw)))
+        val replaced = CrashLog.all(context).single().report
+        assertTrue(replaced, !replaced.contains("merge-secret-123"))
+        assertTrue(replaced, !replaced.contains("192.0.2.99"))
+        assertTrue(replaced, replaced.contains("at com.example.Frame.run(Frame.kt:7)"))
+    }
+
+    @Test
     fun cancellationIsNeverRecorded() {
         CrashGuard.loud = false
         val scope = CrashGuard.scope("Cancelled work", Dispatchers.Default)
