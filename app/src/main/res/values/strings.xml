@@ -2034,7 +2034,7 @@
         <item quantity="one">"%1$s (%2$d host now)"</item>
         <item quantity="other">"%1$s (%2$d hosts now)"</item>
     </plurals>
-    <string name="fleet_schedule_no_targets">"Pick hosts in Broadcast or save a set of them, then take them here."</string>
+    <string name="fleet_schedule_no_targets">"No hosts picked yet — pick them below."</string>
     <string name="fleet_schedule_use_broadcast">"Broadcast's picks"</string>
     <string name="fleet_schedule_hosts_help">"Groups and tags take the hosts that match when the schedule runs. A host that is offline then fails, and says so."</string>
     <string name="fleet_schedule_repeat">"Repeat"</string>

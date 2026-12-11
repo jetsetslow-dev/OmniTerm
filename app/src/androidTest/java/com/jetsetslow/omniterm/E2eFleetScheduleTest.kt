@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import android.app.job.JobScheduler
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -61,7 +62,6 @@ class E2eFleetScheduleTest {
                 vm.isAppLocked = false
                 vm.broadcastTargetMode = FleetTargetMode.Servers
                 vm.broadcastTargetServerIds.clear()
-                vm.broadcastTargetServerIds.add(host.id)
                 vm.navigateTo(Screen.Fleet)
             }
             composeRule.waitForIdle()
@@ -71,6 +71,15 @@ class E2eFleetScheduleTest {
             composeRule.onNodeWithTag("fleet.schedule.script").performClick()
             composeRule.onNodeWithTag("fleet.schedule.script.${script.id}").performClick()
             composeRule.onNodeWithTag("fleet.schedule.targets").assertExists()
+            // Pick the host here, in the editor's own target picker — the schedule must not
+            // need Broadcast's picks seeded first (owner, 2026-12-12).
+            composeRule.onNodeWithText("Choose hosts…").performScrollTo().performClick()
+            composeRule.onNodeWithText(HOST).performClick()
+            composeRule.onNodeWithText("Done").performClick()
+            assertTrue(
+                "Broadcast's own picks stay untouched",
+                host.id !in vm.broadcastTargetServerIds.toSet(),
+            )
             composeRule.onNodeWithTag("fleet.schedule.repeat.${FleetScheduleTiming.EVERY}").performScrollTo().performClick()
             composeRule.onNodeWithTag("fleet.schedule.every.720").performScrollTo().performClick()
             composeRule.onNodeWithTag("fleet.schedule.save").performClick()
@@ -78,7 +87,7 @@ class E2eFleetScheduleTest {
             withTimeout(10_000) { while (repository.fleetSchedules().none { it.name == NAME && it.nextRunAt != null }) delay(50) }
             val saved = repository.fleetSchedules().single { it.name == NAME }
             scheduleId = saved.id
-            assertEquals("it takes Broadcast's picks", "[${host.id}]", saved.serverIds)
+            assertEquals("it took the host picked in its own editor", "[${host.id}]", saved.serverIds)
             assertEquals(script.id, saved.scriptId)
             // Saving sets the next run and then arms its job, so the job can follow a moment later.
             val job = withTimeoutOrNull(10_000) {

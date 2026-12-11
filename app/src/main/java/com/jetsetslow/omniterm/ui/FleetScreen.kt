@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.border
@@ -561,46 +562,6 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
         }
     }
     val inputs = @Composable {
-        BroadcastTargetPicker(viewModel, srvList, groups, tags, offlinePicks)
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        OutlinedTextField(
-            value = viewModel.broadcastCommandText,
-            onValueChange = { viewModel.broadcastCommandText = it },
-            label = { Text(stringResource(R.string.command)) },
-            placeholder = { Text(stringResource(R.string.enter_bash_command_script_here)) },
-            prefix = { Text("$ ", fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold) },
-            textStyle = LocalTextStyle.current.copy(fontFamily = OmniFonts.mono, fontSize = 14.sp),
-            modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.command"),
-            // Multi-line scripts run as written; a single-line field flattened them.
-            minLines = 1,
-            maxLines = 6,
-            shape = RoundedCornerShape(8.dp),
-            colors = omniTextFieldColors()
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.run_in_tmux), fontWeight = FontWeight.Bold)
-                Text(
-                    stringResource(R.string.run_in_tmux_explained),
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = viewModel.broadcastInTmux && !viewModel.broadcastSudo,
-                onCheckedChange = viewModel::updateBroadcastInTmux,
-                // A sudo password cannot be handed to a command in tmux, so the two do not combine.
-                enabled = !viewModel.isBroadcastExecuting && !viewModel.broadcastSudo,
-                modifier = Modifier.testTag("fleet.broadcast.tmux"),
-            )
-        }
-        BroadcastSudoSwitch(viewModel, R.string.broadcast_sudo, R.string.broadcast_sudo_explained, "fleet.broadcast.sudo")
-        BroadcastRollingControls(viewModel)
         Spacer(modifier = Modifier.height(8.dp))
         Text(stringResource(R.string.command_presets), fontWeight = FontWeight.Bold)
         Row(
@@ -626,6 +587,64 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                 Text(stringResource(R.string.save_command))
             }
         }
+
+        if (commandPresets.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            ) {
+                items(commandPresets) { preset ->
+                    FilterChip(
+                        selected = activePreset?.id == preset.id,
+                        onClick = {
+                            viewModel.broadcastCommandText = preset.command
+                            viewModel.broadcastPreset = preset
+                        },
+                        label = { Text(preset.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.testTag("fleet.broadcast.preset.${preset.id}"),
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+
+        OutlinedTextField(
+            value = viewModel.broadcastCommandText,
+            onValueChange = { viewModel.broadcastCommandText = it },
+            label = { Text(stringResource(R.string.command)) },
+            placeholder = { Text(stringResource(R.string.enter_bash_command_script_here)) },
+            prefix = { Text("$ ", fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold) },
+            textStyle = LocalTextStyle.current.copy(fontFamily = OmniFonts.mono, fontSize = 14.sp),
+            modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.command"),
+            // Multi-line scripts run as written; a single-line field flattened them.
+            minLines = 1,
+            maxLines = 6,
+            shape = RoundedCornerShape(8.dp),
+            colors = omniTextFieldColors()
+        )
+        BroadcastTargetPicker(viewModel, srvList, groups, tags, offlinePicks)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.run_in_tmux), fontWeight = FontWeight.Bold)
+                Text(
+                    stringResource(R.string.run_in_tmux_explained),
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = viewModel.broadcastInTmux && !viewModel.broadcastSudo,
+                onCheckedChange = viewModel::updateBroadcastInTmux,
+                // A sudo password cannot be handed to a command in tmux, so the two do not combine.
+                enabled = !viewModel.isBroadcastExecuting && !viewModel.broadcastSudo,
+                modifier = Modifier.testTag("fleet.broadcast.tmux"),
+            )
+        }
+        BroadcastSudoSwitch(viewModel, R.string.broadcast_sudo, R.string.broadcast_sudo_explained, "fleet.broadcast.sudo")
+        BroadcastRollingControls(viewModel)
         OutlinedButton(
             enabled = !viewModel.isBroadcastExecuting && selectedTargetCount > 0,
             onClick = { dismissKeyboard(); showPush = true },
@@ -995,7 +1014,67 @@ private fun BroadcastTargetPicker(
     offlinePicks: List<ServerEntity>,
 ) {
     var showSaved by remember { mutableStateOf(false) }
-    val mode = viewModel.broadcastTargetMode
+    FleetTargetPicker(
+        targets = viewModel.broadcastTargets,
+        onTargetsChange = { updated ->
+            viewModel.broadcastTargetMode = updated.mode
+            if (viewModel.broadcastTargetServerIds.toSet() != updated.serverIds) {
+                viewModel.broadcastTargetServerIds.clear()
+                viewModel.broadcastTargetServerIds.addAll(updated.serverIds)
+            }
+            if (viewModel.broadcastTargetGroups.toSet() != updated.groups) {
+                viewModel.broadcastTargetGroups.clear()
+                viewModel.broadcastTargetGroups.addAll(updated.groups)
+            }
+            if (viewModel.broadcastTargetTags.toList() != updated.tags) {
+                viewModel.broadcastTargetTags.clear()
+                viewModel.broadcastTargetTags.addAll(updated.tags)
+            }
+            viewModel.broadcastTagsMatchAll = updated.allTags
+        },
+        srvList = srvList,
+        groups = groups,
+        tags = tags,
+        offlinePicks = offlinePicks,
+        pickable = viewModel::isFleetPickable,
+        onlineHosts = viewModel::allOnlineHosts,
+        savedTargetsLink = {
+            Text(
+                stringResource(R.string.broadcast_saved_targets),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable { showSaved = true }.testTag("broadcast.targets.saved"),
+            )
+        },
+    )
+    if (showSaved) SavedTargetsDialog(viewModel, onDismiss = { showSaved = false })
+}
+
+/**
+ * The target picker Broadcast and the schedule editor share (owner, 2026-12-12: schedules
+ * could not pick hosts at all — only take Broadcast's picks or a saved set, so picking meant
+ * leaving Schedules for Broadcast and coming back). Controlled: it renders [targets] and
+ * reports every change through [onTargetsChange]; Broadcast backs it with its ViewModel
+ * lists, a schedule with its editor state. [savedTargetsLink] is where a caller offers its
+ * saved sets (Broadcast's dialog saves and loads broadcast targets; a schedule takes a set
+ * through its own quick-pick chips instead). [pickable] decides which hosts a tap may newly
+ * pick: Broadcast only online-known ones, a schedule every host, since it runs later.
+ */
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+internal fun FleetTargetPicker(
+    targets: FleetTargets,
+    onTargetsChange: (FleetTargets) -> Unit,
+    srvList: List<ServerEntity>,
+    groups: List<String>,
+    tags: List<String>,
+    offlinePicks: List<ServerEntity>,
+    pickable: (ServerEntity) -> Boolean,
+    onlineHosts: (List<ServerEntity>) -> List<ServerEntity>,
+    savedTargetsLink: (@Composable () -> Unit)? = null,
+) {
+    val mode = targets.mode
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1016,7 +1095,7 @@ private fun BroadcastTargetPicker(
                 )) {
                     FilterChip(
                         selected = mode == choice,
-                        onClick = { viewModel.broadcastTargetMode = choice },
+                        onClick = { onTargetsChange(targets.copy(mode = choice)) },
                         label = { Text(stringResource(label), fontSize = 11.sp) },
                         modifier = Modifier.testTag("broadcast.targets.${choice.name.lowercase()}"),
                     )
@@ -1028,13 +1107,7 @@ private fun BroadcastTargetPicker(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
             horizontalArrangement = Arrangement.End,
         ) {
-            Text(
-                stringResource(R.string.broadcast_saved_targets),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.clickable { showSaved = true }.testTag("broadcast.targets.saved"),
-            )
+            savedTargetsLink?.invoke()
             if (mode != FleetTargetMode.Tags) {
                 Spacer(Modifier.width(12.dp))
                 Text(
@@ -1044,11 +1117,9 @@ private fun BroadcastTargetPicker(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.clickable {
                         if (mode == FleetTargetMode.Servers) {
-                            viewModel.broadcastTargetServerIds.clear()
-                            viewModel.broadcastTargetServerIds.addAll(viewModel.allOnlineHosts(srvList).map { it.id })
+                            onTargetsChange(targets.copy(serverIds = onlineHosts(srvList).map { it.id }.toSet()))
                         } else {
-                            viewModel.broadcastTargetGroups.clear()
-                            viewModel.broadcastTargetGroups.addAll(groups)
+                            onTargetsChange(targets.copy(groups = groups.toSet()))
                         }
                     }
                 )
@@ -1059,33 +1130,51 @@ private fun BroadcastTargetPicker(
                 fontWeight = FontWeight.Bold,
                 color = OmniTheme.status.error,
                 modifier = Modifier.clickable {
-                    viewModel.broadcastTargetServerIds.clear()
-                    viewModel.broadcastTargetGroups.clear()
-                    viewModel.broadcastTargetTags.clear()
+                    onTargetsChange(targets.copy(serverIds = emptySet(), groups = emptySet(), tags = emptyList()))
                 }
             )
         }
 
-        if (showSaved) SavedTargetsDialog(viewModel, onDismiss = { showSaved = false })
-
         if (mode == FleetTargetMode.Tags) {
-            BroadcastTagPicker(viewModel, srvList, tags)
+            FleetTagPicker(
+                tags = tags,
+                pickedTags = targets.tags,
+                tagsAll = targets.allTags,
+                onToggleTag = { tag ->
+                    val picked = targets.tags.any { it.equals(tag, ignoreCase = true) }
+                    onTargetsChange(
+                        targets.copy(
+                            tags = if (picked) {
+                                targets.tags.filterNot { it.equals(tag, ignoreCase = true) }
+                            } else {
+                                targets.tags + tag
+                            },
+                        ),
+                    )
+                },
+                onTagsAllChange = { onTargetsChange(targets.copy(allTags = it)) },
+                srvList = srvList,
+                onlineHosts = onlineHosts,
+            )
         } else if (mode == FleetTargetMode.Servers) {
             // A dialog picker instead of a horizontal chip strip: with more than a few hosts the
             // strip hides most of the fleet offscreen, so selection state becomes invisible.
             HostPickerField(
                 label = stringResource(R.string.target_hosts),
                 servers = srvList + offlinePicks,
-                selectedIds = viewModel.broadcastTargetServerIds.toSet(),
+                selectedIds = targets.serverIds,
                 onToggle = { id ->
-                    if (!viewModel.broadcastTargetServerIds.remove(id)) viewModel.broadcastTargetServerIds.add(id)
+                    onTargetsChange(
+                        targets.copy(
+                            serverIds = if (id in targets.serverIds) targets.serverIds - id else targets.serverIds + id,
+                        ),
+                    )
                 },
-                isSelectable = { viewModel.isFleetPickable(it) },
+                isSelectable = pickable,
                 onSelectAll = {
-                    viewModel.broadcastTargetServerIds.clear()
-                    viewModel.broadcastTargetServerIds.addAll(viewModel.allOnlineHosts(srvList).map { it.id })
+                    onTargetsChange(targets.copy(serverIds = onlineHosts(srvList).map { it.id }.toSet()))
                 },
-                onClear = { viewModel.broadcastTargetServerIds.clear() },
+                onClear = { onTargetsChange(targets.copy(serverIds = emptySet())) },
                 modifier = Modifier.padding(top = 4.dp),
             )
         } else {
@@ -1096,14 +1185,16 @@ private fun BroadcastTargetPicker(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 groups.forEach { group ->
-                    val isChecked = viewModel.broadcastTargetGroups.contains(group)
+                    val isChecked = group in targets.groups
                     ElevatedFilterChip(
                         selected = isChecked,
                         onClick = {
-                            if (isChecked) viewModel.broadcastTargetGroups.remove(group) else viewModel.broadcastTargetGroups.add(group)
+                            onTargetsChange(
+                                targets.copy(groups = if (isChecked) targets.groups - group else targets.groups + group),
+                            )
                         },
                         label = {
-                            Text("$group (${viewModel.allOnlineHosts(srvList).count { it.groupName == group }})", fontFamily = OmniFonts.mono, fontSize = 11.sp)
+                            Text("$group (${onlineHosts(srvList).count { it.groupName == group }})", fontFamily = OmniFonts.mono, fontSize = 11.sp)
                         },
                     )
                 }
@@ -1117,24 +1208,27 @@ private fun BroadcastTargetPicker(
         val pickedHostsPlus = srvList + offlinePicks
         val pickedChips: List<Pair<String, () -> Unit>> =
             (if (mode == FleetTargetMode.Servers) {
-                viewModel.broadcastTargetServerIds.mapNotNull { id ->
+                targets.serverIds.mapNotNull { id ->
                     val host = pickedHostsPlus.firstOrNull { it.id == id } ?: return@mapNotNull null
-                    val label = if (viewModel.isFleetPickable(host)) host.name else "${host.name} (offline)"
-                    label to { viewModel.broadcastTargetServerIds.remove(id); Unit }
+                    val label = if (pickable(host)) host.name else "${host.name} (offline)"
+                    label to { onTargetsChange(targets.copy(serverIds = targets.serverIds - id)); Unit }
                 }
             } else {
                 emptyList()
             }) +
                 (if (mode == FleetTargetMode.Groups) {
-                    viewModel.broadcastTargetGroups.map { group ->
-                        group to { viewModel.broadcastTargetGroups.remove(group); Unit }
+                    targets.groups.map { group ->
+                        group to { onTargetsChange(targets.copy(groups = targets.groups - group)); Unit }
                     }
                 } else {
                     emptyList()
                 }) +
                 (if (mode == FleetTargetMode.Tags) {
-                    viewModel.broadcastTargetTags.map { tag ->
-                        tag to { viewModel.broadcastTargetTags.removeAll { it.equals(tag, ignoreCase = true) }; Unit }
+                    targets.tags.map { tag ->
+                        tag to {
+                            onTargetsChange(targets.copy(tags = targets.tags.filterNot { it.equals(tag, ignoreCase = true) }))
+                            Unit
+                        }
                     }
                 } else {
                     emptyList()
@@ -1163,7 +1257,15 @@ private fun BroadcastTargetPicker(
 /** Tags as chips, each with how many online hosts carry it, and whether a host needs any or all of them. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BroadcastTagPicker(viewModel: AppViewModel, srvList: List<ServerEntity>, tags: List<String>) {
+private fun FleetTagPicker(
+    tags: List<String>,
+    pickedTags: List<String>,
+    tagsAll: Boolean,
+    onToggleTag: (String) -> Unit,
+    onTagsAllChange: (Boolean) -> Unit,
+    srvList: List<ServerEntity>,
+    onlineHosts: (List<ServerEntity>) -> List<ServerEntity>,
+) {
     if (tags.isEmpty()) {
         Text(
             stringResource(R.string.broadcast_no_tags),
@@ -1175,32 +1277,29 @@ private fun BroadcastTagPicker(viewModel: AppViewModel, srvList: List<ServerEnti
     }
     FlowRow(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         tags.forEach { tag ->
-            val picked = viewModel.broadcastTargetTags.any { it.equals(tag, ignoreCase = true) }
+            val picked = pickedTags.any { it.equals(tag, ignoreCase = true) }
             ElevatedFilterChip(
                 selected = picked,
-                onClick = {
-                    if (picked) viewModel.broadcastTargetTags.removeAll { it.equals(tag, ignoreCase = true) }
-                    else viewModel.broadcastTargetTags.add(tag)
-                },
+                onClick = { onToggleTag(tag) },
                 label = {
-                    Text("$tag (${viewModel.allOnlineHosts(srvList).count { HostTags.has(it, tag) }})", fontFamily = OmniFonts.mono, fontSize = 11.sp)
+                    Text("$tag (${onlineHosts(srvList).count { HostTags.has(it, tag) }})", fontFamily = OmniFonts.mono, fontSize = 11.sp)
                 },
                 modifier = Modifier.testTag("broadcast.tag.$tag"),
             )
         }
     }
-    if (viewModel.broadcastTargetTags.size > 1) {
+    if (pickedTags.size > 1) {
         Row(modifier = Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.broadcast_tags_match), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             FilterChip(
-                selected = !viewModel.broadcastTagsMatchAll,
-                onClick = { viewModel.broadcastTagsMatchAll = false },
+                selected = !tagsAll,
+                onClick = { onTagsAllChange(false) },
                 label = { Text(stringResource(R.string.broadcast_tags_any), fontSize = 11.sp) },
                 modifier = Modifier.testTag("broadcast.tags.any"),
             )
             FilterChip(
-                selected = viewModel.broadcastTagsMatchAll,
-                onClick = { viewModel.broadcastTagsMatchAll = true },
+                selected = tagsAll,
+                onClick = { onTagsAllChange(true) },
                 label = { Text(stringResource(R.string.broadcast_tags_all), fontSize = 11.sp) },
                 modifier = Modifier.testTag("broadcast.tags.all"),
             )

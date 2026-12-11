@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
+import com.jetsetslow.omniterm.data.HostTags
 import com.jetsetslow.omniterm.data.FleetScheduleTiming
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RunNotify
@@ -198,7 +199,8 @@ private fun dayName(day: Int, short: Boolean): String {
 
 /**
  * A schedule's editor: its name, its script (one that may run with nobody there), its hosts
- * (Broadcast's picks or a saved set, taken when it is saved), when it repeats, and its notification.
+ * (picked here with Broadcast's own picker, or taken from Broadcast's picks or a saved set),
+ * when it repeats, and its notification.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -242,6 +244,11 @@ private fun FleetScheduleEditor(
     val minuteOfDay = FleetScheduleTiming.parseTime(timeText)
     val needsTime = repeat != FleetScheduleTiming.EVERY
     val hostsNow = allHosts.count(targets::matches)
+    // The picker lists the groups and tags the fleet actually has, plus this schedule's own
+    // picks, so a group whose hosts all left can still be unpicked here.
+    val targetGroups = (allHosts.mapNotNull { it.groupName?.takeIf { group -> group.isNotBlank() } } + targets.groups)
+        .distinct().sorted()
+    val targetTags = (HostTags.all(allHosts) + targets.tags).distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
     val canSave = name.isNotBlank() && script != null && problem == null && !targets.isEmpty && (!needsTime || minuteOfDay != null)
 
     AlertDialog(
@@ -284,6 +291,20 @@ private fun FleetScheduleEditor(
                     else pluralStringResource(R.plurals.fleet_schedule_hosts_now, hostsNow, savedTargetsSummary(targets, allHosts), hostsNow),
                     fontSize = 12.sp,
                     modifier = Modifier.testTag("fleet.schedule.targets"),
+                )
+                // The same picker Broadcast uses, driven by this editor's own state: picking
+                // hosts for a schedule must not mean leaving for Broadcast and coming back
+                // (owner, 2026-12-12). Every fleet host is pickable here — the pick is
+                // resolved when the schedule runs, not now.
+                FleetTargetPicker(
+                    targets = targets,
+                    onTargetsChange = { targets = it },
+                    srvList = allHosts,
+                    groups = targetGroups,
+                    tags = targetTags,
+                    offlinePicks = emptyList(),
+                    pickable = { true },
+                    onlineHosts = viewModel::allOnlineHosts,
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val broadcast = viewModel.broadcastTargets
