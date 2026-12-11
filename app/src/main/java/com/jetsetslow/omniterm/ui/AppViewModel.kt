@@ -1883,6 +1883,9 @@ class AppViewModel @JvmOverloads constructor(
     var serverSearchText by mutableStateOf("")
     var selectedGroupChip by mutableStateOf<String?>("All")
 
+    /** Servers status chip filter: "All", "Online" or "Offline" (the chips carry the counts). */
+    var serversStatusChip by mutableStateOf("All")
+
     // MONITOR SCREEN METRIC HISTORY & EXPANSION STATE
     /** Index into [MonitorTab.entries]. */
     var activeMonitorTab by mutableStateOf(0)

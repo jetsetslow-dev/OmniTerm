@@ -43,7 +43,7 @@ internal fun ToolSwitchCard(
     switchTag: String,
     below: @Composable ColumnScope.() -> Unit = {},
 ) {
-    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
+    OmniCard(modifier = Modifier.fillMaxWidth(), ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {

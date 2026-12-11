@@ -87,7 +87,7 @@ fun ScriptPickerDialog(
                             ListItem(
                                 content = { Text("${script.emoji} ${script.name}", fontWeight = FontWeight.Bold) },
                                 trailingContent = if (scriptTargetsAnyHost(script)) null else {
-                                    { OmniTag(scriptTargetLabel(script), color = OmniTheme.status.warn) }
+                                    { OmniBadge(scriptTargetLabel(script), color = OmniTheme.status.warn) }
                                 },
                                 supportingContent = {
                                     Text(

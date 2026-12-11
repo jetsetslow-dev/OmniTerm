@@ -2160,27 +2160,19 @@ fun ServersMainView(viewModel: AppViewModel) {
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Summary Dashboard Banner
-            OmniCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 10.dp)
+            // Direction A: a title line with the online count; the counts themselves live
+            // on the status filter chips below (no stat-strip banner).
+            val totalHosts = srvList.size
+            val onlineHosts = srvList.count { it.status == "online" }
+            // A host with auto refresh off is offline only when a check the user asked for found it so.
+            val offlineHosts = srvList.count { it.status == "offline" && (it.autoRefresh || viewModel.probedServerIds.containsKey(it.id)) }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                val total = srvList.size
-                val online = srvList.count { it.status == "online" }
-                // A host with auto refresh off is offline only when a check the user asked for found it so.
-                val offline = srvList.count { it.status == "offline" && (it.autoRefresh || viewModel.probedServerIds.containsKey(it.id)) }
-                val groups = srvList.mapNotNull { it.groupName }.distinct().size
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    OmniStatBox(value = "$total", label = stringResource(R.string.total_2), modifier = Modifier.weight(1f))
-                    OmniStatBox(value = "$online", label = stringResource(R.string.online_3), modifier = Modifier.weight(1f), color = OmniTheme.status.ok)
-                    OmniStatBox(value = "$offline", label = stringResource(R.string.offline), modifier = Modifier.weight(1f), color = if (offline > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                    OmniStatBox(value = "$groups", label = stringResource(R.string.groups), modifier = Modifier.weight(1f), color = OmniTheme.status.info)
-                }
+                Text(stringResource(R.string.servers), fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, fontFamily = OmniFonts.ui)
+                Text(stringResource(R.string.online_2, onlineHosts, totalHosts), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui)
             }
 
             // Search and Multi-Select action buttons
@@ -2209,7 +2201,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 // Compact auto-refresh countdown lives inline in the toolbar (no dedicated row).
-                RefreshCountdown(viewModel.lastTelemetryStartMs, viewModel.telemetryIntervalMs, size = 26.dp)
+                UpdatedAgoText(viewModel.lastTelemetryStartMs)
                 Spacer(modifier = Modifier.width(4.dp))
                 // One entry per order, with an arrow on the one in use; a second tap turns it round (owner, 2026-12-08).
                 SortMenu(
@@ -2247,14 +2239,26 @@ fun ServersMainView(viewModel: AppViewModel) {
                 )
             }
 
-            // Horizontal Filters (Groups chips list)
+            // Horizontal Filters: status chips with counts, then group chips.
             val distinctGroups = remember(srvList) { listOf("All") + srvList.mapNotNull { it.groupName }.distinct() }
+            val statusChips = listOf(
+                Triple("All", stringResource(R.string.term_sessions_all_hosts), totalHosts),
+                Triple("Online", stringResource(R.string.online_3), onlineHosts),
+                Triple("Offline", stringResource(R.string.offline), offlineHosts),
+            )
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                items(statusChips) { (value, label, count) ->
+                    FilterChip(
+                        selected = viewModel.serversStatusChip == value,
+                        onClick = { viewModel.serversStatusChip = value },
+                        label = { Text("$label ($count)") },
+                    )
+                }
                 items(distinctGroups) { grp ->
                     val selected = viewModel.selectedGroupChip == grp
                     FilterChip(
@@ -2318,13 +2322,19 @@ fun ServersMainView(viewModel: AppViewModel) {
             // Srv Cards Layout Feed. derivedStateOf caches the filter/sort across unrelated
             // recompositions; it recomputes when the list, search, group or sort inputs change,
             // or when the health/live snapshot reads inside the sort lambdas change.
-            val filteredList by remember(srvList, viewModel.serverSearchText, viewModel.selectedGroupChip, viewModel.hostSort, viewModel.hostSortDirection) {
+            val filteredList by remember(srvList, viewModel.serverSearchText, viewModel.selectedGroupChip, viewModel.serversStatusChip, viewModel.hostSort, viewModel.hostSortDirection) {
                 derivedStateOf {
                     sortHosts(
                         srvList.filter {
                             val matchesSearch = hostMatchesSearch(it, viewModel.serverSearchText)
                             val matchesGroup = viewModel.selectedGroupChip == "All" || it.groupName == viewModel.selectedGroupChip
-                            matchesSearch && matchesGroup
+                            val probedOffline = it.status == "offline" && (it.autoRefresh || viewModel.probedServerIds.containsKey(it.id))
+                            val matchesStatus = when (viewModel.serversStatusChip) {
+                                "Online" -> it.status == "online"
+                                "Offline" -> probedOffline
+                                else -> true
+                            }
+                            matchesSearch && matchesGroup && matchesStatus
                         },
                         viewModel.hostSort,
                         health = { viewModel.currentHealthScore(it) },
@@ -2427,7 +2437,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                                     }
                                 )
                         ) {
-                            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = identityColor) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
+                            ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2441,7 +2453,11 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
                                             }
-                                            // The card's stripe carries the host's colour; the dot only its state.
+                                            // The swatch carries the host's colour; the dot only its state.
+                                            if (!viewModel.isMultiSelectMode) {
+                                                IdentitySwatch(identityColor)
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                            }
                                             val pausedUnchecked = !server.autoRefresh && !viewModel.probedServerIds.containsKey(server.id)
                                             StatusDot(
                                                 state = when {
@@ -2456,8 +2472,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Text(
                                                 text = server.name,
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = OmniFonts.mono,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = OmniFonts.ui,
                                                 fontSize = 16.sp,
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 2,
@@ -2484,7 +2500,25 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Box(modifier = Modifier.clickable { scoreDialogServer = server }) {
-                                                ScoreRing(score = viewModel.currentHealthScore(server), size = 38.dp)
+                                                HealthScoreText(score = viewModel.currentHealthScore(server))
+                                            }
+                                            if (server.status == "online") {
+                                                IconButton(onClick = {
+                                                    viewModel.selectedServerId = server.id
+                                                    viewModel.connectTerminal()
+                                                    if (viewModel.offlineConnectPromptServer == null) {
+                                                        viewModel.navigateTo(Screen.Shell)
+                                                    }
+                                                }) {
+                                                    Icon(Icons.Filled.Terminal, contentDescription = stringResource(R.string.open_terminal_console))
+                                                }
+                                                IconButton(onClick = {
+                                                    viewModel.selectedServerId = server.id
+                                                    viewModel.activeSftpTab = 1
+                                                    viewModel.navigateTo(Screen.SFTP)
+                                                }) {
+                                                    Icon(Icons.Filled.FolderOpen, contentDescription = stringResource(R.string.open_host_files))
+                                                }
                                             }
                                             IconButton(onClick = { selectedForActionSheet = server }, modifier = Modifier.testTag("server.actions.${server.id}")) {
                                                 Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions))
@@ -2510,12 +2544,12 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         TunnelRouteBadge(server.id, modifier = Modifier.padding(start = 8.dp))
                                         server.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            OmniTag(groupName, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            OmniBadge(groupName, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         // The first few tags; search finds a host by any of them.
                                         HostTags.parse(server.tags).take(HOST_CARD_TAGS).forEach { tag ->
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            OmniTag("#$tag", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            OmniBadge("#$tag", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
 
@@ -2548,10 +2582,10 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                     color = OmniTheme.status.error, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                                 )
                                                 Spacer(Modifier.weight(1f))
-                                                OmniButton(
+                                                OmniActionButton(
                                                     label = stringResource(R.string.retry),
                                                     onClick = { viewModel.refreshServer(server.id) },
-                                                    color = OmniTheme.status.error,
+                                                    containerColor = OmniTheme.status.error,
                                                     small = true
                                                 )
                                             }
@@ -2566,26 +2600,43 @@ fun ServersMainView(viewModel: AppViewModel) {
                                         }
                                     } else if (server.status == "online" && liveMetrics == null) {
                                         Text(viewModel.metricsErrorsById[server.id] ?: "Waiting for verified metrics…", color = OmniTheme.status.muted, fontSize = 12.sp)
-                                        OmniButton(label = stringResource(R.string.retry), onClick = { viewModel.refreshServer(server.id) }, small = true)
+                                        OmniActionButton(label = stringResource(R.string.retry), onClick = { viewModel.refreshServer(server.id) }, small = true)
                                     } else if (server.status == "online") {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            MiniMetric("CPU", liveMetrics?.cpuPercent ?: 0f, modifier = Modifier.weight(1f), color = identityColor)
-                                            MiniMetric("RAM", liveMetrics?.memPercent ?: 0f, modifier = Modifier.weight(1f), color = identityColor)
-                                            MiniMetric("DISK", liveMetrics?.diskPercent ?: 0f, modifier = Modifier.weight(1f), color = identityColor)
+                                            val cpuPct = liveMetrics?.cpuPercent ?: 0f
+                                            val ramPct = liveMetrics?.memPercent ?: 0f
+                                            val diskPct = liveMetrics?.diskPercent ?: 0f
+                                            MetricBar(
+                                                value = "${cpuPct.toInt()}%",
+                                                label = "CPU",
+                                                modifier = Modifier.weight(1f),
+                                                color = usageLevelColor(cpuPct, OmniTheme.status, normal = MaterialTheme.colorScheme.onSurface),
+                                                percent = cpuPct,
+                                            )
+                                            MetricBar(
+                                                value = "${ramPct.toInt()}%",
+                                                label = "RAM",
+                                                modifier = Modifier.weight(1f),
+                                                color = usageLevelColor(ramPct, OmniTheme.status, normal = MaterialTheme.colorScheme.onSurface),
+                                                percent = ramPct,
+                                            )
+                                            MetricBar(
+                                                value = "${diskPct.toInt()}%",
+                                                label = "DISK",
+                                                modifier = Modifier.weight(1f),
+                                                color = usageLevelColor(diskPct, OmniTheme.status, normal = MaterialTheme.colorScheme.onSurface),
+                                                percent = diskPct,
+                                            )
                                             liveMetrics?.cpuTempC?.let { temperatureC ->
-                                                MiniMetric(
+                                                MetricBar(
+                                                    value = "${celsiusToDisplay(temperatureC, viewModel.measurementSystem).toInt()}${temperatureUnit(viewModel.measurementSystem)}",
                                                     label = stringResource(R.string.temp_2),
-                                                    value = temperatureC,
-                                                    displayValue = celsiusToDisplay(
-                                                        temperatureC,
-                                                        viewModel.measurementSystem,
-                                                    ),
-                                                    unit = temperatureUnit(viewModel.measurementSystem),
                                                     modifier = Modifier.weight(1f),
-                                                    color = identityColor,
+                                                    color = usageLevelColor(temperatureC, OmniTheme.status, normal = MaterialTheme.colorScheme.onSurface),
+                                                    percent = temperatureC,
                                                 )
                                             }
                                         }
@@ -2601,50 +2652,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 color = if (server.authStatus == "ok") OmniTheme.status.ok else OmniTheme.status.warn,
                                                 fontFamily = OmniFonts.mono, fontSize = 11.sp,
                                             )
-                                            Spacer(Modifier.weight(1f))
-                                            OmniButton(
-                                                label = stringResource(R.string.ssh),
-                                                onClick = {
-                                                    viewModel.selectedServerId = server.id
-                                                    viewModel.connectTerminal()
-                                                    // If the offline warning gate fired, stay here —
-                                                    // confirming it navigates to the terminal itself.
-                                                    if (viewModel.offlineConnectPromptServer == null) {
-                                                        viewModel.navigateTo(Screen.Shell)
-                                                    }
-                                                },
-                                                color = identityColor,
-                                                small = true
-                                            )
-                                            OmniButton(
-                                                label = stringResource(R.string.sftp),
-                                                onClick = {
-                                                    viewModel.selectedServerId = server.id
-                                                    // Land on the SFTP files subtab, not the Bookmarks default.
-                                                    viewModel.activeSftpTab = 1
-                                                    viewModel.navigateTo(Screen.SFTP)
-                                                },
-                                                color = identityColor,
-                                                small = true
-                                            )
-                                            OmniButton(
-                                                label = stringResource(R.string.docker_2),
-                                                onClick = {
-                                                    viewModel.selectedServerId = server.id
-                                                    viewModel.navigateTo(Screen.Infra)
-                                                },
-                                                color = identityColor,
-                                                small = true
-                                            )
-                                            OmniButton(
-                                                label = stringResource(R.string.ping_2),
-                                                onClick = {
-                                                    dismissKeyboard()
-                                                    viewModel.runHostCheck(server, HostCheck.Ping)
-                                                },
-                                                color = identityColor,
-                                                small = true
-                                            )
+                                            // Terminal/Files/Docker/Ping live as header icons and
+                                            // action-sheet entries (Direction A host row), not buttons.
                                         }
                                     } else if (server.status != "connecting" && !server.autoRefresh) {
                                         // Auto refresh off: no error from checks the user turned off,
@@ -2654,37 +2663,34 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                                         ) {
                                             wolTargetFor(server, wolTargets)?.let { target ->
-                                                OmniButton(
+                                                OmniActionButton(
                                                     label = stringResource(R.string.wake_2),
                                                     onClick = { confirmAndWake(confirm, viewModel, target, context) },
-                                                    color = OmniTheme.status.ok,
+                                                    containerColor = OmniTheme.status.ok,
                                                     small = true,
                                                 )
                                             }
-                                            OmniButton(
+                                            OmniActionButton(
                                                 label = stringResource(R.string.ssh),
                                                 onClick = {
                                                     viewModel.selectedServerId = server.id
                                                     viewModel.connectTerminal()
                                                     if (viewModel.offlineConnectPromptServer == null) viewModel.navigateTo(Screen.Shell)
                                                 },
-                                                color = identityColor,
                                                 small = true,
                                                 modifier = Modifier.testTag("server.paused.ssh.${server.id}"),
                                             )
-                                            OmniButton(
+                                            OmniActionButton(
                                                 label = stringResource(R.string.ping_2),
                                                 onClick = {
                                                     dismissKeyboard()
                                                     viewModel.runHostCheck(server, HostCheck.Ping)
                                                 },
-                                                color = identityColor,
                                                 small = true,
                                             )
-                                            OmniButton(
+                                            OmniActionButton(
                                                 label = stringResource(R.string.refresh),
                                                 onClick = { viewModel.refreshServer(server.id) },
-                                                color = identityColor,
                                                 small = true,
                                                 modifier = Modifier.testTag("server.paused.refresh.${server.id}"),
                                             )
@@ -2740,41 +2746,41 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             }
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 wolTargetFor(server, wolTargets)?.let { target ->
-                                                    OmniButton(
+                                                    OmniActionButton(
                                                         label = stringResource(R.string.wake_2),
                                                         onClick = { confirmAndWake(confirm, viewModel, target, context) },
-                                                        color = OmniTheme.status.ok,
+                                                        containerColor = OmniTheme.status.ok,
                                                         small = true,
                                                     )
                                                 }
-                                                OmniButton(
+                                                OmniActionButton(
                                                     label = stringResource(R.string.ssh_anyway),
                                                     onClick = {
                                                         viewModel.selectedServerId = server.id
                                                         viewModel.connectTerminal()
                                                     },
-                                                    color = identityColor,
-                                                    small = true,
+                                                        small = true,
                                                 )
-                                                OmniButton(
+                                                OmniActionButton(
                                                     label = stringResource(R.string.ping_2),
                                                     onClick = {
                                                         dismissKeyboard()
                                                         viewModel.runHostCheck(server, HostCheck.Ping)
                                                     },
-                                                    color = identityColor,
-                                                    small = true,
+                                                        small = true,
                                                 )
-                                                OmniButton(
+                                                OmniActionButton(
                                                     label = stringResource(R.string.retry),
                                                     onClick = { viewModel.refreshServer(server.id) },
-                                                    color = OmniTheme.status.error,
+                                                    containerColor = OmniTheme.status.error,
                                                     small = true,
                                                 )
                                             }
                                         }
                                     }
-                            }
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(top = 10.dp))
+}
                         }
                     }
                 }

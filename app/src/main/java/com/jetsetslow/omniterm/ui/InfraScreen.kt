@@ -243,7 +243,7 @@ private fun StackCardHeader(
 @Composable
 private fun RuntimeTag(runtime: String) {
     if (runtime.isBlank()) return
-    OmniTag(
+    OmniBadge(
         runtime.uppercase(),
         color = if (runtime == "podman") OmniTheme.status.accent else OmniTheme.status.info,
     )
@@ -391,7 +391,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
             val canCompose = stack.name != "standalone" && stack.workingDir.isNotBlank()
             val expandedKey = "${stack.runtime}:${stack.name}"
             val servicesExpanded = viewModel.expandedStacks.isPicked(host, expandedKey)
-            OmniCard(modifier = Modifier.fillMaxWidth().testTag("infra.stack.${stack.runtime}.${stack.name}"), leftAccent = OmniTheme.status.info) {
+            OmniCard(modifier = Modifier.fillMaxWidth().testTag("infra.stack.${stack.runtime}.${stack.name}"), ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     StackCardHeader(
                         name = stack.name,
@@ -404,7 +404,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End, modifier = Modifier.fillMaxWidth()) {
                         if (canCompose) {
-                            OmniButton(label = stringResource(R.string.edit_in_builder), color = OmniTheme.status.accent, modifier = Modifier.fillMaxWidth(), onClick = {
+                            OmniActionButton(label = stringResource(R.string.edit_in_builder), containerColor = OmniTheme.status.accent, modifier = Modifier.fillMaxWidth(), onClick = {
                                 scope.launch { openStackInBuilder(stack.name, stack.workingDir, stack.configFiles, stack.runtime) }
                             })
                         }
@@ -480,7 +480,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                               stack.services.forEach { service ->
                                 OmniCard(
                                     modifier = Modifier.fillMaxWidth(),
-                                    leftAccent = if (service.running > 0 && service.unhealthy == 0) OmniTheme.status.ok else OmniTheme.status.error,
+
                                 ) {
                                   StackServiceRow(
                                     service = service,
@@ -546,7 +546,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
         }
         // ── Downed stacks: known to the registry, zero containers on the host ──
         uniqueItems(downedStacks, key = { "down-${it.runtime}-${it.project}" }) { stack ->
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.error) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     StackCardHeader(
                         name = stack.project,
@@ -562,7 +562,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        OmniButton(label = stringResource(R.string.up_d), color = OmniTheme.status.ok, modifier = Modifier.fillMaxWidth(), onClick = {
+                        OmniActionButton(label = stringResource(R.string.up_d), containerColor = OmniTheme.status.ok, modifier = Modifier.fillMaxWidth(), onClick = {
                             confirm.ask(
                                 confirm.str(R.string.bring_up, stack.project),
                                 confirm.str(R.string.run_compose_up_d_from_containers, stack.workingDir),
@@ -570,10 +570,10 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                             ) { viewModel.bringUpDownedStack(stack) }
                         })
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            OmniButton(label = stringResource(R.string.edit_in_builder), color = OmniTheme.status.accent, modifier = Modifier.weight(1f), onClick = {
+                            OmniActionButton(label = stringResource(R.string.edit_in_builder), containerColor = OmniTheme.status.accent, modifier = Modifier.weight(1f), onClick = {
                                 scope.launch { openStackInBuilder(stack.project, stack.workingDir, stack.configFiles, stack.runtime) }
                             })
-                            OmniButton(label = stringResource(R.string.forget), color = OmniTheme.status.error, modifier = Modifier.weight(1f), onClick = {
+                            OmniActionButton(label = stringResource(R.string.forget), containerColor = OmniTheme.status.error, modifier = Modifier.weight(1f), onClick = {
                                 confirm.ask(
                                     confirm.str(R.string.forget_2, stack.project),
                                     confirm.str(R.string.remove_this_stack_from_omniterm_s),
@@ -702,10 +702,10 @@ private fun StackActionRow(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         actions.forEach { (action, label) ->
-            OmniButton(
+            OmniActionButton(
                 label = label,
                 onClick = { onAction(action) },
-                color = when (action) {
+                containerColor = when (action) {
                     "down", "removeOrphans" -> OmniTheme.status.error
                     "up" -> OmniTheme.status.ok
                     "pull", "restart", "update" -> OmniTheme.status.warn
@@ -720,9 +720,9 @@ private fun StackActionRow(
 @Composable
 private fun StackHealthSummary(stack: StackSummary, onPortsClick: () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        OmniStatBox("${stack.unhealthy}", "Unhealthy", modifier = Modifier.weight(1f), color = if (stack.unhealthy > 0) OmniTheme.status.error else OmniTheme.status.ok)
-        OmniStatBox("${stack.restartCount}", "Restarts", modifier = Modifier.weight(1f), color = if (stack.restartCount > 0) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant)
-        OmniStatBox("${stack.exposedPorts}", "Ports", modifier = Modifier.weight(1f).clickable { onPortsClick() }, color = OmniTheme.status.info)
+        MetricBar("${stack.unhealthy}", "Unhealthy", modifier = Modifier.weight(1f), color = if (stack.unhealthy > 0) OmniTheme.status.error else OmniTheme.status.ok)
+        MetricBar("${stack.restartCount}", "Restarts", modifier = Modifier.weight(1f), color = if (stack.restartCount > 0) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant)
+        MetricBar("${stack.exposedPorts}", "Ports", modifier = Modifier.weight(1f).clickable { onPortsClick() }, color = OmniTheme.status.info)
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 stack.oldestCreatedAt.take(10).ifBlank { "—" },
@@ -791,26 +791,26 @@ private fun StackServiceRow(
                 Text(stringResource(R.string.ports_2, c.ports), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontFamily = OmniFonts.mono)
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     for ((action, label) in listOf("start" to "Start", "stop" to "Stop", "restart" to "Restart", "pause" to "Pause", "unpause" to "Unpause", "remove" to "Remove")) {
-                        OmniButton(label, onClick = { onContainerAction(c, action) }, small = true,
+                        OmniActionButton(label, onClick = { onContainerAction(c, action) }, small = true,
                             modifier = Modifier.testTag("infra.container.$runtime.${c.id}.$action"),
-                            color = if (action in listOf("stop", "remove")) OmniTheme.status.error else OmniTheme.status.warn)
+                            containerColor = if (action in listOf("stop", "remove")) OmniTheme.status.error else OmniTheme.status.warn)
                     }
-                    OmniButton(stringResource(R.string.logs), onClick = { onContainerLogs(c) }, color = OmniTheme.status.info, small = true)
-                    OmniButton(stringResource(R.string.follow), onClick = { onContainerFollow(c) }, color = OmniTheme.status.info, small = true)
-                    OmniButton(stringResource(R.string.shell), onClick = { onContainerShell(c) }, color = OmniTheme.status.accent, small = true)
+                    OmniActionButton(stringResource(R.string.logs), onClick = { onContainerLogs(c) }, containerColor = OmniTheme.status.info, small = true)
+                    OmniActionButton(stringResource(R.string.follow), onClick = { onContainerFollow(c) }, containerColor = OmniTheme.status.info, small = true)
+                    OmniActionButton(stringResource(R.string.shell), onClick = { onContainerShell(c) }, containerColor = OmniTheme.status.accent, small = true)
                 }
             }
         }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (canCompose) {
-                OmniButton(stringResource(R.string.service_logs), onClick = { onLogs(false) }, color = OmniTheme.status.info, small = true)
-                OmniButton(stringResource(R.string.follow_service), onClick = { onLogs(true) }, color = OmniTheme.status.info, small = true)
-                OmniButton(stringResource(R.string.scale), onClick = onScale, color = OmniTheme.status.ok, small = true)
+                OmniActionButton(stringResource(R.string.service_logs), onClick = { onLogs(false) }, containerColor = OmniTheme.status.info, small = true)
+                OmniActionButton(stringResource(R.string.follow_service), onClick = { onLogs(true) }, containerColor = OmniTheme.status.info, small = true)
+                OmniActionButton(stringResource(R.string.scale), onClick = onScale, containerColor = OmniTheme.status.ok, small = true)
             }
-            OmniButton(stringResource(R.string.restart_all), onClick = onRestart, color = OmniTheme.status.warn, small = true)
-            OmniButton(stringResource(R.string.shell_2), onClick = onShell, color = OmniTheme.status.accent, small = true)
-            OmniButton(stringResource(R.string.stop_all), onClick = onStop, color = OmniTheme.status.error, small = true)
-            OmniButton(stringResource(R.string.remove_all), onClick = onRemove, color = OmniTheme.status.error, small = true)
+            OmniActionButton(stringResource(R.string.restart_all), onClick = onRestart, containerColor = OmniTheme.status.warn, small = true)
+            OmniActionButton(stringResource(R.string.shell_2), onClick = onShell, containerColor = OmniTheme.status.accent, small = true)
+            OmniActionButton(stringResource(R.string.stop_all), onClick = onStop, containerColor = OmniTheme.status.error, small = true)
+            OmniActionButton(stringResource(R.string.remove_all), onClick = onRemove, containerColor = OmniTheme.status.error, small = true)
         }
     }
 }
@@ -946,7 +946,7 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
             }
         }
         uniqueItems(images, key = ::rowKey) { img ->
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = if (img.inUse) OmniTheme.status.ok else MaterialTheme.colorScheme.outlineVariant) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (isSelectionMode) {
                         Checkbox(checked = img in picked, onCheckedChange = { selection.toggle(server?.id, rowKey(img)) })
@@ -978,7 +978,7 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
                             Spacer(Modifier.width(6.dp))
                             RuntimeTag(img.runtime)
                         }
-                        OmniButton(
+                        OmniActionButton(
                             label = stringResource(R.string.remove),
                             onClick = {
                                 val target = RemoteCommands.dockerImageRemoveTarget(img)
@@ -989,7 +989,7 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
                                 }
                             },
                             modifier = Modifier.testTag("images.remove.${img.runtime}.${img.repository}:${img.tag}"),
-                            color = OmniTheme.status.error,
+                            containerColor = OmniTheme.status.error,
                             small = true
                         )
                     }
@@ -1025,7 +1025,7 @@ private fun ImageUpdatesHeader(viewModel: AppViewModel, report: ImageUpdates.Rep
                     )
                 }
             }
-            OmniButton(
+            OmniActionButton(
                 label = stringResource(R.string.image_updates_check),
                 onClick = viewModel::checkImageUpdates,
                 enabled = !checking && !fresh,
@@ -1082,7 +1082,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
             }
         }
         uniqueItems(volumes, key = { volumeKey(it) }) { vol ->
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.accent) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (isSelectionMode) {
                         Checkbox(checked = vol in picked, onCheckedChange = { selection.toggle(server?.id, volumeKey(vol)) })
@@ -1115,14 +1115,14 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RuntimeTag(vol.runtime)
-                        OmniButton(
+                        OmniActionButton(
                             label = stringResource(R.string.remove),
                             onClick = {
                                 confirm.ask(confirm.str(R.string.remove_volume), confirm.str(R.string.permanently_remove_volume, vol.name), confirmLabel = confirm.str(R.string.remove)) {
                                     viewModel.dockerVolumeAction(vol.name, "remove", vol.runtime)
                                 }
                             },
-                            color = OmniTheme.status.error,
+                            containerColor = OmniTheme.status.error,
                             small = true
                         )
                     }
@@ -1162,7 +1162,7 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
         }
         uniqueItems(networks, key = { "${it.runtime}:${it.id}" }) { net ->
             val isBuiltin = net.name in setOf("bridge", "host", "none")
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1173,7 +1173,7 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
                             Text(net.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Text(stringResource(R.string.driver_2, net.driver), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono)
                         }
-                        OmniTag(label = net.driver, color = when (net.driver) {
+                        OmniBadge(label = net.driver, color = when (net.driver) {
                             "bridge" -> OmniTheme.status.info
                             "host" -> OmniTheme.status.accent
                             "overlay" -> OmniTheme.status.ok
@@ -1200,14 +1200,14 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
                             RuntimeTag(net.runtime)
                         }
                         if (!isBuiltin) {
-                            OmniButton(
+                            OmniActionButton(
                                 label = stringResource(R.string.remove),
                                 onClick = {
                                     confirm.ask(confirm.str(R.string.remove_network), confirm.str(R.string.permanently_remove_network, net.name), confirmLabel = confirm.str(R.string.remove)) {
                                         viewModel.dockerNetworkAction(net.id, "remove", net.runtime)
                                     }
                                 },
-                                color = OmniTheme.status.error,
+                                containerColor = OmniTheme.status.error,
                                 small = true,
                             )
                         }
