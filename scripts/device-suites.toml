@@ -353,7 +353,7 @@ seconds = 300
 
 [suite.container-action-without-compose]
 run = "E2eContainerActionWithoutComposeTest"
-args = ["omniterm_e2e_container_actions=yes", "host", "port"]
+args = ["omniterm_e2e_container_actions=yes", "host", "port", "omniterm_container_runtime=docker"]
 fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 60
@@ -438,7 +438,7 @@ seconds = 60
 [suite.image-updates]
 run = "E2eImageUpdatesTest"
 args = ["omniterm_e2e_image_updates=yes", "user", "pass"]
-fixtures = ["omniterm-test-runtime-docker"]
+fixtures = ["omniterm-test-runtime-docker", "omniterm-test-registry"]
 lab_host = true
 seconds = 60
 

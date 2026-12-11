@@ -135,6 +135,15 @@ prepare() {
       sleep 2
     done
   fi
+  # Fixture ports reach the emulator at 127.0.0.1 through adb reverse mappings (the lab host
+  # and the port scans assume them). A cold-booted emulator starts with none, and mappings do
+  # not survive emulator restarts — set them here rather than relying on leftovers from
+  # earlier manual runs on a long-lived emulator. Ports below 1024 (FTP 21, SMB 445) need
+  # adbd running as root to bind on the guest; on physical devices `adb root` is a harmless
+  # no-op failure and those reverses simply stay unset.
+  dev root >/dev/null 2>&1 || true
+  sleep 1
+  "$TEST_HOSTS" android "$SERIAL" >/dev/null 2>&1 || true
   # A "System UI isn't responding" or similar dialog keeps window focus from the app's activity.
   dev shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1
 }
