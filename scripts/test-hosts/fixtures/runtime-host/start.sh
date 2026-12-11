@@ -62,6 +62,36 @@ if [ "$OMNITERM_TEST_RUNTIME" = podman ]; then
   rm -rf /run/containers/storage /run/libpod
 fi
 
+# E2E stubs for the Fleet automation run pipelines (no real Ansible/Terraform in this
+# image): echo the invocation and the synced files, exit 0. A real binary, if one is
+# ever installed in the image, wins because the stub is only written when absent.
+if ! command -v ansible-playbook >/dev/null 2>&1; then
+  cat > /usr/local/bin/ansible-playbook <<'STUB'
+#!/bin/sh
+echo "E2E-STUB ansible-playbook args: $*"
+for a in "$@"; do
+  case "$a" in
+    -*) ;;
+    *) [ -f "$a" ] && { echo "--- $a"; cat "$a"; } ;;
+  esac
+done
+ls -la keys 2>/dev/null || true
+exit 0
+STUB
+  chmod +x /usr/local/bin/ansible-playbook
+fi
+if ! command -v terraform >/dev/null 2>&1; then
+  cat > /usr/local/bin/terraform <<'STUB'
+#!/bin/sh
+echo "E2E-STUB terraform $*"
+case "$1" in
+  plan|apply) for f in *.tf; do [ -f "$f" ] && { echo "--- $f"; cat "$f"; }; done ;;
+esac
+exit 0
+STUB
+  chmod +x /usr/local/bin/terraform
+fi
+
 ssh-keygen -A
 exec /usr/sbin/sshd -D -e -p 2222 \
   -o PasswordAuthentication=yes \

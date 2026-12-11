@@ -65,6 +65,20 @@ fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 17
 
+[suite.ansible-playbook]
+run = "E2eAnsiblePlaybookTest"
+args = ["omniterm_e2e_ansible=yes", "host", "port", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = false
+seconds = 180
+
+[suite.terraform-plan]
+run = "E2eTerraformRunTest"
+args = ["omniterm_e2e_terraform=yes", "host", "port", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = false
+seconds = 180
+
 [suite.host-sort]
 run = "E2eHostSortTest"
 args = ["omniterm_e2e_sort=yes", "host", "port", "user", "pass", "second_port", "third_port=2206"]
@@ -639,7 +653,7 @@ suites = ["applock-window", "crash-smoke", "app-lock-biometric-cancel-pin", "bio
 suites = ["colours", "app-surfaces", "theme-tour", "crash-smoke"]
 
 [area.fleet]
-suites = ["fleet-tags", "host-sort", "ux-screens", "crash-smoke", "automation", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet"]
+suites = ["fleet-tags", "host-sort", "ux-screens", "crash-smoke", "automation", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet", "ansible-playbook", "terraform-plan"]
 
 [area.alerts]
 suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-stress", "alert-runbook"]
@@ -773,6 +787,8 @@ areas = ["theme"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/Fleet*.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/AutomationGen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/HostTags.kt",
 ]
 areas = ["fleet"]
