@@ -267,7 +267,7 @@ private fun KubeErrorPanel(viewModel: AppViewModel, serverId: Int, error: String
                 modifier = Modifier.padding(top = 6.dp),
             )
             TextButton(onClick = { viewModel.kubeCopyK3sConfig(serverId) }, modifier = Modifier.testTag("kube.copyK3sConfig")) {
-                Text(stringResource(R.string.kube_copy_config_in_terminal))
+                Text(stringResource(R.string.kube_copy_k3s_config))
             }
         }
     }

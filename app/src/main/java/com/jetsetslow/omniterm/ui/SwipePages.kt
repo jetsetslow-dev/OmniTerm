@@ -383,10 +383,18 @@ fun SubtabRow(
     containerColor: Color = TabRowDefaults.primaryContainerColor,
     tabs: @Composable () -> Unit,
 ) {
-    val indicator: @Composable TabIndicatorScope.() -> Unit = {
-        TabRowDefaults.PrimaryIndicator(modifier = underPages(pages).testTag(SUBTAB_INDICATOR_TAG), width = Dp.Unspecified)
-    }
     val selected = pages.selected.coerceIn(0, max(pages.pager.pageCount - 1, 0))
+    // Material's own placement (tabIndicatorOffset by index): correctly accounts for edge
+    // padding and scroll position. The previous hand-rolled tabIndicatorLayout double-counted
+    // the row's offset, leaving the line flush to the selected tab's right edge instead of
+    // centred under its label. It animates on selection change; during a swipe it follows
+    // the pager's settle target rather than the finger — the accepted trade for alignment.
+    val indicator: @Composable TabIndicatorScope.() -> Unit = {
+        TabRowDefaults.PrimaryIndicator(
+            modifier = Modifier.tabIndicatorOffset(selected, matchContentSize = true).testTag(SUBTAB_INDICATOR_TAG),
+            width = Dp.Unspecified,
+        )
+    }
     if (scrollable) {
         PrimaryScrollableTabRow(
             selectedTabIndex = selected,
@@ -400,21 +408,3 @@ fun SubtabRow(
         PrimaryTabRow(selectedTabIndex = selected, modifier = modifier, containerColor = containerColor, indicator = indicator, tabs = tabs)
     }
 }
-
-// Material's indicator for a selected tab (as wide as its label, centred under it), placed between
-// two tabs as the pages are between them.
-private fun TabIndicatorScope.underPages(pages: SubtabPages): Modifier =
-    Modifier.tabIndicatorLayout { measurable, constraints, positions ->
-        if (positions.isEmpty()) return@tabIndicatorLayout layout(0, 0) {}
-        val at = pages.indicatorPosition.coerceIn(0f, positions.lastIndex.toFloat())
-        val from = positions[floor(at).toInt()]
-        val to = positions[ceil(at).toInt()]
-        val fraction = at - floor(at)
-        val width = lerp(from.contentWidth, to.contentWidth, fraction)
-        val left = lerp(from.left + (from.width - from.contentWidth) / 2, to.left + (to.width - to.contentWidth) / 2, fraction)
-        val widthPx = width.roundToPx()
-        val placeable = measurable.measure(constraints.copy(minWidth = widthPx, maxWidth = widthPx))
-        // The row's whole width, so the line is not centred in it; tab positions run from the start
-        // edge, so a right-to-left row mirrors the line too.
-        layout(constraints.maxWidth, placeable.height) { placeable.placeRelative(left.roundToPx(), 0) }
-    }
