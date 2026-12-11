@@ -10196,6 +10196,9 @@ class AppViewModel @JvmOverloads constructor(
      *
      * The keyboard field calls this only with text that [terminalPasteNeedsConfirmation] already
      * let through; a paste that asks first goes to [pendingTerminalPaste] before it gets here.
+     * The typing-mode line-break check below is therefore deliberately narrower than the shared
+     * rule (no length leg, no single-Enter exemption): this entry point is pre-vetted, and the
+     * confirmed overload's receipt/progress path is for pastes the user approved in the dialog.
      */
     fun pasteText(text: String) {
         if (terminalReadOnly) return
@@ -10205,8 +10208,14 @@ class AppViewModel @JvmOverloads constructor(
             pendingTerminalPaste = PendingTerminalPaste(text, captureTerminalPasteTarget(session))
             return
         }
+        sendNormalizedPaste(text, null)
+    }
+
+    /** Shared tail of both paste entry points: normalize line endings and send as one paste. */
+    private fun sendNormalizedPaste(text: String, target: TerminalPasteTarget?) {
         val normalized = text.replace("\r\n", "\n").replace('\n', '\r')
-        sendBytes(normalized.toByteArray(), paste = true)
+        sendBytes(normalized.toByteArray(), paste = true, target = target,
+            characters = if (target != null) text.codePointCount(0, text.length) else 0)
     }
 
     internal fun captureTerminalPasteTarget(session: ShellSession): TerminalPasteTarget =
@@ -10229,9 +10238,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         if (text.isEmpty()) return
-        val normalized = text.replace("\r\n", "\n").replace('\n', '\r')
-        sendBytes(normalized.toByteArray(), paste = true, target = target,
-            characters = text.codePointCount(0, text.length))
+        sendNormalizedPaste(text, target)
     }
 
     private fun sendConfirmedPasteTo(bytes: ByteArray, target: TerminalPasteTarget, characters: Int) {
