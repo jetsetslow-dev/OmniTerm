@@ -62,9 +62,10 @@ if [ "$OMNITERM_TEST_RUNTIME" = podman ]; then
   rm -rf /run/containers/storage /run/libpod
 fi
 
-# E2E stubs for the Fleet automation run pipelines (no real Ansible/Terraform in this
-# image): echo the invocation and the synced files, exit 0. A real binary, if one is
-# ever installed in the image, wins because the stub is only written when absent.
+# E2E stubs for the Infrastructure automation run pipelines, installed only when the real
+# binary is absent: the docker-host image ships real ansible-core and a pinned Terraform
+# (Dockerfile), so the stubs serve only the podman fixture. They echo the invocation and
+# the synced files, exit 0.
 if ! command -v ansible-playbook >/dev/null 2>&1; then
   cat > /usr/local/bin/ansible-playbook <<'STUB'
 #!/bin/sh

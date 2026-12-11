@@ -206,6 +206,12 @@ data class InventoryHost(
     val certPem: String? = null,
     /** Become password when it differs from the login password, or null to reuse/none. */
     val becomePassword: String? = null,
+    /**
+     * True when this host IS the control host: Ansible runs it over a local connection, so
+     * no address or credentials are written (the address this phone saved for it may only be
+     * reachable from the phone, e.g. an emulator's reversed port).
+     */
+    val local: Boolean = false,
 )
 
 /** The files a run syncs to its control host: [inventoryYaml] plus any key material. */
@@ -235,6 +241,11 @@ fun buildInventory(group: String, hosts: List<InventoryHost>): InventoryFiles {
     for (host in hosts) {
         val alias = inventoryAlias(host.name, used)
         entries.append("        ").append(alias).append(":\n")
+        if (host.local) {
+            entries.append("          ansible_connection: local\n")
+            host.becomePassword?.let { entries.append("          ansible_become_password: ").append(quoted(it)).append('\n') }
+            continue
+        }
         entries.append("          ansible_host: ").append(quoted(host.address)).append('\n')
         if (host.port != 22) entries.append("          ansible_port: ").append(host.port).append('\n')
         entries.append("          ansible_user: ").append(quoted(host.user)).append('\n')
@@ -248,14 +259,27 @@ fun buildInventory(group: String, hosts: List<InventoryHost>): InventoryFiles {
         }
         host.becomePassword?.let { entries.append("          ansible_become_password: ").append(quoted(it)).append('\n') }
     }
-    val inventoryYaml = buildString {
-        append("all:\n")
-        append("  children:\n")
-        append("    ").append(quoted(group.ifBlank { "all" })).append(":\n")
-        append("      hosts:\n")
-        append(entries)
-        append("  vars:\n")
-        append("    ansible_python_interpreter: auto_silent\n")
+    // Ansible forbids a group named "all" under all.children ("can't add group to itself"),
+    // so the blank/all case puts hosts directly under all.hosts (the entry indent then
+    // follows the shallower level).
+    val inventoryYaml = if (group.isBlank() || group == "all") {
+        buildString {
+            append("all:\n")
+            append("  hosts:\n")
+            append(entries.replace(Regex("(?m)^        "), "    "))
+            append("  vars:\n")
+            append("    ansible_python_interpreter: auto_silent\n")
+        }
+    } else {
+        buildString {
+            append("all:\n")
+            append("  children:\n")
+            append("    ").append(quoted(group)).append(":\n")
+            append("      hosts:\n")
+            append(entries)
+            append("  vars:\n")
+            append("    ansible_python_interpreter: auto_silent\n")
+        }
     }
     return InventoryFiles(inventoryYaml, files)
 }

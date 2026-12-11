@@ -75,6 +75,33 @@ class AutomationGenTest {
     }
 
     @Test
+    fun blankGroupInventoryPutsHostsUnderAllItself() {
+        val files = buildInventory(
+            "",
+            listOf(InventoryHost("Solo", "10.0.0.9", 22, "admin", password = "x")),
+        )
+        assertTrue(files.inventoryYaml.contains("\n  hosts:\n"))
+        assertFalse(files.inventoryYaml.contains("children:"))
+        assertTrue(files.inventoryYaml.contains("    Solo:"))
+    }
+
+    @Test
+    fun localHostUsesLocalConnectionWithoutCredentials() {
+        val files = buildInventory(
+            "",
+            listOf(
+                InventoryHost("Control", "127.0.0.1", 2205, "someone", password = "must-not-leak", local = true),
+                InventoryHost("Target", "10.0.0.4", 22, "admin", password = "target-pw"),
+            ),
+        )
+        assertTrue(files.inventoryYaml.contains("ansible_connection: local"))
+        assertFalse(files.inventoryYaml.contains("must-not-leak"))
+        assertFalse(files.inventoryYaml.contains("2205"))
+        assertTrue(files.inventoryYaml.contains("ansible_password: \"target-pw\""))
+        assertTrue(files.files.isEmpty())
+    }
+
+    @Test
     fun variablesTfQuotesDefaultsAndMarksSensitive() {
         val tf = generateVariablesTf(
             listOf(

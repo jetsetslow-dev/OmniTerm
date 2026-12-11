@@ -10849,17 +10849,31 @@ class AppViewModel @JvmOverloads constructor(
             else "No saved hosts in group '${playbook.targetGroup}'."
         }
         val inventoryHosts = targets.map { srv ->
-            val creds = HostCredentials.build(repository, srv, posixShell = true)
-            InventoryHost(
-                name = srv.name,
-                address = creds.host,
-                port = creds.port,
-                user = creds.username,
-                password = creds.password,
-                keyPem = creds.privateKeyPem,
-                certPem = creds.certificate,
-                becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() && it != creds.password },
-            )
+            if (srv.id == control.id) {
+                // The control host targeting itself runs over a local connection: the address
+                // saved for it may only be reachable from this phone (tunnels, emulator
+                // port reversals), and no credentials need to leave the run dir for it.
+                InventoryHost(
+                    name = srv.name,
+                    address = "",
+                    port = 22,
+                    user = "",
+                    becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
+                    local = true,
+                )
+            } else {
+                val creds = HostCredentials.build(repository, srv, posixShell = true)
+                InventoryHost(
+                    name = srv.name,
+                    address = creds.host,
+                    port = creds.port,
+                    user = creds.username,
+                    password = creds.password,
+                    keyPem = creds.privateKeyPem,
+                    certPem = creds.certificate,
+                    becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() && it != creds.password },
+                )
+            }
         }
         val inventory = buildInventory(playbook.targetGroup, inventoryHosts)
         val dir = ".omniterm-ansible/run-${System.currentTimeMillis()}-$playbookId"

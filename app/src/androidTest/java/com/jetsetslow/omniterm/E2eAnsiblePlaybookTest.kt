@@ -56,9 +56,17 @@ class E2eAnsiblePlaybookTest {
         val id = repository.insertAnsiblePlaybook(playbook).toInt()
         try {
             val output = vm.runAnsiblePlaybook(id, checkMode = false)
-            assertTrue("stub ran: $output", output.contains("E2E-STUB ansible-playbook"))
-            assertTrue("playbook synced: $output", output.contains("hello-from-playbook"))
-            assertTrue("inventory synced: $output", output.contains("ansible_user"))
+            // The docker fixture carries real ansible-core; the stub (start.sh) echoes the
+            // synced files instead when no real binary is installed. Either way the run must
+            // reach ansible-playbook with our playbook and pass its shell task.
+            val stubbed = output.contains("E2E-STUB ansible-playbook")
+            assertTrue("ansible ran: $output", stubbed || output.contains("PLAY [E2E Playbook]"))
+            assertTrue("playbook task ran: $output", output.contains("Say hello"))
+            assertTrue(
+                "inventory reached ansible: $output",
+                stubbed && output.contains("ansible_user") ||
+                    output.contains("E2E_Ansible_Control") && output.contains("failed=0"),
+            )
         } finally {
             repository.getAnsiblePlaybook(id)?.let { repository.deleteAnsiblePlaybook(it) }
             E2eLabHosts.remove(vm, CONTROL)
