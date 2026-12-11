@@ -55,6 +55,14 @@ interface ServerDao {
     suspend fun deleteById(serverId: Int)
 }
 
+/** One local-clock hour of averaged history (tier-2 aggregation, computed in SQL). */
+data class HourlyMetricRow(
+    val bucketStart: Long,
+    val avgCpu: Float,
+    val avgRam: Float,
+    val avgTemp: Float?,
+)
+
 @Dao
 interface MetricHistoryDao {
     @Query("SELECT serverId, MAX(timestamp) AS lastAt FROM metric_history GROUP BY serverId")
@@ -71,6 +79,26 @@ interface MetricHistoryDao {
 
     @Query("SELECT * FROM metric_history WHERE serverId = :serverId AND timestamp >= :since ORDER BY timestamp ASC")
     suspend fun getMetricsSince(serverId: Int, since: Long): List<MetricHistoryEntity>
+
+    /**
+     * Tier-2 hourly aggregation in SQL: one row per local-clock hour since [since], with the
+     * hour's average CPU/RAM/temperature. The bucket start is the local hour's epoch ms
+     * (start-of-day + hour-of-day), matching `localHourStart` in MonitorHistory.kt — a parity
+     * test covers DST transitions instead of trusting the equivalence. Temperature averages
+     * ignore null readings (SQL AVG), exactly like the in-Kotlin path.
+     */
+    @Query(
+        """
+        SELECT CAST(strftime('%s', datetime(timestamp/1000, 'unixepoch', 'localtime', 'start of day')) AS INTEGER) * 1000
+        + CAST(strftime('%H', datetime(timestamp/1000, 'unixepoch', 'localtime')) AS INTEGER) * 3600000 AS bucketStart,
+        AVG(cpuUsage) AS avgCpu, AVG(ramUsage) AS avgRam, AVG(cpuTemperatureC) AS avgTemp
+        FROM metric_history
+        WHERE serverId = :serverId AND timestamp >= :since
+        GROUP BY bucketStart
+        ORDER BY bucketStart ASC
+        """
+    )
+    suspend fun hourlySince(serverId: Int, since: Long): List<HourlyMetricRow>
 
     @Query("SELECT * FROM metric_history WHERE serverId = :serverId ORDER BY timestamp DESC LIMIT 1")
     suspend fun getLatestMetricForServer(serverId: Int): MetricHistoryEntity?

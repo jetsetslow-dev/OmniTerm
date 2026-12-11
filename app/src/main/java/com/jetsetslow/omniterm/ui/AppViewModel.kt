@@ -2341,11 +2341,29 @@ class AppViewModel @JvmOverloads constructor(
         metricHistoryRevisions[serverId] = metricHistoryRevision(serverId) + 1
     }
 
-    /** [serverId]'s stored history for the last [days] days, up to now. */
+    /**
+     * [serverId]'s stored history for the last [days] days, up to now, aggregated to one
+     * averaged row per local hour in SQL (tier-2). The chart re-buckets by local hour, and a
+     * synthetic row sits exactly on its bucket start, so the aggregation is lossless for it
+     * while transferring at most 24 rows/day instead of every raw sample.
+     */
     suspend fun loadMetricHistory(serverId: Int, days: Int): MetricHistoryWindow = withContext(Dispatchers.IO) {
         val end = System.currentTimeMillis()
         val start = end - days * DAY_MS
-        MetricHistoryWindow(start, end, repository.getMetricsSince(serverId, start))
+        val rows = repository.hourlyMetricsSince(serverId, start).map { h ->
+            MetricHistoryEntity(
+                serverId = serverId,
+                timestamp = h.bucketStart,
+                cpuUsage = h.avgCpu,
+                ramUsage = h.avgRam,
+                diskUsage = 0f,
+                latency = 0,
+                networkIn = 0f,
+                networkOut = 0f,
+                cpuTemperatureC = h.avgTemp,
+            )
+        }
+        MetricHistoryWindow(start, end, rows)
     }
 
     var sftpPath by mutableStateOf(""); private set
@@ -3298,6 +3316,31 @@ class AppViewModel @JvmOverloads constructor(
     /** Manual refresh and periodic polling must never evaluate the same host concurrently. */
     private val telemetryProbeMutexes = java.util.concurrent.ConcurrentHashMap<Int, Mutex>()
 
+    /**
+     * Telemetry writes coalesce here instead of one transaction per host per cycle: samples
+     * accumulate and flush in one batchInsert at 32 rows, or when the oldest pending sample
+     * is older than [telemetryIntervalMs] (checked on each new sample, so a quiet fleet still
+     * persists within one interval). History is append-only chart data; alert evaluation runs
+     * on the in-memory metrics and never waits for this flush. The history-changed revision
+     * bumps at flush time, when rows actually land.
+     */
+    private val pendingMetricInserts = mutableListOf<MetricHistoryEntity>()
+
+    private suspend fun bufferMetricInsert(entity: MetricHistoryEntity) {
+        val batch = synchronized(pendingMetricInserts) {
+            pendingMetricInserts += entity
+            val bySize = pendingMetricInserts.size >= 32
+            val byAge = entity.timestamp - pendingMetricInserts.first().timestamp >= telemetryIntervalMs
+            if (bySize || byAge) {
+                pendingMetricInserts.toList().also { pendingMetricInserts.clear() }
+            } else {
+                null
+            }
+        } ?: return
+        repository.insertMetrics(batch)
+        batch.map { it.serverId }.distinct().forEach { noteMetricHistoryChanged(it) }
+    }
+
     /** Telemetry refresh cadence (user-customisable), and the wall-clock start of the most recent
      *  cycle, so the UI can show a "next refresh in N" countdown that stays in sync with the poller.
      *  The running loop reads this each iteration, so changes take effect from the next cycle. */
@@ -4181,7 +4224,7 @@ class AppViewModel @JvmOverloads constructor(
                 (sparklineTimestampCache[srv.id].orEmpty() + timestamp).takeLast(30)
             if (updateMonitor) hostMetrics = metrics
         }
-        repository.insertMetric(
+        bufferMetricInsert(
             MetricHistoryEntity(
                 serverId = srv.id,
                 timestamp = timestamp,
@@ -4197,7 +4240,6 @@ class AppViewModel @JvmOverloads constructor(
                 cpuTemperatureC = metrics.cpuTempC,
             )
         )
-        withContext(Dispatchers.Main) { noteMetricHistoryChanged(srv.id) }
         evaluateAlertRules(
             srv,
             metrics.cpuPercent,

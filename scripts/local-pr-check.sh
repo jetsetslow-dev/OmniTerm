@@ -435,7 +435,7 @@ step_suites() {
 # --- --full only.
 step_unit-lint() {
   ensure_keystore
-  ./gradlew testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest lintOpenSourceDebug lintPlayStoreDebug \
+  ./gradlew testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest :shared:testAndroidHostTest lintOpenSourceDebug lintPlayStoreDebug \
     "${GRADLE_ARGS[@]}"
 }
 
