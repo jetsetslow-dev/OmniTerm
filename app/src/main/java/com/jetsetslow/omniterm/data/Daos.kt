@@ -679,6 +679,10 @@ interface AutomationGrantDao {
 
     @Query("UPDATE automation_grants SET notify = :notify WHERE id = :id")
     suspend fun setNotify(id: Int, notify: String)
+
+    /** A token's editable scope: its name and the hosts it may run on. The token and its script stay. */
+    @Query("UPDATE automation_grants SET serverIds = :serverIds, label = :label WHERE id = :id")
+    suspend fun updateScope(id: Int, serverIds: String, label: String)
 }
 
 @Dao

@@ -259,6 +259,9 @@ class AppRepository(private val db: AppDatabase) {
     }
     suspend fun markAutomationGrantUsed(id: Int, at: Long) = db.automationGrantDao().markUsed(id, at)
     suspend fun setAutomationGrantNotify(id: Int, notify: String) = db.automationGrantDao().setNotify(id, RunNotify.of(notify))
+    /** Retargets grant [id] (its hosts and name) without revoking it: the token itself is unchanged. */
+    suspend fun updateAutomationGrantScope(id: Int, serverIds: List<Int>, label: String) =
+        db.automationGrantDao().updateScope(id, Automation.joinServerIds(serverIds), label.trim())
     suspend fun getAutomationGrants(): List<AutomationGrantEntity> = db.automationGrantDao().all()
 
     fun automationUsesFlow(grantId: Int): Flow<List<AutomationUseEntity>> = db.automationUseDao().usesFlow(grantId)

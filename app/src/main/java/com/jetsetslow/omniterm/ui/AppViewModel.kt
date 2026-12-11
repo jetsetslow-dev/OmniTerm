@@ -17526,6 +17526,17 @@ class AppViewModel @JvmOverloads constructor(
         safeScope.launch { repository.deleteAutomationGrant(id) }
     }
 
+    /**
+     * Changes grant [id]'s scope — the hosts its token may run on, and its name — in place:
+     * whoever holds the token keeps working, on the new hosts (owner, 2026-12-12: editing a
+     * token's scope instead of revoking it and starting from scratch). The script it runs and
+     * the token itself do not change; widening needs no re-authentication, as changing a
+     * grant's notification on the same card never did.
+     */
+    fun updateAutomationGrantScope(id: Int, serverIds: List<Int>, label: String) {
+        safeScope.launch { repository.updateAutomationGrantScope(id, serverIds, label) }
+    }
+
     /** Grant [grantId]'s uses, newest first. */
     fun automationUses(grantId: Int): Flow<List<AutomationUseEntity>> = repository.automationUsesFlow(grantId)
 

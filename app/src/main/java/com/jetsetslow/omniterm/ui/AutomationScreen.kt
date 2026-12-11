@@ -50,6 +50,7 @@ fun AutomationToolView(viewModel: AppViewModel) {
     var creating by remember { mutableStateOf(false) }
     var newToken by remember { mutableStateOf<String?>(null) }
     var revoking by remember { mutableStateOf<AutomationGrantEntity?>(null) }
+    var editing by remember { mutableStateOf<AutomationGrantEntity?>(null) }
 
     ToolScaffold(viewModel, "Automation", onAdd = { creating = true }) {
         ToolCardColumn {
@@ -73,7 +74,7 @@ fun AutomationToolView(viewModel: AppViewModel) {
                 )
             }
             grants.forEach { grant ->
-                GrantCard(viewModel, grant, scripts, servers, onRevoke = { revoking = grant })
+                GrantCard(viewModel, grant, scripts, servers, onRevoke = { revoking = grant }, onEdit = { editing = grant })
             }
 
             OmniCard(modifier = Modifier.fillMaxWidth()) {
@@ -124,6 +125,12 @@ fun AutomationToolView(viewModel: AppViewModel) {
             dismissButton = { TextButton(onClick = { revoking = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
+    editing?.let { grant ->
+        EditTokenDialog(
+            viewModel, grant, scripts, servers,
+            onDismiss = { editing = null },
+        )
+    }
 }
 
 /** The hosts of [ids] by name, in [servers]' order; ids no longer saved are left out. */
@@ -141,6 +148,7 @@ private fun GrantCard(
     scripts: List<QuickScriptEntity>,
     servers: List<ServerEntity>,
     onRevoke: () -> Unit,
+    onEdit: () -> Unit,
 ) {
     val script = scripts.find { it.id == grant.scriptId }
     val uses by remember(grant.id) { viewModel.automationUses(grant.id) }.collectAsStateWithLifecycle(emptyList())
@@ -165,6 +173,9 @@ private fun GrantCard(
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            TextButton(onClick = onEdit, modifier = Modifier.testTag("automation.grant.${grant.id}.edit")) {
+                Text(stringResource(R.string.automation_edit_token))
             }
             TextButton(onClick = onRevoke, modifier = Modifier.testTag("automation.grant.${grant.id}.revoke")) {
                 Text(stringResource(R.string.automation_revoke), color = MaterialTheme.colorScheme.error)
@@ -205,6 +216,74 @@ private fun GrantCard(
 /** Uses listed when a token's history opens, and how many more each "Show more" adds. */
 private const val USES_SHOWN = 20
 private const val USES_MORE = 50
+
+/**
+ * Changes an existing token's scope — its name and the hosts it may run on — in place, so
+ * whoever holds the token keeps working on the new hosts (owner, 2026-12-12). The script it
+ * runs does not change here: revoking and making a new token is the path to a different script.
+ */
+@Composable
+private fun EditTokenDialog(
+    viewModel: AppViewModel,
+    grant: AutomationGrantEntity,
+    scripts: List<QuickScriptEntity>,
+    servers: List<ServerEntity>,
+    onDismiss: () -> Unit,
+) {
+    var label by remember(grant.id) { mutableStateOf(grant.label) }
+    val initialIds = remember(grant.id) { Automation.parseServerIds(grant.serverIds) }
+    val hostIds = remember(grant.id) { mutableStateListOf<Int>().apply { addAll(initialIds) } }
+    val script = scripts.find { it.id == grant.scriptId }
+    val changed = label.trim() != grant.label || hostIds.toSet() != initialIds.toSet()
+    val canSave = label.isNotBlank() && hostIds.isNotEmpty() && changed
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.automation_edit_token)) },
+        text = {
+            Column(modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(
+                        R.string.automation_grant_runs,
+                        script?.name ?: stringResource(R.string.automation_grant_missing_script),
+                        hostNames(hostIds, servers),
+                    ),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(stringResource(R.string.automation_edit_script_note), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it.take(60) },
+                    label = { Text(stringResource(R.string.automation_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("automation.edit.label"),
+                )
+                HostPickerField(
+                    label = stringResource(R.string.automation_hosts),
+                    servers = servers,
+                    selectedIds = hostIds.toSet(),
+                    onToggle = { id -> if (!hostIds.remove(id)) hostIds.add(id) },
+                    modifier = Modifier.testTag("automation.edit.hosts"),
+                )
+                if (hostIds.isEmpty()) {
+                    Text(stringResource(R.string.automation_pick_hosts), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    viewModel.updateAutomationGrantScope(grant.id, hostIds.toList(), label)
+                    onDismiss()
+                },
+                enabled = canSave,
+                modifier = Modifier.testTag("automation.edit.save"),
+            ) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}
 
 /**
  * Picks the script and hosts for a new token. The script must be one automation can run; the
