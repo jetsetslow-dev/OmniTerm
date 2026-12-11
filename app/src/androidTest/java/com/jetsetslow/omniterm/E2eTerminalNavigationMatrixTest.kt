@@ -117,8 +117,48 @@ class E2eTerminalNavigationMatrixTest {
             // dedicated options matrix covers compact orientations and enlarged text.
             composeRule.onNodeWithText("Visible screen").assertIsDisplayed()
             composeRule.onNodeWithText("Full buffer").assertIsDisplayed()
+            // The OPT-menu Visible screen range must be the rows actually on screen (the tail
+            // window while following it), not the head of the scrollback: regression coverage
+            // for the Dec 1 paste-unit report, where it showed the fixture's login message
+            // after a few commands. Window starts are whole lines, and ROW_1 only as a whole
+            // line means the window really starts at the first row.
+            fun copyTextLines(tag: String): List<String> {
+                var lines: List<String> = emptyList()
+                onView(withTagValue(equalTo(tag))).inRoot(isDialog()).check { view, error ->
+                    if (error != null) throw error
+                    lines = (view as android.widget.TextView).text.toString().lines()
+                }
+                return lines
+            }
+            clickText("Visible screen")
+            composeRule.onNodeWithText("Visible screen").assertIsDisplayed()
+            val visibleLines = copyTextLines("terminal_copy_text")
+            assertTrue(
+                "OPT Visible screen must end at the newest row, was: ${visibleLines.take(3)}",
+                visibleLines.any { it.trim() == "HOST_1_ROW_80" },
+            )
+            if (selected.viewportRowCount < 80) {
+                assertFalse(
+                    "OPT Visible screen must not start at the scrollback head, was: ${visibleLines.take(3)}",
+                    visibleLines.firstOrNull()?.trim() == "HOST_1_ROW_1",
+                )
+            }
+            clickText("Close")
+            clickText("⋮ OPT")
             clickText("Full buffer")
             composeRule.onNodeWithText("Show visible screen").assertIsDisplayed()
+            val fullLines = copyTextLines("terminal_copy_text")
+            assertTrue(
+                "Full buffer must start at the first row, was: ${fullLines.take(3)}",
+                fullLines.firstOrNull()?.trim() == "HOST_1_ROW_1",
+            )
+            clickText("Show visible screen")
+            composeRule.onNodeWithText("Visible screen").assertIsDisplayed()
+            val toggledLines = copyTextLines("terminal_copy_text")
+            assertTrue(
+                "toggled-back Visible screen must end at the newest row, was: ${toggledLines.take(3)}",
+                toggledLines.any { it.trim() == "HOST_1_ROW_80" },
+            )
             clickText("Close")
         } finally {
             composeRule.runOnUiThread { TerminalSessionManager.clearAll() }
