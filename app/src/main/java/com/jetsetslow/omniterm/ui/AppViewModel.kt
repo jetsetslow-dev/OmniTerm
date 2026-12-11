@@ -2201,6 +2201,9 @@ class AppViewModel @JvmOverloads constructor(
     val expandedStacks = HostSelection()
 
     var activeInfraTab by mutableStateOf(0)
+
+    /** Infrastructure section (InfraScreen consts): Ansible, Containers or Terraform. */
+    var infraSection by mutableStateOf(INFRA_SECTION_CONTAINERS)
     // Network Tools subtab (see NetworkTab). Held in the VM (not local screen state) so the global
     // horizontal swipe gesture can page between them.
     var activeNetworkTab by mutableStateOf(0)
@@ -5513,7 +5516,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Number of inner subtabs for a screen that supports horizontal subtab paging (0 = none). */
     private fun subtabCount(screen: Screen): Int = when (screen) {
         Screen.Monitor -> if (servers.value.any { it.status == "online" }) MonitorTab.entries.size else 0
-        Screen.Infra -> if (servers.value.any { it.id == selectedServerId || it.status == "online" }) INFRA_TAB_COUNT else 0
+        Screen.Infra -> if (infraSection == INFRA_SECTION_CONTAINERS && servers.value.any { it.id == selectedServerId || it.status == "online" }) INFRA_TAB_COUNT else 0
         Screen.Fleet -> FleetTab.entries.size
         Screen.SFTP -> 4
         Screen.Network -> 9

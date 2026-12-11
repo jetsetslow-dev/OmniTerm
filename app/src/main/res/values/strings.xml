@@ -146,8 +146,9 @@
     <string name="dashboard">"Dashboard"</string>
     <string name="broadcast">"Broadcast"</string>
     <string name="fleet_tab_schedules">"Schedules"</string>
-    <string name="infra_tab_playbooks">"Playbooks"</string>
-    <string name="infra_tab_terraform">"Terraform"</string>
+    <string name="infra_section_ansible">"Ansible"</string>
+    <string name="infra_section_containers">"Containers"</string>
+    <string name="infra_section_terraform">"Terraform"</string>
     <string name="infra_title">"Infrastructure · %1$s"</string>
     <string name="automation_new_playbook">"New playbook"</string>
     <string name="automation_new_terraform">"New config"</string>

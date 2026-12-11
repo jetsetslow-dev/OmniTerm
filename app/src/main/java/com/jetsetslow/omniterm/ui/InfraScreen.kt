@@ -34,9 +34,14 @@ import com.jetsetslow.omniterm.R
 internal const val INFRA_TAB_STACKS = 0
 internal const val INFRA_TAB_BUILDER = 1
 internal const val INFRA_TAB_KUBERNETES = 5
-internal const val INFRA_TAB_PLAYBOOKS = 6
-internal const val INFRA_TAB_TERRAFORM = 7
-internal const val INFRA_TAB_COUNT = 8
+internal const val INFRA_TAB_COUNT = 6
+
+// Infrastructure is partitioned into three sections (owner, Dec 11): Ansible runs and
+// Terraform configs are automation executed from the selected host, while the Containers
+// section keeps the runtime tabs (stacks, images, volumes, networks, Kubernetes).
+internal const val INFRA_SECTION_ANSIBLE = 0
+internal const val INFRA_SECTION_CONTAINERS = 1
+internal const val INFRA_SECTION_TERRAFORM = 2
 
 @Composable
 fun InfraScreen(viewModel: AppViewModel) {
@@ -74,6 +79,29 @@ fun InfraScreen(viewModel: AppViewModel) {
                 Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reload))
             }
         }
+        if (!typing) Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = viewModel.infraSection == INFRA_SECTION_ANSIBLE,
+                onClick = { viewModel.infraSection = INFRA_SECTION_ANSIBLE },
+                label = { Text(stringResource(R.string.infra_section_ansible)) },
+                modifier = Modifier.testTag("infra.section.ansible"),
+            )
+            FilterChip(
+                selected = viewModel.infraSection == INFRA_SECTION_CONTAINERS,
+                onClick = { viewModel.infraSection = INFRA_SECTION_CONTAINERS },
+                label = { Text(stringResource(R.string.infra_section_containers)) },
+                modifier = Modifier.testTag("infra.section.containers"),
+            )
+            FilterChip(
+                selected = viewModel.infraSection == INFRA_SECTION_TERRAFORM,
+                onClick = { viewModel.infraSection = INFRA_SECTION_TERRAFORM },
+                label = { Text(stringResource(R.string.infra_section_terraform)) },
+                modifier = Modifier.testTag("infra.section.terraform"),
+            )
+        }
         val pages = rememberSubtabPages(viewModel.activeInfraTab, INFRA_TAB_COUNT) { viewModel.activeInfraTab = it }
         if (!typing) SubtabRow(
             pages,
@@ -87,11 +115,16 @@ fun InfraScreen(viewModel: AppViewModel) {
             Tab(selected = viewModel.activeInfraTab == 3, onClick = { viewModel.activeInfraTab = 3 }) { Text(stringResource(R.string.volumes), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
             Tab(selected = viewModel.activeInfraTab == 4, onClick = { viewModel.activeInfraTab = 4 }) { Text(stringResource(R.string.networks), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
             Tab(selected = viewModel.activeInfraTab == INFRA_TAB_KUBERNETES, onClick = { viewModel.activeInfraTab = INFRA_TAB_KUBERNETES }, modifier = Modifier.testTag("infra.tab.kubernetes")) { Text(stringResource(R.string.kubernetes), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
-            Tab(selected = viewModel.activeInfraTab == INFRA_TAB_PLAYBOOKS, onClick = { viewModel.activeInfraTab = INFRA_TAB_PLAYBOOKS }, modifier = Modifier.testTag("infra.tab.playbooks")) { Text(stringResource(R.string.infra_tab_playbooks), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
-            Tab(selected = viewModel.activeInfraTab == INFRA_TAB_TERRAFORM, onClick = { viewModel.activeInfraTab = INFRA_TAB_TERRAFORM }, modifier = Modifier.testTag("infra.tab.terraform")) { Text(stringResource(R.string.infra_tab_terraform), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
         }
 
-        SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { page ->
+        when (viewModel.infraSection) {
+            INFRA_SECTION_ANSIBLE -> Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                AnsiblePlaybooksView(viewModel, srv)
+            }
+            INFRA_SECTION_TERRAFORM -> Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                TerraformConfigsView(viewModel, srv)
+            }
+            else -> SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { page ->
             Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                 when {
                     page == INFRA_TAB_BUILDER ->
@@ -99,12 +132,6 @@ fun InfraScreen(viewModel: AppViewModel) {
                     // A cluster's hosts often run no Docker at all, so this tab ignores the container lists' state.
                     page == INFRA_TAB_KUBERNETES ->
                         KubernetesTab(viewModel, srv)
-                    // Automation runs from this host, so these tabs ignore the container
-                    // lists' loading/error state like the Kubernetes tab does.
-                    page == INFRA_TAB_PLAYBOOKS ->
-                        AnsiblePlaybooksView(viewModel, srv)
-                    page == INFRA_TAB_TERRAFORM ->
-                        TerraformConfigsView(viewModel, srv)
                     // Only a page with nothing to show yet waits on a spinner: a reload of a host
                     // running no containers kept Images, Volumes and Networks, and their scroll.
                     infraPageWaits(page, viewModel.dockerLoading, viewModel.dockerContainers, viewModel.dockerImages, viewModel.dockerVolumes, viewModel.dockerNetworks) ->
@@ -119,6 +146,7 @@ fun InfraScreen(viewModel: AppViewModel) {
                         else -> StacksView(viewModel, viewModel.dockerContainers)
                     }
                 }
+            }
             }
         }
     }
