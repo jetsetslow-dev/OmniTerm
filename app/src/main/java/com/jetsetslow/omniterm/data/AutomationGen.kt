@@ -1,0 +1,278 @@
+package com.jetsetslow.omniterm.data
+
+/**
+ * Generation and parsing for Ansible playbooks and Terraform variables: pure Kotlin with
+ * no Android or platform dependencies, so the same code can run in a future iOS/shared
+ * module unchanged. The generated YAML/HCL subset is deliberately narrow (the shapes the
+ * Fleet visual form emits); anything outside it parses as incomplete instead of guessing.
+ */
+
+/** One task in a playbook's visual form. */
+sealed interface AnsibleTask {
+    val name: String
+
+    /** Run [command] through the target's shell (`ansible.builtin.shell`). */
+    data class Shell(override val name: String, val command: String) : AnsibleTask
+
+    /** Write [content] to [dest] (`ansible.builtin.copy` with inline content). */
+    data class Copy(override val name: String, val dest: String, val content: String) : AnsibleTask
+
+    /** Manage a service (`ansible.builtin.service`); [enabled] null leaves it unchanged. */
+    data class ServiceTask(
+        override val name: String,
+        val service: String,
+        val state: String,
+        val enabled: Boolean? = null,
+    ) : AnsibleTask
+
+    /** Ensure a package (`ansible.builtin.package`); [state] is present/absent/latest. */
+    data class PackageTask(
+        override val name: String,
+        val pkg: String,
+        val state: String = "present",
+    ) : AnsibleTask
+}
+
+/** The visual form's fields; [generatePlaybookYaml] renders them, [parsePlaybookYaml] reads them back. */
+data class PlaybookForm(
+    val name: String,
+    /** Inventory group the play targets; blank means every saved host ("all"). */
+    val group: String,
+    val become: Boolean = false,
+    val becomeUser: String = "",
+    val tasks: List<AnsibleTask> = emptyList(),
+)
+
+/** A parsed playbook; [complete] is false when the YAML left the visual subset (raw stays authoritative). */
+data class ParsedPlaybook(val form: PlaybookForm, val complete: Boolean)
+
+/** Double-quote a scalar YAML/HCL-style, escaping the controls either format names differently. */
+internal fun quoted(value: String): String = buildString {
+    append('"')
+    for (c in value) {
+        when (c) {
+            '"' -> append("\\\"")
+            '\\' -> append("\\\\")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> if (c.code < 0x20) append("\\u%04x".format(c.code)) else append(c)
+        }
+    }
+    append('"')
+}
+
+/** Inverse of [quoted] for the escapes it emits; anything else is kept verbatim. */
+internal fun unquoted(value: String): String {
+    val text = value.trim()
+    if (text.length < 2 || text.first() != '"' || text.last() != '"') return text
+    val out = StringBuilder()
+    var i = 1
+    while (i < text.length - 1) {
+        val c = text[i]
+        if (c != '\\' || i + 1 >= text.length - 1) {
+            out.append(c); i++; continue
+        }
+        when (val n = text[i + 1]) {
+            'n' -> { out.append('\n'); i += 2 }
+            'r' -> { out.append('\r'); i += 2 }
+            't' -> { out.append('\t'); i += 2 }
+            '"' -> { out.append('"'); i += 2 }
+            '\\' -> { out.append('\\'); i += 2 }
+            'u' -> {
+                val hex = text.substring(i + 2, minOf(i + 6, text.length - 1))
+                val code = hex.toIntOrNull(16)
+                if (code != null) out.append(code.toChar())
+                i += 2 + hex.length
+            }
+            else -> { out.append(n); i += 2 }
+        }
+    }
+    return out.toString()
+}
+
+/** Render [form] as the playbook YAML the visual form and the parser both understand. */
+fun generatePlaybookYaml(form: PlaybookForm): String = buildString {
+    append("---\n")
+    append("- name: ").append(quoted(form.name)).append('\n')
+    append("  hosts: ").append(quoted(form.group.ifBlank { "all" })).append('\n')
+    if (form.become) {
+        append("  become: true\n")
+        if (form.becomeUser.isNotBlank()) append("  become_user: ").append(quoted(form.becomeUser)).append('\n')
+    }
+    append("  tasks:\n")
+    for (task in form.tasks) {
+        append("    - name: ").append(quoted(task.name)).append('\n')
+        when (task) {
+            is AnsibleTask.Shell -> append("      shell: ").append(quoted(task.command)).append('\n')
+            is AnsibleTask.Copy -> {
+                append("      copy:\n")
+                append("        dest: ").append(quoted(task.dest)).append('\n')
+                append("        content: ").append(quoted(task.content)).append('\n')
+            }
+            is AnsibleTask.ServiceTask -> {
+                append("      service:\n")
+                append("        name: ").append(quoted(task.service)).append('\n')
+                append("        state: ").append(quoted(task.state)).append('\n')
+                task.enabled?.let { append("        enabled: ").append(it).append('\n') }
+            }
+            is AnsibleTask.PackageTask -> {
+                append("      package:\n")
+                append("        name: ").append(quoted(task.pkg)).append('\n')
+                append("        state: ").append(quoted(task.state)).append('\n')
+            }
+        }
+    }
+}
+
+/**
+ * Read back a playbook in [generatePlaybookYaml]'s subset. Anything outside it (extra keys,
+ * other modules, block scalars) flips [ParsedPlaybook.complete] to false; the fields read so
+ * far are still returned so the form can show what it understood.
+ */
+fun parsePlaybookYaml(yaml: String): ParsedPlaybook {
+    var name = ""
+    var group = ""
+    var become = false
+    var becomeUser = ""
+    val tasks = mutableListOf<AnsibleTask>()
+    var complete = true
+    val lines = yaml.lines()
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        i++
+        val playName = line.removePrefix("- name:").takeIf { line.startsWith("- name:") }
+        when {
+            playName != null && name.isEmpty() -> name = unquoted(playName)
+            line.startsWith("  hosts:") -> group = unquoted(line.removePrefix("  hosts:"))
+            line.startsWith("  become:") -> become = line.substringAfter(":").trim() == "true"
+            line.startsWith("  become_user:") -> becomeUser = unquoted(line.removePrefix("  become_user:"))
+            line.startsWith("    - name:") -> {
+                val taskName = unquoted(line.removePrefix("    - name:"))
+                // The module line follows; absent or unknown means the subset was left.
+                var module: String? = null
+                val fields = mutableMapOf<String, String>()
+                while (i < lines.size && (lines[i].startsWith("      ") || lines[i].isBlank())) {
+                    val sub = lines[i]
+                    i++
+                    if (sub.isBlank()) continue
+                    if (module == null) {
+                        module = sub.substringBefore(":").trim()
+                        // shell carries its command on the module line itself.
+                        if (module == "shell") fields["shell"] = unquoted(sub.substringAfter(":", "").trim())
+                    } else if (sub.startsWith("        ")) {
+                        val key = sub.substringBefore(":").trim()
+                        fields[key] = unquoted(sub.substringAfter(":", "").trim())
+                    } else if (!sub.startsWith("      ")) {
+                        break
+                    }
+                }
+                when (module) {
+                    "shell" -> tasks += AnsibleTask.Shell(taskName, fields["shell"].orEmpty())
+                    "copy" -> tasks += AnsibleTask.Copy(taskName, fields["dest"].orEmpty(), fields["content"].orEmpty())
+                    "service" -> tasks += AnsibleTask.ServiceTask(
+                        taskName, fields["name"].orEmpty(), fields["state"].orEmpty(),
+                        fields["enabled"]?.toBooleanStrictOrNull(),
+                    )
+                    "package" -> tasks += AnsibleTask.PackageTask(
+                        taskName, fields["name"].orEmpty(), fields["state"]?.ifBlank { "present" } ?: "present",
+                    )
+                    else -> complete = false
+                }
+            }
+            line.isBlank() || line == "---" || line.startsWith("  tasks:") -> Unit
+            line.startsWith("  ") && name.isNotEmpty() -> complete = false
+        }
+    }
+    // Generated shell commands ride on the module line ("shell: \"...\""); recover them.
+    return ParsedPlaybook(
+        PlaybookForm(name, group.takeIf { it != "all" } ?: "", become, becomeUser, tasks),
+        complete && name.isNotEmpty(),
+    )
+}
+
+/** One target host's resolved connection facts for inventory generation (never persisted). */
+data class InventoryHost(
+    /** Display name; sanitised into the inventory alias by [buildInventory]. */
+    val name: String,
+    val address: String,
+    val port: Int,
+    val user: String,
+    val password: String? = null,
+    /** PEM contents to write as this host's key file, or null for password auth. */
+    val keyPem: String? = null,
+    /** OpenSSH certificate line belonging to [keyPem], written beside it. */
+    val certPem: String? = null,
+    /** Become password when it differs from the login password, or null to reuse/none. */
+    val becomePassword: String? = null,
+)
+
+/** The files a run syncs to its control host: [inventoryYaml] plus any key material. */
+data class InventoryFiles(val inventoryYaml: String, val files: Map<String, String>)
+
+/** Ansible alias for a host [name]: letters/digits/underscore/dash, deduped by [used]. */
+internal fun inventoryAlias(name: String, used: MutableSet<String>): String {
+    val base = name.replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_').ifBlank { "host" }
+    var alias = base
+    var suffix = 2
+    while (!used.add(alias)) {
+        alias = "${base}_$suffix"
+        suffix++
+    }
+    return alias
+}
+
+/**
+ * Render [hosts] as an inventory YAML for [group] (blank = `all`), returning the key files
+ * to sync beside it. Passwords land in host vars (the file is synced 0600 and deleted with
+ * the run's temp dir); keys go to `keys/<alias>.pem` (+ `-cert.pub`) the same way.
+ */
+fun buildInventory(group: String, hosts: List<InventoryHost>): InventoryFiles {
+    val used = mutableSetOf<String>()
+    val files = linkedMapOf<String, String>()
+    val entries = StringBuilder()
+    for (host in hosts) {
+        val alias = inventoryAlias(host.name, used)
+        entries.append("        ").append(alias).append(":\n")
+        entries.append("          ansible_host: ").append(quoted(host.address)).append('\n')
+        if (host.port != 22) entries.append("          ansible_port: ").append(host.port).append('\n')
+        entries.append("          ansible_user: ").append(quoted(host.user)).append('\n')
+        host.password?.let { entries.append("          ansible_password: ").append(quoted(it)).append('\n') }
+        host.keyPem?.let { pem ->
+            val keyPath = "keys/$alias.pem"
+            files[keyPath] = pem
+            entries.append("          ansible_ssh_private_key_file: ").append(quoted(keyPath)).append('\n')
+            entries.append("          ansible_ssh_common_args: ").append(quoted("-o IdentitiesOnly=yes")).append('\n')
+            host.certPem?.let { files["keys/$alias-cert.pub"] = it }
+        }
+        host.becomePassword?.let { entries.append("          ansible_become_password: ").append(quoted(it)).append('\n') }
+    }
+    val inventoryYaml = buildString {
+        append("all:\n")
+        append("  children:\n")
+        append("    ").append(quoted(group.ifBlank { "all" })).append(":\n")
+        append("      hosts:\n")
+        append(entries)
+        append("  vars:\n")
+        append("    ansible_python_interpreter: auto_silent\n")
+    }
+    return InventoryFiles(inventoryYaml, files)
+}
+
+/** One Terraform variable in the visual form. */
+data class TfVariable(val name: String, val defaultValue: String, val sensitive: Boolean = false)
+
+/** Render variables as `variables.tf` content (string-typed, defaults quoted). */
+fun generateVariablesTf(variables: List<TfVariable>): String {
+    val blocks = variables.filter { it.name.isNotBlank() }.joinToString("\n\n") { variable ->
+        buildString {
+            append("variable ").append(quoted(variable.name)).append(" {\n")
+            append("  type = string\n")
+            append("  default = ").append(quoted(variable.defaultValue)).append('\n')
+            if (variable.sensitive) append("  sensitive = true\n")
+            append('}')
+        }
+    }
+    return if (blocks.isEmpty()) "" else "$blocks\n"
+}
