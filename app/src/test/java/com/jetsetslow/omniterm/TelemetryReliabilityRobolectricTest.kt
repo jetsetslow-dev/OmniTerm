@@ -44,6 +44,14 @@ class TelemetryReliabilityRobolectricTest {
     @Test
     fun failedMetricsInvalidateThePreviousGreenScore() = checkTelemetry(initialReply = validMetrics) { model, repo, id, ssh ->
         assertTrue(checkNotNull(repo.getServerById(id)).healthScore >= 0)
+        // Telemetry writes coalesce (flush at 32 samples or one interval old): drive
+        // refreshes until the first samples actually persist, as production would.
+        withTimeout(10_000) {
+            while (repo.getMetricsForServer(id).isEmpty()) {
+                withContext(Dispatchers.Main) { model.refreshServer(id) }
+                delay(20)
+            }
+        }
         ssh.reply = "SSH Error: command timed out"
         withContext(Dispatchers.Main) { model.refreshServer(id) }
         withTimeout(5_000) { ssh.failedMetrics.await() }

@@ -63,8 +63,9 @@ class MetricHistoryCardRobolectricTest {
                     ServerEntity(name = "History fixture", host = "history.invalid", username = "fixture", status = "offline"),
                 ).toInt()
                 server = repo.getServerById(id)
-                repo.insertMetric(sample(id, now - 40 * MINUTE, 20f))
-                repo.insertMetric(sample(id, now - 30 * MINUTE, 30f))
+                // One sample per hour bucket (60 min apart), so counts are clock-independent.
+                repo.insertMetric(sample(id, now - 130 * MINUTE, 20f))
+                repo.insertMetric(sample(id, now - 70 * MINUTE, 30f))
                 val model = withContext(main) { AppViewModel(application) }
                 store.put("test", model)
                 model
