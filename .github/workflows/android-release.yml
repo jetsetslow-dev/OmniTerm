@@ -542,7 +542,12 @@ jobs:
       # Rekor entry uploads fail in multi-minute waves (2026-12-11: storage-limit 500s killed
       # three release attempts at successive attestation steps while builds succeeded). Each
       # attestation therefore gets one retry behind scripts/wait-for-rekor.sh's bounded probe:
-      # attempt (continue-on-error) -> wait -> retry, which fails the job if it also fails.
+      # attempt (continue-on-error) -> wait -> retry. If the retry also fails, the step warns
+      # and the release proceeds without that attestation: the transparency-log upload is
+      # provenance metadata, while the artifacts themselves are built from the scanned exact
+      # SHA, signed with the release key and verified before upload — a Rekor outage must not
+      # stall the prerelease train indefinitely (owner policy, 2026-12-11: external failures
+      # block only when existential). The warning below makes any skipped attestation visible.
       - name: Attest release artifact provenance
         continue-on-error: true
         if: env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
@@ -557,6 +562,8 @@ jobs:
         run: ./scripts/wait-for-rekor.sh
 
       - name: Retry attestation of release artifact provenance
+        id: attest-provenance-retry
+        continue-on-error: true
         if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -577,6 +584,8 @@ jobs:
         run: ./scripts/wait-for-rekor.sh
 
       - name: Retry attestation of AAB dependency SBOM
+        id: attest-sbom-aab-retry
+        continue-on-error: true
         if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
         with:
@@ -597,11 +606,26 @@ jobs:
         run: ./scripts/wait-for-rekor.sh
 
       - name: Retry attestation of source-available APK dependency SBOM
+        id: attest-sbom-apk-retry
+        continue-on-error: true
         if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
         with:
           subject-path: github-artifacts/OmniTerm-OpenSource-${{ env.RELEASE_LABEL }}*.apk
           sbom-path: github-artifacts/OmniTerm-SourceAvailable-${{ env.RELEASE_LABEL }}.cdx.json
+
+      - name: Note any skipped attestations
+        if: always() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        run: |
+          if [ "${{ steps.attest-provenance-retry.outcome }}" = "failure" ]; then
+            echo "::warning::Build provenance attestation could not be uploaded to Rekor (retry exhausted); release proceeds without it."
+          fi
+          if [ "${{ steps.attest-sbom-aab-retry.outcome }}" = "failure" ]; then
+            echo "::warning::AAB SBOM attestation could not be uploaded to Rekor (retry exhausted); release proceeds without it."
+          fi
+          if [ "${{ steps.attest-sbom-apk-retry.outcome }}" = "failure" ]; then
+            echo "::warning::APK SBOM attestation could not be uploaded to Rekor (retry exhausted); release proceeds without it."
+          fi
 
       - name: Stage GitHub Release as draft
         if: (github.event_name == 'workflow_run' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_artifacts)) && env.RELEASE_ALREADY_PUBLISHED != 'true'
