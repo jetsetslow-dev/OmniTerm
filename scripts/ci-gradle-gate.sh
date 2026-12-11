@@ -24,7 +24,9 @@ COMMON_ARGS=(
 )
 
 run_gradle() {
-  "$GRADLEW" "$@" "${COMMON_ARGS[@]}"
+  # Offline fallback on network resolution failures (Maven Central / Plugin Portal
+  # rate-limit waves): retry once from the restored Gradle cache instead of dying.
+  "$ROOT/scripts/gradle-with-offline-fallback.sh" "$@" "${COMMON_ARGS[@]}"
 }
 
 # This compile invocation is deliberately identical on pull requests and main. CodeQL needs
