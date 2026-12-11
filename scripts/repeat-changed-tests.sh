@@ -44,6 +44,9 @@ done
 [[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || { echo "--runs must be a positive whole number" >&2; exit 2; }
 [[ -z "$CPUS" || "$CPUS" =~ ^[1-9][0-9]*$ ]] || { echo "--cpus must be a positive whole number" >&2; exit 2; }
 
+# The offline-fallback wrapper ships beside this script, wherever the target repo is.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 GRADLEW="${OMNITERM_GRADLEW:-$ROOT/gradlew}"
@@ -104,11 +107,11 @@ printf '  %s\n' "${CLASSES[@]}"
 if [[ ${#PIN[@]} -gt 0 ]]; then
   # Compiling on one processor would take longer than the repeats and prove nothing.
   echo "Compiling the unit tests on every processor first"
-  "$ROOT/scripts/gradle-with-offline-fallback.sh" :app:compilePlayStoreDebugUnitTestSources ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"}
+  "$SCRIPT_DIR/gradle-with-offline-fallback.sh" :app:compilePlayStoreDebugUnitTestSources ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"}
 fi
 for ((run = 1; run <= RUNS; run++)); do
   echo "Repeat $run of $RUNS"
-  if ! ${PIN[@]+"${PIN[@]}"} "$ROOT/scripts/gradle-with-offline-fallback.sh" :app:testPlayStoreDebugUnitTest "${FILTERS[@]}" --rerun ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"}; then
+  if ! ${PIN[@]+"${PIN[@]}"} "$SCRIPT_DIR/gradle-with-offline-fallback.sh" :app:testPlayStoreDebugUnitTest "${FILTERS[@]}" --rerun ${GRADLE_ARGS[@]+"${GRADLE_ARGS[@]}"}; then
     echo "A changed test failed on repeat $run of $RUNS after passing: it depends on timing." >&2
     exit 1
   fi
