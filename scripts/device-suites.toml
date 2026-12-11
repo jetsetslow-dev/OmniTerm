@@ -86,6 +86,13 @@ fixtures = ["omniterm-test-runtime-docker", "omniterm-test-direct", "omniterm-te
 lab_host = false
 seconds = 13
 
+[suite.bulk-host-edit]
+run = "E2eBulkHostEditTest"
+args = ["omniterm_e2e_bulk_edit=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
 [suite.alert-pause]
 run = "E2eAlertPauseTest"
 args = ["omniterm_e2e_alert_pause=yes", "host", "port", "user", "pass", "second_port"]
@@ -653,13 +660,13 @@ suites = ["applock-window", "crash-smoke", "app-lock-biometric-cancel-pin", "bio
 suites = ["colours", "app-surfaces", "theme-tour", "crash-smoke"]
 
 [area.fleet]
-suites = ["fleet-tags", "host-sort", "ux-screens", "crash-smoke", "automation", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet"]
+suites = ["fleet-tags", "host-sort", "bulk-host-edit", "ux-screens", "crash-smoke", "automation", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet"]
 
 [area.alerts]
 suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-stress", "alert-runbook"]
 
 [area.monitor]
-suites = ["auto-refresh", "host-sort", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
+suites = ["auto-refresh", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
 
 [area.smoke]
 suites = ["app-surfaces", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
