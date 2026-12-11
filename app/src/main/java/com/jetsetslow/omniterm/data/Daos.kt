@@ -312,6 +312,54 @@ interface QuickScriptDao {
 }
 
 @Dao
+interface AnsiblePlaybookDao {
+    @Query("SELECT * FROM ansible_playbooks ORDER BY updatedAt DESC, name ASC")
+    fun getAllFlow(): Flow<List<AnsiblePlaybookEntity>>
+
+    @Query("SELECT * FROM ansible_playbooks ORDER BY updatedAt DESC, name ASC")
+    suspend fun getAll(): List<AnsiblePlaybookEntity>
+
+    @Query("SELECT * FROM ansible_playbooks WHERE id = :id")
+    suspend fun getById(id: Int): AnsiblePlaybookEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(playbook: AnsiblePlaybookEntity): Long
+
+    @Delete
+    suspend fun delete(playbook: AnsiblePlaybookEntity)
+
+    @Query("DELETE FROM ansible_playbooks WHERE controlHostId = :serverId")
+    suspend fun deleteForControlHost(serverId: Int)
+
+    @Query("DELETE FROM ansible_playbooks WHERE controlHostId NOT IN (:ids)")
+    suspend fun deleteExceptControlHosts(ids: List<Int>)
+}
+
+@Dao
+interface TerraformConfigDao {
+    @Query("SELECT * FROM terraform_configs ORDER BY updatedAt DESC, name ASC")
+    fun getAllFlow(): Flow<List<TerraformConfigEntity>>
+
+    @Query("SELECT * FROM terraform_configs ORDER BY updatedAt DESC, name ASC")
+    suspend fun getAll(): List<TerraformConfigEntity>
+
+    @Query("SELECT * FROM terraform_configs WHERE id = :id")
+    suspend fun getById(id: Int): TerraformConfigEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(config: TerraformConfigEntity): Long
+
+    @Delete
+    suspend fun delete(config: TerraformConfigEntity)
+
+    @Query("DELETE FROM terraform_configs WHERE controlHostId = :serverId")
+    suspend fun deleteForControlHost(serverId: Int)
+
+    @Query("DELETE FROM terraform_configs WHERE controlHostId NOT IN (:ids)")
+    suspend fun deleteExceptControlHosts(ids: List<Int>)
+}
+
+@Dao
 interface PortForwardDao {
     @Query("SELECT * FROM port_forwards ORDER BY name ASC")
     fun getAllPortForwardsFlow(): Flow<List<PortForwardEntity>>

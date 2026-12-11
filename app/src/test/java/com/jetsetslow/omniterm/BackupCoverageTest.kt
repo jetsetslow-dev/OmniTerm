@@ -73,13 +73,14 @@ class BackupCoverageTest {
             "automation_grants" to function(history, "automationJson"), "automation_uses" to function(history, "usesJson"),
             "fleet_target_sets" to function(fleet, "json") + targets,
             "fleet_schedules" to fleet.substring(fleet.indexOf("internal object BackupFleetSchedules")) + targets,
+            "ansible_playbooks" to section("playbookArr"), "terraform_configs" to section("terraformArr"),
             "app_settings" to section("settingsObj"),
         )
     }
 
     /** The restore's code, and the section helpers' readers. */
     private val readers: String by lazy {
-        val start = model.indexOf("    private suspend fun restoreDevices(")
+        val start = model.indexOf("    private suspend fun restoreAutomationConfigs(")
         val end = model.indexOf("    private fun jsonNullableBoolean(")
         check(start in 1 until end) { "the restore moved: update this test" }
         model.substring(start, end) + history + fleet

@@ -137,8 +137,8 @@ fun SftpScreen(viewModel: AppViewModel) {
                     Text(stringResource(R.string.transfers), fontSize = OmniTextSize.Dense)
                     if (viewModel.sftpTransfers.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(6.dp))
-                        Box(modifier = Modifier.size(16.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
-                            Text("${viewModel.sftpTransfers.size}", fontSize = 10.sp, color = Color.White)
+                        Box(modifier = Modifier.defaultMinSize(minWidth = 16.dp, minHeight = 16.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
+                            Text("${viewModel.sftpTransfers.size}", fontSize = 10.sp, color = Color.White, maxLines = 1)
                         }
                     }
                 }
@@ -194,7 +194,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
             val isError = viewModel.networkShareMessageIsError
             OmniCard(
                 modifier = Modifier.fillMaxWidth().testTag("shares.message"),
-                leftAccent = if (isError) OmniTheme.status.error else OmniTheme.status.ok,
+
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -256,7 +256,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
             OverflowLazyColumn(
                 // Keyed by share id: a device suite scrolls to one share's card by its id.
                 modifier = Modifier.fillMaxWidth().weight(1f).testTag("shares.list"),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
                 uniqueItems(shares, key = { it.id }) { share ->
                     val authProfile = share.authProfileId?.let { credentialProfilesById[it] }
@@ -485,10 +485,12 @@ internal fun NetworkShareCard(
         else scannedHost?.hostname?.takeIf { it.isNotBlank() } ?: share.address
     val shareName = share.sharePath.ifBlank { share.name }
     val availability = shareAvailabilityUi(share.lastStatus, tunnelDown != null)
-    OmniCard(modifier = Modifier.fillMaxWidth().testTag("share.card.${share.id}"), leftAccent = accent) {
-        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().testTag("share.card.${share.id}")) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.FolderShared, null, tint = accent)
+                IdentitySwatch(accent)
+                Spacer(Modifier.width(8.dp))
+                Icon(Icons.Filled.FolderShared, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     // The name has its line to itself (and the tunnel badge): beside the four buttons,
@@ -550,7 +552,7 @@ internal fun NetworkShareCard(
                 overflow = TextOverflow.Ellipsis,
             )
             if (share.protocol.uppercase(Locale.ROOT) in setOf("NFS", "CUSTOM")) {
-                OmniTag(
+                OmniBadge(
                     stringResource(R.string.share_save_only_chip),
                     modifier = Modifier.testTag("share.saveOnly.${share.id}"),
                     color = OmniTheme.status.warn,
@@ -577,6 +579,7 @@ internal fun NetworkShareCard(
                 TunnelDownNotice(tunnelDown, "share.tunnelDown.${share.id}", onOpenTunnels)
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -820,7 +823,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
         // Search bar — non-recursive filters the listing live; recursive walks the tree.
         if (viewModel.shareSearchActive) {
             val currentDir = viewModel.sharePath.ifBlank { "/" }
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                 Column {
                     OutlinedTextField(
                         value = viewModel.shareSearchQuery,
@@ -933,7 +936,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
 
         // Error banner with retry — connection/auth problems must be visible and recoverable.
         viewModel.shareError?.let { err ->
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.error) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.ErrorOutline, null, tint = OmniTheme.status.error)
                     Spacer(Modifier.width(8.dp))
@@ -946,7 +949,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
 
         // Transient success banner.
         viewModel.shareStatus?.let {
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.ok) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.CheckCircle, null, tint = OmniTheme.status.ok)
                     Spacer(Modifier.width(8.dp))
@@ -1266,7 +1269,7 @@ private fun CrossClipboardBar(
     modifier: Modifier = Modifier,
 ) {
     val hasFolders = viewModel.crossClipboard.any { it.isDirectory }
-    OmniCard(modifier = modifier.fillMaxWidth(), leftAccent = OmniTheme.status.ok) {
+    OmniCard(modifier = modifier.fillMaxWidth(), ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1752,8 +1755,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(0.dp),
-            leftAccent = if (selectionMode) OmniTheme.status.info else OmniTheme.status.warn
-        ) {
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2045,7 +2047,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         // Search bar — non-recursive filters the listing live; recursive runs `find` host-side.
         if (viewModel.sftpSearchActive && !selectionMode) {
             Spacer(modifier = Modifier.height(8.dp))
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                 Column {
                     OutlinedTextField(
                         value = viewModel.sftpSearchQuery,
@@ -2165,7 +2167,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         // Sudo-mode notice — this elevates writes/deletes/copies, so make it unmistakable.
         if (viewModel.sftpSudo) {
             Spacer(modifier = Modifier.height(8.dp))
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.error) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.AdminPanelSettings, null, tint = OmniTheme.status.error)
                     Spacer(modifier = Modifier.width(8.dp))
@@ -2181,7 +2183,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         // host. After switching hosts the cross-endpoint bar below takes over (streamed paste).
         if (viewModel.sftpClipboardIsLocal) {
             Spacer(modifier = Modifier.height(8.dp))
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.ok) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2267,7 +2269,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         // Transient success/info banner (save confirmed, copied, moved, deleted…).
         viewModel.sftpStatus?.let {
             Spacer(modifier = Modifier.height(8.dp))
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.ok) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.CheckCircle, null, tint = OmniTheme.status.ok)
                     Spacer(modifier = Modifier.width(8.dp))
@@ -2389,29 +2391,27 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 uniqueItems(displayedFiles, key = { it.name }) { file ->
                     val isSelected = file.name in viewModel.sftpSelected
-                    OmniCard(
-                        leftAccent = if (isSelected) OmniTheme.status.info else null,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = {
-                                    when {
-                                        selectionMode -> viewModel.sftpToggleSelect(file.name)
-                                        file.isDirectory -> if (!viewModel.sftpLoading) viewModel.sftpCd(file.name)
-                                        else -> selectedFileForOption = file
-                                    }
-                                },
-                                onLongClick = { viewModel.sftpToggleSelect(file.name) },
-                            )
-                    ) {
+                    // Direction A: hairline file rows (the ShareBrowser row pattern), not cards.
+                    Column(modifier = Modifier.fillMaxWidth().animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects())) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(0.dp),
+                                .background(if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                .combinedClickable(
+                                    onClick = {
+                                        when {
+                                            selectionMode -> viewModel.sftpToggleSelect(file.name)
+                                            file.isDirectory -> if (!viewModel.sftpLoading) viewModel.sftpCd(file.name)
+                                            else -> selectedFileForOption = file
+                                        }
+                                    },
+                                    onLongClick = { viewModel.sftpToggleSelect(file.name) },
+                                )
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -2427,15 +2427,17 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 Icon(
                                     imageVector = if (file.isDirectory) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
                                     contentDescription = null,
-                                    tint = if (file.isDirectory) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
-                                    Text(file.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 14.sp)
+                                    Text(file.name, fontWeight = FontWeight.SemiBold, fontFamily = OmniFonts.mono, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         text = "${if (file.isDirectory) "Folder" else "File"} · ${formatBytes(file.size)} · ${file.modDate}",
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -2446,6 +2448,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 }
                             }
                         }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
             }
@@ -2937,7 +2940,7 @@ fun TransferAggregateBar(viewModel: AppViewModel, endpointId: Int? = null, modif
     } else {
         "Transferring ${agg.activeFiles} file${if (agg.activeFiles == 1) "" else "s"}"
     }
-    OmniCard(modifier = modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
+    OmniCard(modifier = modifier.fillMaxWidth(), ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.SyncAlt, null, tint = OmniTheme.status.info)
@@ -3010,7 +3013,7 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
             }
             OverflowLazyColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 uniqueItems(viewModel.sftpTransfers, key = { it.id }) { item ->
                     val cancelled = item.status == SftpTransferStatus.Failure && item.message == TRANSFER_CANCELLED_MESSAGE
@@ -3023,11 +3026,9 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
                     val progress = if (item.totalBytes > 0) {
                         (item.bytesTransferred.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
                     } else null
-                    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = accent) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp).animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects())) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(0.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -3084,9 +3085,10 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
                             }
                             if (item.retryable) {
                                 Spacer(Modifier.height(8.dp))
-                                OmniButton(stringResource(R.string.retry), onClick = { viewModel.retrySftpTransfer(item) }, small = true, color = OmniTheme.status.warn)
+                                OmniActionButton(stringResource(R.string.retry), onClick = { viewModel.retrySftpTransfer(item) }, small = true, containerColor = OmniTheme.status.warn)
                             }
                         }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(top = 10.dp))
                     }
                 }
             }
@@ -3282,7 +3284,7 @@ internal fun BookmarkRow(
     onClone: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    OmniCard(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (available) 1f else 0.38f)
@@ -3291,9 +3293,11 @@ internal fun BookmarkRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(4.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IdentitySwatch(endpointColor)
+            Spacer(modifier = Modifier.width(10.dp))
             Icon(
                 if (bookmark.shareId != null) Icons.Filled.Lan else Icons.Filled.Bookmark,
                 contentDescription = null,
@@ -3313,7 +3317,7 @@ internal fun BookmarkRow(
                     Text(
                         text = bookmark.endpointName + if (available) "" else " · offline",
                         fontSize = 11.sp,
-                        color = endpointColor,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -3337,6 +3341,7 @@ internal fun BookmarkRow(
                 Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_bookmark), tint = OmniTheme.status.error)
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -3393,7 +3398,7 @@ fun SftpBookmarksTab(viewModel: AppViewModel) {
             }
         } else OverflowLazyColumn(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             uniqueItems(viewModel.allBookmarks, key = { "${it.serverId}|${it.shareId}|${it.path}" }) { bmk ->
                 val share = bmk.shareId?.let { id -> shares.firstOrNull { it.id == id } }

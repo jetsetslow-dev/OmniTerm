@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -85,7 +86,11 @@ class E2eTerminalPasteConfirmTest {
                         when (way) {
                             "button" -> {
                                 composeRule.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("fixture", text)) }
-                                composeRule.onNodeWithContentDescription("Open terminal options").performClick()
+                                composeRule.onNodeWithContentDescription("Session actions").performClick()
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodesWithContentDescription("Open terminal options").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithContentDescription("Open terminal options").performClick()
                                 composeRule.onNodeWithText("Paste from clipboard").performClick()
                             }
                             else -> composeRule.onNodeWithTag("terminal.input.${shell.id}").performTextInput(text)

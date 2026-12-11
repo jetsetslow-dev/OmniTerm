@@ -61,6 +61,8 @@ class AppRepository(private val db: AppDatabase) {
         db.portForwardDao().deleteForServer(serverId)
         db.stackRegistryDao().deleteForServer(serverId)
         db.persistentSessionDao().deleteForServer(serverId)
+        db.ansiblePlaybookDao().deleteForControlHost(serverId)
+        db.terraformConfigDao().deleteForControlHost(serverId)
         db.appSettingDao().deleteSetting("sftp_bookmarks_$serverId")
         db.serverDao().deleteById(serverId)
     }
@@ -89,6 +91,8 @@ class AppRepository(private val db: AppDatabase) {
             db.portForwardDao().deleteExceptServers(ids)
             db.stackRegistryDao().deleteExceptServers(ids)
             db.persistentSessionDao().deleteExceptServers(ids)
+            db.ansiblePlaybookDao().deleteExceptControlHosts(ids)
+            db.terraformConfigDao().deleteExceptControlHosts(ids)
             db.appSettingDao().deleteSftpBookmarksExcept(ids.map { "sftp_bookmarks_$it" })
             db.serverDao().deleteServersExcept(ids)
         }
@@ -218,6 +222,19 @@ class AppRepository(private val db: AppDatabase) {
         config = requireNotNull(SecretStore.encrypt(tunnel.config)) { "The tunnel could not be encrypted on this phone." },
     )
     private fun decryptTunnel(tunnel: TunnelEntity) = tunnel.copy(config = SecretStore.decrypt(tunnel.config).orEmpty(), nodeState = "")
+    // Ansible playbooks and Terraform configs (Fleet > Playbooks / Terraform).
+    val ansiblePlaybooksFlow: Flow<List<AnsiblePlaybookEntity>> = db.ansiblePlaybookDao().getAllFlow()
+    suspend fun getAllAnsiblePlaybooks(): List<AnsiblePlaybookEntity> = db.ansiblePlaybookDao().getAll()
+    suspend fun getAnsiblePlaybook(id: Int): AnsiblePlaybookEntity? = db.ansiblePlaybookDao().getById(id)
+    suspend fun insertAnsiblePlaybook(playbook: AnsiblePlaybookEntity): Long = db.ansiblePlaybookDao().insert(playbook)
+    suspend fun deleteAnsiblePlaybook(playbook: AnsiblePlaybookEntity) = db.ansiblePlaybookDao().delete(playbook)
+
+    val terraformConfigsFlow: Flow<List<TerraformConfigEntity>> = db.terraformConfigDao().getAllFlow()
+    suspend fun getAllTerraformConfigs(): List<TerraformConfigEntity> = db.terraformConfigDao().getAll()
+    suspend fun getTerraformConfig(id: Int): TerraformConfigEntity? = db.terraformConfigDao().getById(id)
+    suspend fun insertTerraformConfig(config: TerraformConfigEntity): Long = db.terraformConfigDao().insert(config)
+    suspend fun deleteTerraformConfig(config: TerraformConfigEntity) = db.terraformConfigDao().delete(config)
+
     suspend fun insertScript(script: QuickScriptEntity) = db.quickScriptDao().insertScript(script)
     /** Deletes [script] and takes it off every rule that offered it as a runbook. */
     suspend fun deleteScript(script: QuickScriptEntity) = db.withTransaction {

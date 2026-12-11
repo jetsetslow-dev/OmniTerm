@@ -97,6 +97,12 @@ class E2eTerminalOptionsTest {
                     // Resources update before the old Activity/Compose root is destroyed. Await
                     // the replacement's rendered action rather than tapping during that gap.
                     composeRule.waitUntil(10_000) {
+                        composeRule.onAllNodesWithContentDescription("Session actions")
+                            .fetchSemanticsNodes().isNotEmpty()
+                    }
+                    composeRule.waitForIdle()
+                    composeRule.onNodeWithContentDescription("Session actions").performClick()
+                    composeRule.waitUntil(10_000) {
                         composeRule.onAllNodesWithContentDescription("Open terminal options")
                             .fetchSemanticsNodes().isNotEmpty()
                     }

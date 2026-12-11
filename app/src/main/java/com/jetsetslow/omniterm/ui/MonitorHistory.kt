@@ -131,3 +131,30 @@ internal fun chartEndpointLabels(
 
 internal const val HOUR_MS = 3_600_000L
 internal const val DAY_MS = 24 * HOUR_MS
+
+/** A chart point picked by tap/drag inspection: normalized position plus the raw reading. */
+internal data class InspectedChartPoint(val x: Float, val y: Float, val value: Float, val timestamp: Long?)
+
+/**
+ * The point in [timed] (already window-filtered and time-sorted by the caller) nearest to
+ * [fraction] (0..1 across [start]..[end]), for chart tap/drag inspection. [maxY] scales the
+ * marker's y exactly as [chartLayout] scales the line. Null when there is nothing to pick.
+ */
+internal fun nearestTimedChartPoint(
+    timed: List<TimedMetricPoint>,
+    start: Long,
+    end: Long,
+    maxY: Float,
+    fraction: Float,
+): InspectedChartPoint? {
+    if (timed.isEmpty()) return null
+    val span = (end - start).coerceAtLeast(1L).toFloat()
+    val f = fraction.coerceIn(0f, 1f)
+    val candidate = timed.minByOrNull { kotlin.math.abs((it.timestamp - start) / span - f) } ?: return null
+    return InspectedChartPoint(
+        x = ((candidate.timestamp - start) / span).coerceIn(0f, 1f),
+        y = (candidate.value / maxY).coerceIn(0f, 1f),
+        value = candidate.value,
+        timestamp = candidate.timestamp,
+    )
+}

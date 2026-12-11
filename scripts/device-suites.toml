@@ -65,6 +65,20 @@ fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 17
 
+[suite.ansible-playbook]
+run = "E2eAnsiblePlaybookTest"
+args = ["omniterm_e2e_ansible=yes", "host", "port", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = false
+seconds = 180
+
+[suite.terraform-plan]
+run = "E2eTerraformRunTest"
+args = ["omniterm_e2e_terraform=yes", "host", "port", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker"]
+lab_host = false
+seconds = 180
+
 [suite.host-sort]
 run = "E2eHostSortTest"
 args = ["omniterm_e2e_sort=yes", "host", "port", "user", "pass", "second_port", "third_port=2206"]
@@ -339,7 +353,7 @@ seconds = 300
 
 [suite.container-action-without-compose]
 run = "E2eContainerActionWithoutComposeTest"
-args = ["omniterm_e2e_container_actions=yes", "host", "port"]
+args = ["omniterm_e2e_container_actions=yes", "host", "port", "omniterm_container_runtime=docker"]
 fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 60
@@ -424,7 +438,7 @@ seconds = 60
 [suite.image-updates]
 run = "E2eImageUpdatesTest"
 args = ["omniterm_e2e_image_updates=yes", "user", "pass"]
-fixtures = ["omniterm-test-runtime-docker"]
+fixtures = ["omniterm-test-runtime-docker", "omniterm-test-registry"]
 lab_host = true
 seconds = 60
 
@@ -651,7 +665,7 @@ suites = ["auto-refresh", "host-sort", "crash-smoke", "host-checks", "network-to
 suites = ["app-surfaces", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
 
 [area.containers]
-suites = ["compose-builder-ui-stress", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke"]
+suites = ["compose-builder-ui-stress", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan"]
 
 [area.kubernetes]
 suites = ["kubernetes-cluster", "crash-smoke"]
@@ -820,6 +834,8 @@ areas = []
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/InfraScreen.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/AutomationGen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/ComposeBuilder.kt",
 ]
 areas = ["containers"]

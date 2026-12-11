@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.ui.buildHourlyMetricSeries
 import com.jetsetslow.omniterm.ui.chartEndpointLabels
 import com.jetsetslow.omniterm.ui.chartLayout
 import com.jetsetslow.omniterm.ui.defaultHistoryDays
+import com.jetsetslow.omniterm.ui.nearestTimedChartPoint
 import com.jetsetslow.omniterm.ui.historyRanges
 import java.util.Locale
 import java.util.TimeZone
@@ -94,6 +95,29 @@ class MonitorHistoryTest {
         val empty = chartLayout(emptyList(), start = 0, end = day, bucketMs = HOUR, maxY = 100f)
         assertTrue(empty.segments.isEmpty())
         assertEquals(listOf(0f to 1f), empty.gaps)
+    }
+
+    /** Tap/drag inspection picks the reading nearest the touch fraction, scaled like the line. */
+    @Test
+    fun inspectionPicksTheNearestTimedPoint() {
+        val timed = listOf(
+            TimedMetricPoint(0, 10f),
+            TimedMetricPoint(2 * HOUR, 80f),
+            TimedMetricPoint(9 * HOUR, 30f),
+        )
+        val near = nearestTimedChartPoint(timed, start = 0, end = 10 * HOUR, maxY = 100f, fraction = 0.19f)
+        assertEquals(TimedMetricPoint(2 * HOUR, 80f).timestamp, near?.timestamp)
+        assertEquals(80f, near?.value)
+        assertEquals(0.2f, near?.x)
+        assertEquals(0.8f, near?.y)
+        // Fractions at the edges clamp to the first/last point.
+        assertEquals(0L, nearestTimedChartPoint(timed, 0, 10 * HOUR, 100f, -1f)?.timestamp)
+        assertEquals(9 * HOUR, nearestTimedChartPoint(timed, 0, 10 * HOUR, 100f, 2f)?.timestamp)
+        // Nothing to pick in an empty series.
+        assertEquals(null, nearestTimedChartPoint(emptyList(), 0, 10 * HOUR, 100f, 0.5f))
+        // Values clamp to the plot like the line does.
+        val hot = nearestTimedChartPoint(listOf(TimedMetricPoint(0, 150f)), 0, HOUR, 100f, 0f)
+        assertEquals(1f, hot?.y)
     }
 
     /** The picker offers 1, 7 and 30 days; longer than history keeps is off, and the kept length is offered. */
