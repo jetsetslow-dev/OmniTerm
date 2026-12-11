@@ -602,6 +602,9 @@ internal data class BulkHostEdit(
     }
 }
 
+/** One host's outcome in a bulk connection test: [error] null means it authenticated. */
+data class BulkTestResult(val serverName: String, val error: String?)
+
 /**
  * An OpenSSH command line reaching [srv] as [username], through its jump host or proxy when it has
  * one, for pasting into a terminal elsewhere. Carries no secrets.
@@ -7981,6 +7984,59 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Hosts a bulk edit left unchanged (a duplicate identity), named for the dialog that reports them. */
     var bulkEditSkippedNames by mutableStateOf<List<String>>(emptyList())
+
+    /** Bulk connection test outcomes so far, in the order the hosts were tested. */
+    var bulkTestResults by mutableStateOf<List<BulkTestResult>>(emptyList())
+
+    /** How many hosts the running bulk test has to get through (its progress denominator). */
+    var bulkTestTotal by mutableStateOf(0)
+
+    var bulkTestRunning by mutableStateOf(false)
+    private var bulkTestJob: Job? = null
+
+    /**
+     * Tests the selected hosts one by one, with their saved settings as they now stand:
+     * credentials resolved (profile/key/password), the route each host actually uses
+     * (its tunnel when one is set, never direct), and a real authentication — the host
+     * editor's connection test, per host, so a bulk credential or tunnel change can be
+     * verified host by host (owner, 2026-12-12). Sequential on purpose: a first key asks
+     * once, interactively, instead of every host prompting at once, and a changed key
+     * fails closed rather than being silently re-trusted. Results land in
+     * [bulkTestResults] as each host finishes; the selection is kept afterwards.
+     */
+    fun testSelectedHosts() {
+        if (bulkTestRunning) return
+        val targets = servers.value.filter { it.id in selectedServerIdsForBulk }
+        if (targets.isEmpty()) return
+        bulkTestResults = emptyList()
+        bulkTestTotal = targets.size
+        bulkTestRunning = true
+        bulkTestJob = safeScope.launch {
+            try {
+                for (srv in targets) {
+                    val effectiveHost = srv.tunnelHost.takeIf { srv.tunnelId != null && it.isNotBlank() } ?: srv.host
+                    SshHostKeyTrust.allowPromptAgain(effectiveHost, srv.port)
+                    if (srv.proxyHost.isNotBlank()) SshHostKeyTrust.allowPromptAgain(srv.proxyHost, srv.proxyPort)
+                    val error = runCatching {
+                        sshTransport.testConnection(buildCredentials(srv), interactiveAuthFor(srv.name))
+                    }.getOrElse { it.message ?: "Could not test this host." }
+                    bulkTestResults = bulkTestResults + BulkTestResult(srv.name, error?.let { cleanSshError(it) })
+                }
+            } finally {
+                bulkTestRunning = false
+                bulkTestJob = null
+            }
+        }
+    }
+
+    /** Closes the bulk-test dialog: stops a test still running and clears its results. */
+    fun dismissBulkTestResults() {
+        bulkTestJob?.cancel()
+        bulkTestJob = null
+        bulkTestRunning = false
+        bulkTestResults = emptyList()
+        bulkTestTotal = 0
+    }
 
     /**
      * Applies [edit] to every selected host through [updateServer], in list order, so the

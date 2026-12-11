@@ -2299,6 +2299,11 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 onClick = { showBulkEditDialog = true },
                                 modifier = Modifier.testTag("bulk.edit"),
                             ) { Text(stringResource(R.string.bulk_edit_hosts)) }
+                            TextButton(
+                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty() && !viewModel.bulkTestRunning,
+                                onClick = { viewModel.testSelectedHosts() },
+                                modifier = Modifier.testTag("bulk.test"),
+                            ) { Text(stringResource(R.string.bulk_test_hosts)) }
                             Button(
                                 enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
                                 onClick = {
@@ -3320,6 +3325,69 @@ fun ServersMainView(viewModel: AppViewModel) {
                 confirmButton = {
                     TextButton(onClick = { viewModel.bulkEditSkippedNames = emptyList() }) {
                         Text(stringResource(R.string.ok))
+                    }
+                },
+            )
+        }
+
+        if (viewModel.bulkTestRunning || viewModel.bulkTestResults.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissBulkTestResults() },
+                title = { Text(stringResource(R.string.bulk_test_title)) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        viewModel.bulkTestResults.forEach { result ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (result.error == null) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = OmniTheme.status.ok,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = null,
+                                        tint = OmniTheme.status.error,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(result.serverName)
+                                    if (result.error != null) {
+                                        Text(result.error, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                        if (viewModel.bulkTestRunning) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    stringResource(
+                                        R.string.bulk_test_testing,
+                                        viewModel.bulkTestResults.size,
+                                        viewModel.bulkTestTotal,
+                                    ),
+                                )
+                            }
+                        }
+                        Text(
+                            stringResource(R.string.bulk_test_trust_note),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.dismissBulkTestResults() }) {
+                        Text(stringResource(R.string.close))
                     }
                 },
             )

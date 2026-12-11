@@ -264,6 +264,10 @@
     <string name="bulk_tunnel_note">"Applying a tunnel clears each host\'s separate tunnel address; set it again on the host if it needs one."</string>
     <string name="bulk_edit_skipped_title">"Some hosts were not changed"</string>
     <string name="bulk_edit_skipped_body">"These hosts were left unchanged because the edit would duplicate another host\'s address and login: %1$s"</string>
+    <string name="bulk_test_hosts">"Test"</string>
+    <string name="bulk_test_title">"Test selected hosts"</string>
+    <string name="bulk_test_testing">"Testing… %1$d of %2$d"</string>
+    <string name="bulk_test_trust_note">"Trust follows the host address, so changing credentials or a tunnel doesn\'t need re-trusting. A first key — or a different tunnel address — asks once, here."</string>
     <string name="group">"Group"</string>
     <string name="connect_your_first_server">"Connect your first server"</string>
     <string name="no_servers_found">"No servers found"</string>

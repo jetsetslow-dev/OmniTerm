@@ -196,6 +196,30 @@ class SavedSessionRemovalRobolectricTest {
     }
 
     @Test
+    fun bulkTestReportsEachSelectedHost() = withSavedSession(
+        before = { repository ->
+            repository.insertServer(ServerEntity(
+                name = "Second fixture", host = "second.invalid", username = "fixture",
+            ))
+        },
+    ) { model, _, _, id ->
+        awaitTrue { model.servers.value.size == 2 }
+        val second = model.servers.value.single { it.name == "Second fixture" }.id
+        onMain {
+            model.selectedServerIdsForBulk.addAll(listOf(id, second))
+            model.testSelectedHosts()
+        }
+        awaitTrue { !model.bulkTestRunning && model.bulkTestResults.size == 2 }
+        // Testing verifies hosts; it does not consume the selection.
+        assertEquals(setOf(id, second), model.selectedServerIdsForBulk.toSet())
+        val byName = model.bulkTestResults.associateBy { it.serverName }
+        assertEquals(null, byName.getValue("Saved fixture").error)
+        assertTrue(byName.getValue("Second fixture").error?.contains("timed out") == true)
+        onMain { model.dismissBulkTestResults() }
+        assertTrue(model.bulkTestResults.isEmpty())
+    }
+
+    @Test
     fun renamingAHostRenamesItsSessionsInTheLists() = withSavedSession { model, repository, _, id ->
         val shell = ShellSession(id, "Saved fixture", IdleShell(), TerminalEmulator(80, 24))
         onMain { TerminalSessionManager.addSession(shell) }
@@ -304,7 +328,7 @@ class SavedSessionRemovalRobolectricTest {
         ): String = ""
 
         override suspend fun testConnection(creds: SshCredentials): String? =
-            if (reachable) null else "connect timed out"
+            if (creds.host == "second.invalid" || !reachable) "connect timed out" else null
 
         override suspend fun openShell(
             creds: SshCredentials,
