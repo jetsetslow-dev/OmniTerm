@@ -3210,6 +3210,10 @@ fun AddServerSheet(
     var forgetProxyPassword by remember { mutableStateOf(false) }
     val hasStoredProxyPassword = !serverToEdit?.proxyPassword.isNullOrEmpty()
     var proxyKeyAlias by remember { mutableStateOf(src?.proxyKeyAlias ?: "") }
+    var showGenerateKeyForHost by remember { mutableStateOf(false) }
+    var showGenerateJumpKey by remember { mutableStateOf(false) }
+    var showCreateProfileForHost by remember { mutableStateOf(false) }
+    var generatedForHost by remember { mutableStateOf<GeneratedKey?>(null) }
     var tunnelId by remember { mutableStateOf(src?.tunnelId) }
     var tunnelHost by remember { mutableStateOf(src?.tunnelHost ?: "") }
 
@@ -3646,6 +3650,7 @@ fun AddServerSheet(
                         } else if (authType == "key") {
                             if (savedKeys.isEmpty()) {
                                 Text(stringResource(R.string.no_ssh_keys_saved_yet_go), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                                TextButton(onClick = { showGenerateKeyForHost = true }) { Text(stringResource(R.string.host_generate_key)) }
                             } else {
                                 Text(stringResource(R.string.select_keypair_alias))
                                 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -3665,6 +3670,7 @@ fun AddServerSheet(
                         } else if (authType == "profile") {
                             if (savedProfiles.isEmpty()) {
                                 Text(stringResource(R.string.no_credentials_profiles_found_go_to), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                                TextButton(onClick = { showCreateProfileForHost = true }) { Text(stringResource(R.string.host_new_profile)) }
                             } else {
                                 Text(stringResource(R.string.select_credentials_profile))
                                 OverflowLazyColumn(modifier = Modifier.height(100.dp)) {
@@ -3773,6 +3779,7 @@ fun AddServerSheet(
                                 Text(stringResource(R.string.jump_host_key_optional), fontSize = 12.sp)
                                 if (savedKeys.isEmpty()) {
                                     Text(stringResource(R.string.no_ssh_keys_saved_yet_go), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                                    TextButton(onClick = { showGenerateJumpKey = true }) { Text(stringResource(R.string.host_generate_key)) }
                                 } else {
                                     @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
                                     androidx.compose.foundation.layout.FlowRow(
@@ -3796,6 +3803,27 @@ fun AddServerSheet(
             }
         },
     )
+
+    if (showGenerateKeyForHost || showGenerateJumpKey) {
+        GenerateKeyDialog(
+            viewModel = viewModel,
+            onDismiss = { showGenerateKeyForHost = false; showGenerateJumpKey = false },
+            onGenerated = { generated ->
+                if (showGenerateJumpKey) proxyKeyAlias = generated.alias else selectedKey = generated.alias
+                generatedForHost = generated
+            },
+        )
+    }
+    if (showCreateProfileForHost) {
+        CreateCredentialProfileDialog(
+            viewModel = viewModel,
+            onDismiss = { showCreateProfileForHost = false },
+            onCreated = { newId, _ -> selectedProfileId = newId },
+        )
+    }
+    generatedForHost?.let { generated ->
+        GeneratedKeyDialog(viewModel = viewModel, generated = generated, onDismiss = { generatedForHost = null })
+    }
 
     if (confirmUnverifiedSave) {
         val failedCheck = testResultText != null && testResultText != "Connection OK"

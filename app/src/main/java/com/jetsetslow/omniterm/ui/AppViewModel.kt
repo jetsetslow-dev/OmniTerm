@@ -6790,7 +6790,11 @@ class AppViewModel @JvmOverloads constructor(
         return "SHA256:" + android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP).trimEnd('=')
     }
 
-    fun addCredentialProfile(name: String, user: String, type: String, pass: String?, key: String?, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+    fun addCredentialProfile(
+        name: String, user: String, type: String, pass: String?, key: String?,
+        onResult: (Boolean, String) -> Unit = { _, _ -> },
+        onSavedId: (Int) -> Unit = {},
+    ) {
         safeScope.launch {
             try {
                 if (repository.getAllProfiles().size + repository.getAllKeys().size >= credentialProfileLimit) {
@@ -6804,7 +6808,8 @@ class AppViewModel @JvmOverloads constructor(
                     password = pass,
                     keyAlias = key
                 )
-                repository.insertProfile(profile)
+                val savedId = repository.insertProfile(profile)
+                onSavedId(savedId.toInt())
                 onResult(true, "Saved profile '$name'.")
             } catch (error: CancellationException) {
                 throw error
@@ -11221,10 +11226,36 @@ class AppViewModel @JvmOverloads constructor(
         ) { cols, rows -> kubeApi(cluster).exec(pod, container, cols, rows) }
     }
 
-    /** Opens a terminal on [serverId]'s host that copies k3s's config for this user; sudo asks there. */
+    /**
+     * Copies k3s's config for this user in place: the shared sudo authorization chain asks
+     * first (SudoAuthDialog), then the copy runs over SSH and the result is shown here — no
+     * terminal trip. On success the Kubernetes lists reload so the cluster appears.
+     */
     fun kubeCopyK3sConfig(serverId: Int) {
         val srv = servers.value.firstOrNull { it.id == serverId } ?: return
-        openTerminalWithCommand(srv, Kube.K3S_COPY_CONFIG)
+        withSudoAuth(srv) {
+            safeScope.launch(Dispatchers.IO) {
+                val out = executeSshCommand(
+                    srv,
+                    RemoteCommands.sudoShWrap(Kube.K3S_COPY_CONFIG, srv.sudoPassword),
+                    stdin = RemoteCommands.sudoStdin(srv.sudoPassword),
+                )
+                val lower = out.lowercase()
+                val failure = when {
+                    out.startsWith("SSH Error") -> cleanSshError(out)
+                    "a password is required" in lower -> "sudo needs a password on this host. Save one for it in the host editor, or run the command in a terminal."
+                    "not in the sudoers" in lower -> "This user is not allowed to use sudo on this host."
+                    "incorrect password" in lower -> "sudo refused the saved password for this host."
+                    else -> null
+                }
+                if (failure != null) {
+                    showActionMessage("Copy k3s config", failure)
+                } else {
+                    showActionMessage("Copy k3s config", "Copied k3s's config to ~/.kube/config for this user.")
+                    loadKubernetes(srv)
+                }
+            }
+        }
     }
 
     // ── Shared streaming-action panel ──
