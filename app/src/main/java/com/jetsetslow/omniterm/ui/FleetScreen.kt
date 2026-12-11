@@ -650,7 +650,8 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     val runButton = @Composable {
         if (controlsExpanded) {
             OmniButton(
-                label = if (viewModel.isBroadcastExecuting) "STOP BROADCAST" else "RUN ON $selectedTargetCount HOSTS",
+                label = if (viewModel.isBroadcastExecuting) stringResource(R.string.fleet_stop_broadcast)
+                else stringResource(R.string.fleet_run_on_hosts_count, selectedTargetCount),
                 onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast() },
                 modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.run"),
                 color = if (viewModel.isBroadcastExecuting) OmniTheme.status.error else OmniTheme.status.info,
@@ -658,7 +659,8 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             )
         } else {
             OmniButton(
-                label = if (viewModel.isBroadcastExecuting) "STOP" else "RUN $selectedTargetCount",
+                label = if (viewModel.isBroadcastExecuting) stringResource(R.string.fleet_stop_label)
+                else stringResource(R.string.fleet_run_count, selectedTargetCount),
                 onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast() },
                 modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.run"),
                 color = if (viewModel.isBroadcastExecuting) OmniTheme.status.error else OmniTheme.status.info,

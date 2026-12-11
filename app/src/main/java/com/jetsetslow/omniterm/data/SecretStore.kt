@@ -35,24 +35,46 @@ internal object SecretStore {
     fun decrypt(value: String?): String? {
         if (value == null || value.isEmpty()) return value
         if (!isEncrypted(value)) return null
-        return runCatching {
-            val payload = Base64.decode(value.removePrefix(PREFIX), Base64.NO_WRAP)
-            require(payload.size > IV_BYTES)
-            val iv = payload.copyOfRange(0, IV_BYTES)
-            val ciphertext = payload.copyOfRange(IV_BYTES, payload.size)
+        val payload = runCatching { Base64.decode(value.removePrefix(PREFIX), Base64.NO_WRAP) }.getOrNull()
+            ?: return logDecryptFailure(IllegalArgumentException("bad base64"))
+        if (payload.size <= IV_BYTES) return logDecryptFailure(IllegalArgumentException("short payload"))
+        val iv = payload.copyOfRange(0, IV_BYTES)
+        val ciphertext = payload.copyOfRange(IV_BYTES, payload.size)
+        fun attempt(key: SecretKey): String {
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-        }.onFailure {
-            // A value tagged with our PREFIX failed to decrypt — corrupted ciphertext or a rotated/
-            // lost Keystore key. Log the cause (never the secret) so silent empty values are
-            // diagnosable; callers keep their existing null fallback contract.
-            android.util.Log.w("SecretStore", "Failed to decrypt stored secret: ${it.javaClass.simpleName}")
-        }.getOrNull()
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }
+        // The key is cached across calls; if a cached copy will not decrypt (the Keystore key was
+        // rotated or invalidated under it), drop it, refetch once and retry before giving up.
+        return runCatching { attempt(getOrCreateKey()) }
+            .recoverCatching {
+                cachedKey = null
+                attempt(getOrCreateKey())
+            }
+            .fold({ it }, { logDecryptFailure(it) })
     }
 
-    @Synchronized
+    private fun logDecryptFailure(cause: Throwable): String? {
+        // A value tagged with our PREFIX failed to decrypt — corrupted ciphertext or a rotated/
+        // lost Keystore key. Log the cause (never the secret) so silent empty values are
+        // diagnosable; callers keep their existing null fallback contract.
+        android.util.Log.w("SecretStore", "Failed to decrypt stored secret: ${cause.javaClass.simpleName}")
+        return null
+    }
+
+    /** The Keystore key, cached: loading the KeyStore on every decrypt is needless IPC. */
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
     private fun getOrCreateKey(): SecretKey {
+        cachedKey?.let { return it }
+        return synchronized(this) {
+            cachedKey ?: loadOrCreateKey().also { cachedKey = it }
+        }
+    }
+
+    private fun loadOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
 

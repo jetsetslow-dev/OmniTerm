@@ -81,7 +81,7 @@ object Proxmox {
     // address, bracketed or not.
     private const val LABEL = """[\p{L}\p{N}_](?:[\p{L}\p{N}_-]{0,61}[\p{L}\p{N}_])?"""
     private val HOST_NAME = Regex("""^(?=.{1,253}$)$LABEL(?:\.$LABEL)*\.?$""")
-    private val IPV6 = Regex("""^\[?[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?::\d{1,3}(?:\.\d{1,3}){3})?]?$""")
+    private val IPV6 = Regex("""^\[?[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?::\d{1,3}(?:\.\d{1,3}){3})?\]?$""")
 
     /** Why [server] cannot be saved as it is, or null. */
     fun problem(server: ProxmoxServerEntity): String? = when {

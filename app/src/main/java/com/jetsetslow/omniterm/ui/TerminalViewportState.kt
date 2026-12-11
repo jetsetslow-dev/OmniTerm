@@ -32,6 +32,16 @@ class TerminalViewportState {
     /** True once the user has scrolled up off the live tail (drives the jump-to-bottom control). */
     val scrolledUp: Boolean get() = !followTail
 
+    /**
+     * Seed from a previously published position (the session's stored viewport) so an activity
+     * recreation does not snap a scrolled-up reader back to the live tail. [onContentChanged]
+     * clamps the row into the currently valid range on the next snapshot.
+     */
+    fun restore(firstRow: Int, followTail: Boolean) {
+        this.followTail = followTail
+        this.firstVisibleRow = firstRow.coerceAtLeast(0)
+    }
+
     private fun maxFirst(totalRows: Int, visibleRows: Int) = (totalRows - visibleRows).coerceAtLeast(0)
 
     /**

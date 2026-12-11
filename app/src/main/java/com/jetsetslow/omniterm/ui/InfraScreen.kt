@@ -100,7 +100,7 @@ fun InfraScreen(viewModel: AppViewModel) {
                     infraPageWaits(page, viewModel.dockerLoading, viewModel.dockerContainers, viewModel.dockerImages, viewModel.dockerVolumes, viewModel.dockerNetworks) ->
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     viewModel.dockerError != null ->
-                        ContainerRuntimeError(viewModel.dockerError!!)
+                        ContainerRuntimeError(viewModel.dockerError!!, onRetry = { viewModel.loadDocker() })
                     else -> when (page) {
                         0 -> StacksView(viewModel, viewModel.dockerContainers)
                         2 -> ImageList(viewModel, viewModel.dockerImages)
@@ -128,15 +128,22 @@ internal fun infraPageWaits(page: Int, loading: Boolean, containers: List<*>, im
     }.isEmpty()
 
 @Composable
-private fun ContainerRuntimeError(error: String) = RemoteErrorPanel(
+private fun ContainerRuntimeError(error: String, onRetry: (() -> Unit)? = null) = RemoteErrorPanel(
     title = stringResource(R.string.could_not_query_containers),
     error = error,
     hint = stringResource(R.string.is_docker_or_podman_installed_and),
+    onRetry = onRetry,
 )
 
 /** A failed remote query: [title], the [error] as the host said it (selectable and copyable), and a [hint]. */
 @Composable
-internal fun RemoteErrorPanel(title: String, error: String, hint: String?, extra: @Composable ColumnScope.() -> Unit = {}) {
+internal fun RemoteErrorPanel(
+    title: String,
+    error: String,
+    hint: String?,
+    onRetry: (() -> Unit)? = null,
+    extra: @Composable ColumnScope.() -> Unit = {},
+) {
     val copyToClipboard = rememberClipboardCopy()
     val scroll = rememberScrollState()
     Column(
@@ -163,6 +170,11 @@ internal fun RemoteErrorPanel(title: String, error: String, hint: String?, extra
                     color = Color.White,
                     fontFamily = OmniFonts.mono,
                 )
+            }
+        }
+        if (onRetry != null) {
+            TextButton(onClick = onRetry, modifier = Modifier.padding(top = 4.dp)) {
+                Text(stringResource(R.string.retry))
             }
         }
         TextButton(

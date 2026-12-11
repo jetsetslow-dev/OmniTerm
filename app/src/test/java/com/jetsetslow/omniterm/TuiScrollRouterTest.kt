@@ -84,6 +84,10 @@ class TuiScrollRouterTest {
         router.onDelta(1_000f, pagePx) // a violent fling worth 10 pages
         val action = router.resolve(tuiActive = true, pagePx = pagePx)
         assertEquals(Action.Pages(up = true, count = 3), action)
+        // Un-emitted pages carry over instead of dropping: the next deltas emit the rest.
+        assertEquals(Action.Pages(up = true, count = 3), router.onDelta(1f, pagePx))
+        assertEquals(Action.Pages(up = true, count = 3), router.onDelta(1f, pagePx))
+        assertEquals(Action.Pages(up = true, count = 1), router.onDelta(1f, pagePx))
     }
 
     @Test

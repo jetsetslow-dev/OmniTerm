@@ -98,6 +98,14 @@ object TunnelManager {
     private val running = ConcurrentHashMap<Int, Running>()
     private val locks = ConcurrentHashMap<Int, Any>()
 
+    /** Tunnel [id]'s lock, created atomically so two callers never hold different locks for one id. */
+    private fun lockFor(id: Int): Any = locks.computeIfAbsent(id) { Any() }
+
+    /** Dials in flight per tunnel: an idle stop must not take a tunnel down under one. */
+    private val inFlight = ConcurrentHashMap<Int, java.util.concurrent.atomic.AtomicInteger>()
+
+    private fun inFlightCount(id: Int): Int = inFlight[id]?.get() ?: 0
+
     /** The saved tunnel that is running, or starting, as a node of its network. */
     private class Holder(val id: Int, val name: String)
 
@@ -172,8 +180,7 @@ object TunnelManager {
         watcher = scope.launch {
             while (isActive) {
                 delay(STATUS_EVERY_MS)
-                stopIdle()
-                refresh()
+                stopIdle() // ends with refresh()
             }
         }
     }
@@ -211,6 +218,8 @@ object TunnelManager {
             throw TunnelCannotCarry("Tunnel \"${run.name}\" is Cloudflare Access: it reaches only the SSH service its hostname publishes, so this cannot go through it.")
         }
         run.lastUsed = clock()
+        val flight = inFlight.computeIfAbsent(tunnelId) { java.util.concurrent.atomic.AtomicInteger() }
+        flight.incrementAndGet()
         try {
             // A tunnel that is up but not signed in fails closed here, whatever its kind.
             notRunning(run)?.let { throw IOException(it) }
@@ -220,6 +229,7 @@ object TunnelManager {
                 throw silentPeer(run, e) ?: e
             }
         } finally {
+            flight.decrementAndGet()
             run.lastUsed = clock()
             refresh()
         }
@@ -322,7 +332,7 @@ object TunnelManager {
         else -> "Tunnel \"${run.name}\" is not connected yet."
     }
 
-    private fun runningFor(id: Int, owner: TunnelOwner = TunnelOwner.HOST): Running = synchronized(locks.getOrPut(id) { Any() }) {
+    private fun runningFor(id: Int, owner: TunnelOwner = TunnelOwner.HOST): Running = synchronized(lockFor(id)) {
         val entity = runBlocking(Dispatchers.IO) { source(id) }
             ?: throw IOException(owner.gone)
         named(id, entity.name)
@@ -338,7 +348,14 @@ object TunnelManager {
             current.tunnel.close()
         }
         // Two nodes with one Nebula address would take each other's place at their peers.
-        val identity = engine.node(entity.kind, entity.config)
+        val identity = try {
+            engine.node(entity.kind, entity.config)
+        } catch (e: Throwable) {
+            // Any failure to even name the node is a start failure with a reason to show, not a bare throw.
+            val message = "Tunnel \"${entity.name}\" could not start: ${e.message}"
+            _problems.value = _problems.value + (id to message)
+            throw IOException(message, e)
+        }
         claim(identity, id, entity.name)?.let { holder ->
             val held = _names.value[holder.id] ?: holder.name
             val message = "Tunnel \"${entity.name}\" could not start: tunnel \"$held\" is running with this certificate's Nebula address. Running both would drop each other's connections: stop \"$held\" under Tools, VPN tunnels, first."
@@ -355,7 +372,6 @@ object TunnelManager {
             engine.start(entity.kind, entity.config, ::systemResolve, node)
         } catch (e: Throwable) {
             release(identity, id)
-            if (e !is IOException) throw e
             val message = "Tunnel \"${entity.name}\" could not start: ${e.message}"
             _problems.value = _problems.value + (id to message)
             throw IOException(message, e)
@@ -371,7 +387,7 @@ object TunnelManager {
 
     /** Takes tunnel [id] down, ending every connection through it. */
     fun stop(id: Int) {
-        synchronized(locks.getOrPut(id) { Any() }) {
+        synchronized(lockFor(id)) {
             running.remove(id)?.let {
                 release(it.node, id)
                 it.tunnel.close()
@@ -388,9 +404,14 @@ object TunnelManager {
     internal fun stopIdle() {
         val now = clock()
         running.entries.toList().forEach { (id, run) ->
-            if (run.tunnel.connections == 0 && now - run.lastUsed >= IDLE_STOP_MS) {
-                synchronized(locks.getOrPut(id) { Any() }) {
-                    if (running[id] === run && run.tunnel.connections == 0) {
+            if (run.tunnel.connections == 0 && inFlightCount(id) == 0 && now - run.lastUsed >= IDLE_STOP_MS) {
+                synchronized(lockFor(id)) {
+                    // Re-read under the lock: a dial may have used (or be using) the tunnel since
+                    // the check above, and stopping it then would drop that connection.
+                    if (
+                        running[id] === run && run.tunnel.connections == 0 && inFlightCount(id) == 0 &&
+                        clock() - run.lastUsed >= IDLE_STOP_MS
+                    ) {
                         running.remove(id)
                         release(run.node, id)
                         run.tunnel.close()

@@ -325,6 +325,52 @@ class ComposeBuilderTest {
     }
 
     @Test
+    fun generated_yaml_double_quotes_control_characters_and_leading_quotes() {
+        val d = ComposeStackDraft(
+            services = mutableListOf(
+                ComposeServiceDraft(
+                    serviceName = "app",
+                    image = "busybox",
+                    command = "echo a\nb\tc\r\u0001d",
+                    containerName = "'quoted",
+                ),
+            ),
+        )
+        val out = generateDockerComposeYaml(d)
+        // Single-quoted YAML has no escapes, so controls are written double-quoted with escapes.
+        assertTrue(out, out.contains("command: \"echo a\\nb\\tc\\r\\u0001d\""))
+        assertFalse(out, out.contains("echo a\nb"))
+        assertTrue(out, out.contains("container_name: \"'quoted\""))
+
+        val quoted = ComposeStackDraft(
+            services = mutableListOf(
+                ComposeServiceDraft(serviceName = "app", image = "busybox", containerName = "\"quoted"),
+            ),
+        )
+        assertTrue(generateDockerComposeYaml(quoted), generateDockerComposeYaml(quoted).contains("container_name: \"\\\"quoted\""))
+    }
+
+    @Test
+    fun validation_checks_new_stack_project_and_stack_names() {
+        fun draft(projectName: String, stackName: String = "") = ComposeStackDraft(
+            projectName = projectName,
+            stackName = stackName,
+            services = mutableListOf(ComposeServiceDraft(serviceName = "app", image = "busybox")),
+        )
+        // A new stack's project name must fit (and is trimmed first); an existing file's need not.
+        assertTrue(validateComposeDraft(draft("My Stack")).joinToString("\n").contains("Project name My Stack is invalid"))
+        assertFalse(validateComposeDraft(draft("  fresh  ")).joinToString("\n").contains("Project name"))
+        val parsed = parseDockerComposeYaml("services:\n  app:\n    image: busybox\n", "My Stack")
+        assertFalse(
+            validateComposeDraft(parsed, parsed).joinToString("\n").contains("Project name"),
+        )
+        // The top-level name: must be a lowercase-led word whenever it is set.
+        assertTrue(validateComposeDraft(draft("fresh", "MyStack")).joinToString("\n").contains("Stack name MyStack is invalid"))
+        assertFalse(validateComposeDraft(draft("fresh", "my-stack_1")).joinToString("\n").contains("Stack name"))
+        assertFalse(validateComposeDraft(draft("fresh", "")).joinToString("\n").contains("Stack name"))
+    }
+
+    @Test
     fun validation_blocks_bad_top_level_volume_and_network_names() {
         val d = ComposeStackDraft(
             services = mutableListOf(ComposeServiceDraft(serviceName = "app", image = "busybox")),

@@ -511,11 +511,11 @@ fun ConfirmHost(controller: ConfirmController) {
         title = { Text(req.title) },
         text = {
             val option = req.optionLabel
-            if (option == null) {
+            // A long message (a host's dependent rows, say) scrolls under a cap instead of
+            // pushing the buttons off a small screen.
+            Column(Modifier.heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())) {
                 Text(req.message)
-            } else {
-                Column {
-                    Text(req.message)
+                if (option != null) {
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier
@@ -544,6 +544,15 @@ fun ConfirmHost(controller: ConfirmController) {
         },
         dismissButton = { TextButton(onClick = { controller.dismiss() }, modifier = Modifier.testTag("confirm.cancel")) { Text(stringResource(R.string.cancel)) } },
     )
+}
+
+/** Asks before discarding unsaved edits to [subject] ("this schedule", say), then runs [onDiscard]. */
+fun ConfirmController.askDiscardUnsavedEdits(subject: String, onDiscard: () -> Unit) {
+    ask(
+        str(R.string.discard_changes),
+        str(R.string.you_have_unsaved_edits_to_discard, subject),
+        confirmLabel = str(R.string.discard),
+    ) { onDiscard() }
 }
 
 /**
@@ -1204,21 +1213,30 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
     // up front rather than only surfacing when the user hits it.
     val showMonetizationUi = licenseState.enabled && !licenseState.loading
 
-    val navItems = remember {
+    val navServers = stringResource(R.string.nav_servers)
+    val navFleet = stringResource(R.string.nav_fleet)
+    val navMonitor = stringResource(R.string.nav_monitor)
+    val navTerm = stringResource(R.string.nav_term)
+    val navFiles = stringResource(R.string.nav_files)
+    val navContainers = stringResource(R.string.nav_containers)
+    val navTools = stringResource(R.string.nav_tools)
+    val navItems = remember(navServers, navFleet, navMonitor, navTerm, navFiles, navContainers, navTools) {
         listOf(
-            OmniNavItem(Screen.Servers, "Servers", Icons.Filled.Dns),
-            OmniNavItem(Screen.Fleet, "Fleet", Icons.Filled.Hub),
-            OmniNavItem(Screen.Monitor, "Monitor", Icons.Filled.Speed),
-            OmniNavItem(Screen.Shell, "Term", Icons.Filled.Terminal),
+            OmniNavItem(Screen.Servers, navServers, Icons.Filled.Dns),
+            OmniNavItem(Screen.Fleet, navFleet, Icons.Filled.Hub),
+            OmniNavItem(Screen.Monitor, navMonitor, Icons.Filled.Speed),
+            OmniNavItem(Screen.Shell, navTerm, Icons.Filled.Terminal),
             // The screen is more than SFTP now (transfers, cross-endpoint bookmarks, SMB/FTP/
             // WebDAV shares) — "Files" names what it does; SFTP is its first subtab.
-            OmniNavItem(Screen.SFTP, "Files", Icons.Filled.FolderZip),
-            OmniNavItem(Screen.Infra, "Containers", Icons.Filled.Layers),
-            OmniNavItem(Screen.Tools, "Tools", Icons.Filled.Build),
+            OmniNavItem(Screen.SFTP, navFiles, Icons.Filled.FolderZip),
+            OmniNavItem(Screen.Infra, navContainers, Icons.Filled.Layers),
+            OmniNavItem(Screen.Tools, navTools, Icons.Filled.Build),
         )
     }
     val current = viewModel.currentScreen
-    val configuredServers by viewModel.servers.collectAsStateWithLifecycle()
+    // Narrow subscription: the scaffold only needs "is anything configured", not the list
+    // itself — collecting the whole list recomposed the scaffold on every telemetry emission.
+    val hasConfiguredServers by viewModel.hasConfiguredServers.collectAsStateWithLifecycle()
     fun activeFor(key: Any) = key == current || (key == Screen.Tools && isToolSubScreen(current))
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val visibleAlertCount = if (viewModel.alertsEnabled) {
@@ -1651,7 +1669,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                         android.os.Build.VERSION.SDK_INT >= 37 &&
                             !hasLocalNetworkPermission &&
                             (
-                                configuredServers.isNotEmpty() ||
+                                hasConfiguredServers ||
                                     current in setOf(Screen.Network, Screen.SFTP, Screen.Fleet, Screen.Monitor)
                             )
 
@@ -2095,7 +2113,7 @@ fun ServersMainView(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
     val srvList by viewModel.servers.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var showAddSheet by remember { mutableStateOf(false) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
     var sshConfigFile by remember { mutableStateOf<SshConfigFile?>(null) }
     val pickSshConfig = rememberTextFilePicker { text -> sshConfigFile = SshConfigParser.parse(text) }
     // The "New host" static launcher shortcut lands here with a one-shot request flag.
@@ -2230,7 +2248,7 @@ fun ServersMainView(viewModel: AppViewModel) {
             }
 
             // Horizontal Filters (Groups chips list)
-            val distinctGroups = listOf("All") + srvList.mapNotNull { it.groupName }.distinct()
+            val distinctGroups = remember(srvList) { listOf("All") + srvList.mapNotNull { it.groupName }.distinct() }
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2297,18 +2315,24 @@ fun ServersMainView(viewModel: AppViewModel) {
                 }
             }
 
-            // Srv Cards Layout Feed
-            val filteredList = sortHosts(
-                srvList.filter {
-                    val matchesSearch = hostMatchesSearch(it, viewModel.serverSearchText)
-                    val matchesGroup = viewModel.selectedGroupChip == "All" || it.groupName == viewModel.selectedGroupChip
-                    matchesSearch && matchesGroup
-                },
-                viewModel.hostSort,
-                health = { viewModel.currentHealthScore(it) },
-                live = { viewModel.currentMetricsForServer(it.id) },
-                direction = viewModel.hostSortDirection,
-            )
+            // Srv Cards Layout Feed. derivedStateOf caches the filter/sort across unrelated
+            // recompositions; it recomputes when the list, search, group or sort inputs change,
+            // or when the health/live snapshot reads inside the sort lambdas change.
+            val filteredList by remember(srvList, viewModel.serverSearchText, viewModel.selectedGroupChip, viewModel.hostSort, viewModel.hostSortDirection) {
+                derivedStateOf {
+                    sortHosts(
+                        srvList.filter {
+                            val matchesSearch = hostMatchesSearch(it, viewModel.serverSearchText)
+                            val matchesGroup = viewModel.selectedGroupChip == "All" || it.groupName == viewModel.selectedGroupChip
+                            matchesSearch && matchesGroup
+                        },
+                        viewModel.hostSort,
+                        health = { viewModel.currentHealthScore(it) },
+                        live = { viewModel.currentMetricsForServer(it.id) },
+                        direction = viewModel.hostSortDirection,
+                    )
+                }
+            }
 
             if (filteredList.isEmpty()) {
                 Box(
@@ -2802,7 +2826,10 @@ fun ServersMainView(viewModel: AppViewModel) {
                 onDismissRequest = { selectedForActionSheet = null },
                 title = { Text(srv.name, fontWeight = FontWeight.Bold) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.heightIn(max = 420.dp).verticalScrollWithIndicators(rememberScrollState()),
+                    ) {
                         TextButton(
                             onClick = {
                                 selectedForActionSheet = null
@@ -3119,7 +3146,7 @@ fun AddServerSheet(
     onDismiss: () -> Unit,
 ) {
     val dismissKeyboard = rememberDismissKeyboard()
-    var activeTab by remember { mutableStateOf(0) } // 0: Connect, 1: Auth, 2: Adv
+    var activeTab by rememberSaveable { mutableStateOf(0) } // 0: Connect, 1: Auth, 2: Adv
 
     // Source for pre-filling non-secret fields: the edited host, else a duplicate's source, else none.
     val src = serverToEdit ?: prefillFrom
@@ -3135,6 +3162,8 @@ fun AddServerSheet(
             },
         )
     }
+    // Non-secret fields only: host/port/username/tab survive process death and rotation.
+    // Passwords, keys and PINs below stay plain remember on purpose.
     var host by remember { mutableStateOf(src?.host ?: prefillAddress?.host ?: "") }
     var port by remember { mutableStateOf((src?.port ?: prefillAddress?.port ?: 22).toString()) }
     var user by remember { mutableStateOf(src?.username ?: prefillAddress?.username ?: "") }
@@ -3411,7 +3440,10 @@ fun AddServerSheet(
         val sameLogin = if (identity == null) null else allServers.firstOrNull {
             it.id != candidate.id && com.jetsetslow.omniterm.data.serverIdentity(it, savedProfiles) == identity
         }
-        if (sameLogin != null) {
+        // An edit that does not change the login identity cannot create a collision: rows that
+        // already share an endpoint (e.g. a persistent-session twin) must stay editable.
+        val savedIdentity = serverToEdit?.let { com.jetsetslow.omniterm.data.serverIdentity(it, savedProfiles) }
+        if (sameLogin != null && identity != savedIdentity) {
             errorText = com.jetsetslow.omniterm.data.duplicateServerMessage(sameLogin.name)
             return
         }
