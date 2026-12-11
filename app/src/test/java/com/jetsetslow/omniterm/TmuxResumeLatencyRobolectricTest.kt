@@ -94,7 +94,7 @@ class TmuxResumeLatencyRobolectricTest {
                 } else model.resumePersistentSession(id, "omniterm-latency-fixture")
             }
             withTimeout(5_000) { transport.opened.await() }
-            val usable = clearsOnMainWithin(main, 2_000) { model.currentSessionId == null || model.isTerminalConnecting }
+            val usable = clearsOnMainWithin(main, 5_000) { model.currentSessionId == null || model.isTerminalConnecting }
             assertTrue("A ready SSH channel must attach without waiting for an optional screen/history capture", usable)
             assertTrue(transport.shell.writes.any {
                 it.contains(if (fresh) "new-session" else "attach-session -t omniterm-latency-fixture")
@@ -130,8 +130,14 @@ class TmuxResumeLatencyRobolectricTest {
             }
             if (controlMode) {
                 withTimeout(5_000) { transport.captureStarted.await() }
-                val ready = clearsOnMainWithin(main, 2_000) { model.currentSession?.controlReady != true }
+                // Ordering, not elapsed time, is the property: ready must arrive while the
+                // history capture is still blocked. The bound matches this test's other
+                // synchronization waits (5s, the waitWhileOnMain default); a 2s bound
+                // failed once on a loaded hosted runner (main's CodeQL build, run
+                // 48808165895) while the same code passed on the PR and #201.
+                val ready = clearsOnMainWithin(main, 5_000) { model.currentSession?.controlReady != true }
                 assertTrue("Control mode must paint and enable input without waiting for full history", ready)
+                assertTrue("Control mode became ready only after history released", !transport.captureRelease.isCompleted)
                 val session = checkNotNull(model.currentSession)
                 val beforeHistory = synchronized(session.emulator) { session.emulator.snapshot().rows.toString() }
                 assertTrue("Quiet pane must already be visible", beforeHistory.contains("VISIBLE_FIXTURE"))

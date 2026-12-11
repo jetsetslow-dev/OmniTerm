@@ -757,6 +757,8 @@
     <string name="backgrounded_ago">"backgrounded %1$s ago"</string>
     <string name="backgrounded_just_now">"backgrounded just now"</string>
     <string name="new_session_3">"New session · %1$s"</string>
+    <string name="new_session_choose_host">"New session…"</string>
+    <string name="new_session_no_hosts">"No saved hosts yet. Add a server first."</string>
     <string name="quick_connect_don_t_save_2">"Quick connect (don't save)…"</string>
     <string name="telnet">"Telnet"</string>
     <string name="telnet_menu">"Telnet…"</string>

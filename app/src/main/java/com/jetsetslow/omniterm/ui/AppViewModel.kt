@@ -8065,6 +8065,19 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
+     * Open a new terminal session on the host the user just picked in the new-session host
+     * picker, rather than on whichever host the header dropdown currently shows. The dropdown
+     * still scopes which host's sessions are listed; it just never decides a new session's host
+     * by default, so [selectedServerId] is set to the picked host first and the usual offline
+     * gate in [connectTerminal] then applies to it.
+     */
+    fun connectTerminalTo(serverId: Int) {
+        if (servers.value.none { it.id == serverId }) return
+        selectedServerId = serverId
+        connectTerminal()
+    }
+
+    /**
      * Open a fresh (non-persistent) terminal session and, once connected, run [initialCommand] in it
      * — used by "exec into container" so the shell lands directly inside the container. Forces
      * persistence off: an exec shell is ephemeral and shouldn't be wrapped in tmux.

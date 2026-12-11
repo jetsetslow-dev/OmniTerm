@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -77,9 +78,10 @@ class TermHostViewRobolectricTest {
     fun aSecondHostOffersTheChoiceWhileTheFirstHasASavedSession() = withTerm(savedOnB = false, scope = TermSessionScope.ThisHost) { model, main, _, b ->
         show(model, main, b)
         composeTestRule.waitUntil(10_000) { composeTestRule.onAllNodesWithTag("term.sessions.empty").fetchSemanticsNodes().isNotEmpty() }
-        composeTestRule.onNodeWithText("NEW SESSION → $HOST_B").assertExists()
+        composeTestRule.onNodeWithText("New session…").assertExists()
         composeTestRule.onNodeWithTag("term.scope.${TermSessionScope.ThisHost.settingValue}").assertIsSelected()
-        composeTestRule.onNodeWithText(CHOICE).assertExists()
+        composeTestRule.onNodeWithText("New session…").performClick()
+        composeTestRule.waitUntil(10_000) { nodes(CHOICE).isNotEmpty() }
         assertTrue("A's saved session is not B's to show", nodes(A_SESSION).isEmpty())
     }
 
@@ -88,8 +90,9 @@ class TermHostViewRobolectricTest {
     fun underAllHostsASecondHostListsTheFirstsSessionAndOffersTheChoice() = withTerm(savedOnB = false) { model, main, _, b ->
         show(model, main, b)
         composeTestRule.waitUntil(10_000) { nodes(A_SESSION).isNotEmpty() }
-        composeTestRule.onNodeWithText("NEW SESSION → $HOST_B").assertExists()
-        composeTestRule.onNodeWithText(CHOICE).assertExists()
+        composeTestRule.onNodeWithText("New session…").assertExists()
+        composeTestRule.onNodeWithText("New session…").performClick()
+        composeTestRule.waitUntil(10_000) { nodes(CHOICE).isNotEmpty() }
     }
 
     /** Under This host, a host with saved sessions lists only its own, and offers the choice beside New session. */
@@ -97,8 +100,9 @@ class TermHostViewRobolectricTest {
     fun theSessionListOffersTheChoiceBesideNewSession() = withTerm(savedOnB = true, scope = TermSessionScope.ThisHost) { model, main, a, _ ->
         show(model, main, a)
         composeTestRule.waitUntil(10_000) { nodes(A_SESSION).isNotEmpty() }
-        composeTestRule.onNodeWithText("NEW SESSION → $HOST_A").assertExists()
-        composeTestRule.onNodeWithText(CHOICE).assertExists()
+        composeTestRule.onNodeWithText("New session…").assertExists()
+        composeTestRule.onNodeWithText("New session…").performClick()
+        composeTestRule.waitUntil(10_000) { nodes(CHOICE).isNotEmpty() }
         assertTrue("B's saved session is not A's to show", nodes(B_SESSION).isEmpty())
     }
 
@@ -177,8 +181,14 @@ class TermHostViewRobolectricTest {
     fun theControlModeLabelTogglesItsCheckbox() = withTerm(savedOnB = false) { model, main, _, b ->
         show(model, main, b)
         val before = withContext(main) { model.tmuxControlModeFor(checkNotNull(model.selectedServer)) }
-        composeTestRule.onNode(hasText(CHOICE) and isToggleable()).assertExists()
-        composeTestRule.onNodeWithText(CHOICE).performClick()
+        // The choice now lives in the new-session host picker (one row per persistent host,
+        // in saved order: A's row first, then B's), not beside the session list.
+        composeTestRule.onNodeWithContentDescription("Open or switch terminal session").performClick()
+        // Two "New session…" nodes exist while the menu is open: the session list's button
+        // underneath and this menu item, composed later — take the menu item (index 1).
+        composeTestRule.onAllNodesWithText("New session…")[1].performClick()
+        composeTestRule.waitUntil(10_000) { nodes(CHOICE).size >= 2 }
+        composeTestRule.onAllNodesWithText(CHOICE)[1].performClick()
         composeTestRule.waitForIdle()
         val after = withContext(main) { model.tmuxControlModeFor(checkNotNull(model.selectedServer)) }
         assertEquals("tapping the words toggles the choice", !before, after)
