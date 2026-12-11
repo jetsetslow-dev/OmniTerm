@@ -11,8 +11,9 @@ env:
   XCODEGEN_VERSION: "2.46.0"
   XCODEGEN_SHA256: 4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806
 
-# Builds the shared Kotlin module for iOS, runs its tests on the iOS simulator, and builds and tests
-# the iOS app. The repository is public, so macOS runners cost nothing.
+# Builds the shared Kotlin module for iOS, runs its tests on the iOS simulator, binds the Go
+# tunnel engine for iOS (scripts/build-tunnel-ios.sh), and builds and tests the iOS app. The
+# repository is public, so macOS runners cost nothing.
 on:
   pull_request:
     branches:
@@ -20,6 +21,10 @@ on:
     paths:
       - "shared/**"
       - "iosApp/**"
+      - "tunnel/**"
+      - "scripts/build-tunnel-ios.sh"
+      - "scripts/go-toolchain.sh"
+      - "scripts/retry-network.sh"
       - "gradle/**"
       - "build.gradle.kts"
       - "settings.gradle.kts"
@@ -71,6 +76,12 @@ jobs:
           :shared:iosSimulatorArm64Test
           --no-daemon --no-configuration-cache
           -Dorg.gradle.jvmargs=-Xmx4g
+
+      # The Go tunnel engine must compile and bind for iOS (device + simulator slices) with
+      # the same pinned toolchain and build tags as the Android AAR. It needs macOS + Xcode,
+      # which only this workflow's runner has; scripts/build-tunnel-ios.sh refuses elsewhere.
+      - name: Build the Go tunnel engine for iOS
+        run: ./scripts/build-tunnel-ios.sh
 
       - name: Install XcodeGen
         run: |
