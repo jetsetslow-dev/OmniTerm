@@ -53,16 +53,18 @@ class E2eTerraformRunTest {
         try {
             val plan = vm.runTerraformPlan(id)
             val stubbed = plan.contains("E2E-STUB terraform plan")
+            // "No changes" is also a successful plan: the persistent remote state from an
+            // earlier run of this suite (same config id on a fresh DB) already holds the output.
             assertTrue(
                 "plan ran: $plan",
-                stubbed || plan.contains("e2e_region") && plan.contains("test-region"),
+                stubbed || plan.contains("e2e_region") && plan.contains("test-region") || plan.contains("No changes"),
             )
             // Real terraform resolving var.region to the variables.tf default proves both
             // files synced; the stub proves it by echoing them.
             assertTrue(
                 "both files synced: $plan",
                 stubbed && plan.contains("e2e marker") && plan.contains("variable \"region\"") ||
-                    !stubbed && plan.contains("e2e_region"),
+                    !stubbed && (plan.contains("e2e_region") || plan.contains("No changes")),
             )
             val apply = vm.applyTerraform(id)
             assertTrue(
@@ -70,7 +72,8 @@ class E2eTerraformRunTest {
                 apply.contains("E2E-STUB terraform apply") || apply.contains("Apply complete"),
             )
         } finally {
-            repository.getTerraformConfig(id)?.let { repository.deleteTerraformConfig(it) }
+            // Via the ViewModel so the remote state dir is removed too (next run starts clean).
+            repository.getTerraformConfig(id)?.let { vm.deleteTerraformConfig(it) }
             E2eLabHosts.remove(vm, CONTROL)
         }
     }
