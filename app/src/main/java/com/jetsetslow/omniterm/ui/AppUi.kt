@@ -2188,7 +2188,15 @@ fun ServersMainView(viewModel: AppViewModel) {
                 OutlinedTextField(
                     value = viewModel.serverSearchText,
                     onValueChange = { viewModel.serverSearchText = it },
-                    placeholder = { Text(stringResource(R.string.hostname_or_ip)) },
+                    // One line, always: the toolbar squeezes this field, and a wrapped
+                    // placeholder used to grow it to twice the height of its neighbours.
+                    placeholder = {
+                        Text(
+                            stringResource(R.string.hostname_or_ip),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.search)) },
                     trailingIcon = {
                         if (viewModel.serverSearchText.isNotEmpty()) {
