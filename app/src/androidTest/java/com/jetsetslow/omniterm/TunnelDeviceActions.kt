@@ -262,6 +262,23 @@ internal fun AppRule.currentWifiName(): String {
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, it)
     }
     instrumentation.uiAutomation.executeShellCommand("cmd location set-location-enabled true").close()
+    // A cold-booted emulator can sit on saved-but-unjoined Wi-Fi (enabled, not connected):
+    // join AndroidWifi here (device-sweep's prepare() does the same) and fail at once with
+    // the reason, instead of burning the full 30 s wait below on an unjoined network.
+    var wifiStatus = DeviceShell.run("cmd wifi status")
+    if (!wifiStatus.contains("Wifi is connected")) {
+        DeviceShell.run("cmd wifi connect-network AndroidWifi open")
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(500)
+            wifiStatus = DeviceShell.run("cmd wifi status")
+            if (wifiStatus.contains("Wifi is connected")) break
+        }
+        check(wifiStatus.contains("Wifi is connected")) {
+            "Wi-Fi is not connected (${wifiStatus.lineSequence().firstOrNull().orEmpty()}); " +
+                "tunnel suites need a joined network — connect AndroidWifi or run the sweep prepare step."
+        }
+    }
     CurrentWifi.refresh()
     waitUntil(30_000) { CurrentWifi.state.value.name != null }
     return CurrentWifi.state.value.name!!

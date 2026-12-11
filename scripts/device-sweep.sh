@@ -115,6 +115,15 @@ prepare() {
   dev shell settings put system screen_off_timeout 2147483647 >/dev/null
   dev shell input keyevent KEYCODE_WAKEUP >/dev/null
   dev shell wm dismiss-keyguard >/dev/null 2>&1
+  # A cold-booted emulator can report Wi-Fi enabled but never joined (AndroidWifi saved, not
+  # connected); tunnel suites read the current network name and time out without it.
+  if [[ "$(dev shell cmd wifi status 2>/dev/null)" != *"Wifi is connected"* ]]; then
+    dev shell cmd wifi connect-network AndroidWifi open >/dev/null 2>&1
+    for ((i = 0; i < 15; i++)); do
+      [[ "$(dev shell cmd wifi status 2>/dev/null)" == *"Wifi is connected"* ]] && break
+      sleep 2
+    done
+  fi
   # A "System UI isn't responding" or similar dialog keeps window focus from the app's activity.
   dev shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1
 }
