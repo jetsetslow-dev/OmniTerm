@@ -2175,7 +2175,12 @@ fun ServersMainView(viewModel: AppViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(stringResource(R.string.servers), fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, fontFamily = OmniFonts.ui)
-                Text(stringResource(R.string.online_2, onlineHosts, totalHosts), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui)
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(stringResource(R.string.online_2, onlineHosts, totalHosts), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui)
+                    // The freshness count lives here, not in the search toolbar: crowded out
+                    // of the field's width, the placeholder wrapped to two lines there.
+                    UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true)
+                }
             }
 
             // Search and Multi-Select action buttons
@@ -2188,15 +2193,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                 OutlinedTextField(
                     value = viewModel.serverSearchText,
                     onValueChange = { viewModel.serverSearchText = it },
-                    // One line, always: the toolbar squeezes this field, and a wrapped
-                    // placeholder used to grow it to twice the height of its neighbours.
-                    placeholder = {
-                        Text(
-                            stringResource(R.string.hostname_or_ip),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
+                    placeholder = { Text(stringResource(R.string.hostname_or_ip)) },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.search)) },
                     trailingIcon = {
                         if (viewModel.serverSearchText.isNotEmpty()) {
@@ -2211,9 +2208,6 @@ fun ServersMainView(viewModel: AppViewModel) {
                     colors = omniTextFieldColors()
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                // Compact auto-refresh countdown lives inline in the toolbar (no dedicated row).
-                UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true)
-                Spacer(modifier = Modifier.width(4.dp))
                 // One entry per order, with an arrow on the one in use; a second tap turns it round (owner, 2026-12-08).
                 SortMenu(
                     fields = hostSortFields(viewModel),
