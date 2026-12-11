@@ -130,8 +130,9 @@ import com.jetsetslow.omniterm.ui.theme.terminalPalette
 
 /**
  * The sessions open in the background and the saved tmux sessions to resume: every host's, or
- * [srv]'s alone ([TermSessionScope], picked at the top), with a new session on [srv] (and its tmux
- * choice) below.
+ * [srv]'s alone ([TermSessionScope], picked at the top), with a new-session button below that
+ * opens the host picker: the header dropdown scopes this list, but never defaults a new
+ * session's host.
  */
 @Composable
 private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
@@ -141,6 +142,7 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val restorableSessions = viewModel.resumableSavedSessions.inTermScope(scope, srv.id) { it.serverId }
     val ageNowMs = rememberSessionAgeClock(active = true)
+    var showHostPicker by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text(stringResource(R.string.active_sessions), color = chrome.text, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.display, fontSize = 20.sp)
         Spacer(Modifier.height(4.dp))
@@ -261,14 +263,14 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
         }
         Spacer(Modifier.height(16.dp))
         Button(
-            onClick = { viewModel.connectTerminal() },
+            onClick = { showHostPicker = true },
             modifier = Modifier.fillMaxWidth(),
             colors = statusButtonColors(OmniTheme.status.info)
         ) {
-            Text(stringResource(R.string.new_session_2, srv.name), fontWeight = FontWeight.Bold)
+            Text(stringResource(R.string.new_session_choose_host), fontWeight = FontWeight.Bold)
         }
-        PersistentSessionOptions(srv, viewModel, Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp))
     }
+    if (showHostPicker) NewSessionHostPicker(viewModel) { showHostPicker = false }
 }
 
 /**
@@ -962,6 +964,7 @@ private fun TerminalOpenPicker(
     }
     val resumableSessions = viewModel.resumableSavedSessions
     var expanded by remember { mutableStateOf(false) }
+    var showHostPicker by remember { mutableStateOf(false) }
     // Session ages are minute-resolution, so re-read the clock once a minute while the menu is
     // open rather than recomposing the whole switcher on every frame.
     val ageNowMs = rememberSessionAgeClock(expanded)
@@ -1060,20 +1063,17 @@ private fun TerminalOpenPicker(
             DropdownMenuItem(
                 text = {
                     Text(
-                        stringResource(R.string.new_session_3, viewModel.selectedServer?.name ?: "selected host"),
+                        stringResource(R.string.new_session_choose_host),
                         fontFamily = OmniFonts.mono,
                     )
                 },
                 leadingIcon = { Text("+", fontSize = 20.sp, color = scheme.onSurface) },
                 enabled = !viewModel.isTerminalConnecting,
                 onClick = {
-                    viewModel.connectTerminal()
                     expanded = false
+                    showHostPicker = true
                 },
             )
-            viewModel.selectedServer?.let { target ->
-                PersistentSessionOptions(target, viewModel, Modifier.padding(start = 8.dp))
-            }
             // Opening a session to somewhere that isn't in the hosts list belongs in the same menu
             // as every other "open a session" action, rather than as another chip in a row that
             // already divides its width five ways. Unlock-only: the free build has to save a host
@@ -1120,7 +1120,71 @@ private fun TerminalOpenPicker(
                 )
             }
         }
+        if (showHostPicker) NewSessionHostPicker(viewModel) { showHostPicker = false }
     }
+}
+
+/**
+ * Pick the host a new terminal session opens on. The header dropdown scopes which host's
+ * sessions are listed; it never defaults this choice, so a new session cannot silently land
+ * on whichever host the dropdown happens to show. Offline hosts stay listed: the usual
+ * probed-offline confirmation in `connectTerminalTo` still gates them. A persistent host's
+ * row carries its tmux control-mode choice, as the split-pane picker does.
+ */
+@Composable
+private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit) {
+    val chrome = shellChromePalette()
+    val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val hosts = servers.filter { it.id > 0 }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.new_session_choose_host)) },
+        text = {
+            if (hosts.isEmpty()) {
+                Text(stringResource(R.string.new_session_no_hosts), color = chrome.mutedText)
+            } else {
+                Column(
+                    Modifier.heightIn(max = 420.dp)
+                        .verticalScrollWithIndicators(rememberScrollState()),
+                ) {
+                    hosts.forEach { srv ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !viewModel.isTerminalConnecting) {
+                                    onDismiss()
+                                    viewModel.connectTerminalTo(srv.id)
+                                }
+                                .testTag("term.newSession.host.${srv.id}")
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            HostStatusMark(
+                                identity = getServerColor(srv),
+                                state = if (viewModel.isPickableHost(srv)) DotState.Online else DotState.Offline,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(srv.name, fontFamily = OmniFonts.mono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    HostDisplay.userAtHost(srv),
+                                    fontSize = 11.sp,
+                                    color = chrome.mutedText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        PersistentSessionOptions(srv, viewModel, Modifier.padding(start = 8.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }
 
 /**

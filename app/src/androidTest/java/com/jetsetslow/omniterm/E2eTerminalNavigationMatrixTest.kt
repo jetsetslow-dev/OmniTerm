@@ -2,6 +2,8 @@ package com.jetsetslow.omniterm
 
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
@@ -160,6 +162,17 @@ class E2eTerminalNavigationMatrixTest {
                 toggledLines.any { it.trim() == "HOST_1_ROW_80" },
             )
             clickText("Close")
+
+            // A new session asks which host instead of inheriting the header dropdown's: the
+            // dropdown currently shows the second seeded host, and picking the first in the
+            // popup must select it (the connect itself then fails against the .invalid
+            // fixture, which is fine — cancel it and assert only the routing).
+            composeRule.onNodeWithContentDescription("Open or switch terminal session").performClick()
+            composeRule.onNodeWithText("New session…").assertIsDisplayed().performClick()
+            composeRule.onNodeWithTag("term.newSession.host.${createdHosts[0].id}")
+                .assertIsDisplayed().performClick()
+            await("picker host selected", 5_000) { vm.selectedServerId == createdHosts[0].id }
+            composeRule.runOnUiThread { vm.cancelConnect() }
         } finally {
             composeRule.runOnUiThread { TerminalSessionManager.clearAll() }
             createdHosts.forEach { repository.deleteServerAndDependents(it.id) }
