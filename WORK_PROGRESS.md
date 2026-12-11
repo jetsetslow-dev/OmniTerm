@@ -2818,3 +2818,13 @@ the release had it. Every pull request now checks everything the app ships, not 
 | `generate-release-sboms.sh` with a stand-in `gradlew` (no Gradle: the machine lock was held) | passed: placeholder settings and a throwaway keystore (mode 600) given to each build, both baselines checked, each SBOM kept, the keystore removed |
 | `test-workflow-guards.sh`, release rules | passed; 7 broken copies fail: scan missing, publishing not waiting for it, scan after an upload, a tag push skipping the job, a condition on govulncheck, the job holding an environment, the Maven graphs left out |
 | release scan job's steps | govulncheck 2 to 8 s warm (49 s cold); advisory check 9 s; SBOMs 73 s and Gradle setup 15 s on a GitHub runner (PR Check's SBOM job, 2026-11-30); about 3 minutes in all before the build job starts |
+
+## Automation (Ansible playbooks + Terraform configs) — 2026-12-11 late
+
+Branch `automation-tabs` @ `3f305f3` (base `8d336a3`, unpushed). Owner decisions: runs execute on a control host (no on-device binaries, iOS-portable by design); credentials resolved at run time into a 0600 temp dir, deleted after; servers identity for backup = control host.
+
+Implemented: Room v36 entities/DAOs/migration/schema; pure-Kotlin `AutomationGen` (YAML/inventory/variables + parser) with JVM tests; VM run pipelines (sync, chmod 0600 secrets, streamed output, temp dir cleanup); Infrastructure placement with **Ansible | Containers | Terraform section partition** (playbooks/configs scoped to the selected host, new configs default to it; Ansible targets still span saved hosts/groups); backup export/import/counts for both sections (no credentials travel); runtime fixture carries real ansible-core 2.18.6 + sshpass + pinned Terraform 1.9.8 (SHA-256 verified; stubs remain podman-only). Fixes from real-binary device proof: blank-group inventory under `all.hosts` (Ansible rejects a child group named `all`); control host targeting itself uses `ansible_connection=local` with no credentials written.
+
+Validation so far: JVM `AutomationGenTest` pass; debug/androidTest compile pass; device (pre-partition): `ansible-playbook`, `terraform-plan`, `app-surfaces` suites pass on emulator-5594 (real binaries). Also carries the AppLock harness sync fix (same as picker branch).
+
+Remaining: device re-proof of the section structure (`app-surfaces` walks sections), lean gate (`./scripts/local-pr-check.sh`, ANDROID_SERIAL=emulator-5594; note the parked AppLock device-step flake history — fix now included), push as jetsetslow-dev (dedicated SSH key), PR (Lane: app), rebase onto post-#201 main, owner merges. Machine lock (`relay/tools/machine-lock.sh`, owner `oc`) required for builds/device work; emulator-5594 now 8GB guest (local AVD config only).
