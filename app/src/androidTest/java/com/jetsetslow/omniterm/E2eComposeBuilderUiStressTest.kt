@@ -48,15 +48,25 @@ class E2eComposeBuilderUiStressTest {
         checkpoint("host-ready")
         composeRule.runOnUiThread { vm.selectedServerId = host.id }
 
-        val composePath = args.getString("omniterm_e2e_compose_path") ?: DEFAULT_COMPOSE_PATH
+        // The repository's runtime fixtures copy the committed large stack into the lab user's
+        // home (scripts/test-hosts/fixtures/runtime-host/start.sh); the read-only
+        // /fixtures/large-stack.yml mount on that host is the same file's source. Override with
+        // omniterm_e2e_compose_path=<path> on another lab. (Passing the path argument's name with
+        // a bare "yes" makes readComposeFile look for a file literally called "yes" and return
+        // the empty missing-file text, which then fails the length assertion below.)
+        val composePath = args.getString("omniterm_e2e_compose_path")
+            ?: "/home/${host.username}/omniterm-e2e/large-stack.yml"
         val yaml = requireNotNull(vm.readComposeFile(composePath)) { "Could not read $composePath" }
         checkpoint("file-read")
-        assertTrue("fixture must cross the highlighter cutoff", yaml.length > 300_000)
+        assertTrue(
+            "fixture at $composePath must cross the highlighter cutoff, was ${yaml.length} chars",
+            yaml.length > 300_000,
+        )
         val draft = parseDockerComposeYaml(
             yaml = yaml,
             projectName = "omniterm-large-stack",
             workingDir = composePath.substringBeforeLast('/'),
-            fileName = "compose.yml",
+            fileName = composePath.substringAfterLast('/'),
             composeFilePath = composePath,
             composeConfigFiles = composePath,
             runtime = "docker",
@@ -141,12 +151,6 @@ class E2eComposeBuilderUiStressTest {
 
     private companion object {
         const val HOST_NAME = "E2E Foreground Demo"
-        // Default to the fixture the repository's own disposable fleet mounts read-only, so this
-        // suite runs for anyone with `./scripts/test-hosts.sh up`. It previously pointed at
-        // /home/tempadmin/omniterm-e2e/corpus/... , which existed on exactly one machine and made
-        // the test unrunnable — and therefore unrun — everywhere else. Override with
-        // `-e omniterm_e2e_compose_path <path>` to aim it at another lab.
-        const val DEFAULT_COMPOSE_PATH = "/fixtures/large-stack/compose.yml"
         const val MARKER = "# unsaved-rotation-marker\n"
     }
 }

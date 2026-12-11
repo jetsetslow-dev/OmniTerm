@@ -7,7 +7,10 @@
 # hashed, attested or uploaded. The vulnerability scans must stay in required jobs and run on every
 # pull request: govulncheck and the advisory check in Dependency review's job, after the pinned Go
 # toolchain, and the advisory check on both release graphs in PR Check's SBOM job, after they are
-# built. In the release workflow, both scans run on every trigger in a job with no environment,
+# built. On a pull request with no build-affecting change that SBOM job skips, so Dependency review
+# checks main's SPDX release graphs instead; on a build-affecting pull request it does not, because
+# PR Check checks that pull request's own graphs and main's older graph would fail its fix. In the
+# release workflow, both scans run on every trigger in a job with no environment,
 # secret or write permission that every publishing step waits for. PR Check repeats the changed
 # test classes on one processor in a job of its own that waits for nothing but the change filter,
 # beside Build & Test's repeats on every processor (the push gate no longer runs them). No workflow
@@ -228,6 +231,29 @@ elif setup is None or setup > advisories:
 for i in (setup, govuln, advisories):
     if i is not None and review[i][1]:
         problems.append(f"dependency-review.yml review: '{review[i][0]}' has a condition, so a pull request can skip it")
+detector = next((i for i, step in enumerate(review)
+                 if step[0] == "Detect whether this pull request changes the build"), None)
+if detector is None:
+    problems.append("dependency-review.yml review: no build-change detector for the main release graph check")
+else:
+    if review[detector][1] != "github.event_name == 'pull_request'":
+        problems.append("dependency-review.yml review: the build-change detector does not run only on pull requests")
+    body = "\n".join(review[detector][2])
+    for needle in ('git diff --name-only "$BASE_SHA" "$HEAD_SHA"', "code=true", "code=false",
+                   "dependency-review)\\.yml$"):
+        if needle not in body:
+            problems.append(f"dependency-review.yml review: the build-change detector does not contain {needle}")
+spdx = first(review, "dependency-graph/sbom", "scripts/check-dependency-advisories.py", "--spdx")
+if spdx is None:
+    problems.append("dependency-review.yml review: no step checks main's release Maven graph from its SPDX export")
+else:
+    expected = "github.event_name != 'pull_request' || steps.build-changes.outputs.code == 'false'"
+    if review[spdx][1] != expected:
+        problems.append("dependency-review.yml review: main's release Maven graph is not checked exactly on "
+                        "non-pull-request runs and pull requests with no build-affecting change")
+    if detector is not None and detector > spdx:
+        problems.append("dependency-review.yml review: main's release Maven graph is checked before the "
+                        "build-change detector that decides whether to run it")
 if not re.search(r"^  pull_request:", open(sys.argv[1]).read(), re.M):
     problems.append("dependency-review.yml: not run on pull requests")
 sbom = steps(sys.argv[2], "sbom-check")
@@ -416,6 +442,22 @@ step = \"      - name: Check Go modules and Actions against GitHub's advisories\
 assert step in s, 'the advisory step changed; update this test'
 open(sys.argv[2], 'w').write(s.replace(step, step + \"        if: github.event_name != 'pull_request'\n\"))"
 expect_failure --pr-check release-graphs-unchecked "STEP = \"Check release dependencies against GitHub's advisories\"
+$DROP_STEP"
+# Main's SPDX release graphs: checked on no-build pull requests because PR Check skips its SBOM job
+# there, but never on build-affecting pull requests, whose own graphs PR Check checks.
+expect_failure --review main-graph-not-checked '
+import sys
+s = open(sys.argv[1]).read()
+broken = s.replace("        if: github.event_name != '\''pull_request'\'' || steps.build-changes.outputs.code == '\''false'\''\n", "")
+assert broken != s, "the main-graph condition changed; update this test"
+open(sys.argv[2], "w").write(broken)'
+expect_failure --review main-graph-on-code-prs '
+import sys
+s = open(sys.argv[1]).read()
+old = "github.event_name != '\''pull_request'\'' || steps.build-changes.outputs.code == '\''false'\''"
+assert old in s, "the main-graph condition changed; update this test"
+open(sys.argv[2], "w").write(s.replace(old, "github.event_name != '\''pull_request'\''"))'
+expect_failure --review no-build-detector-missing "STEP = 'Detect whether this pull request changes the build'
 $DROP_STEP"
 # The release workflow's scans: missing, not waited for, after an upload, skipped by a trigger, in a
 # job holding an environment, or without the release graphs.
