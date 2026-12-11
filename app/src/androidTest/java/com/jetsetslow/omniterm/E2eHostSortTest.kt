@@ -50,7 +50,7 @@ class E2eHostSortTest {
      * one in name order, the hosts without one last either way.
      */
     private fun expected(hosts: List<ServerEntity>, lowestFirst: Boolean, reading: (ServerEntity) -> Float?): List<Int> {
-        val (read, unread) = hosts.sortedBy { it.name }.partition { reading(it) != null }
+        val (read, unread) = hosts.sortedBy { it.name.lowercase() }.partition { reading(it) != null }
         val ordered = if (lowestFirst) read.sortedBy { reading(it)!! } else read.sortedByDescending { reading(it)!! }
         return (ordered + unread).map { it.id }
     }

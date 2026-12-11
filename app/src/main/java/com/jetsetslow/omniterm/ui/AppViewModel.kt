@@ -450,8 +450,8 @@ enum class HostCheck { Ping, Traceroute }
 
 /**
  * Orders for the Hosts list, each also offered the other way round ([SortDirection]). Ties keep
- * the name order the list is loaded in. [naturalUp]: whether its own way runs upwards (A to Z,
- * lowest first), for the arrow its sort menu entry shows.
+ * the case-insensitive name order [sortHosts] establishes. [naturalUp]: whether its own way
+ * runs upwards (A to Z, lowest first), for the arrow its sort menu entry shows.
  */
 enum class HostSort(val settingValue: String, @androidx.annotation.StringRes val label: Int, val naturalUp: Boolean) {
     Name("name", R.string.sort_field_name, true),
@@ -473,13 +473,18 @@ data class HostOrder(val sort: HostSort, val direction: SortDirection)
 internal fun alertNotificationId(ruleId: Int, serverId: Int) = "alert_${ruleId}_$serverId".hashCode()
 
 /**
- * [hosts] (loaded by name) in [sort] order, [direction] which way. Each order's own way
+ * [hosts] in [sort] order, [direction] which way. Each order's own way
  * ([SortDirection.Natural]) is the one it always had: Name A to Z; Status online hosts first, then
  * those being checked, then offline ones; Health the lowest scores first, so hosts needing attention
  * lead; Latency fastest first; CPU and memory use highest first, from the reading each host's card
  * shows ([live]). [SortDirection.Reversed] turns each round. Hosts without a reading for the order
  * (no health score, not online for latency, no CPU or memory reading: offline, not checked yet, or
  * behind a tunnel that is down) come last either way.
+ *
+ * Name order is established here, case-insensitively, rather than trusted from the database's
+ * `ORDER BY name`: SQLite's default collation is case-sensitive, so the loaded list puts every
+ * capital-led name before "alpha", which is not the A-to-Z the menu promises. Every other
+ * order's ties (and its hosts without a reading) keep this name order.
  */
 internal fun sortHosts(
     hosts: List<ServerEntity>,
@@ -487,23 +492,27 @@ internal fun sortHosts(
     health: (ServerEntity) -> Int,
     live: (ServerEntity) -> HostMetrics?,
     direction: SortDirection = SortDirection.Natural,
-): List<ServerEntity> =
-    when (sort) {
-        HostSort.Name -> if (direction == SortDirection.Reversed) hosts.asReversed() else hosts
-        HostSort.Status -> hosts.sortedByReading(direction, highestFirst = false) {
+): List<ServerEntity> {
+    val byName = hosts.sortedWith(
+        compareBy<ServerEntity> { it.name.lowercase(Locale.ROOT) }.thenBy { it.name }.thenBy { it.id },
+    )
+    return when (sort) {
+        HostSort.Name -> if (direction == SortDirection.Reversed) byName.asReversed() else byName
+        HostSort.Status -> byName.sortedByReading(direction, highestFirst = false) {
             when (it.status) {
                 "online" -> 0.0
                 "connecting" -> 1.0
                 else -> 2.0
             }
         }
-        HostSort.Health -> hosts.sortedByReading(direction, highestFirst = false) { health(it).takeIf { score -> score >= 0 }?.toDouble() }
-        HostSort.Latency -> hosts.sortedByReading(direction, highestFirst = false) { host -> host.lastLatency.takeIf { host.status == "online" }?.toDouble() }
-        HostSort.Cpu -> hosts.sortedByReading(direction, highestFirst = true) { live(it)?.cpuPercent?.toDouble() }
-        HostSort.Memory -> hosts.sortedByReading(direction, highestFirst = true) { host ->
+        HostSort.Health -> byName.sortedByReading(direction, highestFirst = false) { health(it).takeIf { score -> score >= 0 }?.toDouble() }
+        HostSort.Latency -> byName.sortedByReading(direction, highestFirst = false) { host -> host.lastLatency.takeIf { host.status == "online" }?.toDouble() }
+        HostSort.Cpu -> byName.sortedByReading(direction, highestFirst = true) { live(it)?.cpuPercent?.toDouble() }
+        HostSort.Memory -> byName.sortedByReading(direction, highestFirst = true) { host ->
             live(host)?.takeIf { it.memTotalBytes > 0 }?.memPercent?.toDouble()
         }
     }
+}
 
 /**
  * An OpenSSH command line reaching [srv] as [username], through its jump host or proxy when it has

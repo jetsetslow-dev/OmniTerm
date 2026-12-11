@@ -29,8 +29,13 @@ class HostListTest {
     )
     private val health = mapOf(1 to -1, 2 to 80, 3 to 30, 4 to 95)
 
-    private fun order(sort: HostSort, live: Map<Int, HostMetrics> = emptyMap(), direction: SortDirection = SortDirection.Natural) =
-        sortHosts(hosts, sort, health = { health.getValue(it.id) }, live = { live[it.id] }, direction = direction).map { it.name }
+    private fun order(
+        sort: HostSort,
+        live: Map<Int, HostMetrics> = emptyMap(),
+        direction: SortDirection = SortDirection.Natural,
+        from: List<ServerEntity> = hosts,
+    ) =
+        sortHosts(from, sort, health = { health.getValue(it.id) }, live = { live[it.id] }, direction = direction).map { it.name }
 
     private fun reading(cpu: Float, memUsed: Long, memTotal: Long = 100) =
         HostMetrics(cpu, memUsed, memTotal, 0, 0, 0f, 0f, 0f, 0, 0)
@@ -38,6 +43,33 @@ class HostListTest {
     @Test
     fun `name keeps the loaded order`() {
         assertEquals(listOf("alpha", "bravo", "charlie", "delta"), order(HostSort.Name))
+    }
+
+    @Test
+    fun `name sorts by name itself, case-insensitively, whatever order the list arrived in`() {
+        // Owner, 2026-12-12: "in servers tab sorting by name didn't actually sort by name".
+        // The list arrives in the database's ORDER BY name, whose collation is
+        // case-sensitive ("NAS" before "alpha"); the sort must not just trust it.
+        val shuffled = listOf(
+            host(3, "charlie", status = "connecting"),
+            host(1, "Alpha", status = "offline"),
+            host(4, "delta", latency = 5),
+            host(2, "BRAVO", latency = 40),
+        )
+        assertEquals(
+            listOf("Alpha", "BRAVO", "charlie", "delta"),
+            order(HostSort.Name, from = shuffled),
+        )
+        assertEquals(
+            listOf("delta", "charlie", "BRAVO", "Alpha"),
+            order(HostSort.Name, direction = SortDirection.Reversed, from = shuffled),
+        )
+        // Ties in the other orders keep this same name order, not the arrival order.
+        val live = shuffled.associate { it.id to reading(cpu = 40f, memUsed = 50) }
+        assertEquals(
+            listOf("Alpha", "BRAVO", "charlie", "delta"),
+            order(HostSort.Cpu, live, from = shuffled),
+        )
     }
 
     @Test
