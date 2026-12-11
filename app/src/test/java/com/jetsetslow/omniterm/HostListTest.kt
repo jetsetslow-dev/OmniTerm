@@ -121,6 +121,23 @@ class HostListTest {
     }
 
     @Test
+    fun `search finds by group and by tag, not only by name and address`() {
+        // Owner, 2026-12-12: the Servers search should filter by tags and groups too.
+        val grouped = listOf(
+            host(1, "alpha").copy(groupName = "Lab", tags = "db, prod"),
+            host(2, "bravo").copy(groupName = "Work", tags = "web"),
+            host(3, "charlie").copy(groupName = "Lab", tags = "cache"),
+        )
+        fun shown(query: String) = filterHosts(grouped, query, "All", "All", emptySet()).map { it.name }
+        assertEquals(listOf("alpha", "charlie"), shown("lab"))
+        assertEquals(listOf("alpha"), shown("prod"))
+        assertEquals(listOf("alpha"), shown("#db"))
+        // A group or tag word only counts on its own host: bravo is neither Lab nor db.
+        assertEquals(listOf("bravo"), shown("work"))
+        assertEquals(emptyList<String>(), shown("missing"))
+    }
+
+    @Test
     fun `status puts online hosts first and keeps names in order within each`() {
         assertEquals(listOf("bravo", "delta", "charlie", "alpha"), order(HostSort.Status))
     }

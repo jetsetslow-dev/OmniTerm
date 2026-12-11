@@ -2193,7 +2193,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                 OutlinedTextField(
                     value = viewModel.serverSearchText,
                     onValueChange = { viewModel.serverSearchText = it },
-                    placeholder = { Text(stringResource(R.string.hostname_or_ip)) },
+                    // Search covers name, address, group and tags (hostMatchesSearch); say so
+                    // here, where the owner looks for it, not only in the matching code.
+                    placeholder = { Text(stringResource(R.string.servers_search_placeholder)) },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.search)) },
                     trailingIcon = {
                         if (viewModel.serverSearchText.isNotEmpty()) {
