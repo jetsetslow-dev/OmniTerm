@@ -12,12 +12,13 @@
 # PR Check checks that pull request's own graphs and main's older graph would fail its fix. In the
 # release workflow, both scans run on every trigger in a job with no environment,
 # secret or write permission that every publishing step waits for. PR Check repeats the changed
-# test classes on one processor in a job of its own that waits for nothing but the change filter,
-# beside Build & Test's repeats on every processor (the push gate no longer runs them). No workflow
+# test classes on one processor in a job of its own that waits for nothing but the change filter;
+# Build & Test deliberately does not repeat them on every processor as well (backlog 2026-12-06
+# deduplication; the push gate no longer runs them either). No workflow
 # triggers on pull_request_target, which GitHub blocks in public repositories by default since
 # 2026-12-02 (startup_failure: no job and no check, as on #164). The Dependabot checksum fixup runs on
 # pull_request for Dependabot's own Gradle branches only, checks out main and never the pull
-# request's ref. PR Check's unit tests, their repeats (on every processor and on one) and the
+# request's ref. PR Check's unit tests, their one-processor repeats and the
 # local gate run screenshot tests in Roborazzi's verify mode: without it a screenshot test draws
 # and compares nothing. Each rule is also shown failing on a copy of the workflow broken the way
 # it guards against.
@@ -75,7 +76,7 @@ def first(test):
     return next((i for i, (_, body) in enumerate(steps)
                  if any(test(l) for l in body if not l.lstrip().startswith("#"))), None)
 problems = []
-build = first(lambda l: "./gradlew" in l and "TASKS" in l)
+build = first(lambda l: ("./gradlew" in l or "gradle-with-offline-fallback.sh" in l) and "TASKS" in l)
 if build is None or not any("-Pomniterm.abiSplits=true" in l for l in steps[build][1]):
     problems.append("the release build does not pass -Pomniterm.abiSplits=true, so no APK per architecture is built")
 verify = first(lambda l: re.search(r"python3 (-I )?scripts/verify-release-apks\.py", l))
@@ -271,8 +272,8 @@ sys.exit(1 if problems else 0)
 PY
 }
 
-# check_repeats <android-pr-check.yml>: the one-processor repeats run on every code change, in
-# parallel with Build & Test, and Build & Test keeps its own.
+# check_repeats <android-pr-check.yml>: the one-processor repeats are the only repeats, run on
+# every code change in parallel with Build & Test, which itself must not repeat them.
 check_repeats() {
   python3 -I - "$1" <<'PY'
 import re, sys
@@ -304,8 +305,9 @@ else:
         if re.search(r"^        if:", text, re.M):
             problems.append("the one-processor repeat step has a condition")
 both = job("build-and-test")
-if both is None or not any("scripts/repeat-changed-tests.sh" in l for l in both):
-    problems.append("Build & Test no longer repeats the changed tests on every processor")
+if both is not None and any("scripts/repeat-changed-tests.sh" in l for l in both):
+    problems.append("Build & Test repeats the changed tests again; repeats belong to "
+                    "repeat-one-cpu only (backlog 2026-12-06 deduplication)")
 for p in problems:
     print(f"android-pr-check.yml: {p}")
 sys.exit(1 if problems else 0)
@@ -352,7 +354,7 @@ import re, sys
 FLAG = "-Proborazzi.test.verify=true"
 problems = []
 text = open(sys.argv[1]).read()
-for name in ("Run unit tests and Android lint", "Repeat changed unit tests",
+for name in ("Run unit tests and Android lint",
              "Repeat changed unit tests on one processor"):
     m = re.search(r"\n      - name: " + re.escape(name) + r"\n(.*?)(?=\n      - name: |\n  [\w-]+:\n|\Z)", text, re.S)
     body = "\n".join(l for l in (m.group(1).splitlines() if m else []) if not l.lstrip().startswith("#"))
@@ -541,7 +543,8 @@ job = $SCAN_JOB
 broken = job.replace('          --cyclonedx build/reports/cyclonedx/playStoreReleaseRuntimeClasspath.bom.json\n', '')
 open(sys.argv[2], 'w').write(s.replace(job, broken))"
 
-# The one-processor repeats: gone, on every processor, waiting for Build & Test, or skippable.
+# The one-processor repeats: gone, on every processor, waiting for Build & Test, skippable, or
+# duplicated back into Build & Test.
 REPEAT_EDIT='import sys
 s = open(sys.argv[1]).read()
 assert OLD in s, "the repeat job changed; update this test: " + OLD
@@ -557,6 +560,9 @@ NEW = '    name: Repeat changed tests on one processor\n    needs: [changes, bui
 $REPEAT_EDIT"
 expect_failure --repeats repeats-skippable "OLD = '      - name: Repeat changed unit tests on one processor\n'
 NEW = '      - name: Repeat changed unit tests on one processor\n        if: github.event.pull_request.draft == false\n'
+$REPEAT_EDIT"
+expect_failure --repeats repeats-back-in-build-and-test "OLD = '      - name: Delete debug keystore\n'
+NEW = '      - name: Repeat changed unit tests\n        run: ./scripts/repeat-changed-tests.sh --runs 5\n\n      - name: Delete debug keystore\n'
 $REPEAT_EDIT"
 
 # The triggers: pull_request_target back (GitHub refuses to start it), the fixup open to anyone's
@@ -584,7 +590,7 @@ expect_failure --triggers fetch-pr-head "OLD = '          set -euo pipefail\n   
 NEW = '          set -euo pipefail\n          git fetch origin \"\$HEAD_SHA\" && git checkout FETCH_HEAD -- gradle\n          gh api'
 $TRIGGER_EDIT"
 
-# Screenshot tests that verify nothing: the flag dropped from PR Check's unit tests, from either
+# Screenshot tests that verify nothing: the flag dropped from PR Check's unit tests, from the
 # repeat step, or from the local gate.
 expect_failure --screens unit-tests-record-nothing "
 import sys
@@ -596,7 +602,7 @@ expect_failure --screens repeats-record-nothing "
 import sys
 s = open(sys.argv[1]).read()
 tail = ' -Dorg.gradle.jvmargs=-Xmx4g -Proborazzi.test.verify=true\n'
-assert s.count(tail) == 2, 'the repeat steps changed; update this test'
+assert s.count(tail) == 1, 'the repeat step changed; update this test'
 open(sys.argv[2], 'w').write(s.replace(tail, ' -Dorg.gradle.jvmargs=-Xmx4g\n'))"
 expect_failure --screens-gate gate-records-nothing "
 import sys

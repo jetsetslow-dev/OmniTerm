@@ -27,7 +27,7 @@ group() { [[ "${GITHUB_ACTIONS:-}" == true ]] && echo "::$1::${2:-}" || true; }
 for config in playStoreReleaseRuntimeClasspath openSourceReleaseRuntimeClasspath; do
   group group "cyclonedxBom ($config)"
   SBOM_CONFIGURATION="$config" \
-    ./gradlew cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon "$@"
+    "$ROOT/scripts/gradle-with-offline-fallback.sh" cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon "$@"
   python3 scripts/verify-native-sbom-baselines.py build/reports/cyclonedx/bom.json --configuration "$config"
   # The next graph overwrites bom.json.
   cp build/reports/cyclonedx/bom.json "build/reports/cyclonedx/$config.bom.json"

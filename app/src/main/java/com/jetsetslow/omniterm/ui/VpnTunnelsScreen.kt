@@ -85,7 +85,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
 
     ToolScaffold(viewModel, stringResource(R.string.vpn_title), header = !inPopup) {
         ToolCardColumn {
-            OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = OmniTheme.status.info) {
+            OmniCard(modifier = Modifier.fillMaxWidth(), ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.vpn_intro), fontSize = 13.sp)
                     Text(stringResource(R.string.vpn_never_direct), fontSize = 12.sp, color = OmniTheme.status.warn)

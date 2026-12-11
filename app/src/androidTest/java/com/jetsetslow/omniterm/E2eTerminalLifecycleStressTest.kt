@@ -196,6 +196,7 @@ class E2eTerminalLifecycleStressTest {
             // The toolbar exposes the correct non-destructive action directly for each focused
             // pane. Disconnect is a separate, destructive gate and must never hide Background or
             // Leave-resumable choices inside its confirmation dialog.
+            device.clickDescription("Session actions")
             await("tmux leave toolbar action", 10_000) {
                 device.hasDescription("Leave current tmux session resumable")
             }
@@ -205,6 +206,7 @@ class E2eTerminalLifecycleStressTest {
             device.clickText("Cancel")
 
             vm.setMultiSshFocus(1)
+            device.clickDescription("Session actions")
             await("ordinary background toolbar action", 10_000) {
                 device.hasDescription("Send current session to background")
             }

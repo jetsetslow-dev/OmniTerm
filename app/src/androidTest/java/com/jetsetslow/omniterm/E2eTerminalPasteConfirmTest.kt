@@ -85,7 +85,8 @@ class E2eTerminalPasteConfirmTest {
                         when (way) {
                             "button" -> {
                                 composeRule.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("fixture", text)) }
-                                composeRule.onNodeWithContentDescription("Open terminal options").performClick()
+                                composeRule.onNodeWithContentDescription("Session actions").performClick()
+            composeRule.onNodeWithContentDescription("Open terminal options").performClick()
                                 composeRule.onNodeWithText("Paste from clipboard").performClick()
                             }
                             else -> composeRule.onNodeWithTag("terminal.input.${shell.id}").performTextInput(text)

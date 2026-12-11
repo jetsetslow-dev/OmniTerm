@@ -77,14 +77,14 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.snmp_intro), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OmniButton(
+                OmniActionButton(
                     label = stringResource(R.string.snmp_add),
                     onClick = { editing = SnmpDeviceEntity(name = "", host = "") },
                     small = true,
                     modifier = Modifier.testTag("snmp.add"),
                 )
                 // Host Scan, here, where a scan the user starts finds the devices on this network.
-                OmniButton(
+                OmniActionButton(
                     label = stringResource(R.string.snmp_find),
                     onClick = {
                         viewModel.hostScanSnmp = true
@@ -151,7 +151,7 @@ private fun SnmpDeviceCard(
         is SnmpDevices.Outcome.Failed -> OmniTheme.status.error
         null -> MaterialTheme.colorScheme.outlineVariant
     }
-    OmniCard(modifier = Modifier.fillMaxWidth().testTag("snmp.device.${device.id}"), leftAccent = accent) {
+    OmniCard(modifier = Modifier.fillMaxWidth().testTag("snmp.device.${device.id}"), ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -161,11 +161,11 @@ private fun SnmpDeviceCard(
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono,
                     )
                 }
-                OmniButton(stringResource(R.string.snmp_poll), onPoll, small = true, enabled = !polling, modifier = Modifier.testTag("snmp.poll.${device.id}"))
+                OmniActionButton(stringResource(R.string.snmp_poll), onPoll, small = true, enabled = !polling, modifier = Modifier.testTag("snmp.poll.${device.id}"))
                 Spacer(Modifier.width(6.dp))
-                OmniButton(stringResource(R.string.edit), onEdit, small = true, modifier = Modifier.testTag("snmp.edit.${device.id}"))
+                OmniActionButton(stringResource(R.string.edit), onEdit, small = true, modifier = Modifier.testTag("snmp.edit.${device.id}"))
                 Spacer(Modifier.width(6.dp))
-                OmniButton(stringResource(R.string.delete), onDelete, small = true, color = OmniTheme.status.error, modifier = Modifier.testTag("snmp.delete.${device.id}"))
+                OmniActionButton(stringResource(R.string.delete), onDelete, small = true, containerColor = OmniTheme.status.error, modifier = Modifier.testTag("snmp.delete.${device.id}"))
             }
             alerts()
             Spacer(Modifier.size(6.dp))

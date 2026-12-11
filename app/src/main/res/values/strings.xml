@@ -188,7 +188,7 @@
     <string name="automation_add_variable">"Add variable"</string>
     <string name="automation_running">"Running…"</string>
     <string name="logs">"Logs"</string>
-    <string name="fleet_2">"FLEET"</string>
+    <string name="fleet_2">"Fleet"</string>
     <string name="no_online_hosts_available_fleet_details">"No online hosts available. Fleet details appear when hosts come back online."</string>
     <string name="broadcast_controls">"Broadcast controls"</string>
     <string name="presets">"Presets"</string>
@@ -258,6 +258,7 @@
     <string name="edit_server_configuration">"Edit Server Configuration"</string>
     <string name="duplicate_host_reuse_credentials">"Duplicate Host (reuse credentials)"</string>
     <string name="open_terminal_console">"Open Terminal Console"</string>
+    <string name="open_host_files">"Open host in Files"</string>
     <string name="monitor_live_metrics">"Monitor Live Metrics"</string>
     <string name="infrastructure_containers">"Infrastructure &amp; Containers"</string>
     <string name="delete_server_host_connection">"Delete Server Host Connection"</string>
@@ -369,6 +370,11 @@
     <string name="unmute">"UNMUTE"</string>
     <string name="default_alert_rules">"Default alert rules"</string>
     <string name="no_alert_history_yet">"No alert history yet."</string>
+    <string name="no_wol_targets">"No Wake-on-LAN targets yet. Add a target above to wake it later."</string>
+    <string name="no_alert_rules">"No alert rules yet. Add one to be told when a host crosses a threshold."</string>
+    <string name="no_credential_profiles">"No credential profiles yet."</string>
+    <string name="no_ssh_keys_stored">"No SSH keys stored yet."</string>
+    <string name="no_services_returned">"The host returned no services."</string>
     <string name="clear_history">"Clear History"</string>
     <string name="select_metric_key">"Select Metric Key:"</string>
     <string name="trigger_window_label">"Trigger after breaching for:"</string>
@@ -1674,6 +1680,7 @@
     <string name="auto_refresh_turn_off">"Turn off auto refresh"</string>
     <string name="auto_refresh_turn_on">"Turn on auto refresh"</string>
     <string name="auto_refresh_last_checked_ago">"Last checked %1$s ago"</string>
+    <string name="updated_seconds_ago">"Updated %1$d s ago"</string>
     <string name="auto_refresh_last_checked_just_now">"Last checked just now"</string>
     <string name="auto_refresh_offline_checked_ago">"Offline when checked %1$s ago"</string>
     <string name="auto_refresh_offline_checked_just_now">"Offline when checked just now"</string>
@@ -2348,8 +2355,9 @@
     <string name="nav_files">"Files"</string>
     <string name="nav_containers">"Infrastructure"</string>
     <string name="nav_tools">"Tools"</string>
-    <string name="fleet_run_on_hosts_count">"RUN ON %1$d HOSTS"</string>
-    <string name="fleet_stop_broadcast">"STOP BROADCAST"</string>
+    <string name="fleet_run_on_hosts_count">"Run on %1$d hosts"</string>
+    <string name="fleet_stop_broadcast">"Stop broadcast"</string>
+    <string name="remove_target">"Remove %1$s"</string>
     <string name="fleet_run_count">"RUN %1$d"</string>
     <string name="fleet_stop_label">"STOP"</string>
     <string name="tools_alerts_rules">"Alerts &amp; rules"</string>

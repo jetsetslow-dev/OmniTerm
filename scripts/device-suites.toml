@@ -416,7 +416,7 @@ seconds = 60
 
 [suite.foreground-service-proof]
 run = "E2eForegroundServiceProofTest"
-args = ["omniterm_e2e_foreground_proof=yes", "omniterm_e2e_foreground_essential=yes"]
+args = ["omniterm_e2e_foreground_proof=yes", "omniterm_e2e_foreground_essential=yes", "omniterm_e2e_demo_password=@OMNITERM_TEST_PASSWORD"]
 fixtures = ["omniterm-test-demo"]
 lab_host = false
 seconds = 60
@@ -619,8 +619,8 @@ seconds = 60
 
 [suite.tmux-recovery-retention]
 run = "E2eTmuxRecoveryRetentionTest"
-args = ["omniterm_e2e_tmux_retention=yes"]
-fixtures = []
+args = ["omniterm_e2e_tmux_retention=yes", "host", "port", "username=@OMNITERM_TEST_USER", "password=@OMNITERM_TEST_PASSWORD"]
+fixtures = ["omniterm-test-runtime-docker"]
 lab_host = false
 seconds = 60
 

@@ -133,8 +133,10 @@ jobs:
     runs-on: ubuntu-latest
     # The job took 36 to 45 minutes in the runs before 2026-12-07 (the unit tests and lint 22 to 26,
     # the signed build 11 to 15), and run 47821899059 hit the old 45-minute limit while the AAB was
-    # still uploading to Play. 75 leaves room; the Play upload has its own limit below.
-    timeout-minutes: 75
+    # still uploading to Play. 75 leaves room; the Play upload has its own limit below. 105 since
+    # 2026-12-11: each attestation now carries a bounded Rekor wait (scripts/wait-for-rekor.sh,
+    # 600s) plus a retry, three attestations worst-case inside that wait.
+    timeout-minutes: 105
     permissions:
       attestations: write
       contents: write
@@ -392,9 +394,16 @@ jobs:
       # dispatch that TerminalNavigationRobolectricTest's hard-coded 5s withTimeout blew its budget
       # reproducibly here (twice, same test, same line) despite passing cleanly moments earlier in
       # PR Check on the identical commit.
+      #
+      # Skipped only for workflow_run releases: the CodeQL push aggregate that triggered this run
+      # already executed this identical unit/lint gate (scripts/ci-gradle-gate.sh) on this exact
+      # SHA as the publication precondition, so repeating it here bought no signal for ~25 minutes
+      # (backlog 2026-12-07, owner-requested CI deduplication 2026-12-11). Tag pushes and manual
+      # runs keep the independent gate.
       - name: Run release unit tests and Android lint
+        if: github.event_name != 'workflow_run'
         run: >-
-          ./gradlew
+          ./scripts/gradle-with-offline-fallback.sh
           testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest
           lintOpenSourceDebug lintPlayStoreDebug
           --no-daemon --no-configuration-cache
@@ -441,7 +450,7 @@ jobs:
           # -Xmx4g, as the test step above: the Kotlin daemon takes Gradle's heap, and at 2g both
           # flavors' release compilations ran out of memory after 28 minutes ("Not enough memory to
           # run compilation"), measured on this build before it was raised.
-          ./gradlew "${TASKS[@]}" --no-daemon \
+          ./scripts/gradle-with-offline-fallback.sh "${TASKS[@]}" --no-daemon \
             -Dorg.gradle.jvmargs=-Xmx4g -Domniterm.publishScan=true -Pomniterm.abiSplits=true
 
       # Signing is done; remove the decoded keystore immediately so no later step (artifact
@@ -486,7 +495,7 @@ jobs:
         run: |
           SBOM_CONFIGURATION=playStoreReleaseRuntimeClasspath \
             SBOM_COMPONENT_NAME="OmniTerm Play Store" \
-            ./gradlew cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon
+            ./scripts/gradle-with-offline-fallback.sh cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon
           python3 scripts/verify-native-sbom-baselines.py build/reports/cyclonedx/bom.json \
             --configuration playStoreReleaseRuntimeClasspath
           PLAY_SBOM="github-artifacts/OmniTerm-PlayStore-${RELEASE_LABEL}.cdx.json"
@@ -502,7 +511,7 @@ jobs:
           if [ -d app/build/outputs/apk/openSource/release ]; then
             SBOM_CONFIGURATION=openSourceReleaseRuntimeClasspath \
               SBOM_COMPONENT_NAME="OmniTerm Source Available" \
-              ./gradlew cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon
+              ./scripts/gradle-with-offline-fallback.sh cyclonedxBom --init-script .github/cyclonedx.init.gradle.kts --no-daemon
             python3 scripts/verify-native-sbom-baselines.py build/reports/cyclonedx/bom.json \
               --configuration openSourceReleaseRuntimeClasspath
             OSS_SBOM="github-artifacts/OmniTerm-SourceAvailable-${RELEASE_LABEL}.cdx.json"
@@ -530,7 +539,17 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      # Rekor entry uploads fail in multi-minute waves (2026-12-11: storage-limit 500s killed
+      # three release attempts at successive attestation steps while builds succeeded). Each
+      # attestation therefore gets one retry behind scripts/wait-for-rekor.sh's bounded probe:
+      # attempt (continue-on-error) -> wait -> retry. If the retry also fails, the step warns
+      # and the release proceeds without that attestation: the transparency-log upload is
+      # provenance metadata, while the artifacts themselves are built from the scanned exact
+      # SHA, signed with the release key and verified before upload — a Rekor outage must not
+      # stall the prerelease train indefinitely (owner policy, 2026-12-11: external failures
+      # block only when existential). The warning below makes any skipped attestation visible.
       - name: Attest release artifact provenance
+        continue-on-error: true
         if: env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -538,20 +557,75 @@ jobs:
             github-artifacts/*
             playstore-artifacts/*
 
+      - name: Wait for Rekor transparency log (provenance retry)
+        if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        run: ./scripts/wait-for-rekor.sh
+
+      - name: Retry attestation of release artifact provenance
+        id: attest-provenance-retry
+        continue-on-error: true
+        if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            github-artifacts/*
+            playstore-artifacts/*
+
       - name: Attest AAB dependency SBOM
+        continue-on-error: true
         if: env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
         with:
           subject-path: playstore-artifacts/OmniTerm-PlayStore-${{ env.RELEASE_LABEL }}.aab
           sbom-path: github-artifacts/OmniTerm-PlayStore-${{ env.RELEASE_LABEL }}.cdx.json
 
+      - name: Wait for Rekor transparency log (AAB SBOM retry)
+        if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        run: ./scripts/wait-for-rekor.sh
+
+      - name: Retry attestation of AAB dependency SBOM
+        id: attest-sbom-aab-retry
+        continue-on-error: true
+        if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
+        with:
+          subject-path: playstore-artifacts/OmniTerm-PlayStore-${{ env.RELEASE_LABEL }}.aab
+          sbom-path: github-artifacts/OmniTerm-PlayStore-${{ env.RELEASE_LABEL }}.cdx.json
+
       - name: Attest source-available APK dependency SBOM
+        continue-on-error: true
         if: env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_apk)
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
         with:
           # The universal APK and each architecture's (a glob, which attest-sbom takes).
           subject-path: github-artifacts/OmniTerm-OpenSource-${{ env.RELEASE_LABEL }}*.apk
           sbom-path: github-artifacts/OmniTerm-SourceAvailable-${{ env.RELEASE_LABEL }}.cdx.json
+
+      - name: Wait for Rekor transparency log (APK SBOM retry)
+        if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        run: ./scripts/wait-for-rekor.sh
+
+      - name: Retry attestation of source-available APK dependency SBOM
+        id: attest-sbom-apk-retry
+        continue-on-error: true
+        if: failure() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
+        with:
+          subject-path: github-artifacts/OmniTerm-OpenSource-${{ env.RELEASE_LABEL }}*.apk
+          sbom-path: github-artifacts/OmniTerm-SourceAvailable-${{ env.RELEASE_LABEL }}.cdx.json
+
+      - name: Note any skipped attestations
+        if: always() && env.PUBLISH_EXTERNAL == 'true' && env.RELEASE_ALREADY_PUBLISHED != 'true'
+        run: |
+          if [ "${{ steps.attest-provenance-retry.outcome }}" = "failure" ]; then
+            echo "::warning::Build provenance attestation could not be uploaded to Rekor (retry exhausted); release proceeds without it."
+          fi
+          if [ "${{ steps.attest-sbom-aab-retry.outcome }}" = "failure" ]; then
+            echo "::warning::AAB SBOM attestation could not be uploaded to Rekor (retry exhausted); release proceeds without it."
+          fi
+          if [ "${{ steps.attest-sbom-apk-retry.outcome }}" = "failure" ]; then
+            echo "::warning::APK SBOM attestation could not be uploaded to Rekor (retry exhausted); release proceeds without it."
+          fi
 
       - name: Stage GitHub Release as draft
         if: (github.event_name == 'workflow_run' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_artifacts)) && env.RELEASE_ALREADY_PUBLISHED != 'true'

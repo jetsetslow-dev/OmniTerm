@@ -74,6 +74,7 @@ class E2eTerminalTypingTest {
             composeRule.runOnUiThread { vm.currentSessionId = first.id }
             composeRule.waitForIdle()
             androidx.test.espresso.Espresso.closeSoftKeyboard()
+            composeRule.onNodeWithContentDescription("Session actions").performClick()
             composeRule.onNodeWithContentDescription("Open terminal options").performClick()
             composeRule.onNodeWithTag("terminal.typing.options").performScrollTo().performClick()
             composeRule.onNodeWithText("Type to several terminals").assertIsDisplayed()
