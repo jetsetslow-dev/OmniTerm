@@ -30,6 +30,8 @@ internal data class BackupHistoryRows(
     /** Each automation token's uses, by grant id. */
     val automationUses: Map<Int, List<AutomationUseEntity>> = emptyMap(),
     val fleetSchedules: List<FleetScheduleEntity> = emptyList(),
+    val ansiblePlaybooks: List<com.jetsetslow.omniterm.data.AnsiblePlaybookEntity> = emptyList(),
+    val terraformConfigs: List<com.jetsetslow.omniterm.data.TerraformConfigEntity> = emptyList(),
 )
 
 /**

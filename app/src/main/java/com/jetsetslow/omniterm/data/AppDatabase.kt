@@ -36,13 +36,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AutomationUseEntity::class,
         FleetTargetSetEntity::class,
         FleetScheduleEntity::class,
+        AnsiblePlaybookEntity::class,
+        TerraformConfigEntity::class,
     ],
     // NOTE: bump this whenever any @Entity schema changes, and add a real Migration for the bump.
     // Schemas are exported to app/schemas/ (committed) so migrations can be written and tested
     // against the exact prior shape. Versions ≤7 predate schema export (several v5 builds shipped
     // with differing schemas), so upgrades from those still fall back to a destructive wipe — but
     // from v8 on, a version bump without a Migration must fail loudly instead of deleting data.
-    version = 35,
+    version = 36,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -71,6 +73,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun automationUseDao(): AutomationUseDao
     abstract fun fleetTargetSetDao(): FleetTargetSetDao
     abstract fun fleetScheduleDao(): FleetScheduleDao
+    abstract fun ansiblePlaybookDao(): AnsiblePlaybookDao
+    abstract fun terraformConfigDao(): TerraformConfigDao
 
     companion object {
         @Volatile
@@ -383,6 +387,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Ansible playbooks and Terraform configs (Fleet automation) start empty. */
+        private val MIGRATION_35_36 = object : Migration(35, 36) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `ansible_playbooks` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `controlHostId` INTEGER NOT NULL, `targetGroup` TEXT NOT NULL, " +
+                        "`rawYaml` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `terraform_configs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `controlHostId` INTEGER NOT NULL, `mainTf` TEXT NOT NULL, " +
+                        "`variablesTf` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)"
+                )
+            }
+        }
+
         /** Every host saved before is in Fleet, as it was, until the user leaves it out. */
         private val MIGRATION_34_35 = object : Migration(34, 35) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -590,6 +610,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_32_33,
             MIGRATION_33_34,
             MIGRATION_34_35,
+            MIGRATION_35_36,
         )
 
         fun getDatabase(context: Context): AppDatabase {

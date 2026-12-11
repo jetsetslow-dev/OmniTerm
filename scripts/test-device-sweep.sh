@@ -54,6 +54,7 @@ case "$1" in
     cp "$(dirname "$0")/test-hosts/.nebula/phone.json.fresh" \
        "$(dirname "$0")/test-hosts/.nebula/phone.json"
     exit 0 ;;
+  android|android-clear) exit 0 ;;  # sweep prepare's reverse-port setup: silent no-op here
 esac
 echo "suite $2 serial=$ANDROID_SERIAL ${*:3}" >>"$CALLS"
 seen="$(grep -c "^suite $2 " "$CALLS")"

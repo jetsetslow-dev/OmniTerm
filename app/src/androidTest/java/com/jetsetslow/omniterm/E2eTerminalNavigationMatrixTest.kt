@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -113,7 +114,11 @@ class E2eTerminalNavigationMatrixTest {
             composeRule.onNodeWithText("Show visible screen").assertIsDisplayed().performClick()
             composeRule.onNodeWithText("Visible screen").assertIsDisplayed()
             clickText("Close")
-            clickText("⋮ OPT")
+            composeRule.onNodeWithContentDescription("Session actions").performClick()
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodesWithContentDescription("Open terminal options").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithContentDescription("Open terminal options").performClick()
             // Range actions are pinned outside the scroll body. On a tall portrait screen all
             // settings fit as well, so requiring overflow indicators here is incorrect. The
             // dedicated options matrix covers compact orientations and enlarged text.
@@ -146,7 +151,11 @@ class E2eTerminalNavigationMatrixTest {
                 )
             }
             clickText("Close")
-            clickText("⋮ OPT")
+            composeRule.onNodeWithContentDescription("Session actions").performClick()
+            composeRule.waitUntil(10_000) {
+                composeRule.onAllNodesWithContentDescription("Open terminal options").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithContentDescription("Open terminal options").performClick()
             clickText("Full buffer")
             composeRule.onNodeWithText("Show visible screen").assertIsDisplayed()
             val fullLines = copyTextLines("terminal_copy_text")
@@ -287,7 +296,7 @@ class E2eTerminalNavigationMatrixTest {
                 vm.currentScreen == Screen.Shell && vm.isMultiSsh &&
                     vm.multiSshSessionId1 == null && vm.multiSshSessionId2 == null
             }
-            clickText("Containers")
+            clickText("Infrastructure")
             await("empty split can leave without a prompt", 5_000) {
                 vm.currentScreen == Screen.Infra && !vm.showDisconnectTerminalDialog
             }
@@ -333,7 +342,7 @@ class E2eTerminalNavigationMatrixTest {
                 noneRemaining.forEach { vm.disconnectSession(it.id) }
             }
             await("both split panes disconnected", 5_000) { vm.activeSessions.isEmpty() }
-            clickText("Containers")
+            clickText("Infrastructure")
             await("zero-pane direct navigation", 5_000) {
                 vm.currentScreen == Screen.Infra && !vm.showDisconnectTerminalDialog
             }
@@ -496,6 +505,6 @@ class E2eTerminalNavigationMatrixTest {
 
     private companion object {
         const val ARGUMENT = "omniterm_e2e_terminal_nav_matrix"
-        val DESTINATION_TABS = listOf("Servers", "Fleet", "Monitor", "Files", "Containers", "Tools")
+        val DESTINATION_TABS = listOf("Servers", "Fleet", "Monitor", "Files", "Infrastructure", "Tools")
     }
 }

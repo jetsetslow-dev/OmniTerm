@@ -2054,16 +2054,16 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     modifier = Modifier.testTag("compose.builder.offline"),
                 )
             }
-            OmniButton(
+            OmniActionButton(
                 label = if (deploying) "Deploying…" else if (isExisting) "Validate & Deploy" else "Deploy Stack",
-                color = OmniTheme.status.warn,
+                containerColor = OmniTheme.status.warn,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !deploying && hostOnline,
                     onClick = {
-                        if (viewModel.selectedServer == null) { result = false to "No host selected."; return@OmniButton }
+                        if (viewModel.selectedServer == null) { result = false to "No host selected."; return@OmniActionButton }
                         if (!rawMode && validationIssues.isNotEmpty()) {
                             result = false to validationIssues.joinToString("\n")
-                            return@OmniButton
+                            return@OmniActionButton
                         }
                         val yaml = yamlToDeploy()
                         val fileName = draft.fileName.ifBlank { "docker-compose.yml" }
@@ -2237,9 +2237,9 @@ fun VisualEditor(draft: ComposeStackDraft, onChange: (ComposeStackDraft) -> Unit
                     )
                 }
                 item(key = "add-service") {
-                    OmniButton(
+                    OmniActionButton(
                         label = stringResource(R.string.add_service),
-                        color = OmniTheme.status.ok,
+                        containerColor = OmniTheme.status.ok,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = ::addSvc,
                     )
@@ -2254,9 +2254,9 @@ fun VisualEditor(draft: ComposeStackDraft, onChange: (ComposeStackDraft) -> Unit
                     onRemove = { removeSvc(index) },
                 )
             }
-            OmniButton(
+            OmniActionButton(
                 label = stringResource(R.string.add_service),
-                color = OmniTheme.status.ok,
+                containerColor = OmniTheme.status.ok,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = ::addSvc,
             )
@@ -2280,7 +2280,7 @@ fun PodmanModifiersEditor(
 
     OmniCard(
         modifier = Modifier.fillMaxWidth().testTag("podman-modifiers"),
-        leftAccent = OmniTheme.status.accent,
+
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -2367,7 +2367,7 @@ private fun ComposeServiceEditorCard(
 ) {
     OmniCard(
         modifier = modifier.fillMaxWidth(),
-        leftAccent = if (svc.isCommentedOut) OmniTheme.status.muted else OmniTheme.status.accent,
+
     ) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -2388,8 +2388,8 @@ private fun ComposeServiceEditorCard(
                     )
                 }
                 when {
-                    svc.image.isNotBlank() -> OmniTag(svc.image, color = OmniTheme.status.info)
-                    svc.containerName.isNotBlank() -> OmniTag(svc.containerName, color = OmniTheme.status.muted)
+                    svc.image.isNotBlank() -> OmniBadge(svc.image, color = OmniTheme.status.info)
+                    svc.containerName.isNotBlank() -> OmniBadge(svc.containerName, color = OmniTheme.status.muted)
                 }
             }
 
@@ -2496,7 +2496,7 @@ private fun TopLevelSectionCard(
     onAdd: () -> Unit,
     entries: @Composable () -> Unit,
 ) {
-    OmniCard(modifier = Modifier.fillMaxWidth(), leftAccent = accent) {
+    OmniCard(modifier = Modifier.fillMaxWidth(), ) {
         var expanded by remember { mutableStateOf(count > 0) }
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -2513,7 +2513,7 @@ private fun TopLevelSectionCard(
                     Text(title, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
                 }
                 if (count > 0) {
-                    OmniTag("$count", color = accent)
+                    OmniBadge("$count", color = accent)
                 }
             }
             if (expanded) {

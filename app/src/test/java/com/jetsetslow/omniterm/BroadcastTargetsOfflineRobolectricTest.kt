@@ -89,7 +89,7 @@ class BroadcastTargetsOfflineRobolectricTest {
             awaitText("2 selected: Pick one, Pick two (offline)")
             runBlocking { withContext(main) { assertEquals(listOf(one, two), model.broadcastTargetServerIds.toList()) } }
             // The button sits below the test's small window, where a tap would miss it.
-            composeTestRule.onNodeWithText("RUN ON 1 HOSTS").performSemanticsAction(SemanticsActions.OnClick)
+            composeTestRule.onNodeWithText("Run on 1 hosts").performSemanticsAction(SemanticsActions.OnClick)
             awaitText("Skipped while offline: Pick two", substring = true)
             composeTestRule.onNodeWithText("Cancel").performClick()
 

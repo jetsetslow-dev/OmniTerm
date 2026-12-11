@@ -391,6 +391,46 @@ needs no colour of its own; the terminal has no selection colour (text is copied
   Dracula, Catppuccin, each MIT): each would need the same audit, and a scheme choice is a setting
   that backups already carry.
 
+### 4.7 As built: shared components, screens, states (phases 2–4)
+
+Landed together (owner, Dec 11) on top of phase 1, as one PR. The shared layer in
+`OmniComponents.kt` now carries the phase-2 kit: `OmniBadge` (tonal, 4 dp, no border) replacing
+`OmniTag`; `OmniActionButton` with Material button roles (Filled, Tonal for `small`, Text,
+Destructive) replacing `OmniButton` at every call site (status colours ride `containerColor`
+with a readable content tone); `MetricBar` (label + value + optional percent bar) replacing
+`OmniStatBox` and `MiniMetric`; `IdentitySwatch` (host colour, square, on the swatch only) and
+`StatusMark` (dot plus its word); sentence-case `SectionHeader`; the bottom nav fills the
+selected destination's pill. Retired everywhere: `OmniCard`'s `leftAccent` stripe (78 sites —
+host colour no longer runs down a card edge), the health `ScoreRing` (now `HealthScoreText` in
+its band colour) and the `RefreshCountdown` ring (now `UpdatedAgoText`; the ring was its last
+user, so `ProgressRing` went with it).
+
+Screens (phase 3) follow the 4.2 mockup shapes: Tools is a hairline list, not an icon grid;
+Monitor's host bar reads "Updated N s ago" and its per-core meters sit two to a row; Fleet's
+duplicate stat tiles are gone (the summary status line is the one totals surface), broadcast
+targets show as removable chips, and results are one-line hairline rows; Servers opens with a
+title + online count, status filter chips carry the counts the stat strip used to, and host
+rows are hairline rows with swatch, plain health number, Terminal/Files header icons and
+inline `MetricBar`s (the SSH/SFTP/Docker/Ping card buttons moved to the header icons and the
+existing action sheet); Files rows (files, shares, transfers, bookmarks) are hairline rows in
+the ShareBrowser pattern with protocol/host colour on swatches; Term has one session bar —
+the host row plus a visible picker and a session-actions menu carrying every former header
+chip's action and content description verbatim (Disconnect included, destructive and last).
+
+States and polish (phase 4): shared `EmptyState`/`LoadingState` replace blank lists (Wake-on-
+LAN targets, alert rules, credential profiles, SSH keys, Monitor services, Fleet outputs);
+font-scale fixes where labels clipped at 200% (app bar grows with its text, bottom-nav labels
+ellipsise, terminal `KeyCap`s grow past 34dp and ellipsise, the transfers count badge sizes to
+its text); `animateItem()` list motion on the keyed lists (hosts, files, transfers, outputs,
+processes, services — processes/services gained stable keys via `uniqueItems`).
+
+Deviations, recorded honestly: Monitor's memory gauge keeps its tagged `GaugeBar` (already the
+single stacked bar; a `MetricBar` would duplicate the used/total line); Files' banners and
+toolbar stay cards (transient surfaces, not list rows); the RefreshCountdown replacement is
+text-only. Screenshot baselines: the Roborazzi sheets draw raw tokens, so they do not cover
+these components; device validation for this phase is the surface stress, theme tour at
+1.0/1.3/2.0, the touched areas' suites, and the crash smoke.
+
 ## 5. Recommendation
 
 **A, Console.** Why:

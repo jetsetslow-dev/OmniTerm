@@ -3,7 +3,6 @@ package com.jetsetslow.omniterm.ui
 import android.content.ClipData
 import android.content.res.Configuration
 import androidx.annotation.StringRes
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,8 +46,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -77,8 +74,12 @@ import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import com.jetsetslow.omniterm.ui.theme.OmniShapes
 import com.jetsetslow.omniterm.ui.theme.readableOn
 
 /** Copy plain text through Compose's current, suspend-based clipboard API. */
@@ -188,8 +189,8 @@ fun dotColor(state: DotState): Color = when (state) {
  * A status dot, read out as "Server online" or "Server offline". Anything else passes its own
  * [contentDescription], or "" when the row already prints the state, so the dot stays silent.
  *
- * The dot always shows the state. A host's own colour goes on its row's stripe ([OmniCard]'s
- * `leftAccent`, or [HostStatusMark] where there is no card): a host coloured green or red looked
+ * The dot always shows the state. A host's own colour goes on its [IdentitySwatch] (or
+ * [HostStatusMark] where there is no card): a host coloured green or red looked
  * online or failed whatever its state.
  */
 @Composable
@@ -209,112 +210,136 @@ fun StatusDot(online: Boolean, modifier: Modifier = Modifier, size: Dp = 8.dp, c
     StatusDot(if (online) DotState.Online else DotState.Offline, modifier, size, contentDescription)
 
 /**
- * A host in a list without a card of its own (pickers, menus, the host bar): its colour as a short
- * stripe, the same mark as a card's left stripe, then its status dot.
+ * A host's colour as a small square swatch (Direction A: host colour lives only on its swatch,
+ * never as a stripe, tint or bar). [size] is the square's side; keep it clear of the text.
  */
 @Composable
-fun HostStatusMark(identity: Color, state: DotState, modifier: Modifier = Modifier, contentDescription: String? = null) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.width(3.dp).height(16.dp).clip(RoundedCornerShape(2.dp)).background(identity))
+fun IdentitySwatch(color: Color, modifier: Modifier = Modifier, size: Dp = 10.dp) {
+    Box(modifier.size(size).clip(RoundedCornerShape(3.dp)).background(color))
+}
+
+/** A status dot with its word beside it, for lists that print state as well as colour it. */
+@Composable
+fun StatusMark(state: DotState, modifier: Modifier = Modifier, label: String? = null, contentDescription: String? = null) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         StatusDot(state, size = 8.dp, contentDescription = contentDescription)
-    }
-}
-
-/** Circular health score gauge with the value in the centre (display font). */
-@Composable
-fun ScoreRing(score: Int, modifier: Modifier = Modifier, size: Dp = 44.dp, contentDescription: String? = null) {
-    val color = when {
-        score < 0 -> OmniTheme.status.muted
-        score >= 90 -> OmniTheme.status.ok
-        score >= 70 -> OmniTheme.status.info
-        score >= 50 -> OmniTheme.status.warn
-        else -> OmniTheme.status.error
-    }
-    val desc = contentDescription ?: if (score < 0) "Health unavailable. Waiting for verified metrics." else "Health score: $score out of 100"
-    Box(modifier.size(size).semantics { this.contentDescription = desc }, contentAlignment = Alignment.Center) {
-        ProgressRing(fraction = (score / 100f).coerceIn(0f, 1f), color = color, strokeWidth = size * 0.09f)
-        Text(
-            if (score < 0) "—" else "$score",
-            color = color,
-            fontFamily = OmniFonts.ui,
-            fontWeight = FontWeight.Bold,
-            fontSize = (size.value * 0.30f).sp,
-        )
-    }
-}
-
-/** A ring filled clockwise from the top by [fraction] over a full grey track, at least 3 px thick. */
-@Composable
-private fun ProgressRing(fraction: Float, color: Color, strokeWidth: Dp) {
-    val track = OmniTheme.status.track
-    Canvas(Modifier.fillMaxSize()) {
-        val stroke = strokeWidth.toPx().coerceAtLeast(3f)
-        val inset = stroke / 2 + 1f
-        val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
-        drawArc(
-            color = track,
-            startAngle = 0f, sweepAngle = 360f, useCenter = false,
-            topLeft = Offset(inset, inset), size = arcSize,
-            style = Stroke(width = stroke),
-        )
-        drawArc(
-            color = color,
-            startAngle = -90f, sweepAngle = 360f * fraction, useCenter = false,
-            topLeft = Offset(inset, inset), size = arcSize,
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
+        if (label != null) {
+            Text(label, color = dotColor(state), fontFamily = OmniFonts.ui, fontWeight = FontWeight.Medium, fontSize = 11.sp, maxLines = 1)
+        }
     }
 }
 
 /**
- * Circular auto-refresh countdown: a depleting ring with the whole seconds remaining until the
- * next refresh in its centre. Driven by the poller's [lastStartMs] + [intervalMs] so it stays in
- * sync with the actual telemetry cadence and resets automatically each cycle.
+ * A host in a list without a card of its own (pickers, menus, the host bar): its swatch,
+ * then its status dot.
  */
 @Composable
-fun RefreshCountdown(
-    lastStartMs: Long,
-    intervalMs: Long,
-    modifier: Modifier = Modifier,
-    size: Dp = 30.dp,
-    color: Color = OmniTheme.status.info,
-    contentDescription: String? = null,
-) {
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    SafeLaunchedEffect(lastStartMs, intervalMs) {
-        while (true) {
-            now = System.currentTimeMillis()
-            kotlinx.coroutines.delay(250)
-        }
-    }
-    val elapsed = (now - lastStartMs).coerceAtLeast(0)
-    val remainingMs = (intervalMs - elapsed).coerceIn(0, intervalMs)
-    val frac = if (intervalMs > 0) remainingMs.toFloat() / intervalMs else 0f
-    val secs = ((remainingMs + 999) / 1000).toInt()
-    val desc = contentDescription ?: "Refreshing in $secs seconds"
-    Box(modifier.size(size).semantics { this.contentDescription = desc }, contentAlignment = Alignment.Center) {
-        ProgressRing(fraction = frac, color = color, strokeWidth = size * 0.10f)
-        Text(
-            "$secs",
-            color = color,
-            fontFamily = OmniFonts.mono,
-            fontWeight = FontWeight.Bold,
-            fontSize = (size.value * 0.34f).sp,
-        )
+fun HostStatusMark(identity: Color, state: DotState, modifier: Modifier = Modifier, contentDescription: String? = null) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        IdentitySwatch(identity)
+        StatusDot(state, size = 8.dp, contentDescription = contentDescription)
     }
 }
 
-/** Small uppercase pill, e.g. a group label. */
+/** A health [score]'s colour band (the thresholds the retired health ring drew). */
 @Composable
-fun OmniTag(label: String, modifier: Modifier = Modifier, color: Color = OmniTheme.status.info) {
+@ReadOnlyComposable
+fun healthScoreColor(score: Int): Color = when {
+    score < 0 -> OmniTheme.status.muted
+    score >= 90 -> OmniTheme.status.ok
+    score >= 70 -> OmniTheme.status.info
+    score >= 50 -> OmniTheme.status.warn
+    else -> OmniTheme.status.error
+}
+
+/** A health score as a number in its band colour (the ring's text, without the ring). */
+@Composable
+fun HealthScoreText(score: Int, modifier: Modifier = Modifier) {
+    val desc = if (score < 0) "Health unavailable. Waiting for verified metrics." else "Health score: $score out of 100"
+    Text(
+        if (score < 0) "—" else "$score",
+        color = healthScoreColor(score),
+        fontFamily = OmniFonts.mono,
+        fontWeight = FontWeight.Bold,
+        fontSize = 15.sp,
+        maxLines = 1,
+        modifier = modifier.semantics { contentDescription = desc },
+    )
+}
+
+/**
+ * When the poller's last cycle started, as ticking "Updated N s ago" text (Direction A: the
+ * host bar shows words instead of rings). [short] drops the "Updated" word for crowded bars
+ * (toolbars, host bars). The tick is scoped to this leaf and runs at the display's own
+ * 1-second cadence, so it never recomposes the host screen around it.
+ */
+@Composable
+fun UpdatedAgoText(
+    lastStartMs: Long,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    short: Boolean = false,
+) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    SafeLaunchedEffect(lastStartMs) {
+        while (true) {
+            now = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
+    val secs = ((now - lastStartMs).coerceAtLeast(0) / 1000).toInt()
+    val text = stringResource(if (short) R.string.updated_seconds_ago_short else R.string.updated_seconds_ago, secs)
+    Text(
+        text,
+        color = color,
+        fontFamily = OmniFonts.mono,
+        fontSize = 11.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.semantics { contentDescription = text },
+    )
+}
+
+/** A list's empty state: the standard centred muted message (phase 4), instead of blank space. */
+@Composable
+fun EmptyState(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null) {
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = OmniTheme.status.muted, modifier = Modifier.size(40.dp))
+        }
+        Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
+/** A first-load state: centred spinner with an optional label (reload-with-content keeps a linear bar). */
+@Composable
+fun LoadingState(label: String? = null, modifier: Modifier = Modifier) {
+    Column(
+        modifier.fillMaxWidth().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        CircularProgressIndicator()
+        if (label != null) {
+            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+    }
+}
+
+/** A short tonal label, e.g. a group name or a target OS (Direction A badge: 4 dp, no border). */
+@Composable
+fun OmniBadge(label: String, modifier: Modifier = Modifier, color: Color = OmniTheme.status.info) {
     Box(
         modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(color.copy(alpha = 0.12f))
-            .border(1.dp, color.copy(alpha = 0.30f), RoundedCornerShape(4.dp))
+            .clip(OmniShapes.badge)
+            .background(color.copy(alpha = 0.14f))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
-        Text(label, color = color, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 0.8.sp)
+        Text(label, color = color, fontFamily = OmniFonts.ui, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -434,56 +459,88 @@ fun tunnelBadgeColor(scheme: ColorScheme): Color = scheme.primary
 /** Every tunnel badge's test tag. */
 const val TUNNEL_BADGE_TAG = "route.badge"
 
+/** The roles a labelled action can take (Direction A button roles); icon-only actions stay [IconButton]s. */
+enum class OmniButtonRole { Filled, Tonal, Text, Destructive }
+
 /**
- * Translucent accent button. Pass [enabled] = false while the action cannot run (no command, no
- * host, already running): the button greys out and ignores taps instead of looking ready.
+ * A labelled action as a Material button in the given [role]. [small] (dense rows) renders as
+ * [OmniButtonRole.Tonal] unless a role was picked explicitly. [containerColor] colours a filled
+ * or destructive button (its content takes the readable tone on it); tonal buttons tint toward
+ * it. Pass [enabled] = false while the action cannot run: the button greys out and ignores taps
+ * instead of looking ready. Minimum heights keep these tappable without inflating dense rows.
  */
 @Composable
-fun OmniButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = OmniTheme.status.info, small: Boolean = false, contentDescription: String? = null, enabled: Boolean = true) {
-    val cdMod = if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier
-    val tint = if (enabled) color else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-    // Minimum heights keep these tappable (a11y touch targets) without inflating dense rows to
-    // a full 48dp; the text stays centered when the min height exceeds the padded text height.
-    Box(
-        modifier.then(cdMod)
-            .clip(RoundedCornerShape(6.dp))
-            .background(tint.copy(alpha = 0.12f))
-            .border(1.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
-            .clickable(enabled = enabled) { onClick() }
-            .defaultMinSize(minHeight = if (small) 36.dp else 44.dp)
-            .padding(horizontal = if (small) 10.dp else 14.dp, vertical = if (small) 5.dp else 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = tint, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, fontSize = if (small) 10.sp else 12.sp, letterSpacing = 0.6.sp)
-    }
-}
-
-@Composable
-fun MiniMetric(
+fun OmniActionButton(
     label: String,
-    value: Float,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    color: Color = OmniTheme.status.info,
-    displayValue: Float = value,
-    unit: String = "%",
+    role: OmniButtonRole = OmniButtonRole.Filled,
+    containerColor: Color = OmniTheme.status.info,
+    small: Boolean = false,
+    contentDescription: String? = null,
+    enabled: Boolean = true,
 ) {
-    val metricColor = usageLevelColor(value, OmniTheme.status, normal = color)
-    Column(modifier) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono, fontSize = 10.sp)
-            Text("${displayValue.toInt()}$unit", color = metricColor, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-        }
-        Spacer(Modifier.height(3.dp))
-        GaugeBar(value = value, color = color, height = 3.dp)
+    val cdMod = if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier
+    val effectiveRole = if (small && role == OmniButtonRole.Filled) OmniButtonRole.Tonal else role
+    val buttonModifier = modifier.then(cdMod).defaultMinSize(minHeight = if (small) 36.dp else 44.dp)
+    val padding = PaddingValues(horizontal = if (small) 10.dp else 14.dp, vertical = 4.dp)
+    val textStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = if (small) 11.sp else 13.sp)
+    when (effectiveRole) {
+        OmniButtonRole.Filled, OmniButtonRole.Destructive -> Button(
+            onClick = onClick,
+            modifier = buttonModifier,
+            enabled = enabled,
+            shape = OmniShapes.control,
+            colors = statusButtonColors(containerColor),
+            contentPadding = padding,
+        ) { Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        OmniButtonRole.Tonal -> FilledTonalButton(
+            onClick = onClick,
+            modifier = buttonModifier,
+            enabled = enabled,
+            shape = OmniShapes.control,
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = containerColor.copy(alpha = 0.18f),
+                contentColor = containerColor,
+            ),
+            contentPadding = padding,
+        ) { Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        OmniButtonRole.Text -> TextButton(
+            onClick = onClick,
+            modifier = buttonModifier,
+            enabled = enabled,
+            shape = OmniShapes.control,
+            colors = ButtonDefaults.textButtonColors(contentColor = containerColor),
+            contentPadding = padding,
+        ) { Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
 }
 
+/**
+ * One metric: its [label] and [value], with a bar under them when [percent] (0–100, as
+ * [GaugeBar] takes) is given. Without a percent it is a plain count. Replaces the stat box
+ * and the mini metric (phases 2+3); callers colour the value themselves (level colours via
+ * [usageLevelColor] for proportions — the bar levels on its own).
+ */
 @Composable
-fun OmniStatBox(value: String, label: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurface, contentDescription: String? = null) {
+fun MetricBar(
+    value: String,
+    label: String,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    percent: Float? = null,
+    contentDescription: String? = null,
+) {
     val desc = contentDescription ?: "$label: $value"
-    Column(modifier.semantics { this.contentDescription = desc }, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, color = color, fontFamily = OmniFonts.mono, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
-        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 1.1.sp)
+    Column(modifier.semantics(mergeDescendants = true) { this.contentDescription = desc }) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui, fontWeight = FontWeight.Medium, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(value, color = color, fontFamily = OmniFonts.mono, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (percent != null) {
+            Spacer(Modifier.height(3.dp))
+            GaugeBar(value = percent, color = color, height = 3.dp)
+        }
     }
 }
 
@@ -497,23 +554,19 @@ fun omniTextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedLabelColor = OmniTheme.status.info,
 )
 
-/** Card surface with an optional coloured left accent (host-colour coding in the prototype). */
+/** Card surface: one tone step with a hairline border (Direction A; host colour is on the swatch, never a stripe). */
 @Composable
 fun OmniCard(
     modifier: Modifier = Modifier,
-    leftAccent: Color? = null,
     onClick: (() -> Unit)? = null,
     contentDescription: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(if (leftAccent != null) 4.dp else 10.dp)
+    val shape = RoundedCornerShape(10.dp)
     var m = modifier
         .clip(shape)
         .background(MaterialTheme.colorScheme.surfaceContainer)
         .border(1.dp, MaterialTheme.colorScheme.outline, shape)
-    if (leftAccent != null) m = m.drawBehind {
-        drawRect(color = leftAccent, size = Size(3.dp.toPx(), size.height))
-    }
     if (onClick != null) m = m.clickable { onClick() }
     if (contentDescription != null) m = m.semantics { this.contentDescription = contentDescription }
     Column(m.padding(12.dp), content = content)
@@ -527,10 +580,12 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: (@Comp
     ) {
         Text(
             title,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.Bold,
-            fontSize = 11.sp,
-            letterSpacing = 1.5.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
         if (trailing != null) {
             Spacer(Modifier.weight(1f))
@@ -557,7 +612,7 @@ fun OmniAppBar(
             // Edge-to-edge: surface fills behind the status bar, content sits below it.
             .background(MaterialTheme.colorScheme.surface)
             .statusBarsPadding()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .drawBehind { drawRect(divider, topLeft = Offset(0f, size.height - 1f), size = Size(size.width, 1f)) }
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -615,7 +670,6 @@ data class OmniNavItem(val key: Any, val label: String, val icon: ImageVector)
 @Composable
 fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNavigate: (Any) -> Unit, modifier: Modifier = Modifier) {
     val divider = MaterialTheme.colorScheme.outlineVariant
-    val selected = MaterialTheme.colorScheme.primary
     Row(
         modifier
             .fillMaxWidth()
@@ -630,27 +684,33 @@ fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNaviga
                     .weight(1f)
                     .defaultMinSize(minHeight = 48.dp) // a11y touch-target floor
                     .clickable { onNavigate(item.key) }
-                    .drawBehind {
-                        if (active) drawRect(selected, size = Size(size.width, 2f))
-                    }
-                    .padding(top = 8.dp, bottom = 6.dp),
+                    .padding(top = 6.dp, bottom = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(
-                    item.icon,
-                    contentDescription = item.label,
-                    tint = if (active) selected else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
+                // Direction A: the selected destination fills its pill; the icon is filled only there.
+                Box(
+                    Modifier
+                        .clip(OmniShapes.control)
+                        .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                        .padding(horizontal = 12.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        item.icon,
+                        contentDescription = item.label,
+                        tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
                 Spacer(Modifier.height(3.dp))
                 Text(
                     item.label,
-                    color = if (active) selected else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontFamily = OmniFonts.mono,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
-                    letterSpacing = 0.6.sp,
+                    color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontFamily = OmniFonts.ui,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 11.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

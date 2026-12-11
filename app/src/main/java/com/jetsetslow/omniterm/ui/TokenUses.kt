@@ -77,7 +77,7 @@ internal fun TokenUseRow(
     val time = formatShortDateTime(at)
     OmniCard(
         modifier = Modifier.fillMaxWidth().testTag(tag),
-        leftAccent = color,
+
         onClick = runKey?.let { key -> { onOpenRun(key) } },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

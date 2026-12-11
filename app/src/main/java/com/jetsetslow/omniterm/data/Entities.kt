@@ -331,6 +331,40 @@ data class QuickScriptEntity(
     val presetKey: String? = null
 )
 
+/**
+ * A saved Ansible playbook: [rawYaml] is the source of truth (the visual form in Fleet >
+ * Playbooks edits it by regenerating from its fields), [controlHostId] is the saved host the
+ * playbook is synced to and run on, [targetGroup] the saved-host group the generated
+ * inventory targets (blank = every saved host). Credentials are never stored here; they are
+ * resolved from the target hosts at run time into the run's temp dir only.
+ */
+@Entity(tableName = "ansible_playbooks")
+data class AnsiblePlaybookEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val name: String,
+    val controlHostId: Int,
+    val targetGroup: String = "",
+    val rawYaml: String,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+/**
+ * A saved Terraform configuration: [mainTf] is the raw HCL the user edits, [variablesTf] is
+ * generated from the variables form. Both sync to [controlHostId] under
+ * `omniterm-tf/config-<id>` (state persists there between runs, by design).
+ */
+@Entity(tableName = "terraform_configs")
+data class TerraformConfigEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val name: String,
+    val controlHostId: Int,
+    val mainTf: String,
+    val variablesTf: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
 /** When metrics were last recorded for a host; a query result, not a table. */
 data class ServerLastSample(val serverId: Int, val lastAt: Long)
 

@@ -160,7 +160,10 @@ class E2eScriptCheckTest {
                 composeRule.onAllNodes(hasText("$ echo e2e-runbook-ran", substring = true) and hasAnyAncestor(isDialog()))
                     .fetchSemanticsNodes().isNotEmpty()
             }
-            assertEquals(Screen.Fleet, vm.currentScreen)
+            // The runbook opens as a popup over the current screen (no screen jump, Dec 8):
+            // we stay on Alerts with the runbook host set, not on Fleet.
+            assertEquals(Screen.Alerts, vm.currentScreen)
+            assertEquals(host.id, vm.runbookHostId)
             assertEquals(listOf(host.id), vm.broadcastTargetServerIds.toList())
             assertTrue("nothing ran before the confirmation", vm.broadcastResults.none { it.output.contains("e2e-runbook-ran") })
             composeRule.onNode(hasText("Run") and hasAnyAncestor(isDialog())).performClick()
@@ -182,7 +185,11 @@ class E2eScriptCheckTest {
             composeRule.waitUntil(10_000) {
                 composeRule.onAllNodes(hasText("$ echo e2e-runbook-ran") and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNode(hasText(HOST) and hasAnyAncestor(isDialog())).performClick()
+            // The host's result card (its header toggles the output); its tag is stable
+            // against the host-name texts inside it matching a plain text search.
+            composeRule.onNode(
+                hasTestTag("fleet.output.${host.id}") and hasAnyAncestor(hasTestTag("fleet.history.details")),
+            ).performClick()
             composeRule.waitUntil(10_000) {
                 // The command line, and now the host's output under it.
                 composeRule.onAllNodes(hasText("e2e-runbook-ran", substring = true) and hasAnyAncestor(isDialog()))

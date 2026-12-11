@@ -131,7 +131,7 @@ private fun FleetScheduleCard(
 ) {
     val tag = "fleet.schedule.${schedule.id}"
     val toggleLabel = stringResource(R.string.fleet_schedule_toggle_cd, schedule.name)
-    OmniCard(modifier = Modifier.fillMaxWidth().testTag(tag), leftAccent = if (schedule.enabled) OmniTheme.status.info else null) {
+    OmniCard(modifier = Modifier.fillMaxWidth().testTag(tag), ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(schedule.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
