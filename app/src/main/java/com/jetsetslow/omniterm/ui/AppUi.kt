@@ -2329,18 +2329,13 @@ fun ServersMainView(viewModel: AppViewModel) {
             val filteredList by remember(srvList, viewModel.serverSearchText, viewModel.selectedGroupChip, viewModel.serversStatusChip, viewModel.hostSort, viewModel.hostSortDirection) {
                 derivedStateOf {
                     sortHosts(
-                        srvList.filter {
-                            val matchesSearch = hostMatchesSearch(it, viewModel.serverSearchText)
-                            val matchesGroup = viewModel.selectedGroupChip == "All" || it.groupName == viewModel.selectedGroupChip
-                            val probedOffline = it.status == "offline" && (it.autoRefresh || viewModel.probedServerIds.containsKey(it.id))
-                            val matchesStatus = when (viewModel.serversStatusChip) {
-                                "Online" -> it.status == "online"
-                                "Offline" -> probedOffline
-                                "Other" -> it.status != "online" && !probedOffline
-                                else -> true
-                            }
-                            matchesSearch && matchesGroup && matchesStatus
-                        },
+                        filterHosts(
+                            srvList,
+                            searchText = viewModel.serverSearchText,
+                            groupChip = viewModel.selectedGroupChip,
+                            statusChip = viewModel.serversStatusChip,
+                            probedIds = viewModel.probedServerIds.keys,
+                        ),
                         viewModel.hostSort,
                         health = { viewModel.currentHealthScore(it) },
                         live = { viewModel.currentMetricsForServer(it.id) },

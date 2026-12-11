@@ -5,6 +5,7 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.WolTargetEntity
 import com.jetsetslow.omniterm.ui.DEVICE_LOCAL_SETTINGS
 import com.jetsetslow.omniterm.ui.HostSort
+import com.jetsetslow.omniterm.ui.filterHosts
 import com.jetsetslow.omniterm.ui.SortDirection
 import com.jetsetslow.omniterm.ui.sortHosts
 import com.jetsetslow.omniterm.ui.sshCommandFor
@@ -69,6 +70,52 @@ class HostListTest {
         assertEquals(
             listOf("Alpha", "BRAVO", "charlie", "delta"),
             order(HostSort.Cpu, live, from = shuffled),
+        )
+    }
+
+    // The Servers tab's visible list is one definition (filterHosts) shared by the list and
+    // by Select All — owner, 2026-12-12: Select All ignored the group filter and selected
+    // hosts it hid. These pin the filter itself; the ViewModel wiring is pinned in
+    // SavedSessionRemovalRobolectricTest.
+    @Test
+    fun `the group chip shows only that group, and All shows every group`() {
+        val grouped = listOf(
+            host(1, "alpha").copy(groupName = "Lab"),
+            host(2, "bravo").copy(groupName = "Work"),
+            host(3, "charlie").copy(groupName = "Lab"),
+        )
+        fun shown(group: String?) = filterHosts(grouped, "", group, "All", emptySet()).map { it.name }
+        assertEquals(listOf("alpha", "charlie"), shown("Lab"))
+        assertEquals(listOf("alpha", "bravo", "charlie"), shown("All"))
+        assertEquals(emptyList<String>(), shown("Missing"))
+    }
+
+    @Test
+    fun `the status chip splits online, probed-offline and the rest`() {
+        val mixed = listOf(
+            host(1, "alpha", status = "online"),
+            host(2, "bravo", status = "offline").copy(autoRefresh = true),
+            host(3, "charlie", status = "offline").copy(autoRefresh = false),
+            host(4, "delta", status = "offline"),
+            host(5, "echo", status = "connecting"),
+        )
+        fun shown(status: String) = filterHosts(mixed, "", "All", status, probedIds = setOf(4)).map { it.name }
+        assertEquals(listOf("alpha"), shown("Online"))
+        // Offline means probed-offline: auto-refresh on, or probed (charlie is neither).
+        assertEquals(listOf("bravo", "delta"), shown("Offline"))
+        assertEquals(listOf("charlie", "echo"), shown("Other"))
+        assertEquals(listOf("alpha", "bravo", "charlie", "delta", "echo"), shown("All"))
+    }
+
+    @Test
+    fun `search still finds by name through the shared filter`() {
+        assertEquals(
+            listOf("bravo"),
+            filterHosts(hosts, "BRAV", "All", "All", emptySet()).map { it.name },
+        )
+        assertEquals(
+            emptyList<String>(),
+            filterHosts(hosts, "bravo", "Lab", "All", emptySet()).map { it.name },
         )
     }
 

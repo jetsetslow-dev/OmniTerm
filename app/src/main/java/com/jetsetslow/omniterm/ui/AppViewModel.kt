@@ -515,6 +515,34 @@ internal fun sortHosts(
 }
 
 /**
+ * The hosts the Servers tab's filters show: [searchText] matched as in [hostMatchesSearch], the
+ * [groupChip] group ("All" shows every group), and the [statusChip] split — "Online" only online
+ * hosts, "Offline" only probed-offline ones (status offline and either auto-refresh on or
+ * [probedIds] holding the id, the count the tab has always shown), "Other" the rest, anything
+ * else no status filter. This is the one definition of the visible list: the tab renders it
+ * and Select All selects it, so the two cannot disagree (owner, 2026-12-12: with a group
+ * filter showing, Select All selected the hosts the filter hid).
+ */
+internal fun filterHosts(
+    hosts: List<ServerEntity>,
+    searchText: String,
+    groupChip: String?,
+    statusChip: String,
+    probedIds: Set<Int>,
+): List<ServerEntity> = hosts.filter { host ->
+    val probedOffline = host.status == "offline" && (host.autoRefresh || host.id in probedIds)
+    val matchesStatus = when (statusChip) {
+        "Online" -> host.status == "online"
+        "Offline" -> probedOffline
+        "Other" -> host.status != "online" && !probedOffline
+        else -> true
+    }
+    hostMatchesSearch(host, searchText) &&
+        (groupChip == "All" || host.groupName == groupChip) &&
+        matchesStatus
+}
+
+/**
  * An OpenSSH command line reaching [srv] as [username], through its jump host or proxy when it has
  * one, for pasting into a terminal elsewhere. Carries no secrets.
  */
@@ -7871,9 +7899,19 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** The hosts the Servers tab currently shows: the one [filterHosts] definition both use. */
+    private fun visibleServers(): List<ServerEntity> = filterHosts(
+        hosts = servers.value,
+        searchText = serverSearchText,
+        groupChip = selectedGroupChip,
+        statusChip = serversStatusChip,
+        probedIds = probedServerIds.keys,
+    )
+
+    /** Selects exactly the hosts the tab's filters show — never ones a filter hides. */
     fun selectAllServers() {
         selectedServerIdsForBulk.clear()
-        selectedServerIdsForBulk.addAll(servers.value.map { it.id })
+        selectedServerIdsForBulk.addAll(visibleServers().map { it.id })
     }
 
     fun clearBulkSelect() {

@@ -128,6 +128,33 @@ class SavedSessionRemovalRobolectricTest {
     }
 
     @Test
+    fun selectAllSelectsOnlyTheHostsTheGroupFilterShows() = withSavedSession(
+        before = { repository ->
+            repository.insertServer(ServerEntity(
+                name = "Work fixture", host = "work.invalid", username = "fixture", groupName = "Work",
+            ))
+            repository.insertServer(ServerEntity(
+                name = "Lab fixture", host = "lab.invalid", username = "fixture", groupName = "Lab",
+            ))
+        },
+    ) { model, repository, _, _ ->
+        awaitTrue { model.servers.value.size == 3 }
+        val workId = repository.getAllServers().single { it.groupName == "Work" }.id
+        onMain {
+            model.selectedGroupChip = "Work"
+            model.selectAllServers()
+        }
+        // Owner, 2026-12-12: with a group filter showing, Select All selected hosts the
+        // filter hid. It must select exactly the visible hosts.
+        assertEquals(setOf(workId), model.selectedServerIdsForBulk.toSet())
+        onMain {
+            model.selectedGroupChip = "All"
+            model.selectAllServers()
+        }
+        assertEquals(3, model.selectedServerIdsForBulk.size)
+    }
+
+    @Test
     fun renamingAHostRenamesItsSessionsInTheLists() = withSavedSession { model, repository, _, id ->
         val shell = ShellSession(id, "Saved fixture", IdleShell(), TerminalEmulator(80, 24))
         onMain { TerminalSessionManager.addSession(shell) }
