@@ -138,8 +138,11 @@ private fun ControlHostPicker(
 // ── Ansible playbooks ──
 
 @Composable
-fun AnsiblePlaybooksView(viewModel: AppViewModel) {
-    val playbooks by viewModel.ansiblePlaybooks.collectAsStateWithLifecycle()
+fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
+    val allPlaybooks by viewModel.ansiblePlaybooks.collectAsStateWithLifecycle()
+    // Infrastructure is host-scoped: this tab manages the playbooks that run from the
+    // selected host (their targets can still span every saved host).
+    val playbooks = allPlaybooks.filter { it.controlHostId == host.id }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
     val scope = rememberCoroutineScope()
@@ -153,7 +156,7 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Button(
                 onClick = {
-                    editing = AnsiblePlaybookEntity(name = "", controlHostId = 0, rawYaml = "")
+                    editing = AnsiblePlaybookEntity(name = "", controlHostId = host.id, rawYaml = "")
                     showEditor = true
                 },
                 modifier = Modifier.testTag("automation.playbook.add"),
@@ -164,7 +167,7 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel) {
         }
         if (playbooks.isEmpty()) {
             Text(
-                stringResource(R.string.automation_no_playbooks),
+                stringResource(R.string.automation_no_playbooks, host.name),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(vertical = 24.dp),
@@ -588,8 +591,10 @@ private fun AnsibleTask.copyName(name: String): AnsibleTask = when (this) {
 // ── Terraform configs ──
 
 @Composable
-fun TerraformConfigsView(viewModel: AppViewModel) {
-    val configs by viewModel.terraformConfigs.collectAsStateWithLifecycle()
+fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
+    val allConfigs by viewModel.terraformConfigs.collectAsStateWithLifecycle()
+    // Host-scoped like the playbooks tab: configs that run from the selected host.
+    val configs = allConfigs.filter { it.controlHostId == host.id }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
     val scope = rememberCoroutineScope()
@@ -603,7 +608,7 @@ fun TerraformConfigsView(viewModel: AppViewModel) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Button(
                 onClick = {
-                    editing = TerraformConfigEntity(name = "", controlHostId = 0, mainTf = "")
+                    editing = TerraformConfigEntity(name = "", controlHostId = host.id, mainTf = "")
                     showEditor = true
                 },
                 modifier = Modifier.testTag("automation.terraform.add"),
@@ -614,7 +619,7 @@ fun TerraformConfigsView(viewModel: AppViewModel) {
         }
         if (configs.isEmpty()) {
             Text(
-                stringResource(R.string.automation_no_terraform),
+                stringResource(R.string.automation_no_terraform, host.name),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(vertical = 24.dp),

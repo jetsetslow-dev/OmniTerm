@@ -653,7 +653,7 @@ suites = ["applock-window", "crash-smoke", "app-lock-biometric-cancel-pin", "bio
 suites = ["colours", "app-surfaces", "theme-tour", "crash-smoke"]
 
 [area.fleet]
-suites = ["fleet-tags", "host-sort", "ux-screens", "crash-smoke", "automation", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet", "ansible-playbook", "terraform-plan"]
+suites = ["fleet-tags", "host-sort", "ux-screens", "crash-smoke", "automation", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet"]
 
 [area.alerts]
 suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-stress", "alert-runbook"]
@@ -665,7 +665,7 @@ suites = ["auto-refresh", "host-sort", "crash-smoke", "host-checks", "network-to
 suites = ["app-surfaces", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
 
 [area.containers]
-suites = ["compose-builder-ui-stress", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke"]
+suites = ["compose-builder-ui-stress", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan"]
 
 [area.kubernetes]
 suites = ["kubernetes-cluster", "crash-smoke"]
@@ -787,8 +787,6 @@ areas = ["theme"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/Fleet*.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/AutomationGen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/HostTags.kt",
 ]
 areas = ["fleet"]
@@ -836,6 +834,8 @@ areas = []
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/InfraScreen.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/AutomationGen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/ComposeBuilder.kt",
 ]
 areas = ["containers"]
