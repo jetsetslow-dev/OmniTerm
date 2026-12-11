@@ -142,7 +142,10 @@ These rules apply to every contributor and automation tool working in this repos
 - The vulnerability scans are `scripts/check-dependency-advisories.py` (Dependabot's database and
   graphs, the Go modules and packages included, unrated advisories failing) and
   `scripts/check-go-vulnerabilities.py` (govulncheck on the tunnel library); both also run on every
-  pull request, in required checks. An update Dependabot would propose
+  pull request, in required checks. On a pull request with no build-affecting change, Dependency
+  review additionally checks main's SPDX release graphs, because PR Check's SBOM job skips such
+  pull requests; on a build-affecting pull request it does not, because PR Check checks that pull
+  request's own graphs and main's older graph would fail a fix. An update Dependabot would propose
   (`scripts/check-dependency-updates.py`) goes to the dependency lane, or is held in
   `.github/dependabot.yml` with its reason and the condition that lifts it.
 - `--full` adds what GitHub would only report after the push: the update check run first and
@@ -213,10 +216,15 @@ state that a screen reads.
   certificates' NotAfter) before it starts. A suite whose credential would end before the sweep
   could finish is reported "not run: fixture credentials expired", with the command that renews it,
   and never runs, so it cannot pass for an app failure. The push gate then stops as "not run", not
-  FAILED. Renew with `./scripts/test-hosts.sh tailnet-phone` (it mints a key and restarts nothing)
-  or `./scripts/test-hosts.sh nebula` (it recreates only the Nebula container), from the worktree
-  that owns the fixtures, then copy `scripts/test-hosts/.env` and `.nebula/` to the others. The
-  lifetimes and the renew commands live in `short_lived` in `scripts/device-suites.toml`.
+  FAILED. A sweep run from the worktree that owns the fixtures, under the machine lock, may renew
+  them itself with `scripts/device-sweep.sh --renew-fixtures` (or `OMNITERM_RENEW_FIXTURES=1` for
+  the push gate): it runs only the known `tailnet-phone`/`nebula` renewal commands, rechecks when
+  each credential ends, and still leaves a suite not run if renewal fails. Without that opt-in the
+  message stays. Renew manually with `./scripts/test-hosts.sh tailnet-phone` (it mints a key and
+  restarts nothing) or `./scripts/test-hosts.sh nebula` (it recreates only the Nebula container),
+  from the worktree that owns the fixtures, then copy `scripts/test-hosts/.env` and `.nebula/` to
+  the others. The lifetimes and the renew commands live in `short_lived` in
+  `scripts/device-suites.toml`.
 - Every `E2e*` suite is opt-in behind `assumeTrue(...)` on an instrumentation argument. A plain
   `connectedAndroidTest` **skips them and still reports BUILD SUCCESSFUL**. Never cite a connected
   run as screen coverage without naming the arguments you passed and the test count that executed.

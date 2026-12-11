@@ -1348,6 +1348,8 @@
     <string name="edit_tunnel">"Edit tunnel"</string>
     <string name="remote_bind_host">"Remote bind host"</string>
     <string name="bind_host">"Bind host"</string>
+    <string name="host_generate_key">"Generate key"</string>
+    <string name="host_new_profile">"New profile"</string>
     <string name="bind_host_lan_warning">"Bound to %1$s: any device on this network can use this forward without a password. Bind 127.0.0.1 to keep it on this phone only."</string>
     <string name="bind_host_lan_confirm_title">"Bind to the network?"</string>
     <string name="could_not_save_the_widget_configuration">"Could not save the widget configuration."</string>
@@ -1693,7 +1695,7 @@
     <string name="kube_could_not_reach_cluster">"Could not reach the cluster"</string>
     <string name="kube_install_hint">"Install kubectl, k3s or MicroK8s on this host, then reload."</string>
     <string name="kube_k3s_root_only_hint">"k3s lets only root read its cluster config. Copy it for this user once, in a terminal on the host; sudo asks for your password there. Then reload."</string>
-    <string name="kube_copy_config_in_terminal">"Copy it in a terminal"</string>
+    <string name="kube_copy_k3s_config">"Copy k3s config"</string>
     <string name="kube_no_cluster_hint">"kubectl on this host has no cluster set up for this user. Put the cluster's kubeconfig in ~/.kube/config, then reload."</string>
     <string name="kube_no_pods">"No pods here."</string>
     <string name="kube_no_deployments">"No deployments here."</string>

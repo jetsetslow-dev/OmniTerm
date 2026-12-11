@@ -15,6 +15,10 @@
 #   --no-build             install the debug APKs already built (app/build/outputs) instead of
 #                          building them first
 #   --no-access-fixture    leave out suites that need the Cloudflare Access fixture library
+#   --renew-fixtures       first renew expired short-lived fixture credentials with this
+#                          worktree's test-hosts.sh (tailnet-phone, nebula), then recheck them;
+#                          only from the worktree that owns the fixtures, under the machine lock
+#                          (OMNITERM_RENEW_FIXTURES=1 is the same opt-in, for the push gate)
 #   --results FILE         also write "<suite><TAB>passed|failed|not run" lines to FILE
 #
 # It never picks a device: ANDROID_SERIAL must name one that adb lists as ready, and every adb
@@ -35,7 +39,11 @@
 # again (an ANR's "isn't responding" is what the crash smoke is there to catch). A suite that takes
 # a short-lived fixture credential (the tailnet key, the Nebula lab's certificates: short_lived in
 # the map) that ends before the sweep could finish is not run, and the table names the command that
-# renews it: an expired credential is never reported as an app failure. Exits 0 when every suite
+# renews it: an expired credential is never reported as an app failure. With --renew-fixtures the
+# sweep instead renews those credentials itself first (only the known tailnet-phone and nebula
+# commands, and only when the caller opted in from the fixture-owning worktree under the machine
+# lock; the sweep still takes no lock of its own), rechecks them, and only then decides. Exits 0
+# when every suite
 # passed or was skipped, 1 when one failed, 2 when none failed but some could not run (a fixture
 # down, or its credentials expired).
 set -uo pipefail
@@ -56,11 +64,13 @@ TEST_APK=app/build/outputs/apk/androidTest/openSource/debug/app-openSource-debug
 ACCESS_AAR="$ROOT/tunnel/build/fixture/omnitunnel-access-fixture.aar"
 GRADLE_ARGS=(--no-daemon --no-configuration-cache -Pomniterm.lowResourceBuild=false -q)
 
-usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 SELECT=()
 BASE="${OMNITERM_BASE_REF:-origin/main}"
 LIST=false BUILD=true ACCESS=true RESULTS="" PREPARE=false
+RENEW_FIXTURES=false
+case "${OMNITERM_RENEW_FIXTURES:-}" in 1|true|yes) RENEW_FIXTURES=true ;; esac
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --changed) shift ;;
@@ -71,6 +81,7 @@ while [[ $# -gt 0 ]]; do
     --prepare) PREPARE=true; shift ;;
     --no-build) BUILD=false; shift ;;
     --no-access-fixture) ACCESS=false; shift ;;
+    --renew-fixtures) RENEW_FIXTURES=true; shift ;;
     --results) [[ $# -ge 2 ]] || usage; RESULTS="$2"; shift 2 ;;
     -h|--help) usage ;;
     *) echo "device-sweep: unknown option $1" >&2; usage ;;
@@ -115,6 +126,15 @@ prepare() {
   dev shell settings put system screen_off_timeout 2147483647 >/dev/null
   dev shell input keyevent KEYCODE_WAKEUP >/dev/null
   dev shell wm dismiss-keyguard >/dev/null 2>&1
+  # A cold-booted emulator can report Wi-Fi enabled but never joined (AndroidWifi saved, not
+  # connected); tunnel suites read the current network name and time out without it.
+  if [[ "$(dev shell cmd wifi status 2>/dev/null)" != *"Wifi is connected"* ]]; then
+    dev shell cmd wifi connect-network AndroidWifi open >/dev/null 2>&1
+    for ((i = 0; i < 15; i++)); do
+      [[ "$(dev shell cmd wifi status 2>/dev/null)" == *"Wifi is connected"* ]] && break
+      sleep 2
+    done
+  fi
   # A "System UI isn't responding" or similar dialog keeps window focus from the app's activity.
   dev shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1
 }
@@ -129,10 +149,38 @@ mapfile -t SETUP_FAILURES < <("${SCOPE[@]}" setup-failures)
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 # Short-lived credentials that end before these suites could finish: arg, renew command, when.
-"${SCOPE[@]}" expired $(cut -f1 <<<"$LINES") >"$WORK/expired" ||
-  { echo "device-sweep: could not read when the fixtures' credentials end (scripts/change-scope.py expired)" >&2; exit 2; }
-mapfile -t EXPIRED <"$WORK/expired"
+read_expired() {
+  "${SCOPE[@]}" expired $(cut -f1 <<<"$LINES") >"$WORK/expired" ||
+    { echo "device-sweep: could not read when the fixtures' credentials end (scripts/change-scope.py expired)" >&2; exit 2; }
+  mapfile -t EXPIRED <"$WORK/expired"
+}
+read_expired
 validity() { [[ "$2" == missing || "$2" == unreadable ]] && echo "$1 $2" || echo "$1 valid until $2"; }
+# Opt-in renewal, for a sweep run from the worktree that owns the fixtures while the caller holds
+# the machine lock (the push gate does; a sweep run on its own is the caller's to cover). Only the
+# two renewal commands the map uses are run, by name through test-hosts.sh, never by evaluating the
+# map's string; then expiry is rechecked, so a failed or ineffective renewal still leaves the suite
+# not run rather than met by an expired credential.
+if [[ "$RENEW_FIXTURES" == true && ${#EXPIRED[@]} -gt 0 ]]; then
+  : >"$WORK/fixture-renewal.log"
+  declare -A RENEWAL_DONE=()
+  for entry in "${EXPIRED[@]}"; do
+    IFS=$'\t' read -r arg renew when <<<"$entry"
+    [[ -n "${RENEWAL_DONE[$renew]:-}" ]] && continue
+    RENEWAL_DONE[$renew]=1
+    echo "device-sweep: renewing the expired $arg fixture credential with $renew"
+    case "$renew" in
+      "./scripts/test-hosts.sh tailnet-phone") renew_command=(tailnet-phone) ;;
+      "./scripts/test-hosts.sh nebula") renew_command=(nebula) ;;
+      *) echo "device-sweep: refusing unsupported fixture renewal command: $renew" >>"$WORK/fixture-renewal.log"; continue ;;
+    esac
+    if ! "$TEST_HOSTS" "${renew_command[@]}" >>"$WORK/fixture-renewal.log" 2>&1; then
+      echo "device-sweep: renewing $arg with $renew failed; the end of its output:" >&2
+      tail -n 40 "$WORK/fixture-renewal.log" >&2
+    fi
+  done
+  read_expired
+fi
 for entry in ${EXPIRED[@]+"${EXPIRED[@]}"}; do
   IFS=$'\t' read -r arg renew when <<<"$entry"
   echo "device-sweep: fixture credentials expired ($(validity "$arg" "$when")); renew them with $renew, then run again."
