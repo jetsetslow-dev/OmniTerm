@@ -85,8 +85,12 @@ class AutoRefreshRobolectricTest {
                 val endpoint = withContext(main) { model.endpointCheckResults.getValue(rules.getValue(EndpointChecks.TCP_PORT) to paused) }
                 assertEquals("its port rule says it was skipped", "skipped: auto refresh off", endpoint.summary)
                 assertNull("and has no reading to judge", endpoint.value)
-                val offlineCheck = withContext(main) { model.hostCheckResults[rules.getValue(HostChecks.HOST_OFFLINE) to paused] }
-                assertEquals("its Host offline rule too", "skipped: auto refresh off", offlineCheck?.summary)
+                // The Host offline result is written by a separate check loop from the endpoint
+                // results above, so it lands later under load (main's CodeQL run on 08626ad read
+                // it still absent). Wait for it on main instead of assuming they arrive together.
+                waitWhileOnMain(main, 15_000) { !model.hostCheckResults.containsKey(rules.getValue(HostChecks.HOST_OFFLINE) to paused) }
+                val offlineCheck = withContext(main) { model.hostCheckResults.getValue(rules.getValue(HostChecks.HOST_OFFLINE) to paused) }
+                assertEquals("its Host offline rule too", "skipped: auto refresh off", offlineCheck.summary)
 
                 // A pull to refresh checks the others again, and leaves it as it was.
                 val before = reached(listener.localPort)
