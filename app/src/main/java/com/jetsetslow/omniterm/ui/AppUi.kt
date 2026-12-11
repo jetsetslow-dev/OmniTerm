@@ -12,6 +12,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -2131,6 +2133,7 @@ fun ServersMainView(viewModel: AppViewModel) {
     var historyFor by remember { mutableStateOf<ServerEntity?>(null) }
     var showBulkGroupDialog by remember { mutableStateOf(false) }
     var bulkGroupName by remember { mutableStateOf("") }
+    var showBulkEditDialog by remember { mutableStateOf(false) }
     var scoreDialogServer by remember { mutableStateOf<ServerEntity?>(null) }
     val hostLimitReached = viewModel.hasHostLimit && srvList.size >= viewModel.hostLimit
     val wolTargets by viewModel.wolTargets.collectAsStateWithLifecycle()
@@ -2291,6 +2294,11 @@ fun ServersMainView(viewModel: AppViewModel) {
                         Text(text = stringResource(R.string.servers_selected, viewModel.selectedServerIdsForBulk.size), fontWeight = FontWeight.Medium)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { viewModel.selectAllServers() }) { Text(stringResource(R.string.select_all)) }
+                            TextButton(
+                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
+                                onClick = { showBulkEditDialog = true },
+                                modifier = Modifier.testTag("bulk.edit"),
+                            ) { Text(stringResource(R.string.bulk_edit_hosts)) }
                             Button(
                                 enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
                                 onClick = {
@@ -3073,6 +3081,247 @@ fun ServersMainView(viewModel: AppViewModel) {
                 dismissButton = {
                     TextButton(onClick = { showBulkGroupDialog = false }) { Text(stringResource(R.string.cancel)) }
                 }
+            )
+        }
+
+        // Bulk edit (owner, 2026-12-12): the editor's settings for a whole selection, except
+        // the per-host identity (name, address, port, username) and typed secrets. Every
+        // field starts at "don't change"; only what the user sets is applied.
+        if (showBulkEditDialog) {
+            val bulkKeys by viewModel.keys.collectAsStateWithLifecycle()
+            val bulkProfiles by viewModel.profiles.collectAsStateWithLifecycle()
+            val bulkTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+            var groupText by remember { mutableStateOf("") }
+            var tagsText by remember { mutableStateOf("") }
+            var colorTouched by remember { mutableStateOf(false) }
+            var colorChoice by remember { mutableStateOf("Default") }
+            var credentialProfileId by remember { mutableStateOf<Int?>(null) }
+            var credentialKeyAlias by remember { mutableStateOf<String?>(null) }
+            var tunnelTouched by remember { mutableStateOf(false) }
+            var tunnelChoice by remember { mutableStateOf<Int?>(null) }
+            var keepAliveChoice by remember { mutableStateOf<Int?>(null) }
+            var inFleetChoice by remember { mutableStateOf<Boolean?>(null) }
+            var autoRefreshChoice by remember { mutableStateOf<Boolean?>(null) }
+            var persistentChoice by remember { mutableStateOf<Boolean?>(null) }
+            var compressionChoice by remember { mutableStateOf<Boolean?>(null) }
+            var agentForwardingChoice by remember { mutableStateOf<Boolean?>(null) }
+            var notesText by remember { mutableStateOf("") }
+            val editDirty = groupText.isNotBlank() || tagsText.isNotBlank() || colorTouched ||
+                credentialProfileId != null || credentialKeyAlias != null || tunnelTouched ||
+                keepAliveChoice != null || inFleetChoice != null || autoRefreshChoice != null ||
+                persistentChoice != null || compressionChoice != null || agentForwardingChoice != null ||
+                notesText.isNotBlank()
+            AlertDialog(
+                onDismissRequest = { showBulkEditDialog = false },
+                title = { Text(stringResource(R.string.bulk_edit_title)) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(stringResource(R.string.servers_selected, viewModel.selectedServerIdsForBulk.size))
+                        OutlinedTextField(
+                            value = groupText,
+                            onValueChange = { groupText = it },
+                            label = { Text(stringResource(R.string.group_name)) },
+                            supportingText = { Text(stringResource(R.string.bulk_group_blank_help)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("bulk.group"),
+                        )
+                        OutlinedTextField(
+                            value = tagsText,
+                            onValueChange = { tagsText = it },
+                            label = { Text(stringResource(R.string.bulk_add_tags)) },
+                            supportingText = { Text(stringResource(R.string.bulk_add_tags_help)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("bulk.tags"),
+                        )
+                        Text(stringResource(R.string.accent_color), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !colorTouched,
+                                onClick = { colorTouched = false },
+                                label = { Text(stringResource(R.string.bulk_edit_dont_change)) },
+                                modifier = Modifier.testTag("bulk.color.keep"),
+                            )
+                            FilterChip(
+                                selected = colorTouched,
+                                onClick = { colorTouched = true },
+                                label = { Text(stringResource(R.string.bulk_edit_change)) },
+                                modifier = Modifier.testTag("bulk.color.change"),
+                            )
+                        }
+                        if (colorTouched) {
+                            HostColorPicker(selectedColor = colorChoice, onColorSelected = { colorChoice = it })
+                        }
+                        Text(stringResource(R.string.credentials), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                credentialProfileId = null; credentialKeyAlias = null
+                            }.padding(vertical = 4.dp),
+                        ) {
+                            RadioButton(
+                                selected = credentialProfileId == null && credentialKeyAlias == null,
+                                onClick = null,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.bulk_edit_dont_change))
+                        }
+                        if (bulkProfiles.isNotEmpty()) {
+                            Text(stringResource(R.string.select_credentials_profile))
+                            OverflowLazyColumn(modifier = Modifier.height(100.dp)) {
+                                items(bulkProfiles) { profile ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().clickable {
+                                            credentialProfileId = profile.id; credentialKeyAlias = null
+                                        }.padding(vertical = 4.dp),
+                                    ) {
+                                        RadioButton(selected = credentialProfileId == profile.id, onClick = null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Column {
+                                            Text(profile.profileName)
+                                            Text(stringResource(R.string.user, profile.username), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (bulkKeys.isNotEmpty()) {
+                            Text(stringResource(R.string.select_keypair_alias))
+                            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                bulkKeys.forEach { key ->
+                                    ElevatedFilterChip(
+                                        selected = credentialKeyAlias == key.alias,
+                                        onClick = { credentialKeyAlias = key.alias; credentialProfileId = null },
+                                        label = { Text(key.alias) },
+                                    )
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !tunnelTouched,
+                                onClick = { tunnelTouched = false },
+                                label = { Text(stringResource(R.string.bulk_edit_dont_change)) },
+                                modifier = Modifier.testTag("bulk.tunnel.keep"),
+                            )
+                            FilterChip(
+                                selected = tunnelTouched,
+                                onClick = { tunnelTouched = true },
+                                label = { Text(stringResource(R.string.bulk_edit_change)) },
+                                modifier = Modifier.testTag("bulk.tunnel.change"),
+                            )
+                        }
+                        if (tunnelTouched) {
+                            VpnTunnelPicker(
+                                tunnels = bulkTunnels,
+                                selected = tunnelChoice,
+                                onSelect = { tunnelChoice = it },
+                                tunnelHost = "",
+                                onTunnelHostChange = {},
+                                tagPrefix = "bulk",
+                                showTunnelHost = false,
+                            )
+                            Text(stringResource(R.string.bulk_tunnel_note), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(stringResource(R.string.keep_alive_interval))
+                        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FilterChip(
+                                selected = keepAliveChoice == null,
+                                onClick = { keepAliveChoice = null },
+                                label = { Text(stringResource(R.string.bulk_edit_dont_change)) },
+                            )
+                            listOf(10, 20, 30, 60, 120).forEach { seconds ->
+                                FilterChip(
+                                    selected = keepAliveChoice == seconds,
+                                    onClick = { keepAliveChoice = seconds },
+                                    label = { Text("${seconds}s") },
+                                )
+                            }
+                        }
+                        BulkTriStateRow(
+                            stringResource(R.string.server_in_fleet),
+                            stringResource(R.string.server_in_fleet_detail),
+                            inFleetChoice,
+                        ) { inFleetChoice = it }
+                        BulkTriStateRow(
+                            stringResource(R.string.server_auto_refresh),
+                            stringResource(R.string.server_auto_refresh_detail),
+                            autoRefreshChoice,
+                        ) { autoRefreshChoice = it }
+                        BulkTriStateRow(
+                            stringResource(R.string.persistent_session_tmux),
+                            stringResource(R.string.runs_shells_inside_tmux_so_a),
+                            persistentChoice,
+                        ) { persistentChoice = it }
+                        BulkTriStateRow(
+                            stringResource(R.string.use_ssh_payload_compression),
+                            null,
+                            compressionChoice,
+                        ) { compressionChoice = it }
+                        BulkTriStateRow(
+                            stringResource(R.string.forward_ssh_agent_ssh_a),
+                            stringResource(R.string.lets_onward_ssh_hops_from_this),
+                            agentForwardingChoice,
+                        ) { agentForwardingChoice = it }
+                        OutlinedTextField(
+                            value = notesText,
+                            onValueChange = { notesText = it },
+                            label = { Text(stringResource(R.string.server_notes)) },
+                            supportingText = { Text(stringResource(R.string.bulk_notes_blank_help)) },
+                            modifier = Modifier.fillMaxWidth().testTag("bulk.notes"),
+                            minLines = 2,
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = editDirty && viewModel.selectedServerIdsForBulk.isNotEmpty(),
+                        onClick = {
+                            viewModel.applyBulkEditToSelected(
+                                BulkHostEdit(
+                                    groupName = groupText.takeIf { it.isNotBlank() },
+                                    serverColor = if (colorTouched) colorChoice else null,
+                                    addTags = tagsText,
+                                    credentialProfileId = credentialProfileId,
+                                    credentialKeyAlias = credentialKeyAlias,
+                                    tunnelTouched = tunnelTouched,
+                                    tunnelId = tunnelChoice,
+                                    keepAlive = keepAliveChoice,
+                                    notes = notesText.takeIf { it.isNotBlank() },
+                                    inFleet = inFleetChoice,
+                                    autoRefresh = autoRefreshChoice,
+                                    persistentSession = persistentChoice,
+                                    compression = compressionChoice,
+                                    agentForwarding = agentForwardingChoice,
+                                ),
+                            )
+                            showBulkEditDialog = false
+                        },
+                        modifier = Modifier.testTag("bulk.apply"),
+                    ) { Text(stringResource(R.string.bulk_edit_apply, viewModel.selectedServerIdsForBulk.size)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showBulkEditDialog = false }) { Text(stringResource(R.string.cancel)) }
+                },
+            )
+        }
+
+        val bulkEditSkipped = viewModel.bulkEditSkippedNames
+        if (bulkEditSkipped.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = { viewModel.bulkEditSkippedNames = emptyList() },
+                title = { Text(stringResource(R.string.bulk_edit_skipped_title)) },
+                text = { Text(stringResource(R.string.bulk_edit_skipped_body, bulkEditSkipped.joinToString(", "))) },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.bulkEditSkippedNames = emptyList() }) {
+                        Text(stringResource(R.string.ok))
+                    }
+                },
             )
         }
     }
@@ -3958,6 +4207,30 @@ private fun AutoRefreshOffLine(viewModel: AppViewModel, server: ServerEntity) {
 }
 
 /** The Hosts list's sort fields ([SortMenu]): each order's own way is the one it always had. */
+/**
+ * One switch in the bulk-edit dialog: a tick applies on, a cross off, and the dash (the start)
+ * changes nothing. Tapping cycles dash → on → off → dash, back to changing nothing.
+ */
+@Composable
+internal fun BulkTriStateRow(label: String, detail: String?, value: Boolean?, onChange: (Boolean?) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TriStateCheckbox(
+            state = when (value) {
+                null -> ToggleableState.Indeterminate
+                true -> ToggleableState.On
+                false -> ToggleableState.Off
+            },
+            onClick = { onChange(when (value) { null -> true; true -> false; false -> null }) },
+        )
+        Column {
+            Text(label)
+            if (detail != null) {
+                Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
 internal fun hostSortFields(viewModel: AppViewModel) = SortFields(
     fields = HostSort.entries,
     choice = SortChoice(viewModel.hostSort, viewModel.hostSortDirection),

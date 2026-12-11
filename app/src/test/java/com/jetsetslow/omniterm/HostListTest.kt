@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import com.jetsetslow.omniterm.data.HostMetrics
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.WolTargetEntity
+import com.jetsetslow.omniterm.ui.BulkHostEdit
 import com.jetsetslow.omniterm.ui.DEVICE_LOCAL_SETTINGS
 import com.jetsetslow.omniterm.ui.HostSort
 import com.jetsetslow.omniterm.ui.filterHosts
@@ -211,6 +212,68 @@ class HostListTest {
         assertEquals(HostSort.Cpu, HostSort.fromSetting("cpu"))
         assertEquals(HostSort.Memory, HostSort.fromSetting("memory"))
         assertFalse("a settings backup carries the sort", "host_sort" in DEVICE_LOCAL_SETTINGS)
+    }
+
+    // Bulk edit (owner, 2026-12-12): the selection gets the editor's settings except the
+    // per-host identity; unset fields change nothing.
+    @Test
+    fun `bulk edit with nothing set changes nothing, identity included`() {
+        val srv = host(1, "alpha").copy(groupName = "Lab", tags = "db", tunnelId = 5, tunnelHost = "10.0.0.5")
+        assertEquals(srv, BulkHostEdit().applyTo(srv))
+    }
+
+    @Test
+    fun `bulk edit applies the settings it sets and adds tags without removing any`() {
+        val srv = host(1, "alpha").copy(groupName = "Lab", tags = "db", notes = "old", keepAlive = 30)
+        val edited = BulkHostEdit(
+            groupName = " Work ",
+            serverColor = "Ocean",
+            addTags = "prod, DB",
+            keepAlive = 60,
+            notes = "new note",
+            inFleet = false,
+            compression = true,
+            persistentSession = true,
+            agentForwarding = true,
+        ).applyTo(srv)
+        assertEquals("Work", edited.groupName)
+        assertEquals("Ocean", edited.serverColor)
+        assertEquals("db, prod", edited.tags)
+        assertEquals(60, edited.keepAlive)
+        assertEquals("new note", edited.notes)
+        assertFalse(edited.inFleet)
+        assertEquals(true, edited.sshCompression)
+        assertEquals(true, edited.persistentSession)
+        assertEquals(true, edited.agentForwarding)
+        // The per-host identity is never part of a bulk edit.
+        assertEquals(srv.name, edited.name)
+        assertEquals(srv.host, edited.host)
+        assertEquals(srv.port, edited.port)
+        assertEquals(srv.username, edited.username)
+        assertEquals(srv.autoRefresh, edited.autoRefresh)
+    }
+
+    @Test
+    fun `bulk edit switches credentials like the editor and retargets tunnels whole`() {
+        val srv = host(1, "alpha").copy(
+            authType = "password", authKeyAlias = "old-key", authProfileId = null,
+            tunnelId = 5, tunnelHost = "10.0.0.5",
+        )
+        val profiled = BulkHostEdit(credentialProfileId = 7).applyTo(srv)
+        assertEquals("profile", profiled.authType)
+        assertEquals(7, profiled.authProfileId)
+        assertNull(profiled.authKeyAlias)
+        assertEquals(5, profiled.tunnelId)
+        assertEquals("10.0.0.5", profiled.tunnelHost)
+
+        val keyed = BulkHostEdit(credentialKeyAlias = "main-key").applyTo(profiled)
+        assertEquals("key", keyed.authType)
+        assertEquals("main-key", keyed.authKeyAlias)
+        assertNull(keyed.authProfileId)
+
+        val direct = BulkHostEdit(tunnelTouched = true, tunnelId = null).applyTo(keyed)
+        assertNull(direct.tunnelId)
+        assertEquals("", direct.tunnelHost)
     }
 
     @Test

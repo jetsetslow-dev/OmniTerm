@@ -784,6 +784,8 @@ internal fun VpnTunnelPicker(
     text: TunnelPickerText = TunnelPickerText.HOST,
     tagPrefix: String = "host",
     problem: String? = null,
+    // Bulk editing picks the tunnel only: one tunnel address cannot be right for every host.
+    showTunnelHost: Boolean = true,
 ) {
     Text(stringResource(R.string.vpn_host_header), fontWeight = FontWeight.Bold, fontSize = 14.sp)
     if (tunnels.isEmpty() && selected == null) {
@@ -827,16 +829,18 @@ internal fun VpnTunnelPicker(
                 modifier = Modifier.testTag("$tagPrefix.tunnel.directWifi"),
             )
         }
-        OutlinedTextField(
-            value = tunnelHost,
-            onValueChange = onTunnelHostChange,
-            label = { Text(stringResource(R.string.vpn_host_address)) },
-            supportingText = { Text(stringResource(
-                if (tunnels.firstOrNull { it.id == selected }?.kind == TunnelKinds.CLOUDFLARE_ACCESS) text.accessAddressHelp else text.addressHelp,
-            ), fontSize = 11.sp) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.tunnelHost"),
-        )
+        if (showTunnelHost) {
+            OutlinedTextField(
+                value = tunnelHost,
+                onValueChange = onTunnelHostChange,
+                label = { Text(stringResource(R.string.vpn_host_address)) },
+                supportingText = { Text(stringResource(
+                    if (tunnels.firstOrNull { it.id == selected }?.kind == TunnelKinds.CLOUDFLARE_ACCESS) text.accessAddressHelp else text.addressHelp,
+                ), fontSize = 11.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.tunnelHost"),
+            )
+        }
     } else {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(text.directHelp), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

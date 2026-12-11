@@ -113,6 +113,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 import java.util.UUID
+import kotlin.coroutines.resume
 
 /** Notification channel for fired monitoring alerts (distinct from the session-service channel). */
 private const val ALERT_CHANNEL_ID = "monitoring_alerts"
@@ -540,6 +541,65 @@ internal fun filterHosts(
     hostMatchesSearch(host, searchText) &&
         (groupChip == "All" || host.groupName == groupChip) &&
         matchesStatus
+}
+
+/**
+ * One bulk edit of the selected hosts (owner, 2026-12-12: bulk actions offered only group
+ * assignment; the individual editor's settings — colour, credentials, tunnel and the rest —
+ * should apply to a selection too, except the per-host identity: name, address, port, username).
+ * Every field is opt-in: null (or blank text) leaves that setting alone on every host.
+ * [applyTo] is the whole transformation, so the dialog, the ViewModel and the tests share it.
+ *
+ * Credentials switch the way the host editor's save does (profile clears the key alias, key
+ * clears the profile) but no secret is typed here: the shared password/sudo/proxy secrets stay
+ * per-host, and a bulk credential change picks a saved profile or a saved key. [addTags] adds
+ * to each host's tags; nothing is removed. Applying a tunnel ([tunnelTouched]) clears each
+ * host's separate tunnel address: one address cannot be right for every host. [autoRefresh] is
+ * not applied here: the ViewModel runs it through `setAutoRefresh`, which pauses or resumes the
+ * host's checks like the editor's switch does.
+ */
+internal data class BulkHostEdit(
+    val groupName: String? = null,
+    val serverColor: String? = null,
+    val addTags: String = "",
+    val credentialProfileId: Int? = null,
+    val credentialKeyAlias: String? = null,
+    val tunnelTouched: Boolean = false,
+    val tunnelId: Int? = null,
+    val keepAlive: Int? = null,
+    val notes: String? = null,
+    val inFleet: Boolean? = null,
+    val autoRefresh: Boolean? = null,
+    val persistentSession: Boolean? = null,
+    val compression: Boolean? = null,
+    val agentForwarding: Boolean? = null,
+) {
+    fun applyTo(srv: ServerEntity): ServerEntity {
+        var edited = srv.copy(
+            groupName = groupName?.trim()?.takeIf { it.isNotEmpty() } ?: srv.groupName,
+            serverColor = serverColor ?: srv.serverColor,
+            tags = if (addTags.isBlank()) {
+                srv.tags
+            } else {
+                HostTags.format(HostTags.parse(srv.tags) + HostTags.parse(addTags))
+            },
+            keepAlive = keepAlive ?: srv.keepAlive,
+            notes = notes?.takeIf { it.isNotBlank() } ?: srv.notes,
+            inFleet = inFleet ?: srv.inFleet,
+            sshCompression = compression ?: srv.sshCompression,
+            persistentSession = persistentSession ?: srv.persistentSession,
+            agentForwarding = agentForwarding ?: srv.agentForwarding,
+        )
+        if (credentialProfileId != null) {
+            edited = edited.copy(authType = "profile", authProfileId = credentialProfileId, authKeyAlias = null)
+        } else if (credentialKeyAlias != null) {
+            edited = edited.copy(authType = "key", authKeyAlias = credentialKeyAlias, authProfileId = null)
+        }
+        if (tunnelTouched) {
+            edited = edited.copy(tunnelId = tunnelId, tunnelHost = "")
+        }
+        return edited
+    }
 }
 
 /**
@@ -7918,6 +7978,45 @@ class AppViewModel @JvmOverloads constructor(
         selectedServerIdsForBulk.clear()
         isMultiSelectMode = false
     }
+
+    /** Hosts a bulk edit left unchanged (a duplicate identity), named for the dialog that reports them. */
+    var bulkEditSkippedNames by mutableStateOf<List<String>>(emptyList())
+
+    /**
+     * Applies [edit] to every selected host through [updateServer], in list order, so the
+     * repository's uniqueness check sees each saved host before the next: a host whose edited
+     * identity would duplicate another's is left unchanged and named in [bulkEditSkippedNames]
+     * for the dialog to report. Auto-refresh changes go through [setAutoRefresh] like the
+     * editor's switch. The selection clears when the edit finishes, as group assignment does.
+     */
+    internal fun applyBulkEditToSelected(edit: BulkHostEdit) {
+        val targets = servers.value.filter { it.id in selectedServerIdsForBulk }
+        if (targets.isEmpty()) return
+        safeScope.launch {
+            val skipped = mutableListOf<String>()
+            for (srv in targets) {
+                val candidate = edit.applyTo(srv)
+                val error = try {
+                    withTimeout(60_000) { updateServerAwait(candidate) }
+                } catch (timeout: TimeoutCancellationException) {
+                    "The edit timed out."
+                }
+                if (error != null) skipped += srv.name
+                val wantedAutoRefresh = edit.autoRefresh
+                if (wantedAutoRefresh != null && wantedAutoRefresh != srv.autoRefresh) {
+                    setAutoRefresh(srv.id, wantedAutoRefresh)
+                }
+            }
+            bulkEditSkippedNames = skipped
+            clearBulkSelect()
+        }
+    }
+
+    /** [updateServer]'s result as a suspension: its error text, or null when the save landed. */
+    private suspend fun updateServerAwait(server: ServerEntity): String? =
+        suspendCancellableCoroutine { cont ->
+            updateServer(server) { error -> if (cont.isActive) cont.resume(error) }
+        }
 
     fun assignGroupToBulk(groupName: String) {
         safeScope.launch {

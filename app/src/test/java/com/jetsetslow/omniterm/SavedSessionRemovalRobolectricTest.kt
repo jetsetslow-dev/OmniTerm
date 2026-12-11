@@ -12,6 +12,7 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.BulkHostEdit
 import org.junit.Assert.assertFalse
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -152,6 +153,46 @@ class SavedSessionRemovalRobolectricTest {
             model.selectAllServers()
         }
         assertEquals(3, model.selectedServerIdsForBulk.size)
+    }
+
+    @Test
+    fun bulkEditAppliesToTheSelectedHostsOnly() = withSavedSession(
+        before = { repository ->
+            repository.insertServer(ServerEntity(
+                name = "Second fixture", host = "second.invalid", username = "fixture",
+                groupName = "Lab", tags = "db",
+            ))
+        },
+    ) { model, repository, _, id ->
+        awaitTrue { model.servers.value.size == 2 }
+        val second = repository.getAllServers().single { it.name == "Second fixture" }.id
+        onMain {
+            model.isMultiSelectMode = true
+            model.selectedServerIdsForBulk.addAll(listOf(id))
+            model.applyBulkEditToSelected(
+                BulkHostEdit(
+                    groupName = "Work",
+                    serverColor = "Ocean",
+                    addTags = "prod",
+                    inFleet = false,
+                    autoRefresh = false,
+                    credentialKeyAlias = "main-key",
+                ),
+            )
+        }
+        awaitTrue {
+            val saved = repository.getServerById(id)
+            saved != null && saved.groupName == "Work" && saved.serverColor == "Ocean" &&
+                saved.tags == "prod" && !saved.inFleet && !saved.autoRefresh &&
+                saved.authType == "key" && saved.authKeyAlias == "main-key" &&
+                model.selectedServerIdsForBulk.isEmpty()
+        }
+        val untouched = checkNotNull(repository.getServerById(second))
+        assertEquals("Lab", untouched.groupName)
+        assertEquals("db", untouched.tags)
+        assertTrue(untouched.inFleet)
+        assertEquals("password", untouched.authType)
+        assertTrue(model.bulkEditSkippedNames.isEmpty())
     }
 
     @Test
