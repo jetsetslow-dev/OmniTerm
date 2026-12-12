@@ -29,6 +29,48 @@ class TerminalTypingBoundaryTest {
         }
     }
 
+    @Test fun controlModePaneReadAndEnqueueShareOnePendingInputLock() {
+        val model = root.walkTopDown().first { it.name == "AppViewModel.kt" }.readText()
+        val body = model.substringAfter("private fun sendBytesTo(").substringBefore("\n    /** Printable text typed")
+        val lockStart = body.indexOf("synchronized(s.pendingControlInput)")
+        assertTrue("sendBytesTo must gate control input on the pending-input lock", lockStart >= 0)
+        // The encode+enqueue for a ready pane happens inside that same locked block, so a pane
+        // switch flipping controlReady under the same lock cannot interleave between the pane
+        // read and the send-keys batch reaching the wire queue.
+        val braceStart = body.indexOf('{', lockStart)
+        var depth = 0
+        var lockEnd = -1
+        for (i in braceStart until body.length) {
+            when (body[i]) {
+                '{' -> depth++
+                '}' -> if (--depth == 0) { lockEnd = i; break }
+            }
+        }
+        assertTrue("pending-input lock block must close", lockEnd > braceStart)
+        val locked = body.substring(braceStart, lockEnd)
+        assertTrue(
+            "ready-pane enqueue must stay inside the lock",
+            locked.contains("enqueueControlCommandBatch(s, batch)"),
+        )
+    }
+
+    @Test fun fullBufferCopyCapturesOffMainButVisibleScreenStaysSynchronous() {
+        val model = root.walkTopDown().first { it.name == "AppViewModel.kt" }.readText()
+        val suspendEntry = model.substringAfter("suspend fun terminalBufferTextFullAsync")
+            .substringBefore("\n    fun terminalBufferTextFor(")
+        assertTrue(
+            "full-buffer capture must run on Dispatchers.Default",
+            suspendEntry.contains("withContext(Dispatchers.Default)") &&
+                suspendEntry.contains("full = true"),
+        )
+        val shell = root.walkTopDown().first { it.name == "ShellScreen.kt" }.readText()
+        assertFalse(
+            "ShellScreen must not capture the full buffer synchronously on Main",
+            Regex("""terminalBufferTextFor\(currentSession,\s*full\s*=\s*true\)""").containsMatchIn(shell),
+        )
+        assertTrue("ShellScreen must use the off-Main full-buffer entry", shell.contains("terminalBufferTextFullAsync"))
+    }
+
     @Test fun runtimeReceiverStateCannotEnterStorageOrUnattendedCode() {
         val permitted = setOf("AppViewModel.kt", "ShellScreen.kt", "TerminalSessionManager.kt", "TerminalTyping.kt", "TerminalTypingUi.kt")
         val offenders = root.walkTopDown().filter { it.extension == "kt" && it.name !in permitted }

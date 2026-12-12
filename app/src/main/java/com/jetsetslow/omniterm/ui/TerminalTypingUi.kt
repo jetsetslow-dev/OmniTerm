@@ -41,7 +41,10 @@ internal fun TerminalTypingPicker(viewModel: AppViewModel) {
     if (!viewModel.showTerminalTypingPicker) return
     val typing = viewModel.terminalTyping
     val sessions = viewModel.activeSessions.toList()
-    var picked by remember { mutableStateOf(typing.selectedIds) }
+    // Keyed on the live session set and selection: a picker left composed across a session
+    // opening/closing (or an external selection change) must re-seed instead of applying the
+    // stale ids it captured when it first appeared.
+    var picked by remember(sessions.map { it.id }, typing.selectedIds) { mutableStateOf(typing.selectedIds) }
     fun dismiss() { viewModel.showTerminalTypingPicker = false }
     AlertDialog(
         onDismissRequest = { dismiss() },

@@ -153,14 +153,18 @@ class ShellSession(
      */
     var tmuxScrolledBack by mutableStateOf(false)
     /**
-     * Key-bar Ctrl, Alt and Shift armed on this terminal. Kept per session: armed on one host and
-     * carried to another, the next key there would become, say, Ctrl+C on a machine the user never
+     * Key-bar Ctrl/Alt/Shift state and the input lock on this terminal. Kept per session: armed on
+     * one host and carried to another, the next key there would become, say, Ctrl+C on a machine
+     * the user never
      * meant it for. Switching back finds them as they were left.
      */
     var inputLocked by mutableStateOf(false)
-    var ctrlArmed by mutableStateOf(false)
-    var altArmed by mutableStateOf(false)
-    var shiftArmed by mutableStateOf(false)
+    /**
+     * Key-bar Ctrl/Alt/Shift state on this terminal: each modifier is off, armed for the next
+     * keypress, or latched across keypresses (double-tapped). One immutable value replaced
+     * wholesale so the key bar recomposes on any change.
+     */
+    var keyModifiers by mutableStateOf(TerminalKeyModifiers())
     /** Incremented by terminal chrome to ask this pane to open its session options. */
     var terminalOptionsRequestGeneration by mutableStateOf(0L)
     /** The find bar's text while it is open on this terminal; null while it is closed. */
@@ -204,6 +208,8 @@ class ShellSession(
     val pendingControlInput = ArrayList<ByteArray>()
     var pendingControlInputBytes: Int = 0
     var controlInputOverflowWarned: Boolean = false
+    /** The init-failure red line was re-posted for typed input in this failure episode. */
+    var controlInitFailureWarned: Boolean = false
     /** Initialisation is session-owned so reconnect/close can cancel an obsolete generation. */
     var controlInitJob: Job? = null
     var controlPaneRefreshJob: Job? = null

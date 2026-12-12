@@ -6,6 +6,7 @@ import com.jetsetslow.omniterm.ui.insertedCodePoints
 import com.jetsetslow.omniterm.ui.isSingleTerminalEnter
 import com.jetsetslow.omniterm.ui.joinRowsRespectingWraps
 import com.jetsetslow.omniterm.ui.logicalLineAt
+import com.jetsetslow.omniterm.ui.terminalContentDescriptionText
 import com.jetsetslow.omniterm.ui.terminalLinkAt
 import com.jetsetslow.omniterm.ui.terminalColumnToTextIndex
 import org.junit.Assert.assertNull
@@ -240,5 +241,17 @@ class TerminalBufferTextTest {
     @Test
     fun plainTextHasNoLinks() {
         assertNull(terminalLinkAt("total 12K drwxr-xr-x 2 pi pi 4.0K", 10))
+    }
+
+    @Test
+    fun contentDescriptionMatchesJoinThenTakeLast() {
+        val e = TerminalEmulator(20, 5)
+        repeat(300) { e.feed("line-$it abcdefghij\r\n".toByteArray()) }
+        val rows = e.snapshot().rows
+        val joined = rows.joinToString("\n") { row -> row.spans.joinToString("") { it.text } }
+        assertEquals("Terminal output: " + joined.takeLast(2_000), terminalContentDescriptionText(rows))
+        assertEquals("Terminal output: " + joined.takeLast(25), terminalContentDescriptionText(rows, 25))
+        assertEquals("Terminal output: " + joined.takeLast(1), terminalContentDescriptionText(rows, 1))
+        assertEquals("Terminal output: ", terminalContentDescriptionText(emptyList()))
     }
 }

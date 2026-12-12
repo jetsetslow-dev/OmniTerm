@@ -175,11 +175,21 @@ private const val COMPOSE_EDITOR_MAX_CHARS = 5_000_000
 /** Longest edge of a decoded image preview: bounded memory and under the GPU texture limit. */
 private const val IMAGE_PREVIEW_MAX_DIMENSION = 4096
 
-/** How long a pane's `#{alternate_on}` answer stays fresh for touch-scroll routing. */
+/** How long a pane's `#{alternate_on}` answer stays fresh for non-gesture checks. */
 private const val PANE_ALT_CACHE_MS = 2_500L
+
+/**
+ * Shorter freshness window at gesture start: a touch-scroll decision is only as good as the
+ * answer's age, so gestures re-query when the cached answer is older than this (non-gesture
+ * callers keep [PANE_ALT_CACHE_MS] and avoid a side-channel round trip per check).
+ */
+internal const val PANE_ALT_GESTURE_CACHE_MS = 500L
 
 /** Cap per host for Fleet Broadcast output; long-running commands keep the latest tail only. */
 internal const val BROADCAST_OUTPUT_MAX_CHARS = 120_000
+
+/** How often a broadcast host's buffered output is published to its card at most. */
+internal const val BROADCAST_PUBLISH_MS = 250L
 
 /** [AppViewModel.terminalConnectError]'s key for a failed connect that is no saved host's. */
 private const val APP_WIDE_ERROR = Int.MIN_VALUE
@@ -252,6 +262,13 @@ internal val DEFAULT_ALERT_RULE_PRESETS: List<AlertRuleEntity> = listOf(
 private const val TERMINAL_INPUT_CHUNK_BYTES = 4096
 private const val TERMINAL_INPUT_QUEUE_MAX_BYTES = 4 * 1024 * 1024
 private const val CONTROL_PENDING_INPUT_MAX_BYTES = 1024 * 1024
+
+/** How long a "tmux is installed on this host" probe stays trusted before a connect re-probes. */
+internal const val TMUX_VERIFIED_TTL_MS = 600_000L
+
+/** True when a tmux probe at [verifiedAtMs] is still inside [TMUX_VERIFIED_TTL_MS] at [nowMs]. */
+internal fun tmuxVerifiedIsFresh(verifiedAtMs: Long?, nowMs: Long): Boolean =
+    verifiedAtMs != null && nowMs - verifiedAtMs < TMUX_VERIFIED_TTL_MS
 
 /** Whether editing a rule invalidates its currently firing incident and breach timer. */
 internal fun alertRuleEvaluationChanged(previous: AlertRuleEntity, next: AlertRuleEntity): Boolean =
@@ -3390,7 +3407,10 @@ class AppViewModel @JvmOverloads constructor(
         val otherSessionId = if (pane == 1) multiSshSessionId2 else multiSshSessionId1
         // One PTY cannot own two independently sized/rendered panes. Keep the invariant in the
         // model as well as the picker so stale UI events cannot duplicate a session.
-        if (sessionId != null && sessionId == otherSessionId) return
+        if (sessionId != null && sessionId == otherSessionId) {
+            showTerminalNoticeToast("That session is already open in the other pane.")
+            return
+        }
         if (pane == 1) multiSshSessionId1 = sessionId else multiSshSessionId2 = sessionId
         if (sessionId != null) {
             // Assigned to a visible pane: it is no longer backgrounded.
@@ -3406,7 +3426,11 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun openMultiSshForServers(serverIds: List<Int>) {
         val selected = serverIds.distinct().take(2)
-        if (selected.size != 2 || isTerminalConnecting) return
+        if (selected.size != 2) return
+        if (isTerminalConnecting) {
+            showTerminalNoticeToast("A connection is already in progress. Wait for it to finish, then open split view.")
+            return
+        }
 
         val srv1 = servers.value.find { it.id == selected[0] }
         val srv2 = servers.value.find { it.id == selected[1] }
@@ -3793,16 +3817,63 @@ class AppViewModel @JvmOverloads constructor(
     val terminalScreen: TerminalSnapshot get() = currentSession?.terminalScreen ?: TerminalSnapshot.EMPTY
 
     // Sticky modifier keys driven by the on-screen key bar. Each terminal keeps its own
-    // (ShellSession.ctrlArmed); with none focused there is nothing to arm them for.
+    // (ShellSession.keyModifiers); with none focused there is nothing to arm them for. A modifier
+    // is off, armed for the next keypress (single tap), or latched across keypresses (double tap).
     var isCtrlPressed: Boolean
-        get() = focusedTerminalSession?.ctrlArmed == true
-        set(value) { focusedTerminalSession?.ctrlArmed = value }
+        get() = keyModifierActive(StickyModifier.CTRL)
+        set(value) { setKeyModifierPressed(StickyModifier.CTRL, value) }
     var isAltPressed: Boolean
-        get() = focusedTerminalSession?.altArmed == true
-        set(value) { focusedTerminalSession?.altArmed = value }
+        get() = keyModifierActive(StickyModifier.ALT)
+        set(value) { setKeyModifierPressed(StickyModifier.ALT, value) }
     var isShiftPressed: Boolean
-        get() = focusedTerminalSession?.shiftArmed == true
-        set(value) { focusedTerminalSession?.shiftArmed = value }
+        get() = keyModifierActive(StickyModifier.SHIFT)
+        set(value) { setKeyModifierPressed(StickyModifier.SHIFT, value) }
+
+    /** The focused terminal's state for a key-bar modifier (off when nothing is focused). */
+    fun keyModifierState(modifier: StickyModifier): StickyModifierState =
+        focusedTerminalSession?.keyModifiers?.state(modifier) ?: StickyModifierState.OFF
+
+    private fun keyModifierActive(modifier: StickyModifier): Boolean =
+        focusedTerminalSession?.keyModifiers?.isActive(modifier) == true
+
+    private fun setKeyModifierPressed(modifier: StickyModifier, pressed: Boolean) {
+        focusedTerminalSession?.let { it.keyModifiers = it.keyModifiers.withPressed(modifier, pressed) }
+    }
+
+    /** Single tap on a key-bar modifier: arm it for the next keypress, or turn it off. */
+    fun tapKeyModifier(modifier: StickyModifier) {
+        focusedTerminalSession?.let { it.keyModifiers = it.keyModifiers.onTap(modifier) }
+    }
+
+    /** Double tap on a key-bar modifier: latch it across keypresses, or turn a latched one off. */
+    fun doubleTapKeyModifier(modifier: StickyModifier) {
+        focusedTerminalSession?.let { it.keyModifiers = it.keyModifiers.onDoubleTap(modifier) }
+    }
+
+    /**
+     * Sets a key-bar modifier to an explicit state. The modifier cap's manual double-tap
+     * detection uses this for the second tap of a pair: the first tap has already fired as a
+     * single tap, so the pair's net state (latched, or off when it started latched) is set here
+     * rather than derived from the intermediate state.
+     */
+    internal fun setKeyModifierState(modifier: StickyModifier, state: StickyModifierState) {
+        focusedTerminalSession?.let { session ->
+            val mods = session.keyModifiers
+            session.keyModifiers = when (modifier) {
+                StickyModifier.CTRL -> mods.copy(ctrl = state)
+                StickyModifier.ALT -> mods.copy(alt = state)
+                StickyModifier.SHIFT -> mods.copy(shift = state)
+            }
+        }
+    }
+
+    /**
+     * A physical keyboard's modifier for one chord. Releasing a modifier clears only a one-shot
+     * arm, never a key-bar latch; see TerminalKeyModifiers.withHardwarePressed.
+     */
+    internal fun setHardwareKeyModifier(modifier: StickyModifier, pressed: Boolean) {
+        focusedTerminalSession?.let { it.keyModifiers = it.keyModifiers.withHardwarePressed(modifier, pressed) }
+    }
     var isFunctionSetVisible by mutableStateOf(false)
     /** Display-only terminal mode: blocks text/paste keys while retaining scroll navigation. */
     val terminalReadOnly: Boolean get() = focusedTerminalSession?.inputLocked == true
@@ -9001,12 +9072,19 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Proceed with a connect the user confirmed despite an offline status (dismisses the warning). */
     fun connectTerminalConfirmedOffline() {
-        val srv = offlineConnectPromptServer ?: return
+        val prompted = offlineConnectPromptServer ?: return
         offlineConnectPromptServer = null
-        connectTerminal(srv, forceDisablePersistence = false)
+        // The prompt captured its host row when the gate fired; re-read it by id so an edit since
+        // then is honoured and a deleted host is reported instead of resurrected.
+        val srv = servers.value.firstOrNull { it.id == prompted.id }
+        if (srv == null) {
+            shortcutTargetMissingToast(R.string.shortcut_host_missing)
+            return
+        }
         // The gate now fires from the Hosts tab (the terminal hides offline hosts entirely), so a
-        // confirmed force-connect has to bring the user to the terminal it just opened.
-        navigateTo(Screen.Shell)
+        // confirmed force-connect has to bring the user to the terminal it just opened — but only
+        // when this call actually started it (connectTerminal reports an in-flight connect).
+        if (connectTerminal(srv, forceDisablePersistence = false)) navigateTo(Screen.Shell)
     }
 
     fun dismissOfflineConnectPrompt() { offlineConnectPromptServer = null }
@@ -9345,6 +9423,15 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Tell the user a guarded terminal action was a no-op; same toast channel as the notices below. */
+    private fun showTerminalNoticeToast(message: String) {
+        safeScope.launch(Dispatchers.Main) {
+            android.widget.Toast.makeText(
+                getApplication(), message, android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
     private fun shortcutTargetMissingToast(resId: Int) {
         safeScope.launch(Dispatchers.Main) {
             android.widget.Toast.makeText(
@@ -9354,13 +9441,17 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** True when this call started the connect; false when one was already in flight. */
     private fun connectTerminal(
         srv: ServerEntity,
         forceDisablePersistence: Boolean,
         initialCommand: String? = null,
         onFinished: ((Boolean) -> Unit)? = null,
-    ) {
-        if (isTerminalConnecting) return
+    ): Boolean {
+        if (isTerminalConnecting) {
+            showTerminalNoticeToast("A connection is already in progress.")
+            return false
+        }
         allowHostKeyPromptAgain(srv)
         terminalTmuxRetry = null
         terminalStreamRetry = null
@@ -9398,18 +9489,20 @@ class AppViewModel @JvmOverloads constructor(
 
                 // Persistent sessions need tmux on the host. On the first connect where it's missing,
                 // stop and ask the user to install it (rather than silently falling back to a normal,
-                // non-surviving shell). Checked once per host per app run to avoid a round-trip on
-                // every connect; the "Install tmux" action re-runs connect afterwards.
-                if (usePersistence && srv.id !in tmuxVerifiedServerIds) {
+                // non-surviving shell). Checked once per host per [TMUX_VERIFIED_TTL_MS] to avoid a
+                // round-trip on every connect; the "Install tmux" action re-runs connect afterwards.
+                if (usePersistence && !tmuxVerifiedRecently(srv.id)) {
                     terminalConnectionPhase = "Checking tmux…"
                     // On probe failure, don't block the connect. exec reports one as "SSH Error: …"
                     // rather than throwing, which once read as "tmux missing" and offered to install it.
-                    val present = runCatching {
+                    // An SSH-error reply proves nothing about tmux, so it lets this connect through
+                    // (present) without caching the host as verified (confirmed).
+                    val (present, confirmed) = runCatching {
                         val reply = sshTransport.exec(creds, RemoteCommands.TMUX_CHECK).trim()
-                        reply.startsWith("SSH Error") || reply.endsWith("yes")
-                    }.getOrDefault(true)
+                        (reply.startsWith("SSH Error") || reply.endsWith("yes")) to reply.endsWith("yes")
+                    }.getOrDefault(true to false)
                     if (present) {
-                        tmuxVerifiedServerIds.add(srv.id)
+                        if (confirmed) markTmuxVerified(srv.id)
                     } else if (!RemoteCommands.hasUnixShell(hostOs(srv))) {
                         // Windows has no tmux: an ordinary shell, not an offer to install the impossible.
                         usePersistence = false
@@ -9643,7 +9736,13 @@ class AppViewModel @JvmOverloads constructor(
                 // against the settled geometry; adoption changes scrollback, never the live screen.
                 repeat(3) { attempt ->
                     resyncTmuxScrollbackFor(shellSession, allowAlternateScreen)
-                    if (!shellSession.scrollbackDirty) return@launch
+                    if (!shellSession.scrollbackDirty) {
+                        // Seed the pane-alt cache now so the first touch-scroll/PgUp decision
+                        // after connect can answer from it (within the gesture freshness
+                        // window) instead of paying a side-channel query mid-gesture.
+                        isPaneTuiActiveFor(shellSession, maxAgeMs = 0L)
+                        return@launch
+                    }
                     if (attempt < 2) delay(250L * (attempt + 1))
                 }
             } catch (e: CancellationException) {
@@ -9740,6 +9839,15 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Flip [ShellSession.controlReady] off under the pending-input lock: [sendBytesTo] holds the
+     * same lock across its pane check and enqueue, so input either reaches the pane that was
+     * active when it was read or queues for the next one — never the old pane after a switch.
+     */
+    private fun markControlInputNotReady(shellSession: ShellSession) {
+        synchronized(shellSession.pendingControlInput) { shellSession.controlReady = false }
+    }
+
     private fun flushPendingControlInput(shellSession: ShellSession, pane: String) {
         synchronized(shellSession.pendingControlInput) {
             val wireBatch = ArrayList<ByteArray>()
@@ -9763,7 +9871,7 @@ class AppViewModel @JvmOverloads constructor(
         if (shellSession.controlPaneRefreshJob?.isActive == true || !shellSession.controlReady) return
         val creds = shellSession.creds ?: return
         val expectedTransport = shellSession.session
-        shellSession.controlReady = false
+        markControlInputNotReady(shellSession)
         shellSession.controlPaneRefreshJob = TerminalSessionManager.scope.launch(Dispatchers.IO) {
             try {
                 while (true) {
@@ -9782,7 +9890,7 @@ class AppViewModel @JvmOverloads constructor(
                         shellSession.scrollbackDirty = true
                         break
                     }
-                    shellSession.controlReady = false
+                    markControlInputNotReady(shellSession)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -9844,9 +9952,10 @@ class AppViewModel @JvmOverloads constructor(
      */
     private fun initControlModeSession(shellSession: ShellSession, creds: SshCredentials) {
         shellSession.controlInitJob?.cancel()
-        shellSession.controlReady = false
+        markControlInputNotReady(shellSession)
         shellSession.controlInitFailed = false
         shellSession.controlInputOverflowWarned = false
+        shellSession.controlInitFailureWarned = false
         shellSession.activePaneId = null
         val expectedTransport = shellSession.session
         val job = TerminalSessionManager.scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
@@ -10732,7 +10841,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 try {
                     shellSession.controlInitJob?.cancel()
-                    shellSession.controlReady = false
+                    markControlInputNotReady(shellSession)
                     shellSession.controlInitFailed = false
                     shellSession.activePaneId = null
                     // Visible marker in the kept scrollback so the user knows the stream resumed.
@@ -10848,8 +10957,20 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // ── tmux (persistent session) install gating ──
-    // Hosts whose tmux presence we've confirmed this run, so we only probe once per host.
-    private val tmuxVerifiedServerIds = mutableSetOf<Int>()
+    // Hosts whose tmux presence we've confirmed, stamped so the probe isn't trusted forever:
+    // tmux can be removed (or the host reimaged) while the app keeps running.
+    private val tmuxVerifiedAtMsByServerId = mutableMapOf<Int, Long>()
+
+    private fun tmuxVerifiedRecently(serverId: Int): Boolean {
+        val verifiedAt = tmuxVerifiedAtMsByServerId[serverId] ?: return false
+        if (tmuxVerifiedIsFresh(verifiedAt, System.currentTimeMillis())) return true
+        tmuxVerifiedAtMsByServerId.remove(serverId)
+        return false
+    }
+
+    private fun markTmuxVerified(serverId: Int) {
+        tmuxVerifiedAtMsByServerId[serverId] = System.currentTimeMillis()
+    }
     /** Non-null ⇒ show the "Install tmux?" dialog for this server (persistent mode, tmux missing). */
     var tmuxInstallPromptServer by mutableStateOf<ServerEntity?>(null)
     /** Streamed output of the tmux install, shown live in the dialog; null when not installing. */
@@ -10894,7 +11015,7 @@ class AppViewModel @JvmOverloads constructor(
             tmuxInstalling = false
             val ok = result.getOrNull()?.let { sshTransport.exec(creds, RemoteCommands.TMUX_CHECK).trim().endsWith("yes") } == true
             if (ok) {
-                tmuxVerifiedServerIds.add(srv.id)
+                markTmuxVerified(srv.id)
                 dismissTmuxInstallPrompt()
                 connectTerminal(srv, forceDisablePersistence = false)
             } else {
@@ -10967,6 +11088,14 @@ class AppViewModel @JvmOverloads constructor(
 
     fun terminalBufferText(full: Boolean, firstRow: Int = 0, rowCount: Int = Int.MAX_VALUE): String =
         terminalBufferTextFor(currentSession, full, firstRow, rowCount)
+
+    /**
+     * Full-buffer capture for the copy dialogs: snapshots and joins the whole scrollback off the
+     * Main thread (callers resume on Main to publish the result / write the clipboard). The
+     * visible-screen range stays on the synchronous [terminalBufferTextFor] — it is small.
+     */
+    suspend fun terminalBufferTextFullAsync(session: ShellSession?): String =
+        withContext(Dispatchers.Default) { terminalBufferTextFor(session, full = true) }
 
     fun terminalBufferTextFor(session: ShellSession?, full: Boolean, firstRow: Int = 0, rowCount: Int = Int.MAX_VALUE): String {
         val s = session ?: return ""
@@ -11087,12 +11216,17 @@ class AppViewModel @JvmOverloads constructor(
             // Control mode: keystrokes become `send-keys -H` command lines (already chunked by
             // the encoder). Input typed before the active pane is known is queued and flushed by
             // the control-mode init — sending it raw would execute as tmux commands.
-            var pane: String? = null
+            // The pane read and the enqueue stay inside this lock (the lock flushPendingControlInput
+            // holds and markControlInputNotReady flips under), so a pane switch cannot interleave:
+            // bytes are encoded for the pane active at the read, or queued for the next pane.
             var queuedDuringInit = false
             var overflowed = false
+            var initFailed = false
+            var enqueueFailed = false
             synchronized(s.pendingControlInput) {
                 if (!s.controlReady) {
                     queuedDuringInit = true
+                    initFailed = s.controlInitFailed
                     if (!s.controlInitFailed && s.pendingControlInputBytes + bytes.size <= CONTROL_PENDING_INPUT_MAX_BYTES) {
                         s.pendingControlInput.add(bytes)
                         s.pendingControlInputBytes += bytes.size
@@ -11136,9 +11270,14 @@ class AppViewModel @JvmOverloads constructor(
         if (terminalReadOnly) return
         val session = focusedTerminalSession ?: return
         if (text.isEmpty() || !session.isConnected) return
+        // sendBytes drops bytes while App Locked, so return before the chord below can spend
+        // armed modifiers on input that never leaves the device.
+        if (isAppLocked) return
         // Printable input exits tmux copy-mode, so the pane is back at the live tail — drop the
         // jump-to-bottom flag to match. (Wheel scrolling re-arms it in terminalMouseWheel.)
         if (session.tmuxScrolledBack) session.tmuxScrolledBack = false
+        // Typing at the prompt re-attaches the live tail (remote output alone never does).
+        reattachTailForUserInput(session)
         pendingSwipeFlush?.invoke()
         var t = text
         if (isShiftPressed && t.codePointCount(0, t.length) == 1) {
@@ -11158,13 +11297,12 @@ class AppViewModel @JvmOverloads constructor(
                 // scalar instead of splitting a surrogate pair or emitting an arbitrary mask.
                 out.addAll(t.toByteArray().toList())
             }
-            isCtrlPressed = false
-            isAltPressed = false
-            isShiftPressed = false
+            // The chord is spent: armed modifiers clear, latched ones stay on until tapped off.
+            session.keyModifiers = session.keyModifiers.consumeChord()
             sendBytes(out.toByteArray())
         } else {
             sendBytes(t.toByteArray())
-            isShiftPressed = false
+            session.keyModifiers = session.keyModifiers.consumeChord()
         }
     }
 
@@ -11294,6 +11432,8 @@ class AppViewModel @JvmOverloads constructor(
         val session = focusedTerminalSession ?: return
         if (!session.isConnected) return
         if (backspaces <= 0 && insert.isEmpty()) return
+        // Swipe-field edits are user typing too: re-attach the tail like typeText does.
+        reattachTailForUserInput(session)
         val out = ArrayList<Byte>(backspaces + insert.length)
         repeat(backspaces) { out.add(0x7F) }
         out.addAll(insert.toByteArray().toList())
@@ -11304,7 +11444,12 @@ class AppViewModel @JvmOverloads constructor(
         if (terminalReadOnly && !terminalKeyAllowedInReadOnly(key)) return
         val session = focusedTerminalSession ?: return
         if (!session.isConnected) return
+        // Same App Lock rule as typeText: sendBytes would drop the key, so don't spend modifiers.
+        if (isAppLocked) return
         pendingSwipeFlush?.invoke()
+        // Regular tmux shells page locally (see tryLocalPageForTmuxShell); consumed keys never
+        // reach the PTY, hardware keyboard included (it routes through here).
+        if (tryLocalPageForTmuxShell(session, key)) return
         val app = synchronized(session.emulator) { session.emulator.applicationCursorKeys }
         val seq = TerminalKeyEncoder.encode(
             key = key,
@@ -11314,46 +11459,79 @@ class AppViewModel @JvmOverloads constructor(
             ctrl = isCtrlPressed,
         )
         sendBytes(seq, navigationOnly = terminalReadOnly)
-        isCtrlPressed = false
-        isAltPressed = false
-        isShiftPressed = false
+        // The chord is spent: armed modifiers clear, latched ones stay on until tapped off.
+        session.keyModifiers = session.keyModifiers.consumeChord()
+        // A sent key is user input at the prompt: re-attach the tail unless a TUI owns the pane.
+        reattachTailForUserInput(session)
     }
 
     /**
-     * Touch scrolling should behave like a normal Android scroll view: the content tracks the finger
-     * against the local terminal buffer. Forwarding drags into tmux mouse-wheel copy-mode made the
-     * direction and bottom state feel inconsistent, so remote mouse-wheel scrolling is reserved for
-     * explicit key actions rather than ordinary touch scroll gestures.
+     * Whether wheel/drag gestures on [session] forward to the remote app instead of scrolling the
+     * local buffer: true when the pane's emulator has mouse reporting (?1000/?1002/?1003) or
+     * alternate scroll (?1007) on. Apps that ask for the mouse own the gesture; everyone else
+     * keeps the local scroll / [TuiScrollRouter] behaviour.
      */
-    fun terminalScrollForwardsToRemote(): Boolean = false
+    fun terminalScrollForwardsToRemote(): Boolean =
+        terminalScrollForwardsToRemoteFor(focusedTerminalSession)
 
-    fun terminalScrollForwardsToRemoteFor(session: ShellSession?): Boolean = false
+    fun terminalScrollForwardsToRemoteFor(session: ShellSession?): Boolean {
+        val s = session ?: return false
+        if (!s.isConnected) return false
+        return synchronized(s.emulator) {
+            s.emulator.mouseReportingActive || s.emulator.alternateScrollMode
+        }
+    }
 
     /**
-     * Forward a vertical scroll gesture to the remote as SGR (1006) mouse-wheel events. [wheelUp]
-     * picks wheel-up (button 64, scroll back into history) vs wheel-down (button 65). [ticks] is how
-     * many discrete wheel notches the gesture covered. Coordinates are 1-based; we report the gesture
-     * at the top-left cell, which is sufficient for tmux copy-mode scrolling (it scrolls the pane the
-     * pointer is over, and a single pane fills the view). No-ops for a non-tmux/disconnected session.
+     * Forward a vertical scroll gesture to the remote as mouse-wheel events. [wheelUp] picks
+     * wheel-up (button 64, scroll back into history) vs wheel-down (button 65); [ticks] is how
+     * many discrete wheel notches the gesture covered; [col]/[row] are the gesture's real
+     * 1-based cell coordinates. Encoding follows the emulator's modes: reporting gets SGR
+     * (?1006) or X10 sequences at ([col], [row]), alternate-scroll-only gets cursor keys. An
+     * explicit call with no mouse mode on keeps the legacy tmux copy-mode wheel (SGR), which is
+     * what key-action callers and tests rely on. Returns true when bytes were sent.
      */
-    fun terminalMouseWheel(wheelUp: Boolean, ticks: Int = 1) =
-        terminalMouseWheelFor(focusedTerminalSession, wheelUp, ticks)
+    fun terminalMouseWheel(wheelUp: Boolean, ticks: Int = 1, col: Int = 1, row: Int = 1) =
+        terminalMouseWheelFor(focusedTerminalSession, wheelUp, ticks, col, row)
 
-    fun terminalMouseWheelFor(session: ShellSession?, wheelUp: Boolean, ticks: Int = 1) {
-        val s = session ?: return
-        if (!s.isConnected || !s.persistent) return
+    fun terminalMouseWheelFor(
+        session: ShellSession?,
+        wheelUp: Boolean,
+        ticks: Int = 1,
+        col: Int = 1,
+        row: Int = 1,
+    ): Boolean {
+        val s = session ?: return false
+        if (!s.isConnected) return false
+        var reporting = false
+        var sgrEncoding = false
+        var alternateScroll = false
+        var appCursor = false
+        synchronized(s.emulator) {
+            reporting = s.emulator.mouseReportingActive
+            sgrEncoding = s.emulator.mouseSgrEncoding
+            alternateScroll = s.emulator.alternateScrollMode
+            appCursor = s.emulator.applicationCursorKeys
+        }
         // A wheel-up scroll puts tmux into copy-mode; remember it so the terminal can show the
         // jump-to-bottom control. Only ARM here, never clear: a wheel-down tick doesn't mean
         // copy-mode exited (tmux only leaves it at the very bottom of history), and drag gestures
         // routinely end with a tiny reversed delta — clearing on wheel-down made the control
         // vanish while the pane was still scrolled back. Cleared by jump-to-tail and typeText.
-        if (wheelUp) s.tmuxScrolledBack = true
-        val button = if (wheelUp) 64 else 65
-        val out = ArrayList<Byte>(ticks.coerceIn(1, 10) * 8)
-        // SGR mouse: ESC [ < button ; col ; row M   (M = press; wheel has no release).
-        val seq = "[<$button;1;1M".toByteArray()
-        repeat(ticks.coerceIn(1, 10)) { seq.forEach { out.add(it) } }
-        sendBytesTo(s, out.toByteArray())
+        if (wheelUp && s.persistent && (reporting || !alternateScroll)) s.tmuxScrolledBack = true
+        // Cap one call's burst; a fling's leftover ticks stay queued in the caller's pixel
+        // accumulator and drain on the next scroll events instead of flooding the app at once.
+        val cappedTicks = ticks.coerceIn(1, 20)
+        val bytes = when {
+            reporting -> MouseWheelSequences.encode(wheelUp, cappedTicks, col, row, sgrEncoding)
+            alternateScroll -> MouseWheelSequences.encodeAlternateScroll(wheelUp, cappedTicks, appCursor)
+            // Legacy explicit wheel (no mouse mode on): tmux copy-mode understands SGR wheel
+            // presses at the pane cell, as before.
+            else -> MouseWheelSequences.encode(wheelUp, cappedTicks, col, row, sgrEncoding = true)
+        }
+        if (bytes.isEmpty()) return false
+        sendBytesTo(s, bytes)
+        return true
     }
 
     /**
@@ -11364,14 +11542,17 @@ class AppViewModel @JvmOverloads constructor(
      * server for the pane's `#{alternate_on}`, cached briefly per session so a gesture costs at
      * most one side-channel query.
      */
-    suspend fun isPaneTuiActiveFor(session: ShellSession?): Boolean {
+    suspend fun isPaneTuiActiveFor(
+        session: ShellSession?,
+        maxAgeMs: Long = PANE_ALT_CACHE_MS,
+    ): Boolean {
         val s = session ?: return false
         if (!s.isConnected) return false
         if (!s.persistent || s.controlMode) {
             return synchronized(s.emulator) { s.emulator.isAlternateScreenActive() }
         }
         val now = System.currentTimeMillis()
-        if (now - s.paneAltCheckedAtMs < PANE_ALT_CACHE_MS) return s.paneAltActive
+        if (now - s.paneAltCheckedAtMs < maxAgeMs) return s.paneAltActive
         val creds = s.creds ?: return false
         val out = withContext(Dispatchers.IO) {
             runCatching { sshTransport.exec(creds, RemoteCommands.tmuxAlternateOnQuery(s.tmuxName)) }.getOrNull()
@@ -11388,6 +11569,92 @@ class AppViewModel @JvmOverloads constructor(
         if (!s.isConnected || count <= 0) return
         val key = if (up) "\u001B[5~" else "\u001B[6~"
         sendBytesTo(s, key.repeat(count).toByteArray())
+    }
+
+    /**
+     * Bumped whenever the ViewModel (not the pane's own gesture state) moves a session's
+     * viewport — typing re-attach and the local PageUp/PageDown trap below. The pane observes
+     * its own session's generation via [viewportSyncGenerationFor] and restores its Compose
+     * viewport state from the published [ShellSession.viewport], so both sides agree instead of
+     * the pane's next content change overwriting the ViewModel's move.
+     */
+    var terminalViewportSyncGeneration by mutableStateOf(0L)
+        private set
+
+    private val viewportSyncGenerations = mutableMapOf<String, Long>()
+
+    internal fun viewportSyncGenerationFor(session: ShellSession?): Long =
+        synchronized(viewportSyncGenerations) { viewportSyncGenerations[session?.id] ?: 0L }
+
+    private fun bumpViewportSync(session: ShellSession) {
+        synchronized(viewportSyncGenerations) {
+            viewportSyncGenerations[session.id] = (viewportSyncGenerations[session.id] ?: 0L) + 1L
+        }
+        terminalViewportSyncGeneration++
+    }
+
+    /**
+     * True when a full-screen TUI owns [session]'s pane *as far as input routing needs to know
+     * without a side-channel round trip*: emulator alt-screen for control/raw sessions, else the
+     * cached `#{alternate_on}` answer while it is fresh. A stale cache reads as "not owned" —
+     * callers that act on that (local PageUp trap) refresh the cache in the background.
+     */
+    private fun paneTuiOwnsForInput(session: ShellSession): Boolean {
+        if (!session.persistent || session.controlMode) {
+            return synchronized(session.emulator) { session.emulator.isAlternateScreenActive() }
+        }
+        val fresh = System.currentTimeMillis() - session.paneAltCheckedAtMs < PANE_ALT_CACHE_MS
+        return fresh && session.paneAltActive
+    }
+
+    /**
+     * User typing re-attaches the pane to the live tail (plain/local panes): the user is back at
+     * the prompt, so following streamed output there is what every terminal does — while remote
+     * output alone still never snaps a scrolled-up reader back. Skipped when a TUI owns the pane
+     * (the local viewport is not the TUI's scroll position). Publishes the tail position and
+     * bumps [terminalViewportSyncGeneration] so the pane's viewport state follows.
+     */
+    private fun reattachTailForUserInput(session: ShellSession) {
+        if (paneTuiOwnsForInput(session)) return
+        val view = session.viewport.get()
+        if (view.followTail) return
+        updateTerminalViewportFor(session, view.firstRow, view.rowCount, followTail = true)
+        bumpViewportSync(session)
+    }
+
+    /**
+     * PageUp/PageDown trap for regular tmux shells: at the live tail of a non-alt pane the keys
+     * must page the LOCAL viewport, not enter tmux as ESC[5~/6~ (which puts the pane into tmux
+     * copy-mode — the "jump button appears and lags behind" trap). Only regular attach is trapped:
+     * control mode and raw PTYs read the emulator's alt screen authoritatively, and there (plus
+     * alt-screen TUIs, plus a pane already in tmux copy-mode where PgDn should page/exit it)
+     * the keys keep going to the app. When the cached alt answer is stale the trap pages locally
+     * optimistically — on a real alt screen the local buffer has no extra rows, so the page
+     * clamps to a no-op — and refreshes the cache for the next press. Returns true when consumed.
+     */
+    private fun tryLocalPageForTmuxShell(session: ShellSession, key: TermKey): Boolean {
+        if (key != TermKey.PAGE_UP && key != TermKey.PAGE_DOWN) return false
+        if (!session.persistent || session.controlMode || session.tmuxScrolledBack) return false
+        if (paneTuiOwnsForInput(session)) return false
+        val view = session.viewport.get()
+        val pageRows = view.rowCount.coerceAtLeast(1)
+        val total = synchronized(session.emulator) { session.emulator.rowCount() }
+        val maxFirst = (total - pageRows).coerceAtLeast(0)
+        val current = if (view.followTail) maxFirst else view.firstRow.coerceIn(0, maxFirst)
+        val next = if (key == TermKey.PAGE_UP) {
+            (current - pageRows).coerceIn(0, maxFirst)
+        } else {
+            (current + pageRows).coerceIn(0, maxFirst)
+        }
+        updateTerminalViewportFor(session, next, pageRows, followTail = next == maxFirst)
+        bumpViewportSync(session)
+        // Spend the chord like a sent key would (hardware modifiers were armed for this press).
+        session.keyModifiers = session.keyModifiers.consumeChord()
+        val fresh = System.currentTimeMillis() - session.paneAltCheckedAtMs < PANE_ALT_CACHE_MS
+        if (!fresh) {
+            safeScope.launch { isPaneTuiActiveFor(session, maxAgeMs = 0L) }
+        }
+        return true
     }
 
     /**
@@ -19963,13 +20230,16 @@ class AppViewModel @JvmOverloads constructor(
             repository.deleteSetting("biometrics_enabled")
             repository.deleteSetting("pin_failed_attempts")
             repository.deleteSetting("pin_locked_until")
+            repository.deleteSetting(PIN_LOCKOUT_ELAPSED_KEY)
+            repository.deleteSetting(PIN_LOCKOUT_BOOT_KEY)
             savedPin = null
+            pinStorageUnreadable = false
             isAppLockEnabled = false
             useBiometrics = false
             isAppLocked = false
             appLockGrace.close()
             failedPinAttempts = 0
-            pinLockedUntilMs = 0L
+            pinLockout = null
         }
     }
 

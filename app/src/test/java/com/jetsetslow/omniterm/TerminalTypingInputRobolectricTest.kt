@@ -106,6 +106,40 @@ class TerminalTypingInputRobolectricTest {
         assertEquals(expected, drain(second))
     }
 
+    @Test fun latchedCtrlStaysAcrossChordsUntilTappedOffWhileArmedClearsAfterOne() = exercise {
+        model.doubleTapKeyModifier(StickyModifier.CTRL)
+        assertEquals(StickyModifierState.LATCHED, model.keyModifierState(StickyModifier.CTRL))
+        model.typeText("c")
+        model.typeText("c")
+        assertEquals("\u0003\u0003", drain(first))
+        assertEquals("latched Ctrl survives its chords", StickyModifierState.LATCHED, model.keyModifierState(StickyModifier.CTRL))
+
+        model.tapKeyModifier(StickyModifier.CTRL)
+        assertEquals(StickyModifierState.OFF, model.keyModifierState(StickyModifier.CTRL))
+        model.typeText("c")
+        assertEquals("c", drain(first))
+
+        // A single tap still arms a one-shot modifier that its next chord spends.
+        model.tapKeyModifier(StickyModifier.CTRL)
+        model.typeText("c")
+        model.typeText("c")
+        assertEquals("\u0003c", drain(first))
+
+        // Latching is per modifier: latched Shift survives repeated modified keys.
+        model.doubleTapKeyModifier(StickyModifier.SHIFT)
+        model.sendKey(TermKey.UP)
+        model.sendKey(TermKey.UP)
+        assertEquals("\u001B[1;2A\u001B[1;2A", drain(first))
+        assertEquals(StickyModifierState.LATCHED, model.keyModifierState(StickyModifier.SHIFT))
+
+        // Double-tapping a latched modifier turns it off, and read-only clears any latch.
+        model.doubleTapKeyModifier(StickyModifier.SHIFT)
+        assertEquals(StickyModifierState.OFF, model.keyModifierState(StickyModifier.SHIFT))
+        model.doubleTapKeyModifier(StickyModifier.CTRL)
+        model.updateTerminalReadOnly(true)
+        assertEquals(StickyModifierState.OFF, model.keyModifierState(StickyModifier.CTRL))
+    }
+
     @Test fun eachReceiverUsesItsOwnBracketedPasteAndTmuxPane() = exercise {
         all()
         second.emulator.feed("\u001B[?2004h".toByteArray())
@@ -116,6 +150,24 @@ class TerminalTypingInputRobolectricTest {
         assertEquals("ab", drain(first))
         val expected = bracketedPastePayload("ab", true).toByteArray()
         assertEquals(TmuxControlCommands.sendKeysHex("%7", expected).joinToString("") { "$it\n" }, drain(second))
+    }
+
+    @Test fun inputTypedDuringControlPaneSwitchQueuesForTheNewPaneNotThePrevious() = exercise {
+        first.controlMode = true
+        first.controlReady = true
+        first.activePaneId = "%0"
+        model.typeText("old")
+        assertEquals(TmuxControlCommands.sendKeysHex("%0", "old".toByteArray()).joinToString("") { "$it\n" }, drain(first))
+        // The switch begins: controlReady flips off under the pending-input lock, and the refresh
+        // has not resolved the new pane yet. Input now must queue, never encode for "%0" again.
+        first.controlReady = false
+        model.typeText("new")
+        assertEquals("", drain(first))
+        first.activePaneId = "%1"
+        model.javaClass.getDeclaredMethod("flushPendingControlInput", ShellSession::class.java, String::class.java)
+            .apply { isAccessible = true }.invoke(model, first, "%1")
+        assertTrue(first.controlReady)
+        assertEquals(TmuxControlCommands.sendKeysHex("%1", "new".toByteArray()).joinToString("") { "$it\n" }, drain(first))
     }
 
     @Test fun aReceiverStillWritingAnEarlierPasteDoesNotLoseTheNextPaste() = exercise {
@@ -204,6 +256,31 @@ class TerminalTypingInputRobolectricTest {
         model.typeText("single")
         assertEquals("single", drain(first))
         assertEquals("", drain(second))
+    }
+
+    @Test fun appLockCancelsPendingPasteWithTheSameFeedbackAsFocusChange() = exercise {
+        all()
+        model.pasteText("one\ntwo")
+        assertNotNull(model.pendingTerminalPaste)
+        model.isAppLocked = true
+        assertNull(model.pendingTerminalPaste)
+        assertEquals("Paste cancelled. Nothing was sent.", first.pasteFeedback?.message)
+        assertEquals(false, first.pasteFeedback?.busy)
+        model.isAppLocked = false
+    }
+
+    @Test fun armedModifiersAreNotSpentWhileAppLocked() = exercise {
+        model.tapKeyModifier(StickyModifier.CTRL)
+        assertEquals(StickyModifierState.ARMED, model.keyModifierState(StickyModifier.CTRL))
+        model.isAppLocked = true
+        model.typeText("c")
+        model.sendKey(TermKey.UP)
+        assertEquals("", drain(first))
+        assertEquals("locked input must not spend the chord", StickyModifierState.ARMED, model.keyModifierState(StickyModifier.CTRL))
+        model.isAppLocked = false
+        model.typeText("c")
+        assertEquals("\u0003", drain(first))
+        assertEquals(StickyModifierState.OFF, model.keyModifierState(StickyModifier.CTRL))
     }
 
     @Test fun restartingUiWithKeptAliveShellsTurnsTypingOff() = exercise {

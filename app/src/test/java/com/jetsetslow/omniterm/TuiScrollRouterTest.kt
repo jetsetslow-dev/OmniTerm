@@ -117,4 +117,70 @@ class TuiScrollRouterTest {
         // pagePx clamps to 1px: 5px = 5 pages, capped at 3.
         assertEquals(Action.Pages(up = true, count = 3), action)
     }
+
+    @Test
+    fun firstPageEarnsAtFirstPageThresholdThenFullPages() {
+        val router = TuiScrollRouter()
+        router.onDelta(15f, pagePx, firstPagePx = 20f)
+        // 15px buffered is below the 2-row first-page threshold: no page yet.
+        assertEquals(Action.Pages(up = true, count = 0), router.resolve(true, pagePx, firstPagePx = 20f))
+        // Crossing 20px accumulated earns the first page immediately.
+        assertEquals(Action.Pages(up = true, count = 1), router.onDelta(10f, pagePx, firstPagePx = 20f))
+        // Later pages need the full pagePx again (5px remainder + 95px = one page).
+        assertEquals(Action.Pages(up = true, count = 1), router.onDelta(95f, pagePx, firstPagePx = 20f))
+    }
+
+    @Test
+    fun finishFlushesSubPageRemainderAsOnePage() {
+        val router = TuiScrollRouter()
+        router.onDelta(150f, pagePx, firstPagePx = 20f)
+        // First page at 20px, second at +100px: 2 pages, 30px remainder.
+        assertEquals(Action.Pages(up = true, count = 2), router.resolve(true, pagePx, firstPagePx = 20f))
+        assertEquals(Action.Pages(up = true, count = 0), router.onDelta(10f, pagePx, firstPagePx = 20f))
+        // Gesture ends with 40px accumulated: flush it as one page instead of dropping it.
+        assertEquals(Action.Pages(up = true, count = 1), router.finish(pagePx, firstPagePx = 20f))
+        assertTrue(router.isIdle)
+    }
+
+    @Test
+    fun finishBelowFirstThresholdEmitsNothing() {
+        val router = TuiScrollRouter()
+        router.onDelta(130f, pagePx, firstPagePx = 20f)
+        assertEquals(Action.Pages(up = true, count = 2), router.resolve(true, pagePx, firstPagePx = 20f))
+        // 10px remainder is below the 2-row slop: nothing to flush.
+        assertEquals(Action.Pages(up = true, count = 0), router.finish(pagePx, firstPagePx = 20f))
+        assertTrue(router.isIdle)
+    }
+
+    @Test
+    fun finishWhilePendingReplaysBufferedLocally() {
+        val router = TuiScrollRouter()
+        router.onDelta(33f, pagePx, firstPagePx = 20f)
+        assertEquals(Action.Local(33f), router.finish(pagePx, firstPagePx = 20f))
+        assertTrue(router.isIdle)
+    }
+
+    @Test
+    fun optimisticReplayThenLateTuiAnswerSwitchesMidGesture() {
+        val router = TuiScrollRouter()
+        router.onDelta(40f, pagePx, firstPagePx = 20f)
+        router.onDelta(25f, pagePx, firstPagePx = 20f)
+        // Slop timeout: buffered pixels replay locally at once; deltas keep flowing locally.
+        assertEquals(Action.Local(65f), router.replayBufferedLocally())
+        assertEquals(Action.Local(10f), router.onDelta(10f, pagePx, firstPagePx = 20f))
+        // The late answer says TUI: the rest of this same gesture pages instead.
+        assertEquals(Action.Pages(up = true, count = 0), router.resolve(true, pagePx, firstPagePx = 20f))
+        assertTrue(router.routedToTui)
+        assertEquals(Action.Pages(up = true, count = 1), router.onDelta(25f, pagePx, firstPagePx = 20f))
+    }
+
+    @Test
+    fun optimisticReplayLateShellAnswerStaysLocal() {
+        val router = TuiScrollRouter()
+        router.onDelta(30f, pagePx, firstPagePx = 20f)
+        assertEquals(Action.Local(30f), router.replayBufferedLocally())
+        assertEquals(Action.Pages(up = true, count = 0), router.resolve(false, pagePx, firstPagePx = 20f))
+        assertFalse(router.routedToTui)
+        assertEquals(Action.Local(5f), router.onDelta(5f, pagePx, firstPagePx = 20f))
+    }
 }

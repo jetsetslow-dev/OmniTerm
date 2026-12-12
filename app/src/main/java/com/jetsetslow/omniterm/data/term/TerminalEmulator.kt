@@ -91,6 +91,20 @@ class TerminalEmulator(
     private var cursorVisible = true
     var applicationCursorKeys = false; private set
     var bracketedPasteMode = false; private set
+    /** DECSET ?1000: normal mouse tracking (press/release reporting). */
+    var mouseNormalTracking = false; private set
+    /** DECSET ?1002: button-event tracking (press/release + drag motion while pressed). */
+    var mouseButtonEventTracking = false; private set
+    /** DECSET ?1003: any-event tracking (all motion reporting). */
+    var mouseAnyEventTracking = false; private set
+    /** DECSET ?1006: SGR mouse encoding (ESC[<b;x;yM); without it reporting falls back to X10. */
+    var mouseSgrEncoding = false; private set
+    /** DECSET ?1007: alternate scroll (wheel events become cursor up/down keys). */
+    var alternateScrollMode = false; private set
+
+    /** True when any mouse-reporting mode (?1000/?1002/?1003) is on: wheel gestures belong to the app. */
+    val mouseReportingActive: Boolean
+        get() = mouseNormalTracking || mouseButtonEventTracking || mouseAnyEventTracking
 
     // modes
     /** DECAWM: text reaching the right edge continues on the next row. */
@@ -161,6 +175,8 @@ class TerminalEmulator(
         curRow = 0; curCol = 0; wrapPending = false
         resetPen()
         cursorVisible = true; applicationCursorKeys = false; bracketedPasteMode = false
+        mouseNormalTracking = false; mouseButtonEventTracking = false; mouseAnyEventTracking = false
+        mouseSgrEncoding = false; alternateScrollMode = false
         autoWrap = true; insertMode = false; originMode = false
         charsets.fill(Charset.ASCII); shiftedSet = 0
         lastGraphic = -1
@@ -807,6 +823,13 @@ class TerminalEmulator(
                 6 -> { originMode = enable; moveCursorAddressed(0, 0) }
                 7 -> autoWrap = enable
                 2004 -> bracketedPasteMode = enable
+                // Mouse reporting modes are tracked (not acted on here): the UI layer reads them
+                // to decide whether wheel/drag gestures forward mouse sequences to the app.
+                1000 -> mouseNormalTracking = enable
+                1002 -> mouseButtonEventTracking = enable
+                1003 -> mouseAnyEventTracking = enable
+                1006 -> mouseSgrEncoding = enable
+                1007 -> alternateScrollMode = enable
                 // 47/1047 switch buffers only — they must NOT restore the cursor (that is 1048's
                 // job, and 1049's as a combined op). xterm also requires clearing the alternate
                 // buffer before 1047 switches back, so its content can't leak into a later entry.
@@ -903,6 +926,8 @@ class TerminalEmulator(
         cursorVisible = true
         autoWrap = true; insertMode = false; originMode = false
         applicationCursorKeys = false
+        mouseNormalTracking = false; mouseButtonEventTracking = false; mouseAnyEventTracking = false
+        mouseSgrEncoding = false; alternateScrollMode = false
         scrollTop = 0; scrollBottom = rows - 1
         resetPen()
         charsets.fill(Charset.ASCII); shiftedSet = 0
@@ -1583,5 +1608,55 @@ data class TerminalSnapshot(
 ) {
     companion object {
         val EMPTY = TerminalSnapshot(emptyList(), 0, 0, true, 80, 0, 0)
+    }
+}
+
+/**
+ * Encodes wheel gestures as the byte sequences a remote app (or tmux) expects, from the mouse
+ * modes tracked by [TerminalEmulator]. Pure protocol encoding only — the caller decides when a
+ * gesture forwards here instead of scrolling locally, computes the 1-based cell coordinates of
+ * the gesture, and caps [ticks] per call.
+ */
+object MouseWheelSequences {
+
+    /**
+     * Mouse-reporting wheel presses: button 64 = wheel up, 65 = wheel down, one press per tick.
+     * SGR encoding (?1006): `ESC[<b;col;rowM` (press only; wheel has no release). X10 fallback:
+     * `ESC[M` followed by button/col/row bytes offset by 32, so coordinates clamp to 223.
+     */
+    fun encode(wheelUp: Boolean, ticks: Int, col: Int, row: Int, sgrEncoding: Boolean): ByteArray {
+        val count = ticks.coerceAtLeast(0)
+        if (count == 0) return ByteArray(0)
+        val button = if (wheelUp) 64 else 65
+        val out = ArrayList<Byte>(count * 8)
+        if (sgrEncoding) {
+            val seq = "\u001B[<$button;${col.coerceAtLeast(1)};${row.coerceAtLeast(1)}M"
+                .toByteArray(Charsets.US_ASCII)
+            repeat(count) { seq.forEach { out.add(it) } }
+        } else {
+            val cx = col.coerceIn(1, 223) + 32
+            val cy = row.coerceIn(1, 223) + 32
+            val cb = button + 32
+            repeat(count) {
+                out.add(0x1B); out.add('['.code.toByte()); out.add('M'.code.toByte())
+                out.add(cb.toByte()); out.add(cx.toByte()); out.add(cy.toByte())
+            }
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * Alternate scroll (?1007): each wheel tick is one cursor key — Up for wheel-up, Down for
+     * wheel-down — in application-cursor form (SS3) when DECCKM (?1) is on, CSI form otherwise.
+     */
+    fun encodeAlternateScroll(wheelUp: Boolean, ticks: Int, applicationCursorKeys: Boolean): ByteArray {
+        val count = ticks.coerceAtLeast(0)
+        if (count == 0) return ByteArray(0)
+        val letter = if (wheelUp) 'A' else 'B'
+        val seq = (if (applicationCursorKeys) "\u001BO$letter" else "\u001B[$letter")
+            .toByteArray(Charsets.US_ASCII)
+        val out = ArrayList<Byte>(count * seq.size)
+        repeat(count) { seq.forEach { out.add(it) } }
+        return out.toByteArray()
     }
 }

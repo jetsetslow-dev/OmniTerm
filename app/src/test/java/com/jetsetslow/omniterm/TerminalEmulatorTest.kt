@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.term.MouseWheelSequences
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -604,5 +605,77 @@ class TerminalEmulatorTest {
                 assertEquals(columns, snapshot.cols)
             }
         }
+    }
+
+    /** DECSET/DECRST ?1000/?1002/?1003/?1006/?1007 are tracked; reset and DECSTR clear them. */
+    @Test
+    fun mouseModesTrackDecSetDecRstResetAndSoftReset() {
+        val e = TerminalEmulator(80, 24)
+        assertFalse(e.mouseReportingActive)
+        assertFalse(e.mouseSgrEncoding)
+        assertFalse(e.alternateScrollMode)
+        e.feedStr("${esc}[?1000h")
+        assertTrue(e.mouseNormalTracking)
+        assertTrue(e.mouseReportingActive)
+        assertFalse(e.mouseButtonEventTracking)
+        e.feedStr("${esc}[?1002;1006h")
+        assertTrue(e.mouseButtonEventTracking)
+        assertTrue(e.mouseSgrEncoding)
+        e.feedStr("${esc}[?1007h")
+        assertTrue(e.alternateScrollMode)
+        e.feedStr("${esc}[?1000l")
+        assertFalse(e.mouseNormalTracking)
+        assertTrue(e.mouseReportingActive) // 1002 still on
+        e.feedStr("${esc}[?1002;1003l")
+        assertFalse(e.mouseReportingActive)
+        assertFalse(e.mouseButtonEventTracking)
+        assertFalse(e.mouseAnyEventTracking)
+        assertTrue(e.mouseSgrEncoding) // unchanged by other modes' resets
+        e.feedStr("${esc}[?1003h")
+        assertTrue(e.mouseAnyEventTracking)
+        assertTrue(e.mouseReportingActive)
+        e.feedStr("${esc}[!p") // DECSTR soft reset
+        assertFalse(e.mouseReportingActive)
+        assertFalse(e.mouseSgrEncoding)
+        assertFalse(e.alternateScrollMode)
+        e.feedStr("${esc}[?1000;1006;1007h")
+        assertTrue(e.mouseReportingActive)
+        e.reset()
+        assertFalse(e.mouseReportingActive)
+        assertFalse(e.mouseSgrEncoding)
+        assertFalse(e.alternateScrollMode)
+    }
+
+    /** SGR wheel encoding carries real 1-based coordinates and one press per tick. */
+    @Test
+    fun mouseWheelSequencesEncodeSgrWithCoordinatesAndTicks() {
+        val up = MouseWheelSequences.encode(wheelUp = true, ticks = 2, col = 5, row = 3, sgrEncoding = true)
+        assertEquals("${esc}[<64;5;3M${esc}[<64;5;3M", up.decodeToString())
+        val down = MouseWheelSequences.encode(wheelUp = false, ticks = 1, col = 1, row = 24, sgrEncoding = true)
+        assertEquals("${esc}[<65;1;24M", down.decodeToString())
+        assertEquals(0, MouseWheelSequences.encode(true, 0, 5, 3, sgrEncoding = true).size)
+    }
+
+    /** Without ?1006 the X10 fallback is ESC[M plus button/col/row bytes offset by 32. */
+    @Test
+    fun mouseWheelSequencesFallBackToX10WithoutSgr() {
+        val bytes = MouseWheelSequences.encode(wheelUp = true, ticks = 1, col = 5, row = 3, sgrEncoding = false)
+        assertEquals(listOf(0x1B, '['.code, 'M'.code, 64 + 32, 5 + 32, 3 + 32), bytes.map { it.toInt() and 0xFF })
+        val clamped = MouseWheelSequences.encode(wheelUp = false, ticks = 1, col = 300, row = 999, sgrEncoding = false)
+        assertEquals(listOf(0x1B, '['.code, 'M'.code, 65 + 32, 223 + 32, 223 + 32), clamped.map { it.toInt() and 0xFF })
+    }
+
+    /** Alternate scroll (?1007): one cursor key per tick, SS3 form under DECCKM, CSI otherwise. */
+    @Test
+    fun alternateScrollSequencesAreCursorKeysPerTick() {
+        assertEquals(
+            "${esc}[A${esc}[A",
+            MouseWheelSequences.encodeAlternateScroll(true, 2, applicationCursorKeys = false).decodeToString(),
+        )
+        assertEquals(
+            "${esc}OB",
+            MouseWheelSequences.encodeAlternateScroll(false, 1, applicationCursorKeys = true).decodeToString(),
+        )
+        assertEquals(0, MouseWheelSequences.encodeAlternateScroll(true, 0, false).size)
     }
 }
