@@ -2683,7 +2683,12 @@ private fun SavedHostTargetPicker(
     // HostRoute.tunnelNow): the tunnel address only while the tunnel is the way there —
     // on a Wi-Fi it is not needed on, the direct host. Re-resolved when the Wi-Fi changes.
     val wifi by CurrentWifi.state.collectAsStateWithLifecycle()
-    var effectiveById by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    // Seeded synchronously from the direct addresses (known at once), then refined
+    // asynchronously by tunnel resolution below: an empty start flipped the picker's
+    // highlight a beat after it composed.
+    var effectiveById by remember(servers, wifi) {
+        mutableStateOf(servers.associate { it.id to it.host })
+    }
     SafeLaunchedEffect(servers, wifi) {
         effectiveById = servers.associate { it.id to viewModel.effectiveHostAddress(it) }
     }
@@ -3110,10 +3115,9 @@ private fun WolTab(viewModel: AppViewModel) {
                         onValueChange = { secureOnPassword = it },
                         label = stringResource(R.string.wol_secure_on_password),
                         modifier = Modifier.fillMaxWidth(),
+                        isError = secureOnFieldError != null,
+                        supportingText = secureOnFieldError?.let { error -> { Text(error) } },
                     )
-                    secureOnFieldError?.let { error ->
-                        Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                    }
                     OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
                     saveError?.let { error ->
                         Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)

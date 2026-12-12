@@ -1519,6 +1519,7 @@ internal fun NetworkShareDialog(
                 tunnelHost = tunnelHost,
                 lastChecked = seed.lastChecked,
                 lastStatus = seed.lastStatus,
+                draftKey = seed.draftKey,
             ),
         )
     }

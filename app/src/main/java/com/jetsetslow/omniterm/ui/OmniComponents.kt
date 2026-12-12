@@ -1246,6 +1246,8 @@ fun OmniPasswordField(
     onValueChange: (String) -> Unit,
     label: String,
     modifier: Modifier = Modifier,
+    isError: Boolean = false,
+    supportingText: (@Composable () -> Unit)? = null,
 ) {
     var visible by remember { mutableStateOf(false) }
     OmniSecretField(
@@ -1253,6 +1255,8 @@ fun OmniPasswordField(
         onValueChange = onValueChange,
         label = { Text(label) },
         modifier = modifier,
+        isError = isError,
+        supportingText = supportingText,
         visible = visible,
         trailingIcon = {
             IconButton(onClick = { visible = !visible }) {

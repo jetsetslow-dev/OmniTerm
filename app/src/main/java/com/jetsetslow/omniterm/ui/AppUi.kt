@@ -2525,7 +2525,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             TextButton(onClick = { viewModel.selectAllServers() }) { Text(stringResource(R.string.select_all)) }
                             TextButton(
                                 enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
-                                onClick = { showBulkEditDialog = true },
+                                onClick = { viewModel.openBulkEditDialog() },
                                 modifier = Modifier.testTag("bulk.edit"),
                             ) { Text(stringResource(R.string.bulk_edit_hosts)) }
                             TextButton(
@@ -3376,7 +3376,7 @@ fun ServersMainView(viewModel: AppViewModel) {
             AlertDialog(
                 onDismissRequest = {
                     if (viewModel.bulkEditRunning) viewModel.cancelBulkEdit()
-                    showBulkEditDialog = false
+                    viewModel.closeBulkEditDialog()
                 },
                 title = { Text(stringResource(R.string.bulk_edit_title)) },
                 text = {
@@ -3590,7 +3590,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                     compression = compressionChoice,
                                     agentForwarding = agentForwardingChoice,
                                 ),
-                                onFinished = { showBulkEditDialog = false },
+                                onFinished = { viewModel.closeBulkEditDialog() },
                             )
                             // The dialog stays open with progress while the run applies; it
                             // closes from onFinished (all saved or some skipped — the skipped
@@ -3603,7 +3603,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                     TextButton(
                         onClick = {
                             if (viewModel.bulkEditRunning) viewModel.cancelBulkEdit()
-                            showBulkEditDialog = false
+                            viewModel.closeBulkEditDialog()
                         },
                     ) { Text(stringResource(R.string.cancel)) }
                 },

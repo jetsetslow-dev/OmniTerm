@@ -223,6 +223,9 @@ class AutomationNewTokenDraft {
     val hostIds: SnapshotStateList<Int> = mutableStateListOf()
     val authenticatingState = mutableStateOf(false)
     var authenticating by authenticatingState
+    /** Why making the token failed, shown in the dialog that stays open for a retry. */
+    val errorTextState = mutableStateOf<String?>(null)
+    var errorText by errorTextState
 }
 
 /**

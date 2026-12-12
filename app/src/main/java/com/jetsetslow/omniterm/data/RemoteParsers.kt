@@ -1279,7 +1279,15 @@ object RemoteCommands {
         }
     }
 
-    /** Zip listings: raw names from `unzip -Z1`, or the columnar `unzip -l` table when that is all the host's unzip prints. */
+    /**
+     * Zip listings: raw names from `unzip -Z1`, or the columnar `unzip -l` table when that is all
+     * the host's unzip prints. Both readings are taken and unioned, never chosen between by
+     * content: with `-Z1` output a crafted filename that merely looks like a table row made the
+     * table reading non-empty, and every other raw name — `../../evil` included — vanished from
+     * validation. The union costs only the table's chrome lines (`Archive:` header, separators,
+     * the `N files` footer) as harmless extra pseudo-entries, which [archiveEntryRefusal] passes
+     * (none of them escapes) while any real entry from either reading is still judged.
+     */
     private fun parseZipListing(lines: List<String>): List<ArchiveEntry> {
         val tableEntry = Regex("""^\s*\d+\s+\S+\s+\d+(?:\s+\d+%)?\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?:\s+[0-9a-fA-F]+)?\s+(.+)$""")
         // The plainer `unzip -l` table (Length, Date, Time, Name — no Method/Size columns).
@@ -1288,7 +1296,8 @@ object RemoteCommands {
             tableEntry.matchEntire(line)?.groupValues?.get(1)
                 ?: plainTableEntry.matchEntire(line)?.groupValues?.get(1)
         }
-        val names = if (fromTable.isNotEmpty()) fromTable else lines.filterNot { it.startsWith(ARCHIVE_LINK_PREFIX) }
+        val rawNames = lines.filterNot { it.startsWith(ARCHIVE_LINK_PREFIX) || it.isEmpty() }
+        val names = (rawNames + fromTable).distinct()
         val links = lines.filter { it.startsWith(ARCHIVE_LINK_PREFIX) }
             .map { ArchiveEntry(it.removePrefix(ARCHIVE_LINK_PREFIX).trim(), isLink = true) }
         return names.map { ArchiveEntry(it) } + links

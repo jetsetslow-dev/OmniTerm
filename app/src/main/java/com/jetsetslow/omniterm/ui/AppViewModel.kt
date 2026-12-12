@@ -72,10 +72,14 @@ import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
 import com.jetsetslow.omniterm.data.shares.CappedByteArrayOutputStream
 import com.jetsetslow.omniterm.data.shares.CappedOutputStream
 import com.jetsetslow.omniterm.data.shares.TEXT_EDITOR_MAX_BYTES
+import com.jetsetslow.omniterm.data.carryUnreadableFlagFrom
 import com.jetsetslow.omniterm.data.decodeBookmarkPaths
 import com.jetsetslow.omniterm.data.encodeBookmarkPaths
 import com.jetsetslow.omniterm.data.shares.commitBackupDestName
+import com.jetsetslow.omniterm.data.shares.commitBackupSiblingName
+import com.jetsetslow.omniterm.data.shares.decodeBase64Strict
 import com.jetsetslow.omniterm.data.shares.decodeUtf8Strict
+import com.jetsetslow.omniterm.data.shares.editorOpenRefusal
 import com.jetsetslow.omniterm.data.shares.downloadTextForEditor
 import com.jetsetslow.omniterm.data.shares.isCommitBackupFor
 import com.jetsetslow.omniterm.data.shares.knownStagedFilePaths
@@ -166,8 +170,11 @@ private const val WIDGET_REFRESH_MIN_MS = 60_000L
 /**
  * The one bounded forwarding-retry slot persisted across process death (see forwardAlert):
  * the event being delivered, how many sends it has had, when its next retry is due, and how
- * its last send went. A new forwarded alert replaces the slot — at most one delivery is ever
- * resumed after a restart, and never more sends than [ALERT_FORWARD_RETRY_DELAYS_MS] allows.
+ * its last send went. Deliveries are serialized (see deliverForwarding), so the slot holds
+ * the one delivery in flight and a later event's turn comes after it — at most one delivery
+ * is ever resumed after a restart, and never more sends than
+ * [ALERT_FORWARD_RETRY_DELAYS_MS] allows. Device-local ([DEVICE_LOCAL_SETTINGS]): a pending
+ * retry belongs to this phone's delivery, not to a restored backup's.
  */
 internal const val FORWARD_PENDING_SETTING = "alert_forward_pending"
 
@@ -232,6 +239,16 @@ internal enum class LocalPageDecision { LOCAL, REMOTE }
  */
 internal fun decideLocalPage(cacheFresh: Boolean, paneActive: Boolean, answerKnown: Boolean): LocalPageDecision =
     if ((cacheFresh || answerKnown) && paneActive) LocalPageDecision.REMOTE else LocalPageDecision.LOCAL
+
+/**
+ * Awaits [deferred] for at most [timeoutMs], or null on timeout. The deferred runs in its own
+ * scope (not as a child of the awaiting coroutine), so the timeout abandons only the WAIT:
+ * the computation still completes and its side effects (a cache stamp) still land for the
+ * next caller. Awaiting a child instead let the timeout cancel the work itself, so a slow
+ * answer (>120 ms) never refreshed the cache it was fetched for.
+ */
+internal suspend fun <T> awaitDeferredBriefly(deferred: Deferred<T>, timeoutMs: Long): T? =
+    withTimeoutOrNull(timeoutMs) { deferred.await() }
 
 /** What one pointer gesture becomes in a pane: a mouse event for the app, or local behaviour. */
 enum class MouseGestureRoute { LOCAL, PRESS_RELEASE, MOTION }
@@ -527,6 +544,42 @@ const val TRANSFER_CANCELLED_AFTER_LANDING_MESSAGE = "Cancelled after landing"
 /** Cap on recursive SFTP search hits so a broad pattern can't flood the UI. */
 private const val SFTP_SEARCH_MAX_HITS = 200
 
+/**
+ * The recursive-search script: `find -print0` piped through a small python3 reader that caps
+ * the hits, type-tags each (`d`/`f` + tab + path, NUL-separated — see parseFindZeroHits) and
+ * streams. The old `while IFS= read -r -d ''` loop is bash-only: under the `sh -c` sudo wrap
+ * (and dash login shells) it never ran, so a sudo search silently returned nothing. A host
+ * without python3 gets [RemoteCommands.FIND_READER_MISSING_MARKER] and the search refuses
+ * loudly instead — never an empty success. Top-level internal so the JVM test can execute the
+ * generated script under a real `sh`.
+ */
+internal fun sftpFindSearchScript(base: String, pattern: String): String {
+    val reader = """
+        import sys, os
+        limit = ${SFTP_SEARCH_MAX_HITS + 1}
+        count = 0
+        pending = b""
+        out = sys.stdout.buffer
+        while count < limit:
+            chunk = os.read(0, 65536)
+            if not chunk:
+                break
+            parts = (pending + chunk).split(b"\x00")
+            pending = parts.pop()
+            for path in parts:
+                if not path:
+                    continue
+                count += 1
+                out.write((b"d" if os.path.isdir(path) else b"f") + b"\t" + path + b"\x00")
+                out.flush()
+                if count >= limit:
+                    sys.exit(0)
+    """.trimIndent()
+    return "if command -v python3 >/dev/null 2>&1; then " +
+        "find ${RemoteCommands.shellQuote(base)} -iname ${RemoteCommands.shellQuote(pattern)} -print0 2>/dev/null | python3 -c '$reader'; " +
+        "else printf '%s\\n' '${RemoteCommands.FIND_READER_MISSING_MARKER}'; fi"
+}
+
 /** Folder-size pass: directories sized per listing, and its overall deadline (see enrichSftpFolderSizes). */
 private const val FOLDER_SIZE_MAX_DIRS = 50
 private const val FOLDER_SIZE_ENRICH_TIMEOUT_MS = 15_000L
@@ -743,7 +796,13 @@ internal data class BulkHostEdit(
         if (tunnelTouched) {
             edited = edited.copy(tunnelId = tunnelId, tunnelHost = "")
         }
-        return edited
+        // copy() reset the @Ignore unreadable flag: re-carry it from the source row. The
+        // credential branches above are a password REPLACEMENT even when the new value is
+        // also null (a flagged row reads its unreadable password as null), so they clear it
+        // explicitly rather than by value comparison.
+        val carried = edited.carryUnreadableFlagFrom(srv)
+        if (credentialProfileId != null || credentialKeyAlias != null) carried.authPasswordUnreadable = false
+        return carried
     }
 }
 
@@ -1838,6 +1897,7 @@ internal val DEVICE_LOCAL_SETTINGS = setOf(
     PIN_LOCKOUT_ELAPSED_KEY, PIN_LOCKOUT_BOOT_KEY,
     Automation.SETTING_ENABLED,
     AlertRunbooks.COOLDOWN_SETTING,
+    FORWARD_PENDING_SETTING,
     FLEET_PRESET_TOMBSTONES, HOMELAB_PRESET_TOMBSTONES,
 ) + McpSettings.ALL
 
@@ -2104,6 +2164,11 @@ class AppViewModel @JvmOverloads constructor(
     // Eagerly, not WhileSubscribed: background paths (shortcuts, notifications, non-UI callers)
     // read this value with no screen collecting it, and a stopped upstream froze the list at its
     // last emission — a deleted host stayed visible and per-host state keyed off stale rows.
+    // Eagerly, deliberately: the host list (and everything keyed off it — telemetry, selection,
+    // widgets) must be populated before first composition, and a Lazily-started flow would
+    // flash an empty fleet and race the cold-start paths that read it. The cost is accepted:
+    // the servers query runs from ViewModel creation even if no screen ever collects it, one
+    // indexed table scan per emission, in exchange for never showing a wrong empty state.
     val servers = repository.serversFlow.stateIn(safeScope, SharingStarted.Eagerly, emptyList())
 
     /** Whether any server is configured, for gates that must not subscribe the scaffold to list churn. */
@@ -6574,7 +6639,26 @@ class AppViewModel @JvmOverloads constructor(
      * it lands or finally fails — so process death mid-retry drops nothing silently: the next
      * start surfaces the last outcome and resumes the remaining sends ([resumeForwardPending]).
      */
+    /**
+     * Serializes forwarding deliveries: the pending retry lives in ONE persisted slot
+     * ([FORWARD_PENDING_SETTING]), so two concurrent deliveries overwrote each other's slot
+     * and the first to finish cleared the second's pending retry away — a delivery process
+     * death then had nothing to resume. Whole deliveries (sends and retry waits included)
+     * run one at a time; later events queue behind earlier ones and each persists, sends
+     * and clears its own slot in turn.
+     */
+    private val forwardDeliveryMutex = Mutex()
+
     private suspend fun deliverForwarding(
+        event: AlertForwarding.Event,
+        attemptsDone: Int,
+        firstRequest: AlertForwarding.Request?,
+        persistConfig: AlertForwarding.Config? = null,
+    ) = forwardDeliveryMutex.withLock {
+        deliverForwardingLocked(event, attemptsDone, firstRequest, persistConfig)
+    }
+
+    private suspend fun deliverForwardingLocked(
         event: AlertForwarding.Event,
         attemptsDone: Int,
         firstRequest: AlertForwarding.Request?,
@@ -7516,6 +7600,9 @@ class AppViewModel @JvmOverloads constructor(
             dotsFlashRed = false
             currentPinInput = ""
         }
+        } finally {
+            pinVerificationBusy = false
+        }
     }
 
     fun verifyPin(pin: String): Boolean = !pinStorageUnreadable && verifyStoredPin(savedPin, pin)
@@ -8061,6 +8148,10 @@ class AppViewModel @JvmOverloads constructor(
                 return@launch
             }
             val previous = repository.getServerById(server.id)
+            // The editor built [server] by copy(), which resets the @Ignore unreadable flag:
+            // re-carry it from the stored row so credential building names the unreadable
+            // stored password instead of failing with a blank-password auth error.
+            previous?.let { server.carryUnreadableFlagFrom(it) }
             val previousCreds = previous?.let { runCatching { buildCredentials(it) }.getOrNull() }
             try {
                 repository.saveUniqueServer(server, update = true)
@@ -8834,22 +8925,39 @@ class AppViewModel @JvmOverloads constructor(
      * window forgotten. The preset reseed/remove paths delete through this same helper under
      * the same lock, so a genuine delete and a preset swap are equally race-safe.
      */
-    private suspend fun deleteScriptLocked(script: QuickScriptEntity, keepGrants: Boolean = false) {
+    /**
+     * [postCommit], when given, collects the non-transactional side effects (notification
+     * clears, tracker forgets, job cancels) instead of running them: the preset toggles run this
+     * inside `repository.inTransaction`, and firing a cancel/notification-clear there meant a
+     * rollback still left notifications cleared and jobs cancelled for a delete that never
+     * committed. The caller runs the collected actions only after the transaction commits
+     * (still under [alertStateMutex]). Null runs them here, after the cascade's own commit.
+     */
+    private suspend fun deleteScriptLocked(
+        script: QuickScriptEntity,
+        keepGrants: Boolean = false,
+        postCommit: MutableList<() -> Unit>? = null,
+    ) {
+        fun sideEffect(action: () -> Unit) {
+            if (postCommit == null) action() else postCommit.add(action)
+        }
         val doomedRuleIds = repository.getAllRules()
             .filter { it.metricName == HostChecks.SCRIPT_CHECK && ScriptChecks.scriptId(it) == script.id }
             .map { it.id }
         val doomedAlerts = repository.getActiveAlerts().filter { it.ruleId in doomedRuleIds }
         doomedAlerts.forEach { recordAlertHistory(it, "resolved") }
         if (keepGrants) repository.deleteScriptKeepingGrants(script) else repository.deleteScript(script)
-        doomedAlerts.forEach { clearAlertNotification(it.ruleId, it.serverId) }
+        doomedAlerts.forEach { alert ->
+            sideEffect { clearAlertNotification(alert.ruleId, alert.serverId) }
+        }
         doomedRuleIds.forEach { ruleId ->
-            alertBreachTracker.forgetRule(ruleId)
-            resetEndpointChecks(ruleId)
+            sideEffect { alertBreachTracker.forgetRule(ruleId) }
+            sideEffect { resetEndpointChecks(ruleId) }
         }
         // The schedules that ran it are switched off by the cascade; their waiting jobs go too,
         // or Android would still fire them (the runner then refuses and says so, every time).
         repository.fleetSchedules().filter { it.scriptId == script.id }
-            .forEach { FleetSchedules.cancel(getApplication(), it.id) }
+            .forEach { schedule -> sideEffect { FleetSchedules.cancel(getApplication(), schedule.id) } }
     }
 
     /** Where a removed preset script's dependents were, so turning presets back on puts them back: its row id, its tokens, its schedules, and which of those were on. */
@@ -8938,7 +9046,11 @@ class AppViewModel @JvmOverloads constructor(
      * Returns the schedules to switch back on and re-arm (the caller does that outside the
      * transaction this runs in).
      */
-    private suspend fun reseedPresetScripts(presets: List<QuickScriptEntity>, tombstoneKey: String): List<Int> {
+    private suspend fun reseedPresetScripts(
+        presets: List<QuickScriptEntity>,
+        tombstoneKey: String,
+        postCommit: MutableList<() -> Unit>? = null,
+    ): List<Int> {
         val keys = presets.mapNotNull { it.presetKey }.toSet()
         val byKey = repository.getAllScripts().filter { it.presetKey in keys }.groupBy { it.presetKey!! }
         val tombstones = decodePresetTombstones(repository.getSetting(tombstoneKey))
@@ -8948,7 +9060,7 @@ class AppViewModel @JvmOverloads constructor(
             val sameKey = byKey[key].orEmpty().sortedBy { it.id }
             if (sameKey.isNotEmpty()) {
                 repository.insertScript(preset.copy(id = sameKey.first().id))
-                sameKey.drop(1).forEach { deleteScriptLocked(it) }
+                sameKey.drop(1).forEach { deleteScriptLocked(it, postCommit = postCommit) }
                 continue
             }
             val saved = tombstones[key]
@@ -8993,7 +9105,11 @@ class AppViewModel @JvmOverloads constructor(
      * so ON restores them). Their script-check rules and runbook offers go with the rows, as a
      * genuine delete's do; a token that runs meanwhile is refused for the missing script.
      */
-    private suspend fun removePresetScripts(presets: List<QuickScriptEntity>, tombstoneKey: String) {
+    private suspend fun removePresetScripts(
+        presets: List<QuickScriptEntity>,
+        tombstoneKey: String,
+        postCommit: MutableList<() -> Unit>? = null,
+    ) {
         val keys = presets.mapNotNull { it.presetKey }.toSet()
         val rows = repository.getAllScripts().filter { it.presetKey in keys }
         val grants = repository.getAutomationGrants()
@@ -9009,7 +9125,7 @@ class AppViewModel @JvmOverloads constructor(
             )
         }.toMap()
         repository.insertSetting(tombstoneKey, encodePresetTombstones(tombstones))
-        rows.forEach { deleteScriptLocked(it, keepGrants = true) }
+        rows.forEach { deleteScriptLocked(it, keepGrants = true, postCommit = postCommit) }
     }
 
     fun toggleFleetPresets(enabled: Boolean) {
@@ -9019,20 +9135,26 @@ class AppViewModel @JvmOverloads constructor(
             // evaluation takes it): preset deletes go through deleteScriptLocked, whose
             // notification and breach-window cleanup must not race a sample being applied.
             var rearm = emptyList<Int>()
+            val postCommit = mutableListOf<() -> Unit>()
             alertStateMutex.withLock {
                 rearm = repository.inTransaction {
                     repository.insertSetting("fleet_presets", enabled.toString())
-                    if (enabled) reseedPresetScripts(builtInFleetPresets, FLEET_PRESET_TOMBSTONES)
+                    if (enabled) reseedPresetScripts(builtInFleetPresets, FLEET_PRESET_TOMBSTONES, postCommit)
                     else {
-                        removePresetScripts(builtInFleetPresets, FLEET_PRESET_TOMBSTONES)
+                        removePresetScripts(builtInFleetPresets, FLEET_PRESET_TOMBSTONES, postCommit)
                         emptyList()
                     }
                 }
-            }
-            // Schedules OFF switched off and ON brought back: on again, with their next run armed.
-            rearm.forEach { scheduleId ->
-                repository.setFleetScheduleEnabled(scheduleId, true)
-                FleetSchedules.apply(getApplication(), repository, scheduleId)
+                // The transaction committed: now the deletes' notification/job side effects,
+                // and the rearm — still under the alert lock, BEFORE it is released. Rearming
+                // after release raced a fast OFF→ON→OFF: the stale rearm list armed a schedule
+                // its script's later delete had already taken away.
+                postCommit.forEach { it() }
+                // Schedules OFF switched off and ON brought back: on again, with their next run armed.
+                rearm.forEach { scheduleId ->
+                    repository.setFleetScheduleEnabled(scheduleId, true)
+                    FleetSchedules.apply(getApplication(), repository, scheduleId)
+                }
             }
         }
     }
@@ -9054,19 +9176,22 @@ class AppViewModel @JvmOverloads constructor(
         homelabPresetsEnabled = enabled
         safeScope.launch {
             var rearm = emptyList<Int>()
+            val postCommit = mutableListOf<() -> Unit>()
             alertStateMutex.withLock {
                 rearm = repository.inTransaction {
                     repository.insertSetting("homelab_presets", enabled.toString())
-                    if (enabled) reseedPresetScripts(homelabPresetScripts, HOMELAB_PRESET_TOMBSTONES)
+                    if (enabled) reseedPresetScripts(homelabPresetScripts, HOMELAB_PRESET_TOMBSTONES, postCommit)
                     else {
-                        removePresetScripts(homelabPresetScripts, HOMELAB_PRESET_TOMBSTONES)
+                        removePresetScripts(homelabPresetScripts, HOMELAB_PRESET_TOMBSTONES, postCommit)
                         emptyList()
                     }
                 }
-            }
-            rearm.forEach { scheduleId ->
-                repository.setFleetScheduleEnabled(scheduleId, true)
-                FleetSchedules.apply(getApplication(), repository, scheduleId)
+                // As toggleFleetPresets: side effects and rearm run post-commit, pre-release.
+                postCommit.forEach { it() }
+                rearm.forEach { scheduleId ->
+                    repository.setFleetScheduleEnabled(scheduleId, true)
+                    FleetSchedules.apply(getApplication(), repository, scheduleId)
+                }
             }
         }
     }
@@ -10009,6 +10134,11 @@ class AppViewModel @JvmOverloads constructor(
         bulkEditRunning = true
         bulkEditJob = safeScope.launch {
             val skipped = mutableListOf<String>()
+            // Hosts timed out and reported skipped whose saves were still in flight (a
+            // cancellation-ignoring save can land after the bounded join gives up on it):
+            // re-read at loop end and correct the report — see the reconcile below.
+            val timedOutHosts = mutableListOf<Triple<String, ServerEntity, ServerEntity>>()
+            val timedOutCommitted = mutableMapOf<Int, AtomicBoolean>()
             var processed = 0
             try {
                 for (srv in targets) {
@@ -10053,7 +10183,18 @@ class AppViewModel @JvmOverloads constructor(
                         if (saveCommitted.get() || bulkEditSaveLanded(persisted, candidate, fresh)) {
                             null
                         } else {
-                            "The edit timed out."
+                            // Short grace re-read: a save finishing just past the join bound
+                            // usually lands within it. Anything later is caught by the
+                            // loop-end reconcile below, not left as a wrong "skipped".
+                            delay(500L)
+                            val afterGrace = repository.getServerById(fresh.id)
+                            if (saveCommitted.get() || bulkEditSaveLanded(afterGrace, candidate, fresh)) {
+                                null
+                            } else {
+                                timedOutHosts += Triple(fresh.name, candidate, fresh)
+                                timedOutCommitted[fresh.id] = saveCommitted
+                                "The edit timed out."
+                            }
                         }
                     } catch (cancelled: CancellationException) {
                         joinBounded(updateJob)
@@ -10069,6 +10210,21 @@ class AppViewModel @JvmOverloads constructor(
                     }
                     processed++
                     bulkEditDone = processed
+                }
+                // Reconcile pass: a timed-out save that landed after its classification (past
+                // even the grace re-read) must not stay reported as skipped. Re-read every
+                // timed-out host once; one whose row now holds the edit counts saved, with
+                // the same auto-refresh its success path would have applied.
+                for ((name, candidate, original) in timedOutHosts) {
+                    val landed = timedOutCommitted[original.id]?.get() == true ||
+                        bulkEditSaveLanded(repository.getServerById(original.id), candidate, original)
+                    if (landed) {
+                        skipped.remove(name)
+                        val wantedAutoRefresh = edit.autoRefresh
+                        if (wantedAutoRefresh != null && wantedAutoRefresh != original.autoRefresh) {
+                            setAutoRefresh(original.id, wantedAutoRefresh)
+                        }
+                    }
                 }
                 bulkEditSkippedNames = skipped
                 if (skipped.isEmpty()) clearBulkSelect()
@@ -13200,25 +13356,38 @@ class AppViewModel @JvmOverloads constructor(
         // of eating this press on a guess. The press is consumed now and decided inside the
         // launch: an answer in time routes it correctly; a timeout pages locally (safe default,
         // see decideLocalPage) and refreshes the cache for the next press.
+        //
+        // The refresh runs in its own async, NOT inside the 120 ms await: timing the await out
+        // cancelled the query coroutine, so the cache write never landed and every subsequent
+        // press paid the same stale wait again. Awaiting a sibling async lets the timeout abandon
+        // the wait while the query still completes and stamps the cache for the next press.
+        //
+        // The chord is spent HERE, at press time — this press's chord — never deferred into the
+        // launch, where spending it could eat a chord armed for a later key in between. (Local
+        // paging spends nothing extra either: pageLocallyForTmuxShell is told spendChord = false.)
+        session.keyModifiers = session.keyModifiers.consumeChord()
+        val refresh = safeScope.async { isPaneTuiActiveFor(session, maxAgeMs = PANE_ALT_GESTURE_CACHE_MS) }
         safeScope.launch {
-            val active = withTimeoutOrNull(120L) {
-                isPaneTuiActiveFor(session, maxAgeMs = PANE_ALT_GESTURE_CACHE_MS)
-            }
+            val active = awaitDeferredBriefly(refresh, 120L)
             when (decideLocalPage(cacheFresh = false, paneActive = active == true, answerKnown = active != null)) {
                 LocalPageDecision.REMOTE -> {
                     // The press reaches the app that owns the pane, months after the tap.
                     terminalSendPageKeysFor(session, up = key == TermKey.PAGE_UP, count = 1)
-                    session.keyModifiers = session.keyModifiers.consumeChord()
                     reattachTailForUserInput(session)
                 }
-                LocalPageDecision.LOCAL -> pageLocallyForTmuxShell(session, key)
+                LocalPageDecision.LOCAL -> pageLocallyForTmuxShell(session, key, spendChord = false)
             }
         }
         return true
     }
 
-    /** Pages [session]'s local viewport one screen for the trap above. */
-    private fun pageLocallyForTmuxShell(session: ShellSession, key: TermKey) {
+    /**
+     * Pages [session]'s local viewport one screen for the trap above. [spendChord] is false only
+     * when the caller already spent this press's chord at press time (the stale-cache path in
+     * [tryLocalPageForTmuxShell]); spending again inside the deferred launch could eat a chord
+     * armed for a later key.
+     */
+    private fun pageLocallyForTmuxShell(session: ShellSession, key: TermKey, spendChord: Boolean = true) {
         val view = session.viewport.get()
         val pageRows = view.rowCount.coerceAtLeast(1)
         val total = synchronized(session.emulator) { session.emulator.rowCount() }
@@ -13231,8 +13400,9 @@ class AppViewModel @JvmOverloads constructor(
         }
         updateTerminalViewportFor(session, next, pageRows, followTail = next == maxFirst)
         bumpViewportSync(session)
-        // Spend the chord like a sent key would (hardware modifiers were armed for this press).
-        session.keyModifiers = session.keyModifiers.consumeChord()
+        // Spend the chord like a sent key would (hardware modifiers were armed for this press),
+        // unless the caller already spent it at press time (see [tryLocalPageForTmuxShell]).
+        if (spendChord) session.keyModifiers = session.keyModifiers.consumeChord()
     }
 
     /**
@@ -13787,9 +13957,12 @@ class AppViewModel @JvmOverloads constructor(
                 control,
                 "rm -rf ${RemoteCommands.shellQuote("$home/${remoteTfDir(config.id)}")}",
             )
-            check(!removed.startsWith("SSH Error")) {
-                "Removing the Terraform state for '${config.name}' on ${control.name} failed. " +
-                    "The config was kept — try deleting it again."
+            // A successful `rm -rf` prints nothing: any reply at all (SSH Error, or rm's own
+            // stderr, which the exec channel merges in) is a removal that did not happen —
+            // deleting the row anyway would orphan the state dir forever.
+            check(removed.isBlank()) {
+                "Removing the Terraform state for '${config.name}' on ${control.name} failed " +
+                    "(${removed.trim().take(160)}). The config was kept — try deleting it again."
             }
         }
         repository.deleteTerraformConfig(config)
@@ -14243,7 +14416,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     private fun containerHostChanged(title: String, expectedServerId: Int?): Boolean {
         if (expectedServerId != null && selectedServer?.id != expectedServerId) {
-            showActionMessage(title, "Action skipped: the host changed. Refresh and retry.")
+            showActionMessage(title, "Action skipped: the host changed. Refresh and retry.", cancelRunningStream = false)
             return true
         }
         return false
@@ -14252,7 +14425,7 @@ class AppViewModel @JvmOverloads constructor(
     fun dockerAction(containerId: String, action: String, runtime: String = "", expectedServerId: Int? = null) {
         if ((expectedServerId != null && selectedServer?.id != expectedServerId) ||
             dockerContainers.none { it.id == containerId && it.runtime == runtime }) {
-            showActionMessage("container $action", "Action skipped: the host or container changed. Refresh and retry.")
+            showActionMessage("container $action", "Action skipped: the host or container changed. Refresh and retry.", cancelRunningStream = false)
             return
         }
         runStreamingAction("container $action", RemoteCommands.dockerAction(containerId, action, runtime)) { loadDocker() }
@@ -14412,8 +14585,16 @@ class AppViewModel @JvmOverloads constructor(
 
     fun setKubeImportError(serverId: Int, error: String?) {
         val slot = kubeImportSlots[serverId]
-        if (error == null && slot?.contexts == null) kubeImportSlots.remove(serverId)
-        else kubeImportSlots[serverId] = (slot ?: KubeImportSlot()).copy(error = error)
+        if (error == null && slot?.contexts == null) {
+            kubeImportSlots.remove(serverId)
+        } else if (error == null) {
+            kubeImportSlots[serverId] = (slot ?: KubeImportSlot()).copy(error = null)
+        } else {
+            // A new parse error replaces any contexts still held for this host: keeping the
+            // old contexts alongside the error stacked the import dialog over the error
+            // dialog, offering to save the previous file's contexts under the new error.
+            kubeImportSlots[serverId] = KubeImportSlot(contexts = null, error = error)
+        }
     }
 
     fun clearKubeImport(serverId: Int) {
@@ -14965,6 +15146,11 @@ class AppViewModel @JvmOverloads constructor(
         // False for read-only taps (logs/follow/ps/config/stats): they refuse to cancel a
         // running mutating stream instead of superseding it. See [streamToActionPanel].
         // Before [onComplete] so existing trailing-lambda callers still bind to it.
+        // The mutating default is deliberate: an unclassified action (an unknown stack verb,
+        // a caller that passes nothing) is treated as changing things, so a read-only tap
+        // refuses over it instead of silently cancelling it mid-run — the safe direction.
+        // Callers read-only by construction pass mutating = false explicitly (RemoteCommands'
+        // own read-only actions and dockerStackAction's STACK_READ_ONLY_ACTIONS list do).
         mutating: Boolean = true,
         onComplete: (() -> Unit)? = null,
     ) {
@@ -14992,8 +15178,28 @@ class AppViewModel @JvmOverloads constructor(
         // (and for the other surfaces): a refused tap leaves the running stream and its panel
         // untouched instead of cancelling it — superseding used to kill a mutating Update when
         // a stray Logs tap landed, with the epoch then suppressing even the Stopped note.
-        if (composeDeployRunning) return
-        if (!mutating && actionStreamRunning && actionStreamMutating) return
+        if (composeDeployRunning) {
+            // Not silent: a tap refused here says why in the shared panel (without
+            // touching the deploy, which is not this panel's job to cancel).
+            if (!actionStreamRunning) {
+                actionStreamTitle = title
+                actionStreamOutput = getApplication<Application>().getString(R.string.deploy_in_progress_wait)
+            } else {
+                showActionMessage(title, "Skipped $title: a deploy is already running.", cancelRunningStream = false)
+            }
+            return
+        }
+        if (!mutating && actionStreamRunning && actionStreamMutating) {
+            // Refused, not silent — and the running mutating stream is not cancelled for it.
+            // (A tap that supersedes a stream instead is not a refusal: it replaces the
+            // panel wholesale below, which needs no notice.)
+            showActionMessage(
+                title,
+                "Skipped $title: an action that changes things is already running and was not interrupted.",
+                cancelRunningStream = false,
+            )
+            return
+        }
         // Supersede any previous action so its late chunks can't bleed into this one.
         actionStreamJob?.cancel()
         val epoch = ++actionStreamEpoch
@@ -15237,7 +15443,7 @@ class AppViewModel @JvmOverloads constructor(
         // update streams — or a stream started over a deploy — would cancel/confuse the other.
         if (actionStreamRunning) {
             val msg = "Another action is running. Wait for it to finish before deploying."
-            recordComposeDeployResult(srv.id, false to msg)
+            recordComposeDeployResult(srv.id, false to msg, composeFilePath, project)
             return onResult(false, msg)
         }
         val deployKey = "${srv.id}:$composeFilePath"
@@ -15247,7 +15453,7 @@ class AppViewModel @JvmOverloads constructor(
         setComposeDeployRunning(srv.id, composeFilePath, project)
         safeScope.launch {
             if (!requireUnixShell(srv, "Deploying a Compose stack") { msg ->
-                recordComposeDeployResult(srv.id, false to msg)
+                recordComposeDeployResult(srv.id, false to msg, composeFilePath, project)
                 onResult(false, msg)
             }) {
                 composeDeployInFlight.remove(deployKey)
@@ -15317,19 +15523,19 @@ class AppViewModel @JvmOverloads constructor(
                 else -> cleaned.ifBlank { "Deploy failed." }
             }
                 operationSucceeded = ok
-                recordComposeDeployResult(srv.id, ok to msg)
+                recordComposeDeployResult(srv.id, ok to msg, composeFilePath, project)
                 onResult(ok, msg)
                 if (ok) loadDocker()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val failure = e.message ?: "Deploy failed."
-                recordComposeDeployResult(srv.id, false to failure)
+                recordComposeDeployResult(srv.id, false to failure, composeFilePath, project)
                 onResult(false, failure)
             } finally {
                 LongOperationNotifications.finish(getApplication(), operationId, operationSucceeded)
                 composeDeployInFlight.remove(deployKey)
-                clearComposeDeployRunning(srv.id)
+                clearComposeDeployRunning(srv.id, composeFilePath, project)
             }
         }
     }
@@ -17190,7 +17396,18 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    fun shareNavigateInto(name: String) = loadShareDir(joinPath(sharePath, name))
+    /**
+     * The operation path of a listed share [file]: its encoded segment form when the protocol
+     * has one (WebDAV's flat `a%2Fb.txt`, displayed `a/b.txt`), else its display name joined
+     * under the current folder. Building paths from the decoded display name rebuilt such an
+     * entry as the nested path a/b.txt and opened/deleted the wrong object.
+     */
+    private fun shareEntryPath(file: SftpFile): String = joinPath(sharePath, file.encodedName ?: file.name)
+
+    fun shareNavigateInto(name: String) {
+        val entry = shareEntries.firstOrNull { it.name == name }
+        loadShareDir(if (entry != null) shareEntryPath(entry) else joinPath(sharePath, name))
+    }
 
     fun shareNavigateUp() {
         val parent = sharePath.trimEnd('/').substringBeforeLast('/', "")
@@ -17237,7 +17454,7 @@ class AppViewModel @JvmOverloads constructor(
         // must never reach the protocol rename (WebDAV MOVE / SFTP rename would act on it).
         entryNameError(trimmed)?.let { shareError = it; return }
         shareMutate("Renamed to \"$trimmed\"") {
-            it.rename(joinPath(sharePath, file.name), joinPath(sharePath, trimmed), file.isDirectory)
+            it.rename(shareEntryPath(file), joinPath(sharePath, trimmed), file.isDirectory)
         }
     }
 
@@ -17245,14 +17462,15 @@ class AppViewModel @JvmOverloads constructor(
         // Folders go through the recursive tree delete (their rmdir refuses non-empty folders
         // on SMB/FTP/SFTP); a symbolic link is unlinked only, whatever it points at.
         shareMutate("Deleted \"${file.name}\"") { client ->
-            deleteEntry(client, joinPath(sharePath, file.name), file)
+            deleteEntry(client, shareEntryPath(file), file)
         }
     }
 
     /** Download a file from the browsed share into a SAF-picked destination. */
     fun shareDownload(remoteName: String, uri: android.net.Uri, context: android.content.Context) {
         val share = browsingShare ?: return
-        val remotePath = joinPath(sharePath, remoteName)
+        val entry = shareEntries.firstOrNull { it.name == remoteName }
+        val remotePath = if (entry != null) shareEntryPath(entry) else joinPath(sharePath, remoteName)
         safeScope.launch {
             shareTransferRunning = true
             try {
@@ -17423,7 +17641,7 @@ class AppViewModel @JvmOverloads constructor(
                 val client = browserClient(share)
                 for (f in targets) {
                     try {
-                        deleteEntry(client, joinPath(sharePath, f.name), f)
+                        deleteEntry(client, shareEntryPath(f), f)
                         ok++
                     } catch (e: CancellationException) {
                         throw e
@@ -17467,7 +17685,7 @@ class AppViewModel @JvmOverloads constructor(
                     try {
                         val destUri = createDocumentInTree(context, treeUri, f.name)
                         // Inner logs its own failures to the transfer row; only count real successes.
-                        if (shareDownloadInner(share, f.name, joinPath(sharePath, f.name), destUri, context)) {
+                        if (shareDownloadInner(share, f.name, shareEntryPath(f), destUri, context)) {
                             ok++
                         } else if (firstErr == null) {
                             firstErr = "${f.name}: see transfer log"
@@ -17609,7 +17827,7 @@ class AppViewModel @JvmOverloads constructor(
             shareError = "File is too large to edit in-app (${formatBytes(file.size)})."
             return
         }
-        val remotePath = joinPath(sharePath, file.name)
+        val remotePath = shareEntryPath(file)
         editingShareRemotePath = remotePath
         editingShareId = share.id
         safeScope.launch {
@@ -17683,7 +17901,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun openShareImagePreview(file: SftpFile) {
         val share = browsingShare ?: return
-        val path = joinPath(sharePath, file.name)
+        val path = shareEntryPath(file)
         loadImagePreview(file.name, file.size) { out, onProgress ->
             browserClient(share).downloadTo(path, out, onProgress)
         }
@@ -17758,7 +17976,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun openShareFileWithDevice(file: SftpFile, context: android.content.Context) {
         val share = browsingShare ?: return
-        val path = joinPath(sharePath, file.name)
+        val path = shareEntryPath(file)
         openRemoteFileWithDevice(file.name, file.size, context, onStatus = { shareStatus = it }) { out, onProgress ->
             browserClient(share).downloadTo(path, out, onProgress)
         }
@@ -17840,13 +18058,19 @@ class AppViewModel @JvmOverloads constructor(
      * aren't a decodable image (wrong extension, unsupported codec on this API level).
      */
     private fun decodeSampledBitmap(bytes: ByteArray, maxDimension: Int = IMAGE_PREVIEW_MAX_DIMENSION): android.graphics.Bitmap? {
-        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) sample *= 2
-        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-        return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        // An allocation failure mid-decode is an honest "too large to preview", not an Error
+        // escaping the caller's Exception handling and taking the process with it.
+        return try {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) sample *= 2
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        } catch (e: OutOfMemoryError) {
+            null
+        }
     }
 
     /** Write edited text back to the share, then refresh. [onSaved] runs on verified success. */
@@ -17856,7 +18080,7 @@ class AppViewModel @JvmOverloads constructor(
             shareError = "Share changed since ${file.name} was opened — save cancelled so it cannot land in the wrong share."
             return
         }
-        val remotePath = editingShareRemotePath.ifBlank { joinPath(sharePath, file.name) }
+        val remotePath = editingShareRemotePath.ifBlank { shareEntryPath(file) }
         safeScope.launch {
             shareSaving = true
             shareError = null
@@ -17894,7 +18118,12 @@ class AppViewModel @JvmOverloads constructor(
                 // the draft intact instead of reporting "Saved (size unconfirmed)".
                 val destName = remotePath.substringAfterLast('/')
                 val landed = withContext(Dispatchers.IO) {
-                    runCatching { browserClient(share).list(parent).firstOrNull { it.name == destName } }.getOrNull()
+                    // destName is the operation (encoded) segment; a listing entry's display
+                    // name is decoded, so match either form (a%2Fb.txt vs a/b.txt).
+                    runCatching {
+                        browserClient(share).list(parent)
+                            .firstOrNull { it.name == destName || it.encodedName == destName }
+                    }.getOrNull()
                 }
                 if (landed == null) {
                     shareError = "Save could not be confirmed: \"$destName\" was not found at the destination after saving. Your edits are kept here — try saving again."
@@ -18352,6 +18581,11 @@ class AppViewModel @JvmOverloads constructor(
         val stagedName = stagedPath.substringAfterLast('/')
         val staged = client.list(parent).firstOrNull { it.name == stagedName }
             ?: throw java.io.IOException("Staged copy \"$stagedName\" was not found at the destination before commit — nothing was committed.")
+        if (expectedBytes > 0L && staged.size == 0L) {
+            throw java.io.IOException(
+                "Staged copy shows 0 bytes, expected $expectedBytes — the upload appears truncated to nothing; nothing was committed.",
+            )
+        }
         if (staged.size > 0L && staged.size != expectedBytes) {
             throw java.io.IOException("Staged copy shows ${staged.size} bytes, expected $expectedBytes — nothing was committed.")
         }
@@ -18385,7 +18619,7 @@ class AppViewModel @JvmOverloads constructor(
         val parent = destPath.substringBeforeLast('/', "").ifBlank { "/" }
         val destName = destPath.substringAfterLast('/')
         val listing = client.list(parent)
-        var exists = listing.any { it.name == destName && !it.isDirectory }
+        var exists = listing.any { (it.name == destName || it.encodedName == destName) && !it.isDirectory }
         try {
             if (!exists) {
                 val orphan = listing.firstOrNull { !it.isDirectory && isCommitBackupFor(it.name, destName) }
@@ -18404,7 +18638,10 @@ class AppViewModel @JvmOverloads constructor(
                     exists = true
                 }
             }
-            val backupPath = if (exists) transferStagingPath("$destPath.previous") else null
+            // Reserved-marker backup name (never transferStagingPath("$dest.previous"), whose
+            // tail truncation ate the ".previous" marker on long names and left the only copy
+            // of the file sweepable as an ordinary staging file).
+            val backupPath = if (exists) joinPath(parent, commitBackupSiblingName(destName)) else null
             if (backupPath != null) client.rename(destPath, backupPath, false)
             try {
                 client.rename(stagedPath, destPath, false)
@@ -18536,8 +18773,15 @@ class AppViewModel @JvmOverloads constructor(
         for (entry in entries) {
             // Cancel-all aborts the tree before the next entry is started.
             if (batchId != null && isTransferBatchCancelled(batchId)) throw TransferCancelledException()
-            val childSrc = joinPath(srcPath, entry.name)
-            val childDest = joinPath(destPath, entry.name)
+            // Each side takes the entry name in ITS segment form: a WebDAV source listing's
+            // encodedName (flat a%2Fb.txt) on the source side, and on the destination side
+            // only when the destination protocol also carries encoded segments — the decoded
+            // display name elsewhere (a POSIX name cannot contain the slash it shows).
+            val childSrc = joinPath(srcPath, entry.encodedName ?: entry.name)
+            val childDest = joinPath(
+                destPath,
+                if (dest.pathSegmentsAreEncoded) entry.encodedName ?: entry.name else entry.name,
+            )
             // A link-to-folder is reported and skipped (never descended into, never recreated);
             // a link-to-file falls through to the file copy below with the followed size.
             var expectedSize = entry.size
@@ -19077,24 +19321,23 @@ class AppViewModel @JvmOverloads constructor(
             try {
                 val base = sftpPath.ifBlank { "/" }
                 val pattern = if (sftpSearchWildcard) q else "*$q*"
-                // NUL-delimited end to end (`find -print0`): names with spaces or newlines
-                // survive, unlike the old newline `read` loop, which also stripped leading and
-                // trailing whitespace from every name. Each hit is type-tagged ('d'/'f' + tab +
-                // path) so folders render distinctly; records are parsed on the NUL in
-                // parseFindZeroHits. `head -z` is GNU coreutils; the hosts this runs on are
-                // Linux/BSD-with-GNU-find environments, and a host without it fails the search
-                // loudly instead of silently returning mangled names.
-                val script = "find ${shellQuote(base)} -iname ${shellQuote(pattern)} -print0 2>/dev/null | " +
-                    "head -z -n ${SFTP_SEARCH_MAX_HITS + 1} | " +
-                    "while IFS= read -r -d '' p; do " +
-                    "if [ -d \"\$p\" ]; then printf 'd\\t%s\\0' \"\$p\"; else printf 'f\\t%s\\0' \"\$p\"; fi; " +
-                    "done"
+                // NUL-delimited end to end (`find -print0` through sftpFindSearchScript's
+                // python3 reader): names with spaces or newlines survive, unlike the old
+                // newline `read` loop, which also stripped leading and trailing whitespace
+                // from every name. Each hit is type-tagged ('d'/'f' + tab + path) so folders
+                // render distinctly; records are parsed on the NUL in parseFindZeroHits.
+                val script = sftpFindSearchScript(base, pattern)
                 val out = if (sftpSudo)
                     executeSshCommand(srv, RemoteCommands.sudoShWrap(script, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword))
                 else
                     executeSshCommand(srv, script)
                 if (out.startsWith("SSH Error")) { sftpError = out; return@launch }
                 RemoteCommands.searchSudoFailure(out)?.let { sftpError = it; return@launch }
+                if (out.lineSequence().any { it.trim() == RemoteCommands.FIND_READER_MISSING_MARKER }) {
+                    sftpError = "This host has no python3, which recursive search needs to read file names safely — " +
+                        "install python3 there, or search is unavailable."
+                    return@launch
+                }
                 val hits = parseFindZeroHits(out, base)
                 sftpSearchTruncated = hits.size > SFTP_SEARCH_MAX_HITS
                 sftpSearchResults = hits.take(SFTP_SEARCH_MAX_HITS)
@@ -19192,9 +19435,17 @@ class AppViewModel @JvmOverloads constructor(
         val normalized = path.ifBlank { "/" }
         if (normalized in shareBookmarks) return
         shareBookmarks.add(normalized)
-        val joined = encodeBookmarkPaths(shareBookmarks)
+        // Through bookmarkWritesMutex like every other bookmark write, recomputing from the
+        // stored row inside the lock: the snapshot computed here raced the mutex-guarded
+        // writers (Bookmarks-tab add/remove, edits) and whichever landed last silently won.
         safeScope.launch {
-            repository.insertSetting("share_bookmarks_${share.id}", joined)
+            bookmarkWritesMutex.withLock {
+                val key = "share_bookmarks_${share.id}"
+                val existing = decodeBookmarkPaths(repository.getSetting(key))
+                if (normalized !in existing) {
+                    repository.insertSetting(key, encodeBookmarkPaths(existing + normalized))
+                }
+            }
         }
         shareStatus = "Bookmarked $normalized"
     }
@@ -19202,9 +19453,12 @@ class AppViewModel @JvmOverloads constructor(
     fun removeShareBookmark(path: String) {
         val share = browsingShare ?: return
         if (!shareBookmarks.remove(path)) return
-        val joined = encodeBookmarkPaths(shareBookmarks)
         safeScope.launch {
-            repository.insertSetting("share_bookmarks_${share.id}", joined)
+            bookmarkWritesMutex.withLock {
+                val key = "share_bookmarks_${share.id}"
+                val remaining = decodeBookmarkPaths(repository.getSetting(key)).filter { it != path }
+                repository.insertSetting(key, encodeBookmarkPaths(remaining))
+            }
         }
     }
 
@@ -20456,8 +20710,11 @@ class AppViewModel @JvmOverloads constructor(
         if (pendingStagedCleanups.isEmpty()) return entries
         fun parentOf(path: String): String = path.substringBeforeLast('/', "").ifBlank { "/" }
         val targetDir = dir.ifBlank { "/" }
-        val knownNames = pendingStagedCleanups
+        // Snapshot the pending set this listing speaks for (see the drop below).
+        val pendingBeforeSweep = pendingStagedCleanups
             .filter { parentOf(it) == targetDir }
+            .toSet()
+        val knownNames = pendingBeforeSweep
             .mapTo(HashSet()) { it.substringAfterLast('/') }
         if (knownNames.isEmpty()) return entries
         val deletedNames = mutableSetOf<String>()
@@ -20473,10 +20730,14 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
         // Pending paths in this folder that the listing no longer shows are gone — drop them so
-        // the registry cannot grow stale entries for files deleted by other means.
+        // the registry cannot grow stale entries for files deleted by other means. Only paths
+        // pending BEFORE this listing may be dropped: a discard failing concurrently during
+        // the sweep adds its path to the pending set after the listing was taken, and dropping
+        // that newer path here (absent from the stale listing) would lose the only record of
+        // a staging file that still needs its retry.
         val presentNames = entries.mapTo(HashSet()) { it.name }
         pendingStagedCleanups.removeAll { path ->
-            parentOf(path) == targetDir && path.substringAfterLast('/') !in presentNames
+            path in pendingBeforeSweep && path.substringAfterLast('/') !in presentNames
         }
         return if (deletedNames.isEmpty()) entries else entries.filterNot { it.name in deletedNames }
     }
@@ -22474,6 +22735,7 @@ class AppViewModel @JvmOverloads constructor(
         RefusedAlreadyPending,
         Missing,
         ChangedSinceAuthentication,
+        Failed,
     }
 
     /**
@@ -22486,21 +22748,34 @@ class AppViewModel @JvmOverloads constructor(
         serverIds: List<Int>,
         label: String,
         onCreated: (String) -> Unit = {},
+        insertGrant: suspend (AutomationGrantEntity) -> Int = { repository.insertAutomationGrant(it) },
     ) {
         val token = Automation.newToken()
+        // The draft this token is made from, captured at staging: only that draft is
+        // identity-closed on success, so a draft opened since is never dropped by this
+        // save landing late. A failed insert retains the draft and says why in it.
+        val draft = automationNewTokenDrafts.current
+        draft?.errorText = null
         safeScope.launch {
-            repository.insertAutomationGrant(
-                AutomationGrantEntity(
-                    scriptId = scriptId,
-                    serverIds = Automation.joinServerIds(serverIds),
-                    tokenHash = Automation.hash(token),
-                    label = label.trim(),
-                    createdAt = System.currentTimeMillis(),
-                ),
-            )
+            try {
+                insertGrant(
+                    AutomationGrantEntity(
+                        scriptId = scriptId,
+                        serverIds = Automation.joinServerIds(serverIds),
+                        tokenHash = Automation.hash(token),
+                        label = label.trim(),
+                        createdAt = System.currentTimeMillis(),
+                    ),
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                draft?.errorText = getApplication<Application>().getString(R.string.automation_save_failed) +
+                    " (${e.message ?: "unknown error"})"
+                return@launch
+            }
             withContext(Dispatchers.Main) {
                 automationShownOnceToken = token
-                automationNewTokenDrafts.close()
+                if (draft != null) automationNewTokenDrafts.close(draft) else automationNewTokenDrafts.close()
                 onCreated(token)
             }
         }
@@ -22565,7 +22840,8 @@ class AppViewModel @JvmOverloads constructor(
         draft?.saving = true
         draft?.errorText = null
         safeScope.launch {
-            when (val result = repository.saveAutomationGrantScope(id, serverIds, label)) {
+          try {
+            when (val result = saveGrantScope(id, serverIds, label, null)) {
                 AutomationGrantScopeSave.Applied -> {
                     automationGrantScopeNotice = null
                     draft?.saving = false
@@ -22666,6 +22942,17 @@ class AppViewModel @JvmOverloads constructor(
                     draft?.errorText = notice
                 }
             }
+          } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            // Defence in depth, as in updateAutomationGrantScope: a throw must surface
+            // (screen notice, and the reopened draft's error) with saving cleared.
+            val notice = getApplication<Application>().getString(R.string.automation_save_failed) +
+                " (${e.message ?: "unknown error"})"
+            automationGrantScopeNotice = notice
+            draft?.errorText = notice
+          } finally {
+            draft?.saving = false
+          }
         }
     }
 

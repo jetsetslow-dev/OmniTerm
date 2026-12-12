@@ -2611,6 +2611,12 @@ private fun PaneTerminalContent(
             val terminalContentDescription = remember(snapshot.rows, snapshot.cols, terminalOutputPrefix) {
                 terminalContentDescriptionText(snapshot.rows, snapshot.cols, terminalOutputPrefix)
             }
+            // The canvas's reading/counting description is deliberately short; copying is
+            // its reading path. But the long-press copy dialog is suppressed under
+            // mouse-tracking apps, leaving TalkBack with no path at all — so the same two
+            // copy options ride here as custom actions, mouse-tracking or not.
+            val copyVisibleActionLabel = stringResource(R.string.copy_visible_screen_action)
+            val copyFullActionLabel = stringResource(R.string.copy_full_buffer_action)
             TerminalCanvas(
                 snapshot = snapshot,
                 palette = palette,
@@ -2744,6 +2750,7 @@ private fun PaneTerminalContent(
                                 if (viewModel.terminalMouseReportsFor(currentSession)) return@detectTapGestures
                                 val liveSnapshot = currentSession.terminalScreen
                                 val start = viewport.firstVisibleRow.coerceIn(0, liveSnapshot.totalRows)
+                                currentSession.copyCaptureError = null
                                 currentSession.copyDialogKind = CopyDialogKind.Visible
                                 currentSession.copyDialogText = viewModel.terminalBufferTextFor(
                                     currentSession,
@@ -3225,13 +3232,17 @@ private fun PaneTerminalContent(
         if (currentSession.copyOptionsOpen) {
             val wideLayout = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
             fun openSelectableText(kind: CopyDialogKind, text: String) {
+                currentSession.copyCaptureError = null
                 currentSession.copyDialogKind = kind
                 currentSession.copyDialogText = text
                 currentSession.copyOptionsOpen = false
             }
 
             Dialog(
-                onDismissRequest = { currentSession.copyOptionsOpen = false },
+                onDismissRequest = {
+                    currentSession.copyOptionsOpen = false
+                    currentSession.copyCaptureError = null
+                },
                 properties = DialogProperties(usePlatformDefaultWidth = false),
             ) {
                 Box(
@@ -3542,6 +3553,7 @@ private fun PaneTerminalContent(
             fun dismiss() {
                 currentSession.copyDialogKind = null
                 currentSession.copyDialogText = ""
+                currentSession.copyCaptureError = null
                 if (!viewModel.terminalReadOnly) {
                     focusRequester.requestFocus()
                     keyboard?.show()
@@ -3602,7 +3614,7 @@ private fun PaneTerminalContent(
                         }
                         if (fullCopyText.length > COPY_RENDER_CAP_CHARS) {
                             Text(
-                                "Showing the first $COPY_RENDER_CAP_CHARS of ${fullCopyText.length} characters here; Copy all copies the full buffer.",
+                                stringResource(R.string.copy_showing_first_of_total, COPY_RENDER_CAP_CHARS, fullCopyText.length),
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
