@@ -15,9 +15,12 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.ShellSession
+import com.jetsetslow.omniterm.ui.TERMINAL_AUTH_FAILED
 import com.jetsetslow.omniterm.ui.TERMINAL_NEEDS_INTERACTIVE_AUTH
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -52,11 +55,55 @@ import java.util.concurrent.Executors
 class TwoStepSignInReconnectRobolectricTest {
 
     @Test
-    fun aDropStopsAtTheFirstAttemptThatNeedsACodeAndRetryAsksForIt() = runBlocking<Unit> {
+    fun aDropStopsAtTheFirstAttemptThatNeedsACodeAndRetryAsksForIt() =
+        withDroppedSession(CodeAskingTransport()) { model, transport, session, main ->
+            waitWhileOnMain(main, 15_000) { session.reconnecting || session.disconnectError == null }
+            assertEquals(TERMINAL_NEEDS_INTERACTIVE_AUTH, withContext(main) { session.disconnectError })
+            assertEquals("one attempt without the user, then it stops", 1, transport.attemptsWithoutUser)
+            // The next attempt would have come two seconds later.
+            delay(3_000)
+            assertEquals(1, transport.attemptsWithoutUser)
+
+            withContext(main) { model.retrySession(session.id) }
+            waitWhileOnMain(main, 10_000) { model.pendingInteractiveAuth == null }
+            val asked = checkNotNull(withContext(main) { model.pendingInteractiveAuth })
+            assertEquals("Code fixture", asked.hostName)
+            assertEquals(listOf(AuthPrompt("Verification code: ", false)), asked.request.prompts)
+            withContext(main) { model.answerInteractiveAuth(listOf("123456")) }
+
+            val second = transport.shells.receive()
+            withTimeout(10_000) { second.reading.await() }
+            waitWhileOnMain(main, 10_000) { !session.isConnected }
+            assertEquals(listOf("123456"), transport.answers)
+            assertFalse(withContext(main) { session.reconnecting })
+            assertTrue(withContext(main) { model.pendingInteractiveAuth == null })
+        }
+
+    @Test
+    fun authFailureStopsReconnectingInsteadOfRetryingTheSameSignIn() =
+        withDroppedSession(CodeAskingTransport(laterFailure = "Auth fail")) { _, transport, session, main ->
+            waitWhileOnMain(main, 15_000) { session.reconnecting || session.disconnectError == null }
+            assertEquals(TERMINAL_AUTH_FAILED, withContext(main) { session.disconnectError })
+            assertTrue(
+                "stops at the refused sign-in instead of hammering the host",
+                transport.attemptsWithoutUser <= 2,
+            )
+            // The next attempt would have come two seconds later.
+            delay(3_000)
+            assertEquals(1, transport.attemptsWithoutUser)
+        }
+
+    /**
+     * Connects a first shell through [transport], drops it, and hands the dropped session to
+     * [block] with the reconnect loop already running against that transport's later failures.
+     */
+    private fun withDroppedSession(
+        transport: CodeAskingTransport,
+        block: suspend (AppViewModel, CodeAskingTransport, ShellSession, ExecutorCoroutineDispatcher) -> Unit,
+    ) = runBlocking<Unit> {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
-        val transport = CodeAskingTransport()
         var repository: AppRepository? = null
         var serverId: Int? = null
         try {
@@ -80,26 +127,7 @@ class TwoStepSignInReconnectRobolectricTest {
             val session = checkNotNull(withContext(main) { model.currentSession })
 
             first.drop()
-            waitWhileOnMain(main, 15_000) { session.reconnecting || session.disconnectError == null }
-            assertEquals(TERMINAL_NEEDS_INTERACTIVE_AUTH, withContext(main) { session.disconnectError })
-            assertEquals("one attempt without the user, then it stops", 1, transport.attemptsWithoutUser)
-            // The next attempt would have come two seconds later.
-            delay(3_000)
-            assertEquals(1, transport.attemptsWithoutUser)
-
-            withContext(main) { model.retrySession(session.id) }
-            waitWhileOnMain(main, 10_000) { model.pendingInteractiveAuth == null }
-            val asked = checkNotNull(withContext(main) { model.pendingInteractiveAuth })
-            assertEquals("Code fixture", asked.hostName)
-            assertEquals(listOf(AuthPrompt("Verification code: ", false)), asked.request.prompts)
-            withContext(main) { model.answerInteractiveAuth(listOf("123456")) }
-
-            val second = transport.shells.receive()
-            withTimeout(10_000) { second.reading.await() }
-            waitWhileOnMain(main, 10_000) { !session.isConnected }
-            assertEquals(listOf("123456"), transport.answers)
-            assertFalse(withContext(main) { session.reconnecting })
-            assertTrue(withContext(main) { model.pendingInteractiveAuth == null })
+            block(model, transport, session, main)
         } finally {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)
@@ -112,10 +140,13 @@ class TwoStepSignInReconnectRobolectricTest {
     }
 
     /**
-     * The first shell opens as if its sign-in were already answered. Any later one wants a code:
-     * without someone to ask it fails as JschSshTransport does, with [NEEDS_INTERACTIVE_AUTH].
+     * The first shell opens as if its sign-in were already answered. Any later one fails with
+     * [laterFailure]: by default it wants a code, which without someone to ask fails as
+     * JschSshTransport does, with [NEEDS_INTERACTIVE_AUTH].
      */
-    private class CodeAskingTransport : SshTransport {
+    private class CodeAskingTransport(
+        private val laterFailure: String = NEEDS_INTERACTIVE_AUTH,
+    ) : SshTransport {
         val shells = Channel<DroppableShell>(Channel.UNLIMITED)
         @Volatile var attemptsWithoutUser = 0
             private set
@@ -153,8 +184,9 @@ class TwoStepSignInReconnectRobolectricTest {
             if (opened++ > 0) {
                 if (interactiveAuth == null) {
                     attemptsWithoutUser++
-                    throw SshConnectException(NEEDS_INTERACTIVE_AUTH)
+                    throw SshConnectException(laterFailure)
                 }
+                if (laterFailure != NEEDS_INTERACTIVE_AUTH) throw SshConnectException(laterFailure)
                 val request = InteractiveAuthRequest(
                     "${creds.username}@${creds.host}", "", "", listOf(AuthPrompt("Verification code: ", false)),
                 )

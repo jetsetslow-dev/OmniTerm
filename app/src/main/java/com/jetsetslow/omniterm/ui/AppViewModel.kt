@@ -709,6 +709,24 @@ internal const val TERMINAL_NEEDS_INTERACTIVE_AUTH =
 internal const val TERMINAL_NEEDS_SECURITY_KEY =
     "Connection lost. This host signs in with a security key: tap Retry, then touch the key."
 
+/** Why a dropped terminal stopped reconnecting: the host refused the saved sign-in (auth failure). */
+internal const val TERMINAL_AUTH_FAILED =
+    "Connection lost. The host refused sign-in (authentication failed): check the host's username " +
+        "and sign-in details, then tap Retry."
+
+/**
+ * Whether [message] is the transport saying the host refused the sign-in itself, as JSch/OpenSSH
+ * report it ("Auth fail", "Permission denied", ...). Retrying the same credentials cannot fix that —
+ * each attempt is another failed sign-in in the host's log — so a reconnect stops on it instead of
+ * hammering the host [RECONNECT_MAX_ATTEMPTS] times. Network failures are not matched here and
+ * keep their usual retries.
+ */
+internal fun isTerminalAuthFailure(message: String?): Boolean {
+    val msg = message.orEmpty().removePrefix("SSH Error:").trim()
+    return listOf("auth fail", "auth cancel", "userauth fail", "permission denied")
+        .any { msg.contains(it, ignoreCase = true) }
+}
+
 /**
  * How many dead-but-retryable sessions to keep around. Enough that a couple of simultaneous drops
  * (say both panes of a split) stay recoverable, few enough that they cannot accumulate unboundedly.
@@ -3251,8 +3269,10 @@ class AppViewModel @JvmOverloads constructor(
             val server = servers.value.find { it.id == serverId } ?: continue
             multiSshFocusedPane = pane
             selectedServerId = serverId
-            connectTerminal(server, forceDisablePersistence = false) { connected ->
-                if (connected) startNextMultiSshConnection() else pendingMultiSshConnections.clear()
+            // A failed pane keeps its empty state and its own connect error; it does not discard
+            // the hosts still queued behind it. The queue clears only by draining.
+            connectTerminal(server, forceDisablePersistence = false) {
+                startNextMultiSshConnection()
             }
             return
         }
@@ -6742,11 +6762,35 @@ class AppViewModel @JvmOverloads constructor(
     fun consumeHostEditNotice(): String? = hostEditNotice.also { hostEditNotice = null }
 
     fun updateServer(server: ServerEntity, onResult: (String?) -> Unit = {}) {
-        safeScope.launch {
+        updateServerJob(server, onResult)
+    }
+
+    /**
+     * [updateServer] as a [Job], for callers that must bound the wait: a timeout around a callback
+     * bridge alone does not stop this launch, so the caller cancels the returned job instead.
+     * [onSavedCommit], when given, runs the moment the save itself commits — before the follow-up
+     * work below — so a caller whose wait timed out can tell a landed save from one that never did.
+     */
+    internal fun updateServerJob(
+        server: ServerEntity,
+        onResult: (String?) -> Unit = {},
+        onSavedCommit: (() -> Unit)? = null,
+    ): Job = safeScope.launch {
+            // Refuse to save a host whose chosen key/profile no longer exists, naming it (see
+            // addServer): editing such a host's other fields must not silently keep the dangling
+            // reference, and the error tells the user what to pick instead.
+            missingCredentialMessage(
+                server.authType, server.authKeyAlias, server.authProfileId,
+                repository.getAllKeys(), repository.getAllProfiles(),
+            )?.let { message ->
+                onResult(message)
+                return@launch
+            }
             val previous = repository.getServerById(server.id)
             val previousCreds = previous?.let { runCatching { buildCredentials(it) }.getOrNull() }
             try {
                 repository.saveUniqueServer(server, update = true)
+                onSavedCommit?.invoke()
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 onResult(error.message ?: "Could not save server.")
@@ -8311,7 +8355,12 @@ class AppViewModel @JvmOverloads constructor(
      * [bulkTestResults] as each host finishes; the selection is kept afterwards.
      */
     fun testSelectedHosts() {
-        if (bulkTestRunning) return
+        // Guard on the job, not only the flag: dismissing clears the flag synchronously, but a
+        // blocking connect that ignores cancellation keeps its loop alive — a second loop started
+        // in that window would run two tests at once and overwrite the first loop's results. A
+        // cancelled job already reads isActive false, so completion is the test: not completed
+        // covers active and cancelling-but-still-unwinding alike.
+        if (bulkTestRunning || bulkTestJob?.isCompleted == false) return
         val targets = servers.value.filter { it.id in selectedServerIdsForBulk }
         if (targets.isEmpty()) return
         bulkTestResults = emptyList()
@@ -8320,25 +8369,52 @@ class AppViewModel @JvmOverloads constructor(
         bulkTestJob = safeScope.launch {
             try {
                 for (srv in targets) {
-                    val effectiveHost = srv.tunnelHost.takeIf { srv.tunnelId != null && it.isNotBlank() } ?: srv.host
+                    currentCoroutineContext().ensureActive()
+                    val effectiveHost =
+                        srv.tunnelHost.takeIf { srv.tunnelId != null && it.isNotBlank() } ?: srv.host
                     SshHostKeyTrust.allowPromptAgain(effectiveHost, srv.port)
-                    if (srv.proxyHost.isNotBlank()) SshHostKeyTrust.allowPromptAgain(srv.proxyHost, srv.proxyPort)
-                    val error = runCatching {
-                        sshTransport.testConnection(buildCredentials(srv), interactiveAuthFor(srv.name))
-                    }.getOrElse { it.message ?: "Could not test this host." }
-                    bulkTestResults = bulkTestResults + BulkTestResult(srv.name, error?.let { cleanSshError(it) })
+                    if (srv.proxyHost.isNotBlank()) {
+                        SshHostKeyTrust.allowPromptAgain(srv.proxyHost, srv.proxyPort)
+                    }
+                    // One host gets a bounded wait: a connect stuck past it is that host's result
+                    // ("timed out") and the loop moves on, instead of one dead host eating the
+                    // whole run. The Pair keeps a successful test (error null) apart from a
+                    // timeout (no Pair at all).
+                    val outcome = withTimeoutOrNull(20_000L) {
+                        val error = runCatching {
+                            sshTransport.testConnection(buildCredentials(srv), interactiveAuthFor(srv.name))
+                        }.getOrElse { failure ->
+                            if (failure is CancellationException) throw failure
+                            failure.message ?: "Could not test this host."
+                        }
+                        true to error
+                    }
+                    // Dismissed while this host was being tested: its late outcome goes nowhere.
+                    if (!isActive) break
+                    val error = if (outcome == null) "Connection timed out" else outcome.second
+                    bulkTestResults =
+                        bulkTestResults + BulkTestResult(srv.name, error?.let { cleanSshError(it) })
                 }
             } finally {
-                bulkTestRunning = false
-                bulkTestJob = null
+                // Only the loop that owns the flag clears it: a dismissed loop finishing late must
+                // not clear a newer run's job reference.
+                val owner = currentCoroutineContext()[Job]
+                if (bulkTestJob === owner) {
+                    bulkTestRunning = false
+                    bulkTestJob = null
+                }
             }
         }
     }
 
-    /** Closes the bulk-test dialog: stops a test still running and clears its results. */
+    /**
+     * Closes the bulk-test dialog: stops a test still running and clears its results. The job
+     * reference stays until the loop actually unwinds (its `finally` clears it), so
+     * [testSelectedHosts] cannot start a second loop while a cancellation-ignoring connect is
+     * still running.
+     */
     fun dismissBulkTestResults() {
         bulkTestJob?.cancel()
-        bulkTestJob = null
         bulkTestRunning = false
         bulkTestResults = emptyList()
         bulkTestTotal = 0
@@ -8349,36 +8425,91 @@ class AppViewModel @JvmOverloads constructor(
      * repository's uniqueness check sees each saved host before the next: a host whose edited
      * identity would duplicate another's is left unchanged and named in [bulkEditSkippedNames]
      * for the dialog to report. Auto-refresh changes go through [setAutoRefresh] like the
-     * editor's switch. The selection clears when the edit finishes, as group assignment does.
+     * editor's switch, and only for a host whose save confirmed — a skipped host keeps its
+     * previous auto-refresh setting. The selection clears only when every host saved; when any
+     * host was skipped it (and multi-select mode) stays, so the user can fix the cause and retry
+     * without re-selecting.
+     *
+     * [updateTimeoutMs] and [launchUpdate] are the internal seam the timeout tests drive: the
+     * production pair bounds each save at 60 s and runs [updateServerJob].
      */
-    internal fun applyBulkEditToSelected(edit: BulkHostEdit) {
+    internal fun applyBulkEditToSelected(
+        edit: BulkHostEdit,
+        updateTimeoutMs: Long = 60_000L,
+        launchUpdate: (ServerEntity, (String?) -> Unit, () -> Unit) -> Job =
+            { server, onResult, onSavedCommit -> updateServerJob(server, onResult, onSavedCommit) },
+    ) {
         val targets = servers.value.filter { it.id in selectedServerIdsForBulk }
         if (targets.isEmpty()) return
         safeScope.launch {
             val skipped = mutableListOf<String>()
             for (srv in targets) {
                 val candidate = edit.applyTo(srv)
+                val completion = CompletableDeferred<String?>()
+                val saveCommitted = AtomicBoolean(false)
+                val updateJob = launchUpdate(
+                    candidate,
+                    { error -> completion.complete(error) },
+                    { saveCommitted.set(true) },
+                )
                 val error = try {
-                    withTimeout(60_000) { updateServerAwait(candidate) }
+                    withTimeout(updateTimeoutMs) { completion.await() }
                 } catch (timeout: TimeoutCancellationException) {
-                    "The edit timed out."
+                    if (!isActive) {
+                        // The bulk run itself was cancelled, not timed out: stop the save too and
+                        // propagate, rather than classifying from a half-read repository.
+                        withContext(NonCancellable) { updateJob.cancelAndJoin() }
+                        throw timeout
+                    }
+                    // A timeout around the callback alone would abandon a save still running in
+                    // its own launch, free to land after this host is reported skipped. Cancel
+                    // the job and wait for it to stop, then classify from what is actually
+                    // saved: committed before the cancellation took effect counts as saved,
+                    // anything else is skipped — and no write can land afterwards either way.
+                    updateJob.cancelAndJoin()
+                    val persisted = repository.getServerById(srv.id)
+                    if (saveCommitted.get() || bulkEditSaveLanded(persisted, candidate, srv)) {
+                        null
+                    } else {
+                        "The edit timed out."
+                    }
+                } catch (cancelled: CancellationException) {
+                    withContext(NonCancellable) { updateJob.cancelAndJoin() }
+                    throw cancelled
                 }
-                if (error != null) skipped += srv.name
-                val wantedAutoRefresh = edit.autoRefresh
-                if (wantedAutoRefresh != null && wantedAutoRefresh != srv.autoRefresh) {
-                    setAutoRefresh(srv.id, wantedAutoRefresh)
+                if (error != null) {
+                    skipped += srv.name
+                } else {
+                    val wantedAutoRefresh = edit.autoRefresh
+                    if (wantedAutoRefresh != null && wantedAutoRefresh != srv.autoRefresh) {
+                        setAutoRefresh(srv.id, wantedAutoRefresh)
+                    }
                 }
             }
             bulkEditSkippedNames = skipped
-            clearBulkSelect()
+            if (skipped.isEmpty()) clearBulkSelect()
         }
     }
 
-    /** [updateServer]'s result as a suspension: its error text, or null when the save landed. */
-    private suspend fun updateServerAwait(server: ServerEntity): String? =
-        suspendCancellableCoroutine { cont ->
-            updateServer(server) { error -> if (cont.isActive) cont.resume(error) }
-        }
+    /**
+     * Whether the repository row for [candidate] already holds the edit: it matches [candidate]
+     * outside the fields background checks rewrite constantly (status, latency, health, auth
+     * state), and differs from [original] there — an edit that changed nothing outside those
+     * fields cannot be told from a save that never landed by reading the row alone.
+     */
+    private fun bulkEditSaveLanded(
+        persisted: ServerEntity?,
+        candidate: ServerEntity,
+        original: ServerEntity,
+    ): Boolean {
+        if (persisted == null) return false
+        fun ServerEntity.withoutLiveCheckFields() = copy(
+            healthScore = 0, lastLatency = 0, status = "", authStatus = "", authError = null,
+        )
+        val saved = persisted.withoutLiveCheckFields()
+        return saved == candidate.withoutLiveCheckFields() &&
+            saved != original.withoutLiveCheckFields()
+    }
 
     fun assignGroupToBulk(groupName: String) {
         safeScope.launch {
@@ -9997,6 +10128,31 @@ class AppViewModel @JvmOverloads constructor(
 
     private val persistentSessionMutationMutex = Mutex()
 
+    /**
+     * Remote tmux kills [disconnectSession] launched but not yet finished, keyed by the session
+     * they would end. A disconnect's local cleanup runs at once while its kill is still in flight;
+     * the recovery entry deliberately remains until the kill confirms the session is gone, so in
+     * that window the user can resume the very session the kill is about to land on. Resuming
+     * cancels the tracked job (see [resumePersistentSession]), and the kill re-checks for a live
+     * session before it may forget the entry — a kill that somehow completed underneath a resume
+     * must not forget a session that is live again.
+     */
+    private val inFlightTmuxKills = mutableMapOf<HostTmuxSession, Job>()
+
+    /** Whether a live (not user-closed) persistent shell for this tmux session exists right now. */
+    private fun hasLivePersistentSession(serverId: Int, tmuxName: String): Boolean =
+        activeSessions.any {
+            it.persistent && it.serverId == serverId && it.tmuxName == tmuxName && !it.userClosed
+        }
+
+    /** Cancels (and untracks) the in-flight remote kill for this session, if one is running. */
+    private fun cancelInFlightTmuxKill(serverId: Int, tmuxName: String) {
+        val job = synchronized(inFlightTmuxKills) {
+            inFlightTmuxKills.remove(HostTmuxSession(serverId, tmuxName))
+        }
+        job?.cancel()
+    }
+
     private suspend fun rememberRestorablePersistentSession(shellSession: ShellSession) {
         rememberRestorablePersistentSessions(listOf(shellSession))
     }
@@ -10269,17 +10425,24 @@ class AppViewModel @JvmOverloads constructor(
                     // Only the user can answer this host's sign-in question (or they declined to).
                     // Each further attempt would be one more failed sign-in in the host's log, and a
                     // dozen of them trip fail2ban, so stop and let Retry ask.
-                    when (e.message) {
-                        NEEDS_INTERACTIVE_AUTH -> {
+                    when {
+                        e.message == NEEDS_INTERACTIVE_AUTH -> {
                             stoppedBecause = TERMINAL_NEEDS_INTERACTIVE_AUTH
                             break
                         }
-                        NEEDS_SECURITY_KEY -> {
+                        e.message == NEEDS_SECURITY_KEY -> {
                             stoppedBecause = TERMINAL_NEEDS_SECURITY_KEY
                             break
                         }
-                        INTERACTIVE_AUTH_CANCELLED -> {
+                        e.message == INTERACTIVE_AUTH_CANCELLED -> {
                             stoppedBecause = INTERACTIVE_AUTH_CANCELLED
+                            break
+                        }
+                        // The host refused the sign-in itself ("Auth fail", "Permission denied"):
+                        // the same credentials will be refused every time, so stop instead of
+                        // logging a dozen failed sign-ins. Network failures still retry.
+                        isTerminalAuthFailure(e.message) -> {
+                            stoppedBecause = TERMINAL_AUTH_FAILED
                             break
                         }
                     }
@@ -11181,21 +11344,46 @@ class AppViewModel @JvmOverloads constructor(
         // it, so it isn't re-offered next launch. (A drop/background does NOT do this — that's the point.)
         if (s.persistent) {
             val creds = s.creds
-            safeScope.launch {
-                val confirmedGone = if (creds != null) {
-                    withContext(Dispatchers.IO) {
-                        val kill = sshTransport.exec(creds, RemoteCommands.tmuxKillCommand(s.tmuxName))
-                        !kill.startsWith("SSH Error:") && remoteTmuxSessionExists(creds, s.tmuxName) == false
+            val killKey = HostTmuxSession(s.serverId, s.tmuxName)
+            // Supersede any earlier kill for this session, then track this one so a resume in the
+            // window before it lands can cancel it (cleanupSession below runs at once, while the
+            // remote kill is still in flight and the recovery entry still present).
+            synchronized(inFlightTmuxKills) { inFlightTmuxKills.remove(killKey) }?.cancel()
+            val killJob = safeScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val confirmedGone = if (creds != null) {
+                        withContext(Dispatchers.IO) {
+                            val kill = sshTransport.exec(creds, RemoteCommands.tmuxKillCommand(s.tmuxName))
+                            !kill.startsWith("SSH Error:") &&
+                                remoteTmuxSessionExists(creds, s.tmuxName) == false
+                        }
+                    } else false
+                    // A resume may have brought this session back while the kill was in flight
+                    // (cancellation cannot recall a remote command already sent). Never forget
+                    // the recovery entry — or report the disconnect unconfirmed — under a live
+                    // session for the same server + tmux name.
+                    if (!hasLivePersistentSession(s.serverId, s.tmuxName)) {
+                        if (confirmedGone) {
+                            forgetPersistentSession(s.serverId, s.tmuxName)
+                        } else {
+                            setConnectError(s.serverId,
+                                "Disconnected locally, but the remote tmux session could not be " +
+                                    "confirmed stopped. It remains available for recovery.",
+                            )
+                        }
                     }
-                } else false
-                if (confirmedGone) {
-                    forgetPersistentSession(s.serverId, s.tmuxName)
-                } else {
-                    setConnectError(s.serverId,
-                        "Disconnected locally, but the remote tmux session could not be confirmed stopped. It remains available for recovery.",
-                    )
+                } catch (e: CancellationException) {
+                    // Resumed (or superseded) while in flight: the resume owns this session now.
+                    throw e
+                } finally {
+                    val owner = currentCoroutineContext()[Job]
+                    synchronized(inFlightTmuxKills) {
+                        if (inFlightTmuxKills[killKey] === owner) inFlightTmuxKills.remove(killKey)
+                    }
                 }
             }
+            synchronized(inFlightTmuxKills) { inFlightTmuxKills[killKey] = killJob }
+            killJob.start()
         }
         // cleanupSession closes the socket off the main thread (JSch disconnect can block on network
         // I/O — on a dead/changed network a synchronous close would freeze the UI, which is exactly
