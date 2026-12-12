@@ -93,6 +93,9 @@ object TerminalSessionManager {
         s.controlInitJob?.cancel()
         s.controlPaneRefreshJob?.cancel()
         s.historyHydrationJob?.cancel()
+        s.copyCaptureJob?.cancel()
+        s.copyCaptureJob = null
+        s.resetMouseState()
         s.controlReplySignal.close()
         // close() is idempotent; doing it here guarantees the transport reader thread and the
         // SSH connection die with the session even if a caller forgot to close first. Run it off any
@@ -126,6 +129,32 @@ object TerminalSessionManager {
     /** Same contract as [notificationDisconnectHandler], for Disconnect-all. */
     @Volatile
     var notificationDisconnectAllHandler: (() -> Unit)? = null
+
+    // ── Remote tmux kills that outlive a ViewModel (round-2 N3) ──
+    /**
+     * Disconnect's remote tmux kills, keyed by the session they would end, launched in this
+     * process [scope] with a credentials snapshot — never in a ViewModel scope, whose clearing
+     * used to cancel a kill mid-flight and lose it silently (the local copy was already gone,
+     * the remote session kept running, and the recovery entry stayed with no explanation).
+     * The registry lives here too, so a resume in a *recreated* ViewModel still joins the kill
+     * its predecessor started instead of racing it. A kill that cannot confirm the session gone
+     * records a [pendingKillNotice]; the next ViewModel consumes it into its connect-error path
+     * (see AppViewModel init), so an unconfirmed kill is never silent across recreation.
+     */
+    internal val inFlightTmuxKills = mutableMapOf<HostTmuxSession, kotlinx.coroutines.Job>()
+
+    internal data class PendingTmuxKillNotice(val serverId: Int, val message: String)
+
+    @Volatile
+    private var pendingKillNotice: PendingTmuxKillNotice? = null
+
+    internal fun recordPendingTmuxKillNotice(serverId: Int, message: String) {
+        pendingKillNotice = PendingTmuxKillNotice(serverId, message)
+    }
+
+    /** Takes (and clears) the pending unconfirmed-kill notice, if one was recorded. */
+    internal fun consumePendingTmuxKillNotice(): PendingTmuxKillNotice? =
+        synchronized(this) { pendingKillNotice.also { pendingKillNotice = null } }
 
     fun disconnectFromNotification(sessionId: String) {
         val session = activeSessions.find { it.id == sessionId } ?: return
@@ -224,6 +253,9 @@ object TerminalSessionManager {
             it.controlInitJob?.cancel()
             it.controlPaneRefreshJob?.cancel()
             it.historyHydrationJob?.cancel()
+            it.copyCaptureJob?.cancel()
+            it.copyCaptureJob = null
+            it.resetMouseState()
             it.controlReplySignal.close()
             // Close off-thread: a synchronous JSch disconnect can block on network I/O and freeze
             // whatever thread (often Main) called clearAll().

@@ -467,6 +467,17 @@ class TerminalEmulator(
     /** Number of captured scrollback rows (the rows above the live screen in a full snapshot). */
     fun scrollbackRowCount(): Int = scrollback.size
 
+    /**
+     * Whether absolute row [index] is flagged soft-wrapped (its text continues on the next row),
+     * without building the row's spans. Callers hold the emulator lock, like [snapshotRange]:
+     * the find delta scan uses it to back its window up to a logical line's first row (N9).
+     */
+    fun rowSoftWrap(index: Int): Boolean {
+        if (index < 0 || index >= rowCount()) return false
+        val row = if (index < scrollback.size) scrollback[index] else screen[index - scrollback.size]
+        return softWrapped.containsKey(row)
+    }
+
     fun setScrollbackLimit(limit: Int) {
         scrollbackLimit = limit.coerceAtLeast(0)
         trimScrollbackToLimit()

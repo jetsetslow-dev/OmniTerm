@@ -181,6 +181,8 @@ class ShellSession(
     var copyDialogKind by mutableStateOf<CopyDialogKind?>(null)
     var copyDialogText by mutableStateOf("")
     var copyCaptureBusy by mutableStateOf(false)
+    /** The in-flight full-buffer capture, session-scoped (round-2 N11): survives pane recreation. */
+    var copyCaptureJob: Job? = null
     /** Why the last full-buffer capture failed, shown where the capture was asked for. */
     var copyCaptureError by mutableStateOf<String?>(null)
     /** What [findQuery] found here, and which match is current. */
@@ -324,6 +326,43 @@ class ShellSession(
     @Volatile var lastCols: Int = 80
     @Volatile var lastRows: Int = 24
 
+    // ── Endpoint this shell actually connected to (round-2 N1) ──
+    // Stamped when a channel is adopted. An address edit or a reconnect that would point this
+    // shell at a different host:port than the one it established on must not silently reuse the
+    // shell (its tmux name, scrollback and credentials) against the new machine.
+    @Volatile var connectedEndpointHost: String? = null
+    @Volatile var connectedEndpointPort: Int? = null
+
+    fun noteConnectedEndpoint(creds: SshCredentials) {
+        connectedEndpointHost = creds.host
+        connectedEndpointPort = creds.port
+    }
+
+    // ── Pointer/mouse drag state (round-2 N6–N8) ──
+    // Owned here, not in the pane's composition, so a lock, a reconnect adoption
+    // (wireSessionIo) or a cleanup can release/reset it even when no gesture is in flight.
+    // [mouseHeldButton] is the SGR button code (0 left, 1 middle, 2 right) of the press that
+    // is down; [mouseLastCol]/[mouseLastRow] remember where it went down so a lock engaged
+    // with no further pointer event can still release it at that cell.
+    @Volatile var mouseButtonDown: Boolean = false
+    @Volatile var mouseHeldButton: Int = 0
+    @Volatile var mouseLastCol: Int = 1
+    @Volatile var mouseLastRow: Int = 1
+    /** Pack of the last motion actually dispatched, for same-cell dedup; MIN_VALUE = none. */
+    @Volatile var mouseLastMotionKey: Long = Long.MIN_VALUE
+    /** Latest undispatched motion awaiting the coalesced dispatch (see terminalMouseMotionFor). */
+    internal var mousePendingMotion: MouseMotionDispatch? = null
+    var mouseMotionScheduled: Boolean = false
+
+    /** Forget button/dedup state without sending anything (reconnect adoption, cleanup). */
+    fun resetMouseState() {
+        mouseButtonDown = false
+        mouseHeldButton = 0
+        mouseLastMotionKey = Long.MIN_VALUE
+        mousePendingMotion = null
+        mouseMotionScheduled = false
+    }
+
     /**
      * Takes [emulator]'s grid as this session's own size, the one its channel was opened with. The
      * screen's size can change while a connection is being made, so the size it has now is not
@@ -358,6 +397,23 @@ class ShellSession(
 }
 
 enum class TerminalWriteOutcome { ACCEPTED, UNCERTAIN }
+
+/** One pointer-motion dispatch awaiting coalescing (round-2 N8): where, which button, held or hover. */
+internal data class MouseMotionDispatch(
+    val col: Int,
+    val row: Int,
+    val button: Int,
+    val pressed: Boolean,
+    val sgrEncoding: Boolean,
+)
+
+/** Packs a mouse dispatch identity for dedup: same (cell, button, pressed, motion) = same key. */
+internal fun mouseDispatchKey(col: Int, row: Int, button: Int, pressed: Boolean, motion: Boolean): Long =
+    (if (motion) 1L shl 62 else 0L) or
+        (if (pressed) 1L shl 61 else 0L) or
+        ((button.coerceIn(0, 127).toLong()) shl 54) or
+        ((col.coerceIn(0, 8191).toLong()) shl 41) or
+        row.coerceIn(0, 8191).toLong()
 
 /**
  * Non-blocking, byte-budgeted wire queue. The channel itself is unlimited so a UI caller never

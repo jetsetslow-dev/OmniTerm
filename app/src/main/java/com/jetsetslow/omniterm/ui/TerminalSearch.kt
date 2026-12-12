@@ -103,6 +103,31 @@ fun findInTerminal(rows: List<TermRow>, query: String, firstRow: Int = 0): List<
 private class Segment(val textStart: Int, val rowIndex: Int, val cellStart: Int, val span: TermSpan)
 
 /**
+ * The first row of the logical line containing [fromRow] (round-2 N9): walk back while the row
+ * above soft-wraps into the next. A delta rescan that starts mid-logical-line cannot find a
+ * match straddling its boundary — the kept half is excluded by the split and the fresh half
+ * starts too late — so the window must start at the logical line's first row. [rowSoftWrap]
+ * answers for an absolute row index; out-of-range rows answer false.
+ */
+internal fun logicalLineStartRow(fromRow: Int, totalRows: Int, rowSoftWrap: (Int) -> Boolean): Int {
+    var start = fromRow.coerceIn(0, totalRows.coerceAtLeast(0))
+    while (start > 0 && rowSoftWrap(start - 1)) start--
+    return start
+}
+
+/**
+ * Joins a delta rescan's kept (above the window) and fresh (in the window) matches: duplicates
+ * at the overlap (a match both halves can see once the window backs up to a logical-line start)
+ * collapse to one, and the result is in reading order — [TerminalFindState.refresh] locates the
+ * current match by identity, so a duplicate would make stepping visit it twice.
+ */
+internal fun mergeDeltaFindMatches(
+    kept: List<TerminalMatch>,
+    fresh: List<TerminalMatch>,
+): List<TerminalMatch> =
+    (kept + fresh).distinct().sortedWith(compareBy({ it.row }, { it.startCol }, { it.endRow }, { it.endCol }))
+
+/**
  * The terminal find bar's matches and which one is current. A plain class, like
  * [TerminalViewportState], so its rules are unit-tested: a new search starts at the newest match at
  * or above the bottom of the screen, as the most recent output is what the user just saw; fresh
@@ -114,11 +139,23 @@ class TerminalFindState {
         private set
     var current by mutableIntStateOf(-1)
         private set
+    /**
+     * A search (or refresh) for the current query is still running: [matches] are the previous
+     * query's, so the bar must not present their count as current — it says it is searching
+     * instead, mirroring the code editor's stale-key rule.
+     */
+    var searching by mutableStateOf(false)
+        private set
     val currentMatch: TerminalMatch? get() = matches.getOrNull(current)
+
+    fun beginSearch() {
+        searching = true
+    }
 
     /** Results of a new search. The current match is the newest one at or above [bottomRow]. */
     fun showResults(found: List<TerminalMatch>, bottomRow: Int) {
         matches = found
+        searching = false
         current = found.indexOfLast { it.row <= bottomRow }.takeIf { it >= 0 } ?: if (found.isEmpty()) -1 else 0
     }
 
@@ -130,6 +167,7 @@ class TerminalFindState {
     fun refresh(found: List<TerminalMatch>, shift: Int) {
         val before = currentMatch?.let { it.copy(row = it.row - shift, endRow = it.endRow - shift) }
         matches = found
+        searching = false
         current = when {
             found.isEmpty() -> -1
             before == null -> current.coerceIn(0, found.lastIndex)
@@ -154,5 +192,6 @@ class TerminalFindState {
     fun clear() {
         matches = emptyList()
         current = -1
+        searching = false
     }
 }

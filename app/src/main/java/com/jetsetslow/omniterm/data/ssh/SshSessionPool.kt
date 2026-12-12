@@ -183,7 +183,10 @@ internal class SshSessionPool(
                     retire(entry)
                 }
             } finally {
-                release(entry)
+                // The sweep's claim is not use: restamping lastUsedMs here would restart the
+                // idle clock on every sweep, so a session polled by constant acquires (each of
+                // which throttled-sweeps) would never reach the TTL. Only real leases touch.
+                release(entry, touch = false)
             }
         }
         synchronized(locks) {
@@ -268,8 +271,8 @@ internal class SshSessionPool(
         // here would allow a concurrent post-reset caller to use a second lock for the same key.
     }
 
-    private fun release(entry: Entry) {
-        entry.lastUsedMs = System.currentTimeMillis()
+    private fun release(entry: Entry, touch: Boolean = true) {
+        if (touch) entry.lastUsedMs = System.currentTimeMillis()
         val remaining = entry.leases.decrementAndGet()
         check(remaining >= 0) { "SSH session lease released more than once" }
         if (remaining == 0 && entry.retired.get()) runCatching { entry.session.disconnect() }

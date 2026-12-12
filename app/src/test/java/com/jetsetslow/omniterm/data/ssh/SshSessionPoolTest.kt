@@ -45,6 +45,38 @@ class SshSessionPoolTest {
         heldLease.close()
     }
 
+    /**
+     * N2 regression: the sweep's claim lease must not restamp lastUsedMs. With the restamp, a
+     * sweep that finds a session not-yet-expired touches it, so the next sweep (30 s later, the
+     * throttle) measures idle from that touch — under constant polling the TTL never fires.
+     * The entry's lastUsedMs is aged by reflection; sweep one runs just before expiry, sweep
+     * two (past the 30 s throttle) just after it, and must evict.
+     */
+    @Test
+    fun sweepDoesNotRestampIdleSessionsItDidNotEvict() {
+        val pool = SshSessionPool(connectTimeoutMs = 1_000)
+        val session = connectedSession()
+        val lease = pool.adopt(creds("aging.example"), session)
+        check(lease != null)
+        lease.close()
+
+        val realNow = System.currentTimeMillis()
+        val aged = realNow - (SESSION_POOL_IDLE_TTL_MS + 120_000)
+        val sessionsField = SshSessionPool::class.java.getDeclaredField("sessions").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val entries = (sessionsField.get(pool) as Map<String, Any>).values
+        val entry = entries.single()
+        entry.javaClass.getDeclaredField("lastUsedMs").apply { isAccessible = true }.setLong(entry, aged)
+
+        // Just before expiry: kept. (The bug restamped lastUsedMs to realNow here.)
+        pool.sweepIdle(nowMs = aged + SESSION_POOL_IDLE_TTL_MS - 50_000)
+        verify(exactly = 0) { session.disconnect() }
+
+        // Past expiry and past the sweep throttle: evicted, because the first sweep did not touch it.
+        pool.sweepIdle(nowMs = aged + SESSION_POOL_IDLE_TTL_MS + 10_000)
+        verify(exactly = 1) { session.disconnect() }
+    }
+
     @Test
     fun sweepBeforeExpiryKeepsSessions() {
         val pool = SshSessionPool(connectTimeoutMs = 1_000)

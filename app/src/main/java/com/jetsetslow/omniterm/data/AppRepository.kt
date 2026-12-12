@@ -33,6 +33,48 @@ internal fun decodeBookmarkPaths(raw: String?): List<String> {
 internal fun encodeBookmarkPaths(paths: List<String>): String =
     org.json.JSONArray(paths.filter { it.isNotBlank() }).toString()
 
+/**
+ * Memoizes server-secret decrypts by ciphertext (round-2 N10). [AppRepository.serversFlow] emits
+ * the whole table on every row change — telemetry rewrites status/health/latency constantly — and
+ * re-decrypting every secret on every emission is O(rows) AES work per poll tick. The cache key
+ * is the exact ciphertext, so a status-only emission decrypts nothing, a rotated secret decrypts
+ * exactly its own field, and semantics (including the unreadable flag) are unchanged: the same
+ * ciphertext always has the same plaintext under this phone's key. Bounded: the map is cleared
+ * whole past [maxEntries] distinct ciphertexts rather than growing for the process's life.
+ * [decrypt] is injectable so the counting regression test runs on the JVM.
+ */
+internal class ServerSecretDecryptCache(
+    private val decrypt: (String?) -> String?,
+    private val maxEntries: Int = 4096,
+) {
+    private val byCiphertext = HashMap<String, String?>()
+
+    private fun decryptCached(ciphertext: String?): String? {
+        if (ciphertext.isNullOrEmpty()) return decrypt(ciphertext)
+        synchronized(byCiphertext) {
+            if (byCiphertext.containsKey(ciphertext)) return byCiphertext[ciphertext]
+            val plain = decrypt(ciphertext)
+            if (byCiphertext.size >= maxEntries) byCiphertext.clear()
+            byCiphertext[ciphertext] = plain
+            return plain
+        }
+    }
+
+    fun decryptServer(server: ServerEntity): ServerEntity {
+        val authDecrypted = decryptCached(server.authPassword)
+        return server.copy(
+            authPassword = authDecrypted,
+            sudoPassword = decryptCached(server.sudoPassword) ?: "",
+            proxyPassword = decryptCached(server.proxyPassword) ?: "",
+        ).apply {
+            // A stored ciphertext that no longer decrypts reads blank like "no password":
+            // flag it (like AppPinRead.Unreadable) so the editor can warn and retype instead
+            // of presenting the host as password-less.
+            authPasswordUnreadable = !server.authPassword.isNullOrEmpty() && authDecrypted == null
+        }
+    }
+}
+
 class AppRepository(private val db: AppDatabase) {
     suspend fun <T> inTransaction(block: suspend () -> T): T = db.withTransaction(block)
 
@@ -638,19 +680,10 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun renamePersistentSessionsForServer(serverId: Int, serverName: String) =
         db.persistentSessionDao().renameServer(serverId, serverName)
 
-    private fun decryptServer(server: ServerEntity): ServerEntity {
-        val authDecrypted = SecretStore.decrypt(server.authPassword)
-        return server.copy(
-            authPassword = authDecrypted,
-            sudoPassword = SecretStore.decrypt(server.sudoPassword) ?: "",
-            proxyPassword = SecretStore.decrypt(server.proxyPassword) ?: "",
-        ).apply {
-            // A stored ciphertext that no longer decrypts reads blank like "no password":
-            // flag it (like AppPinRead.Unreadable) so the editor can warn and retype instead
-            // of presenting the host as password-less.
-            authPasswordUnreadable = !server.authPassword.isNullOrEmpty() && authDecrypted == null
-        }
-    }
+    /** Ciphertext-keyed memo for [decryptServer] (see [ServerSecretDecryptCache]). */
+    private val serverSecretCache = ServerSecretDecryptCache(decrypt = { SecretStore.decrypt(it) })
+
+    private fun decryptServer(server: ServerEntity): ServerEntity = serverSecretCache.decryptServer(server)
 
     /**
      * Encrypts [incoming] for storage, unless it is blank while [existingCipher] still holds a

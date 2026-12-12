@@ -2284,23 +2284,46 @@ private fun PaneTerminalContent(
         if (currentSession.copyCaptureBusy) return
         currentSession.copyCaptureBusy = true
         currentSession.copyCaptureError = null
-        copyScope.launch {
+        // Round-2 N11: the job lives on the session in the process scope, not in this pane's
+        // composition scope — rotation recreating the pane must not cancel a capture the user
+        // asked for and then silently leave the dialog showing stale text.
+        currentSession.copyCaptureJob = TerminalSessionManager.scope.launch {
             try {
-                val text = viewModel.terminalBufferTextFullAsync(currentSession)
-                val stillWanted = if (fromOptions) currentSession.copyOptionsOpen else currentSession.copyDialogKind == kindBefore
-                if (stillWanted) {
-                    currentSession.copyDialogKind = CopyDialogKind.Full
-                    currentSession.copyDialogText = text
-                    currentSession.copyOptionsOpen = false
+                val capture = viewModel.terminalBufferTextFullAsync(currentSession)
+                withContext(Dispatchers.Main) {
+                    val stillWanted = if (fromOptions) currentSession.copyOptionsOpen else currentSession.copyDialogKind == kindBefore
+                    if (stillWanted) {
+                        currentSession.copyDialogKind = CopyDialogKind.Full
+                        currentSession.copyDialogText = capture.text
+                        currentSession.copyOptionsOpen = false
+                        if (capture.truncated) {
+                            // Round-2 N5: a capped capture says so where it was asked for.
+                            currentSession.copyCaptureError =
+                                "Full buffer is too large to copy in one piece: showing the first " +
+                                    "${capture.capturedRows} of ${capture.totalRows} rows " +
+                                    "(${capture.capturedBytes} bytes). Copy a smaller range for the rest."
+                        }
+                    }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (!currentSession.userClosed) {
+                    currentSession.copyCaptureError = "Full buffer capture was interrupted. Try again."
+                }
+                throw e
             } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
                 // A failed capture used to vanish into the scope's handler with the button
                 // simply stopping its spinner; say so where the capture was asked for.
-                currentSession.copyCaptureError =
-                    "Could not read the full buffer: ${e.message ?: "unknown error"}"
+                withContext(Dispatchers.Main) {
+                    currentSession.copyCaptureError =
+                        "Could not read the full buffer: ${e.message ?: "unknown error"}"
+                }
             } finally {
-                currentSession.copyCaptureBusy = false
+                // NonCancellable: a cancelled capture must still clear its busy flag.
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                    currentSession.copyCaptureBusy = false
+                    val owner = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                    if (currentSession.copyCaptureJob === owner) currentSession.copyCaptureJob = null
+                }
             }
         }
     }
@@ -2482,9 +2505,9 @@ private fun PaneTerminalContent(
             // mouse-reporting gestures their real cell coordinates — the scrollable callback
             // itself only receives a pixel delta.
             var lastPointerPosition by remember(currentSession.id) { mutableStateOf(Offset.Zero) }
-            // True while the Initial-pass tracker has a mouse press outstanding for this pane
-            // (the app tracks buttons and the press was forwarded); moves then report motion.
-            var mouseButtonDown by remember(currentSession.id) { mutableStateOf(false) }
+            // Drag state (button held, its identity, dedup) lives on the session, owned by the
+            // ViewModel's mouse dispatch (round-2 N6–N8) — not here — so lock/reconnect/cleanup
+            // can release and reset it even with no gesture in flight.
             // Sub-tick pixel remainder for mouse-reporting drags: one wheel tick per row dragged.
             var mouseWheelRemainderPx by remember(currentSession.id) { mutableStateOf(0f) }
             // Bumped on every local scroll; after a short quiet gap (fling ended) the fractional
@@ -2663,44 +2686,85 @@ private fun PaneTerminalContent(
                             },
                         )
                     }
-                    .pointerInput(currentSession.id, cellWidth, cellHeight) {
+                    .pointerInput(currentSession.id, isFocused, cellWidth, cellHeight) {
                         // Initial-pass tracker: records the pointer's current position before
                         // the scrollable consumes the event in the Main pass, so wheel sequences
                         // can report the gesture's real cell coordinates — and forwards mouse
                         // press/release (+ drag motion under ?1002/?1003) to an app that tracks
                         // the mouse, at the gesture's cell. Routing (reporting modes, pane
                         // lock) is the ViewModel's decision; local taps are untouched here.
+                        // Drag state lives on the session (see ShellSession.mouseButtonDown):
+                        // the ViewModel dispatches and tracks it, so a lock, a cancelled loop or
+                        // a reconnect can release/reset it (round-2 N6).
                         awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val change = event.changes.firstOrNull() ?: continue
-                                lastPointerPosition = change.position
-                                if (currentSession.inputLocked) {
-                                    mouseButtonDown = false
-                                    continue
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull() ?: continue
+                                    lastPointerPosition = change.position
+                                    val col = ((change.position.x / cellWidth).toInt() + 1)
+                                        .coerceIn(1, latestCols.coerceAtLeast(1))
+                                    val row = (((change.position.y + viewport.scrollOffsetPx) / cellHeight).toInt() + 1)
+                                        .coerceIn(1, latestVisibleRows.coerceAtLeast(1))
+                                    if (currentSession.inputLocked) {
+                                        // N6: release the held button at this cell before
+                                        // standing down — clearing the flag alone strands it.
+                                        if (currentSession.mouseButtonDown) {
+                                            viewModel.terminalMouseButtonFor(
+                                                currentSession, pressed = false, col, row,
+                                                button = currentSession.mouseHeldButton, forceRelease = true,
+                                            )
+                                        }
+                                        continue
+                                    }
+                                    // Real button identity (N7): this Compose version carries
+                                    // the held-button set on the event (no per-change button);
+                                    // a press event's set already names its button (right =
+                                    // secondary, middle = tertiary), motion follows the held
+                                    // set, falling back to the captured press for touch pointers
+                                    // (whose events carry no button bits).
+                                    val heldButton = heldMouseButtonCode(
+                                        primaryHeld = event.buttons.isPrimaryPressed,
+                                        secondaryHeld = event.buttons.isSecondaryPressed,
+                                        tertiaryHeld = event.buttons.isTertiaryPressed,
+                                        fallback = if (change.pressed && !change.previousPressed) 0 else currentSession.mouseHeldButton,
+                                    )
+                                    when {
+                                        change.pressed && !change.previousPressed -> {
+                                            if (!isFocused) {
+                                                // N7 focus-first: an unfocused pane takes focus
+                                                // instead of forwarding this press — the app
+                                                // never sees a press the user meant as a focus tap.
+                                                onRequestFocus()
+                                                continue
+                                            }
+                                            viewModel.terminalMouseButtonFor(currentSession, pressed = true, col, row, button = heldButton)
+                                        }
+                                        change.pressed && change.previousPressed -> {
+                                            if (currentSession.mouseButtonDown) {
+                                                viewModel.terminalMouseMotionFor(currentSession, pressed = true, col, row, button = heldButton)
+                                            }
+                                        }
+                                        !change.pressed && change.previousPressed -> {
+                                            if (currentSession.mouseButtonDown) {
+                                                viewModel.terminalMouseButtonFor(
+                                                    currentSession, pressed = false, col, row,
+                                                    button = currentSession.mouseHeldButton,
+                                                )
+                                            }
+                                        }
+                                        !change.pressed && !change.previousPressed && change.type == PointerType.Mouse -> {
+                                            // N7 ?1003 hover: unpressed motion, focused panes only.
+                                            if (isFocused) {
+                                                viewModel.terminalMouseMotionFor(currentSession, pressed = false, col, row, button = 3)
+                                            }
+                                        }
+                                    }
                                 }
-                                val col = ((change.position.x / cellWidth).toInt() + 1)
-                                    .coerceIn(1, latestCols.coerceAtLeast(1))
-                                val row = (((change.position.y + viewport.scrollOffsetPx) / cellHeight).toInt() + 1)
-                                    .coerceIn(1, latestVisibleRows.coerceAtLeast(1))
-                                when {
-                                    change.pressed && !change.previousPressed -> {
-                                        if (viewModel.terminalMouseButtonFor(currentSession, pressed = true, col, row)) {
-                                            mouseButtonDown = true
-                                        }
-                                    }
-                                    change.pressed && change.previousPressed -> {
-                                        if (mouseButtonDown) {
-                                            viewModel.terminalMouseMotionFor(currentSession, pressed = true, col, row)
-                                        }
-                                    }
-                                    !change.pressed && change.previousPressed -> {
-                                        if (mouseButtonDown) {
-                                            viewModel.terminalMouseButtonFor(currentSession, pressed = false, col, row)
-                                            mouseButtonDown = false
-                                        }
-                                    }
-                                }
+                            } finally {
+                                // Loop cancelled (dispose/restart) mid-drag: release at the
+                                // last known cell so the remote button is never left held.
+                                viewModel.terminalMouseReleaseForcedFor(currentSession)
                             }
                         }
                     }
@@ -3691,8 +3755,17 @@ private fun PaneTerminalContent(
                             }
                             Button(
                                 onClick = {
-                                    copyWithConfirmation(currentSession.copyDialogText)
-                                    dismiss()
+                                    // Round-2 N5: a clipboard write past Android's Binder limit
+                                    // fails there with a bare transaction exception; refuse it
+                                    // here, naming the size, and keep the dialog (and text) open
+                                    // so the user can copy a smaller range instead.
+                                    val tooLarge = terminalClipboardTooLargeMessage(currentSession.copyDialogText)
+                                    if (tooLarge != null) {
+                                        currentSession.copyCaptureError = tooLarge
+                                    } else {
+                                        copyWithConfirmation(currentSession.copyDialogText)
+                                        dismiss()
+                                    }
                                 },
                                 enabled = currentSession.copyDialogText.isNotBlank(),
                                 modifier = Modifier.weight(1f),

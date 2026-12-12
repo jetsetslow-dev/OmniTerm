@@ -274,6 +274,25 @@ internal fun mouseGestureRoute(
     else -> MouseGestureRoute.LOCAL
 }
 
+/**
+ * The SGR button code for a motion/release from the buttons actually held (round-2 N7):
+ * left 0, middle 1, right 2 — a right-button drag must not report as a left drag. With no
+ * button held, [fallback] (the code captured at press time) stands; 3 means "no button"
+ * (unpressed hover motion under ?1003).
+ */
+internal fun heldMouseButtonCode(
+    primaryHeld: Boolean,
+    secondaryHeld: Boolean,
+    tertiaryHeld: Boolean,
+    fallback: Int,
+): Int = when {
+    primaryHeld -> 0
+    tertiaryHeld -> 1
+    secondaryHeld -> 2
+    fallback in 0..3 -> fallback
+    else -> 0
+}
+
 /** Cap per host for Fleet Broadcast output; long-running commands keep the latest tail only. */
 internal const val BROADCAST_OUTPUT_MAX_CHARS = 120_000
 
@@ -3240,6 +3259,24 @@ class AppViewModel @JvmOverloads constructor(
      */
     private var actionStreamMutating = false
 
+    // The stream's chunks buffer here and publish to [actionStreamOutput] at most every
+    // BROADCAST_PUBLISH_MS (the broadcast pattern, [CoalescedOutputBuffer]), with a trailing
+    // flush so a burst's last chunk lands even when no chunk follows it.
+    private val actionStreamBuffer = CoalescedOutputBuffer(maxChars = ACTION_STREAM_MAX_CHARS)
+    private var actionStreamFlushJob: Job? = null
+
+    private fun publishActionStreamBuffer(epoch: Int) {
+        if (epoch != actionStreamEpoch) return
+        actionStreamBuffer.takeForPublish()?.let { actionStreamOutput = it }
+    }
+
+    private fun flushActionStreamBuffer(epoch: Int) {
+        if (epoch != actionStreamEpoch) return
+        actionStreamFlushJob?.cancel()
+        actionStreamFlushJob = null
+        actionStreamOutput = actionStreamBuffer.takeForPublish() ?: actionStreamBuffer.currentText()
+    }
+
     /**
      * A refusal that arrived while a stream owns the action panel: shown as a notice (Toast
      * via AppUi, the hostEditNotice pattern), NEVER written into the running stream's output
@@ -4727,6 +4764,7 @@ class AppViewModel @JvmOverloads constructor(
         // Stop accepting first, then clear only this instance's registration. A handler already
         // copied by a racing JSch thread observes the flag and rejects instead of retaining this VM.
         acceptsHostKeyApprovals = false
+        viewModelCleared = true
         if (TerminalSessionManager.notificationDisconnectHandler === notificationDisconnectHandler) {
             TerminalSessionManager.notificationDisconnectHandler = null
             TerminalSessionManager.notificationDisconnectAllHandler = null
@@ -8170,12 +8208,60 @@ class AppViewModel @JvmOverloads constructor(
             }
             val creds = runCatching { buildCredentials(server) }.getOrNull()
             val moved = previous != null && (previous.host != server.host || previous.port != server.port)
-            renameHostEverywhere(server.id, server.name)
-            activeSessions.filter { it.serverId == server.id }.forEach { session ->
-                // Side channels (tmux history, copy mode) must reach the machine this shell is on,
-                // so they take the new credentials only when the address is unchanged. Reconnects
-                // always read the host's current settings; see reconnectCredentials.
-                if (!moved && creds != null && session.creds != null) session.creds = creds
+            val reroutedEarly = previous != null && (previous.tunnelId != server.tunnelId || previous.tunnelHost != server.tunnelHost)
+            if (moved && previous != null) {
+                // Round-2 N1 (P0): an address move repoints this row at a different machine.
+                // A live shell must not survive it: keeping it (even with old credentials)
+                // leaves input flowing to the old machine under the new machine's name, and
+                // its reconnect would re-read this row and reattach the same tmux session to
+                // the new machine. Close live shells and stop its forwards, like a reroute
+                // stops the old route — but do not auto-reconnect them onto the new address:
+                // a fresh connect (with its fresh presence/host-key checks) is the user's call.
+                // Name-only edits (not moved) keep their sessions untouched below.
+                // Only shells actually on a channel (connected, or mid-reconnect to the old
+                // address) are closed: a disconnected shell awaiting a manual retry is not
+                // live on the old machine, and its retry (askUser) fresh-connects to the
+                // current row — see SavedSessionRemovalRobolectricTest's moved-host case.
+                val live = activeSessions.filter {
+                    it.serverId == server.id && !it.userClosed && it.endedExitStatus == null &&
+                        (it.isConnected || it.reconnecting)
+                }
+                live.forEach { shell ->
+                    shell.userClosed = true
+                    shell.reconnectJob?.cancel()
+                    cleanupSession(shell)
+                }
+                val runningForwards = repository.getAllPortForwards()
+                    .filter { it.serverId == server.id && isTunnelActive(it.id) }
+                runningForwards.forEach { stopTunnel(it.id) }
+                // Saved tmux sessions belong to the old machine: resuming one would attach
+                // that name on the new machine. Forget the local entries; the remote tmux
+                // sessions on the old machine are left running, untouched.
+                val hadSaved = restorablePersistentSessions.any { it.serverId == server.id }
+                repository.deletePersistentSessionsForServer(server.id)
+                restorablePersistentSessions = restorablePersistentSessions.filterNot { it.serverId == server.id }
+                hostEditNotice = buildString {
+                    append("Host address changed from ${previous.host}:${previous.port} to ${server.host}:${server.port}.")
+                    if (live.isNotEmpty()) {
+                        append(" ${live.size} terminal(s) were closed so input cannot reach the old machine; " +
+                            "reconnect to start fresh on the new address.")
+                    }
+                    if (runningForwards.isNotEmpty()) {
+                        append(" ${runningForwards.size} SSH tunnel(s) were stopped; start them again to use the new address.")
+                    }
+                    if (hadSaved) {
+                        append(" Saved tmux sessions for the old address were forgotten on this device; " +
+                            "the remote sessions themselves were not ended.")
+                    }
+                    if (reroutedEarly) append(" The VPN route changed too.")
+                }
+            } else {
+                renameHostEverywhere(server.id, server.name)
+                activeSessions.filter { it.serverId == server.id }.forEach { session ->
+                    // Side channels (tmux history, copy mode) must reach the machine this shell is on,
+                    // so they take the new credentials only when the address is unchanged.
+                    if (creds != null && session.creds != null) session.creds = creds
+                }
             }
             if (moved) {
                 // The tmux-verified cache belongs to the old machine; the new address must be
@@ -10287,14 +10373,15 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun assignGroupToBulk(groupName: String) {
-        safeScope.launch {
-            servers.value.forEach { srv ->
-                if (selectedServerIdsForBulk.contains(srv.id)) {
-                    repository.updateServer(srv.copy(groupName = groupName.ifBlank { "Default" }))
-                }
-            }
-            clearBulkSelect()
-        }
+        // Round-2 N4: this bypassed every guard the bulk editor has — it wrote the selection
+        // snapshot directly (stale fields overwriting edits made since), skipped the
+        // credential/identity checks updateServerJob runs, and cleared the selection even when
+        // a write failed. Route it through the same group-only bulk edit: re-read per host,
+        // bounded save with a confirmed-commit check, skipped hosts named, and the selection
+        // cleared only when every host saved.
+        applyBulkEditToSelected(
+            BulkHostEdit(groupName = groupName.trim().ifBlank { "Default" }),
+        )
     }
 
     fun startKeepAliveService() = TerminalSessionManager.startKeepAliveService()
@@ -11634,6 +11721,7 @@ class AppViewModel @JvmOverloads constructor(
         check(attemptGeneration == terminalConnectGeneration) { "Connection attempt was superseded" }
         val shellSession = ShellSession(srv.id, srv.name, channel, emulator)
         shellSession.creds = creds
+        shellSession.noteConnectedEndpoint(creds)
         shellSession.matchGridTo(emulator)
         return shellSession
     }
@@ -12367,11 +12455,26 @@ class AppViewModel @JvmOverloads constructor(
             var delayMs = RECONNECT_BASE_DELAY_MS
             // Why the attempts stopped early, when trying again cannot work without the user.
             var stoppedBecause: String? = null
+            var endpointStopped = false
             for (attempt in 1..RECONNECT_MAX_ATTEMPTS) {
                 if (shellSession.userClosed) return@launch
                 delay(delayMs)
                 delayMs = (delayMs * 2).coerceAtMost(RECONNECT_MAX_DELAY_MS)
                 val creds = reconnectCredentials(shellSession) ?: return@launch
+                // Round-2 N1: never auto-reuse a session whose endpoint changed under it. The
+                // row may have been repointed at another machine while this shell was down;
+                // reattaching its tmux name there would put the new machine's session (or a
+                // collision) under the old shell's scrollback. A manual retry ([askUser])
+                // proceeds only through the fresh presence check below / a fresh shell.
+                val establishedHost = shellSession.connectedEndpointHost
+                if (!askUser && establishedHost != null &&
+                    (creds.host != establishedHost || creds.port != shellSession.connectedEndpointPort)
+                ) {
+                    stoppedBecause = "Host address changed from $establishedHost:${shellSession.connectedEndpointPort} " +
+                        "to ${creds.host}:${creds.port}. This session was not reconnected to the new address."
+                    endpointStopped = true
+                    break
+                }
                 val openedCols = shellSession.lastCols
                 val openedRows = shellSession.lastRows
                 val newSession = try {
@@ -12454,6 +12557,7 @@ class AppViewModel @JvmOverloads constructor(
                         check(!shellSession.userClosed) { "Session closed while reconnecting" }
                         shellSession.session = newSession
                         shellSession.creds = creds
+                        shellSession.noteConnectedEndpoint(creds)
                         // A reconnect may go another way than the first connection (another network).
                         shellSession.routeTunnelId = creds.tunnelId
                         adopted = true
@@ -12602,11 +12706,18 @@ class AppViewModel @JvmOverloads constructor(
     /** Streamed output of the tmux install, shown live in the dialog; null when not installing. */
     var tmuxInstallOutput by mutableStateOf<String?>(null)
     var tmuxInstalling by mutableStateOf(false)
+    /** The running install, so dismissing the prompt stops it (round-2 N13). */
+    private var tmuxInstallJob: Job? = null
 
     fun dismissTmuxInstallPrompt() {
         tmuxInstallPromptServer = null
         tmuxInstallOutput = null
         tmuxInstalling = false
+        // Clearing the flags alone left the install running in the background — it could still
+        // finish afterwards and connect on a prompt the user had dismissed. Cancel it; the job
+        // re-checks before connecting, so a dismissed install never lands a terminal.
+        tmuxInstallJob?.cancel()
+        tmuxInstallJob = null
     }
 
     /** Connect once without persistence — user declined installing tmux but still wants a shell. */
@@ -12630,7 +12741,7 @@ class AppViewModel @JvmOverloads constructor(
         if (tmuxInstalling) return
         tmuxInstalling = true
         tmuxInstallOutput = ""
-        safeScope.launch {
+        tmuxInstallJob = safeScope.launch {
             val creds = buildCredentials(srv)
             val stdin = RemoteCommands.sudoStdin(srv.sudoPassword)
             val result = runCatching {
@@ -12643,12 +12754,21 @@ class AppViewModel @JvmOverloads constructor(
             val ok = result.getOrNull()?.let { sshTransport.exec(creds, RemoteCommands.TMUX_CHECK).trim().endsWith("yes") } == true
             tmuxInstalling = false
             if (ok) {
+                // Dismissed while the verification exec was in flight: do not connect on a
+                // prompt the user already walked away from (the cancel above may have landed
+                // after the execs themselves returned).
+                currentCoroutineContext().ensureActive()
+                if (tmuxInstallPromptServer?.id != srv.id) return@launch
                 markTmuxVerified(srv.id)
+                tmuxInstallJob = null
                 dismissTmuxInstallPrompt()
                 connectTerminal(srv, forceDisablePersistence = false)
             } else {
-                tmuxInstallOutput = (tmuxInstallOutput ?: "") +
-                    "\n\nInstall did not complete. You can retry, connect non-resumable, or install tmux manually."
+                currentCoroutineContext().ensureActive()
+                if (tmuxInstallPromptServer?.id == srv.id) {
+                    tmuxInstallOutput = (tmuxInstallOutput ?: "") +
+                        "\n\nInstall did not complete. You can retry, connect non-resumable, or install tmux manually."
+                }
             }
         }
     }
@@ -12719,35 +12839,38 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * Full-buffer capture for the copy dialogs: snapshots and joins the whole scrollback off the
-     * Main thread (callers resume on Main to publish the result / write the clipboard). The
-     * visible-screen range stays on the synchronous [terminalBufferTextFor] — it is small.
+     * Main thread (callers resume on Main to publish the result / write the clipboard), chunked
+     * so the emulator lock is never held for a whole-scrollback snapshot and capped at
+     * [TERMINAL_FULL_CAPTURE_MAX_BYTES] with the truncation reported in the result (round-2 N5).
+     * The visible-screen range stays on the synchronous [terminalBufferTextFor] — it is small.
      */
-    suspend fun terminalBufferTextFullAsync(session: ShellSession?): String =
-        withContext(Dispatchers.Default) { terminalBufferTextFor(session, full = true) }
+    suspend fun terminalBufferTextFullAsync(session: ShellSession?): TerminalBufferCapture =
+        withContext(Dispatchers.Default) { terminalBufferCaptureFor(session, full = true) }
+
+    /**
+     * Chunked, capped full-buffer capture (see [captureFullTerminalBuffer]): each chunk takes
+     * the emulator lock separately, and the capture stops at the byte cap reporting
+     * [TerminalBufferCapture.truncated] instead of materializing an unbounded scrollback.
+     * [full] is kept explicit at the async boundary (the visible range never comes here).
+     */
+    fun terminalBufferCaptureFor(session: ShellSession?, full: Boolean = true): TerminalBufferCapture {
+        val s = session ?: return TerminalBufferCapture("", truncated = false, totalRows = 0, capturedRows = 0, capturedBytes = 0)
+        require(full) { "terminalBufferCaptureFor is the full-buffer capture; use terminalBufferTextFor for a range" }
+        val scrollbackRows = synchronized(s.emulator) { s.emulator.scrollbackRowCount() }
+        return captureFullTerminalBuffer(scrollbackRowsAtStart = scrollbackRows) { start, count ->
+            synchronized(s.emulator) { s.emulator.snapshotRange(start, count) }
+        }
+    }
 
     fun terminalBufferTextFor(session: ShellSession?, full: Boolean, firstRow: Int = 0, rowCount: Int = Int.MAX_VALUE): String {
         val s = session ?: return ""
-        val scrollbackRows: Int
+        if (full) return terminalBufferCaptureFor(s, full = true).text
         val rows = synchronized(s.emulator) {
-            scrollbackRows = s.emulator.scrollbackRowCount()
-            if (full) s.emulator.snapshot().rows
-            else s.emulator.snapshotRange(firstRow, rowCount).rows
-        }
-        var termRows = rows
-        if (full) {
-            // tmux (and other full-screen apps we capture scrollback from) often replays the visible
-            // pane right after a scroll, so the tail of captured scrollback repeats the head of the
-            // live screen verbatim. That overlap is why "Full buffer" showed duplicated content. Drop
-            // the longest exact run where scrollback's tail equals the screen's head — a conservative
-            // collapse at just the scrollback↔screen boundary, so genuinely repeated output elsewhere
-            // in the buffer is left intact.
-            termRows = dropBoundaryDuplication(termRows, scrollbackRows) { row ->
-                row.spans.joinToString("") { it.text }.trimEnd()
-            }
+            s.emulator.snapshotRange(firstRow, rowCount).rows
         }
         // Re-join soft-wrapped rows so a long line that only broke at the right edge copies as one
         // logical line instead of picking up a newline per visual row.
-        return joinRowsRespectingWraps(termRows)
+        return joinRowsRespectingWraps(rows)
     }
 
     /**
@@ -13213,35 +13336,123 @@ class AppViewModel @JvmOverloads constructor(
     /** True when [session]'s app tracks the mouse at all (?1000/?1002/?1003) and can receive events. */
     fun terminalMouseReportsFor(session: ShellSession?): Boolean {
         val modes = mouseModesFor(session) ?: return false
-        return modes.first || modes.second || modes.third
+        return modes.normalTracking || modes.buttonEventTracking || modes.anyEventTracking
     }
 
     /** Whether a press/release tap or a motion on [session] routes to the app (see [mouseGestureRoute]). */
     fun terminalMouseRouteFor(session: ShellSession?, motion: Boolean, pressed: Boolean): MouseGestureRoute {
         val modes = mouseModesFor(session) ?: return MouseGestureRoute.LOCAL
-        return mouseGestureRoute(modes.first, modes.second, modes.third, motion, pressed)
+        return mouseGestureRoute(modes.normalTracking, modes.buttonEventTracking, modes.anyEventTracking, motion, pressed)
     }
 
     /**
      * Forwards one mouse button press ([pressed]) or release at 1-based ([col], [row]) to
-     * [session]'s app when it tracks the mouse. Returns true when bytes were sent — the caller
-     * then treats the gesture as the app's, not as a local tap.
+     * [session]'s app when it tracks the mouse, tracking the drag on the session itself
+     * (round-2 N6–N8): a release always carries the held button's identity, a duplicate press
+     * of the already-held button and a stale release with nothing held send nothing, and a
+     * pending coalesced motion flushes first so ordering is press → motion → release.
+     * [forceRelease] sends a release despite the pane lock (lock mid-drag must not strand the
+     * remote button). Returns true when the app owns the gesture (bytes sent, or an exact
+     * duplicate already sent).
      */
-    fun terminalMouseButtonFor(session: ShellSession?, pressed: Boolean, col: Int, row: Int, button: Int = 0): Boolean {
+    fun terminalMouseButtonFor(
+        session: ShellSession?,
+        pressed: Boolean,
+        col: Int,
+        row: Int,
+        button: Int = 0,
+        forceRelease: Boolean = false,
+    ): Boolean {
         val s = session ?: return false
-        if (terminalMouseRouteFor(s, motion = false, pressed = pressed) != MouseGestureRoute.PRESS_RELEASE) return false
-        val sgr = synchronized(s.emulator) { s.emulator.mouseSgrEncoding }
-        sendBytesTo(s, MouseButtonSequences.encode(button, pressed, motion = false, col, row, sgr))
+        val effectiveButton = if (!pressed && s.mouseButtonDown) s.mouseHeldButton else button
+        val modes = mouseModesFor(s, ignoreLock = forceRelease && !pressed) ?: return false
+        if (mouseGestureRoute(modes.normalTracking, modes.buttonEventTracking, modes.anyEventTracking, motion = false, pressed = pressed) != MouseGestureRoute.PRESS_RELEASE) return false
+        flushPendingMouseMotion(s)
+        if (pressed) {
+            if (s.mouseButtonDown && s.mouseHeldButton == effectiveButton) {
+                s.mouseLastCol = col
+                s.mouseLastRow = row
+                return true
+            }
+        } else if (!s.mouseButtonDown) {
+            return false
+        }
+        sendBytesTo(s, MouseButtonSequences.encode(effectiveButton, pressed, motion = false, col, row, modes.sgrEncoding))
+        s.mouseLastCol = col
+        s.mouseLastRow = row
+        if (pressed) {
+            s.mouseButtonDown = true
+            s.mouseHeldButton = effectiveButton
+        } else {
+            s.mouseButtonDown = false
+            s.mouseLastMotionKey = Long.MIN_VALUE
+            synchronized(s) { s.mousePendingMotion = null }
+        }
         return true
     }
 
-    /** Forwards pointer motion at ([col], [row]) when the app's tracking mode reports it. */
+    /**
+     * Releases a held mouse button on [session] at its last known cell, bypassing the pane
+     * lock (round-2 N6: lock engaged mid-drag, gesture cancelled). A disconnected session has
+     * no channel to release on — its drag state is simply forgotten.
+     */
+    fun terminalMouseReleaseForcedFor(session: ShellSession?): Boolean {
+        val s = session ?: return false
+        if (!s.mouseButtonDown) return false
+        if (!s.isConnected) {
+            s.resetMouseState()
+            return false
+        }
+        return terminalMouseButtonFor(
+            s, pressed = false, col = s.mouseLastCol, row = s.mouseLastRow,
+            button = s.mouseHeldButton, forceRelease = true,
+        )
+    }
+
+    /**
+     * Forwards pointer motion at ([col], [row]) when the app's tracking mode reports it.
+     * Round-2 N7/N8: pressed motion carries the held button; unpressed motion is ?1003 hover
+     * with button 3 (no button). Identical consecutive motions are deduped, and bursts within
+     * one main-loop turn coalesce to the latest cell — dispatched once, after the turn, or
+     * flushed synchronously ahead of the next press/release so ordering never inverts.
+     * Returns true when the motion was accepted for the app (sent now or coalesced).
+     */
     fun terminalMouseMotionFor(session: ShellSession?, pressed: Boolean, col: Int, row: Int, button: Int = 0): Boolean {
         val s = session ?: return false
-        if (terminalMouseRouteFor(s, motion = true, pressed = pressed) != MouseGestureRoute.MOTION) return false
-        val sgr = synchronized(s.emulator) { s.emulator.mouseSgrEncoding }
-        sendBytesTo(s, MouseButtonSequences.encode(button, pressed = true, motion = true, col, row, sgr))
+        val modes = mouseModesFor(s) ?: return false
+        if (mouseGestureRoute(modes.normalTracking, modes.buttonEventTracking, modes.anyEventTracking, motion = true, pressed = pressed) != MouseGestureRoute.MOTION) return false
+        val effectiveButton = when {
+            pressed && s.mouseButtonDown -> s.mouseHeldButton
+            pressed -> button
+            else -> 3
+        }
+        val key = mouseDispatchKey(col, row, effectiveButton, pressed, motion = true)
+        synchronized(s) {
+            if (key == s.mouseLastMotionKey && s.mousePendingMotion == null) return false
+            s.mousePendingMotion = MouseMotionDispatch(col, row, effectiveButton, pressed, modes.sgrEncoding)
+            s.mouseLastCol = col
+            s.mouseLastRow = row
+            if (s.mouseMotionScheduled) return true
+            s.mouseMotionScheduled = true
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            synchronized(s) { s.mouseMotionScheduled = false }
+            flushPendingMouseMotion(s)
+        }
         return true
+    }
+
+    /** Sends the latest coalesced motion for [s], unless it is the one already dispatched. */
+    private fun flushPendingMouseMotion(s: ShellSession) {
+        val pending = synchronized(s) { s.mousePendingMotion.also { s.mousePendingMotion = null } } ?: return
+        val key = mouseDispatchKey(pending.col, pending.row, pending.button, pending.pressed, motion = true)
+        if (key == s.mouseLastMotionKey) return
+        if (!s.isConnected || s.inputLocked) return
+        s.mouseLastMotionKey = key
+        sendBytesTo(
+            s,
+            MouseButtonSequences.encode(pending.button, pressed = pending.pressed, motion = true, pending.col, pending.row, pending.sgrEncoding),
+        )
     }
 
     /**
@@ -13273,10 +13484,17 @@ class AppViewModel @JvmOverloads constructor(
         return active
     }
 
-    /** Type [count] PageUp/PageDown presses into [session]'s PTY (tmux forwards them to the app). */
-    fun terminalSendPageKeysFor(session: ShellSession?, up: Boolean, count: Int) {
+    /**
+     * Type [count] PageUp/PageDown presses into [session]'s PTY (tmux forwards them to the app).
+     * Round-2 N12: gated on the *target* session's own input lock — a gesture on a locked pane
+     * must not type into its remote just because another pane is unlocked. The one exception is
+     * the focused read-only navigation path ([allowWhenLocked]): PageUp/PageDown are the keys
+     * read-only mode deliberately keeps for scrolling, routed through here for the focused pane.
+     */
+    fun terminalSendPageKeysFor(session: ShellSession?, up: Boolean, count: Int, allowWhenLocked: Boolean = false) {
         val s = session ?: return
         if (!s.isConnected || count <= 0) return
+        if (s.inputLocked && !allowWhenLocked) return
         val key = if (up) "\u001B[5~" else "\u001B[6~"
         sendBytesTo(s, key.repeat(count).toByteArray())
     }
@@ -13371,8 +13589,13 @@ class AppViewModel @JvmOverloads constructor(
             val active = awaitDeferredBriefly(refresh, 120L)
             when (decideLocalPage(cacheFresh = false, paneActive = active == true, answerKnown = active != null)) {
                 LocalPageDecision.REMOTE -> {
-                    // The press reaches the app that owns the pane, months after the tap.
-                    terminalSendPageKeysFor(session, up = key == TermKey.PAGE_UP, count = 1)
+                    // The press reaches the app that owns the pane, months after the tap. The
+                    // lock exception is the focused read-only navigation path only (N12): this
+                    // press arrived as a focused PageUp/PageDown, which read-only keeps.
+                    terminalSendPageKeysFor(
+                        session, up = key == TermKey.PAGE_UP, count = 1,
+                        allowWhenLocked = session === focusedTerminalSession && terminalReadOnly,
+                    )
                     reattachTailForUserInput(session)
                 }
                 LocalPageDecision.LOCAL -> pageLocallyForTmuxShell(session, key, spendChord = false)

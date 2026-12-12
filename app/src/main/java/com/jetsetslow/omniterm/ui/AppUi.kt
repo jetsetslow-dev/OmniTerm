@@ -3395,7 +3395,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 progress = { fraction },
                                 modifier = Modifier.fillMaxWidth().testTag("bulk.editProgress"),
                             )
-                            Text("Applying bulk edit… ${viewModel.bulkEditDone}/${viewModel.bulkEditTotal}")
+                            Text(stringResource(R.string.bulk_edit_applying, viewModel.bulkEditDone, viewModel.bulkEditTotal))
                         }
                         viewModel.bulkEditRefusedMessage?.let { refused ->
                             Text(refused, color = OmniTheme.status.error, fontSize = 12.sp)

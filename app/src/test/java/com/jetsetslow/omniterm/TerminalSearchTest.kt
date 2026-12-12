@@ -121,6 +121,32 @@ class TerminalSearchTest {
     }
 
     @Test
+    fun searchingFlagCoversTheGapBetweenQueries() {
+        val find = TerminalFindState()
+        assertTrue(!find.searching)
+
+        find.showResults(listOf(m(5, 0, 1)), bottomRow = 10)
+        assertTrue(!find.searching)
+
+        // A new query is being searched: the previous matches must not read as current.
+        find.beginSearch()
+        assertTrue(find.searching)
+        assertEquals(m(5, 0, 1), find.currentMatch)
+
+        find.showResults(listOf(m(9, 0, 1)), bottomRow = 10)
+        assertTrue(!find.searching)
+
+        find.beginSearch()
+        find.refresh(listOf(m(9, 0, 1)), shift = 0)
+        assertTrue(!find.searching)
+
+        find.beginSearch()
+        find.clear()
+        assertTrue(!find.searching)
+        assertNull(find.currentMatch)
+    }
+
+    @Test
     fun revealingAMatchMovesTheViewOnlyWhenItIsOffScreenOrUnderTheFindBar() {
         val viewport = TerminalViewportState()
         viewport.onContentChanged(totalRows = 200, visibleRows = 30)
