@@ -1822,6 +1822,16 @@ internal fun settingGoesInBackups(key: String): Boolean = key !in DEVICE_LOCAL_S
 internal val builtInFleetPresetCommands: Map<String, String> get() =
     builtInFleetPresets.associate { it.presetKey.orEmpty() to it.command }
 
+/**
+ * The saved cluster row [clusterId] once [clusters] lists it: the room a cluster saved a moment
+ * ago needs before anything may treat it as this tab's source, because the clusters flow is a
+ * database query whose emission can lag the insert that returned its id. Waits without a timeout
+ * (a timed-out wait that went on to set the source anyway left the tab silently falling back to
+ * the host's kubectl); the seam exists so a test can hold the flow back and watch it wait.
+ */
+internal suspend fun awaitKubeClusterIn(clusters: Flow<List<KubeClusterEntity>>, clusterId: Int): KubeClusterEntity =
+    clusters.first { list -> list.any { it.id == clusterId } }.first { it.id == clusterId }
+
 class AppViewModel @JvmOverloads constructor(
     application: Application,
     private val sshTransport: SshTransport = JschSshTransport(),
@@ -13628,6 +13638,41 @@ class AppViewModel @JvmOverloads constructor(
     /** The saved cluster each host's Kubernetes tab shows instead of the host's own kubectl. */
     val kubeSources = mutableStateMapOf<Int, Int>()
 
+    /**
+     * A picked kubeconfig awaiting its import dialog (and a parse error awaiting its say-so) on
+     * one host, in the spirit of the Compose draft slots: held here so rotating with the import
+     * dialog open keeps its saveable picks and addresses, instead of losing the parsed contexts
+     * the dialog is keyed by. Memory only, deliberately: the contexts carry client keys and
+     * tokens, which must never reach saved-instance-state or disk — after process death the file
+     * is simply picked again.
+     */
+    private data class KubeImportSlot(
+        val contexts: List<KubeContextConfig>? = null,
+        val error: String? = null,
+    )
+
+    private val kubeImportSlots = mutableStateMapOf<Int, KubeImportSlot>()
+
+    /** The kubeconfig contexts picked for import on [serverId], or null when none await a dialog. */
+    fun kubeImportContexts(serverId: Int): List<KubeContextConfig>? = kubeImportSlots[serverId]?.contexts
+
+    /** Why the last kubeconfig picked on [serverId] could not be read, awaiting its dialog. */
+    fun kubeImportError(serverId: Int): String? = kubeImportSlots[serverId]?.error
+
+    fun setKubeImportContexts(serverId: Int, contexts: List<KubeContextConfig>) {
+        kubeImportSlots[serverId] = KubeImportSlot(contexts = contexts)
+    }
+
+    fun setKubeImportError(serverId: Int, error: String?) {
+        val slot = kubeImportSlots[serverId]
+        if (error == null && slot?.contexts == null) kubeImportSlots.remove(serverId)
+        else kubeImportSlots[serverId] = (slot ?: KubeImportSlot()).copy(error = error)
+    }
+
+    fun clearKubeImport(serverId: Int) {
+        kubeImportSlots.remove(serverId)
+    }
+
     // Kept per host, or per saved cluster, like the Images and Volumes selections: switching hosts
     // and back finds the cluster where it was left, and nothing loaded for one is shown or acted on
     // for another. Keyed by [kubeKey].
@@ -13818,7 +13863,10 @@ class AppViewModel @JvmOverloads constructor(
         previous: KubeSnapshot?,
     ): KubeSnapshot = coroutineScope {
         val api = kubeApi(cluster)
-        val namespace = (kubeScopes[key] ?: KubeScope()).namespace
+        // The imported context's own namespace, stored on the cluster row, is where a direct
+        // cluster starts; seeding the scope (once) is what makes it used instead of merely kept.
+        // A scope the user has since changed — "all namespaces" included — is left alone.
+        val namespace = kubeScopes.getOrPut(key) { KubeScope(namespace = cluster.namespace) }.namespace
         suspend fun <T> attempt(block: suspend () -> T): Result<T> = try {
             Result.success(block())
         } catch (e: CancellationException) {
@@ -13874,7 +13922,19 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Shows the host's own kubectl ([clusterId] null) or a saved cluster on [serverId]'s tab. */
     fun setKubeSource(serverId: Int, clusterId: Int?) {
-        if (clusterId == null) kubeSources.remove(serverId) else kubeSources[serverId] = clusterId
+        if (clusterId == null) {
+            kubeSources.remove(serverId)
+        } else {
+            kubeSources[serverId] = clusterId
+            // A direct cluster's tab starts in the namespace its context named (stored on the
+            // row at import), seeded here so the very first load — and the picker showing it —
+            // already uses it. An existing scope, user-changed since, is never reseeded.
+            val key = "cluster:$clusterId"
+            if (key !in kubeScopes) {
+                val namespace = kubeClusters.value.firstOrNull { it.id == clusterId }?.namespace.orEmpty()
+                kubeScopes[key] = KubeScope(namespace = namespace)
+            }
+        }
         loadKubernetes(servers.value.firstOrNull { it.id == serverId })
     }
 
@@ -13898,10 +13958,19 @@ class AppViewModel @JvmOverloads constructor(
         val scope = kubeScope(serverId)
         kubeScopes[key] = scope.copy(namespace = namespace)
         // Namespaced lists belong to the old namespace; nodes do not, so they stay cached and are
-        // not refetched. Only the active view (unless it is Nodes) and the namespace list reload.
+        // not refetched. Only the active view (unless it is Nodes) and the namespace list reload —
+        // except a Nodes view nothing has loaded yet (a namespace switch before the first load
+        // landed, its job just superseded): fetching nothing there left its spinner up forever,
+        // so the switch asks for Nodes itself.
+        val snapshot = kubeSnapshots[key]
+        val views = when {
+            scope.view != KubeView.Nodes -> setOf(scope.view)
+            snapshot == null || KubeView.Nodes !in snapshot.loadedViews -> setOf(KubeView.Nodes)
+            else -> emptySet()
+        }
         loadKubernetesFor(
             serverId,
-            if (scope.view == KubeView.Nodes) emptySet() else setOf(scope.view),
+            views,
             withNamespaces = true,
             withSetup = false,
         ) { k ->
@@ -13933,6 +14002,16 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun saveKubeClusters(serverId: Int, contexts: List<KubeContextConfig>) {
         if (contexts.isEmpty()) return
+        // The parse/save boundary, again: the import dialog gates its Save button on the same
+        // check, and anything reaching here with an address OmniTerm cannot dial (spaces, plain
+        // http) is refused whole and said plainly, never saved to fail later in the HTTP stack.
+        contexts.firstOrNull { !KubeConfigFile.isValidServerAddress(it.server, requireHttps = true) }?.let { bad ->
+            showActionMessage(
+                "Import kubeconfig",
+                "\"${bad.name}\" has the address \"${bad.server}\", which is not a usable https:// cluster address. Nothing was saved.",
+            )
+            return
+        }
         safeScope.launch {
             val existing = repository.getAllKubeClusters()
             val ids = contexts.map { c ->
@@ -13951,7 +14030,10 @@ class AppViewModel @JvmOverloads constructor(
                 ).toInt()
             }
             val first = ids.first()
-            withTimeoutOrNull(5_000) { kubeClusters.first { list -> list.any { it.id == first } } }
+            // Wait for the row itself, however long the database takes to list it: the source is
+            // only set once kubeCluster() can see it, because setting it sooner let the next load
+            // find no cluster, remove the source and silently fall back to the host's kubectl.
+            awaitKubeClusterIn(kubeClusters, first)
             ids.forEach { id ->
                 kubeApis.remove(id)
                 kubeSnapshots.remove("cluster:$id")

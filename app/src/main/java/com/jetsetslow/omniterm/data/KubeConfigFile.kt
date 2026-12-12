@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.data
 
 import com.squareup.moshi.Moshi
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.bouncycastle.util.encoders.Base64
 
 /**
@@ -26,6 +27,20 @@ data class KubeContextConfig(
 object KubeConfigFile {
     class Invalid(message: String) : IllegalArgumentException(message)
 
+    /**
+     * Whether [raw] is a cluster address OmniTerm can dial: no whitespace anywhere, a real
+     * http/https URL (OkHttp's parser, not a prefix check — "https://has space" passes a prefix
+     * test and then fails deep in the HTTP stack), and a non-blank host. [requireHttps] also
+     * refuses plain http, which would send the cluster's token unencrypted.
+     */
+    fun isValidServerAddress(raw: String, requireHttps: Boolean = false): Boolean {
+        val value = raw.trim()
+        if (value.isEmpty() || value.any(Char::isWhitespace)) return false
+        val url = value.toHttpUrlOrNull() ?: return false
+        if (url.host.isBlank()) return false
+        return if (requireHttps) url.scheme == "https" else url.scheme == "http" || url.scheme == "https"
+    }
+
     /** Every context in [text], in file order. Throws [Invalid] when [text] is no kubeconfig. */
     fun parse(text: String): List<KubeContextConfig> {
         val root = (if (text.trimStart().startsWith("{")) parseJson(text) else Yaml(text).document()) as? Map<*, *>
@@ -33,14 +48,48 @@ object KubeConfigFile {
         val clusters = named(root["clusters"], "cluster")
         val users = named(root["users"], "user")
         val contexts = named(root["contexts"], "context")
+        // Names are how contexts find their cluster and user, and how the import dialog keys its
+        // picks and addresses: a repeated name would silently collapse two entries into one.
+        clusters.duplicateName()?.let { throw Invalid("This kubeconfig lists the cluster \"$it\" twice.") }
+        users.duplicateName()?.let { throw Invalid("This kubeconfig lists the user \"$it\" twice.") }
+        contexts.duplicateName()?.let { throw Invalid("This kubeconfig lists the context \"$it\" twice.") }
         if (contexts.isEmpty()) throw Invalid("This kubeconfig has no contexts.")
         return contexts.map { (name, context) -> resolve(name, context, clusters, users) }
     }
 
-    private fun parseJson(text: String): Any? = try {
-        Moshi.Builder().build().adapter(Any::class.java).fromJson(text)
-    } catch (e: Exception) {
-        throw Invalid("This file is not valid JSON: ${e.message}")
+    private fun List<Pair<String, Map<*, *>>>.duplicateName(): String? =
+        groupBy { it.first }.entries.firstOrNull { it.value.size > 1 }?.key
+
+    private fun parseJson(text: String): Any? {
+        // Moshi's tree reader recurses per nesting level, so a crafted file could overflow the
+        // stack before Moshi reports anything. The callers catch Exception, never Error, so the
+        // depth is refused here, as [Invalid], first.
+        checkJsonNesting(text)
+        return try {
+            Moshi.Builder().build().adapter(Any::class.java).fromJson(text)
+        } catch (e: Exception) {
+            throw Invalid("This file is not valid JSON: ${e.message}")
+        }
+    }
+
+    /** Throws [Invalid] when [text]'s JSON objects/arrays nest past [MAX_NESTING] (strings aside). */
+    private fun checkJsonNesting(text: String) {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (c in text) {
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == '"' -> inString = false
+                }
+            } else when (c) {
+                '"' -> inString = true
+                '{', '[' -> if (++depth > MAX_NESTING) throw Invalid("This kubeconfig is nested too deeply.")
+                '}', ']' -> depth--
+            }
+        }
     }
 
     /** A kubeconfig list (`- name: x` with its [field] map) as name to map. */
@@ -79,7 +128,9 @@ object KubeConfigFile {
         val token = text(user, "token")
         when {
             cluster == null -> Unit
-            !server.startsWith("https://") -> problems += "OmniTerm reaches clusters over HTTPS only"
+            !isValidServerAddress(server) ->
+                problems += "its server address, \"$server\", is not a valid cluster address"
+            !isValidServerAddress(server, requireHttps = true) -> problems += "OmniTerm reaches clusters over HTTPS only"
             cluster["insecure-skip-tls-verify"]?.toString() == "true" ->
                 problems += "it skips checking the cluster's certificate, which OmniTerm never does. Add the cluster's CA as certificate-authority-data instead"
         }
@@ -106,6 +157,9 @@ object KubeConfigFile {
         )
     }
 
+    /** Deepest map/list nesting either parser follows; a real kubeconfig nests about four deep. */
+    private const val MAX_NESTING = 64
+
     private const val FILE_REFERENCE =
         "it points at files on another computer. Export it with `kubectl config view --raw --flatten` and import that"
 
@@ -124,7 +178,7 @@ object KubeConfigFile {
         }.toMutableList()
         private var at = 0
 
-        fun document(): Any? = if (lines.isEmpty()) null else node(lines[0].indent).also {
+        fun document(): Any? = if (lines.isEmpty()) null else node(lines[0].indent, 0).also {
             if (at < lines.size) throw Invalid("Line ${lines[at].number} is not where the file's indentation expects it.")
         }
 
@@ -134,12 +188,21 @@ object KubeConfigFile {
 
         private fun Line.body() = text.substring(indent)
 
-        private fun node(indent: Int): Any? {
-            val line = peek() ?: return null
-            return if (isItem(line)) sequence(line.indent) else map(line.indent)
+        // Each level of nesting is a few stack frames (node → map/sequence → node…), and the
+        // picker that feeds this parser catches Exception only, so [MAX_NESTING] refuses a
+        // crafted file as [Invalid] long before its depth could overflow the stack.
+        private fun checkDepth(depth: Int) {
+            if (depth > MAX_NESTING) throw Invalid("This kubeconfig is nested too deeply.")
         }
 
-        private fun sequence(indent: Int): List<Any?> {
+        private fun node(indent: Int, depth: Int): Any? {
+            checkDepth(depth)
+            val line = peek() ?: return null
+            return if (isItem(line)) sequence(line.indent, depth) else map(line.indent, depth)
+        }
+
+        private fun sequence(indent: Int, depth: Int): List<Any?> {
+            checkDepth(depth)
             val items = mutableListOf<Any?>()
             while (true) {
                 val line = peek() ?: break
@@ -148,12 +211,12 @@ object KubeConfigFile {
                 val content = rest.trimStart()
                 if (content.isEmpty()) {
                     at++
-                    items += peek()?.takeIf { it.indent > indent }?.let { node(it.indent) }
+                    items += peek()?.takeIf { it.indent > indent }?.let { node(it.indent, depth + 1) }
                 } else if (keyOf(content) != null) {
                     // "- key: value" opens a map whose keys line up with "key".
                     val column = indent + 1 + (rest.length - content.length)
                     lines[at] = Line(column, " ".repeat(column) + content, line.number)
-                    items += map(column)
+                    items += map(column, depth + 1)
                 } else {
                     at++
                     items += scalar(content, indent)
@@ -162,7 +225,8 @@ object KubeConfigFile {
             return items
         }
 
-        private fun map(indent: Int): Map<String, Any?> {
+        private fun map(indent: Int, depth: Int): Map<String, Any?> {
+            checkDepth(depth)
             val map = LinkedHashMap<String, Any?>()
             while (true) {
                 val line = peek() ?: break
@@ -175,9 +239,9 @@ object KubeConfigFile {
                     val next = peek()
                     when {
                         next == null -> null
-                        next.indent > indent -> node(next.indent)
+                        next.indent > indent -> node(next.indent, depth + 1)
                         // A list may sit at its key's own indentation, as kubectl writes it.
-                        next.indent == indent && isItem(next) -> sequence(indent)
+                        next.indent == indent && isItem(next) -> sequence(indent, depth + 1)
                         else -> null
                     }
                 } else {

@@ -110,6 +110,7 @@ class E2eKubernetesViaHostTest {
             repository.getKeyByAlias(alias)?.let { repository.deleteKey(it) }
             E2eLabHosts.remove(vm, HOST)
         }
+        Unit
     }
 
     /** Waits for the card tagged [tag] and checks it shows each of [texts]. */

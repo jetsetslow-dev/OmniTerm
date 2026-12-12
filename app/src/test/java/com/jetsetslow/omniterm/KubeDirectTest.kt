@@ -8,7 +8,13 @@ import com.jetsetslow.omniterm.data.KubeConfigFile
 import com.jetsetslow.omniterm.data.KubeExecSession
 import com.jetsetslow.omniterm.data.KubeHealth
 import com.jetsetslow.omniterm.data.KubePem
+import com.jetsetslow.omniterm.ui.awaitKubeClusterIn
 import com.squareup.moshi.Moshi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.bouncycastle.asn1.ASN1ObjectIdentifier
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
 import org.bouncycastle.util.encoders.Base64
@@ -150,6 +156,125 @@ class KubeDirectTest {
         assertThrows(KubeConfigFile.Invalid::class.java) { KubeConfigFile.parse("clusters: []\ncontexts: []\n") }
         assertThrows(KubeConfigFile.Invalid::class.java) { KubeConfigFile.parse("contexts:\n\t- name: x\n") }
         assertThrows(KubeConfigFile.Invalid::class.java) { KubeConfigFile.parse("{not json") }
+    }
+
+    /** One cluster, user and context around [clusters]/[users]/[contexts], for the duplicate tests. */
+    private fun kubeconfig(clusters: String, users: String, contexts: String) =
+        "clusters:\n$clusters\nusers:\n$users\ncontexts:\n$contexts\n"
+
+    private val oneCluster = """
+        - cluster:
+            server: https://a.example.com:6443
+          name: lab
+    """.trimIndent()
+    private val oneUser = """
+        - name: admin
+          user:
+            token: t
+    """.trimIndent()
+    private val oneContext = """
+        - context:
+            cluster: lab
+            user: admin
+          name: lab
+    """.trimIndent()
+
+    @Test
+    fun aNameListedTwiceIsRefusedAndNamed() {
+        // Resolution and the import dialog both key by name: a second "lab" would silently
+        // collapse two different clusters (or users, or contexts) into one.
+        val dupCluster = assertThrows(KubeConfigFile.Invalid::class.java) {
+            KubeConfigFile.parse(kubeconfig("$oneCluster\n$oneCluster", oneUser, oneContext))
+        }
+        assertThat(dupCluster.message).contains("lab")
+
+        val dupUser = assertThrows(KubeConfigFile.Invalid::class.java) {
+            KubeConfigFile.parse(kubeconfig(oneCluster, "$oneUser\n$oneUser", oneContext))
+        }
+        assertThat(dupUser.message).contains("admin")
+
+        val dupContext = assertThrows(KubeConfigFile.Invalid::class.java) {
+            KubeConfigFile.parse(kubeconfig(oneCluster, oneUser, "$oneContext\n$oneContext"))
+        }
+        assertThat(dupContext.message).contains("lab")
+    }
+
+    /** Parses [text] on a thread with a deliberately small stack, returning what it threw, if anything. */
+    private fun parseOnSmallStack(text: String): Throwable? {
+        var thrown: Throwable? = null
+        var parsed = false
+        val thread = Thread(
+            null,
+            {
+                try {
+                    KubeConfigFile.parse(text)
+                    parsed = true
+                } catch (t: Throwable) {
+                    thrown = t
+                }
+            },
+            "deep-kubeconfig",
+            128L * 1024,
+        )
+        thread.start()
+        thread.join(10_000)
+        assertThat(thread.isAlive).isFalse()
+        assertThat(parsed).isFalse()
+        return thrown
+    }
+
+    @Test
+    fun deeplyNestedFilesAreRefusedInsteadOfOverflowingTheStack() {
+        // The picker catches Exception only, so a StackOverflowError here would crash the app:
+        // both parsers must stop at their depth cap and say so as Invalid, on any stack.
+        val deepYaml = (0 until 1_000).joinToString("\n") { " ".repeat(it * 2) + "a:" }
+        assertThat(parseOnSmallStack(deepYaml)).isInstanceOf(KubeConfigFile.Invalid::class.java)
+
+        val deepJson = "{\"a\":".repeat(1_000) + "1" + "}".repeat(1_000)
+        assertThat(parseOnSmallStack(deepJson)).isInstanceOf(KubeConfigFile.Invalid::class.java)
+    }
+
+    @Test
+    fun anAddressWithASpaceIsNotAUsableClusterAddress() {
+        // "https://exa mple.com" passes the old prefix test and only fails inside the HTTP stack.
+        val withSpace = """
+            - cluster:
+                server: https://exa mple.com:6443
+              name: lab
+        """.trimIndent()
+        val contexts = KubeConfigFile.parse(kubeconfig(withSpace, oneUser, oneContext))
+        assertThat(contexts.single().unsupported).contains("not a valid cluster address")
+
+        assertThat(KubeConfigFile.isValidServerAddress("https://10.0.0.1:6443")).isTrue()
+        assertThat(KubeConfigFile.isValidServerAddress("https://k.example.com")).isTrue()
+        assertThat(KubeConfigFile.isValidServerAddress("http://10.0.0.1:8080")).isTrue()
+        assertThat(KubeConfigFile.isValidServerAddress("http://10.0.0.1:8080", requireHttps = true)).isFalse()
+        assertThat(KubeConfigFile.isValidServerAddress("https://exa mple.com:6443")).isFalse()
+        assertThat(KubeConfigFile.isValidServerAddress(" https://k.example.com:6443 ")).isTrue()
+        assertThat(KubeConfigFile.isValidServerAddress("https://")).isFalse()
+        assertThat(KubeConfigFile.isValidServerAddress("ftp://k.example.com")).isFalse()
+        assertThat(KubeConfigFile.isValidServerAddress("k.example.com:6443")).isFalse()
+    }
+
+    @Test
+    fun awaitKubeClusterWaitsForTheRowHoweverLateTheFlowListsIt() = runBlocking {
+        // The seam behind saveKubeClusters: the row is waited for without a timeout, because
+        // setting the tab's source before the flow lists it made the next load drop the source
+        // and fall back to the host's kubectl without a word.
+        val clusters = MutableStateFlow<List<KubeClusterEntity>>(emptyList())
+        val row = KubeClusterEntity(id = 7, name = "lab", server = "https://10.0.0.1:6443", namespace = "shop")
+        val awaiting = async { awaitKubeClusterIn(clusters, 7) }
+        delay(50)
+        assertThat(awaiting.isCompleted).isFalse()
+        clusters.value = listOf(row)
+        assertThat(withTimeout(5_000) { awaiting.await() }).isEqualTo(row)
+    }
+
+    @Test
+    fun aContextWithNothingUnsupportedStillParsesBesideTheNewChecks() {
+        val contexts = KubeConfigFile.parse(kubeconfig(oneCluster, oneUser, oneContext))
+        assertThat(contexts.single().unsupported).isNull()
+        assertThat(contexts.single().server).isEqualTo("https://a.example.com:6443")
     }
 
     private fun pem(type: String, der: ByteArray) =
