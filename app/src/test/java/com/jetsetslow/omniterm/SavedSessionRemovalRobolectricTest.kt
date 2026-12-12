@@ -506,7 +506,10 @@ class SavedSessionRemovalRobolectricTest {
             model.selectedServerIdsForBulk.addAll(listOf(id, second))
             model.testSelectedHosts()
         }
-        withTimeout(5_000) { transport.testConnectionEntered.await() }
+        // Await the latch-blocked signal (inside the IO block), not mere entry: only then is
+        // the connect provably in flight on an IO thread, so dismissal cannot complete the
+        // loop by cancelling a still-queued child (PR #205 CI flake, full-suite load).
+        withTimeout(5_000) { transport.testConnectionLatchEntered.await() }
         try {
             // Dismissing cancels the loop and clears its results, but the blocked connect below
             // ignores cancellation and keeps the loop alive: starting again must be a no-op.
@@ -738,6 +741,8 @@ class SavedSessionRemovalRobolectricTest {
         /** When true, a connection test blocks ignoring cancellation until released. */
         @Volatile var blockTestConnections = false
         val testConnectionEntered = CompletableDeferred<Unit>()
+        /** Completed from inside the IO block, just before blocking on [testConnectionRelease]. */
+        val testConnectionLatchEntered = CompletableDeferred<Unit>()
         val testConnectionRelease = CountDownLatch(1)
         @Volatile var testConnectionCalls = 0
             private set
@@ -767,7 +772,15 @@ class SavedSessionRemovalRobolectricTest {
             testConnectionCalls++
             if (blockTestConnections) {
                 testConnectionEntered.complete(Unit)
-                withContext(Dispatchers.IO) { testConnectionRelease.await() }
+                withContext(Dispatchers.IO) {
+                    // Signal only once actually running on the IO thread and about to block
+                    // on the latch (PR #205 CI fix): signalling at entry proved only that the
+                    // call began — under full-suite load the IO child could still be queued
+                    // when dismissal cancelled it, completing instantly, ending the loop, and
+                    // legitimately allowing a restart the test asserts must be refused.
+                    testConnectionLatchEntered.complete(Unit)
+                    testConnectionRelease.await()
+                }
             }
             return if (creds.host == "second.invalid" || !reachable) "connect timed out" else null
         }
