@@ -100,6 +100,7 @@ import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.KeyPair
+import com.jetsetslow.omniterm.data.term.MouseWheelSequences
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.data.term.TerminalSnapshot
 import com.jetsetslow.omniterm.data.term.TmuxControlCommands
@@ -120,6 +121,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /** Notification channel for fired monitoring alerts (distinct from the session-service channel). */
@@ -610,7 +612,8 @@ internal fun filterHosts(
  * [applyTo] is the whole transformation, so the dialog, the ViewModel and the tests share it.
  *
  * Credentials switch the way the host editor's save does (profile clears the key alias, key
- * clears the profile) but no secret is typed here: the shared password/sudo/proxy secrets stay
+ * clears the profile, and either switch clears the host's own stored password, which its new
+ * sign-in must never offer) but no secret is typed here: the sudo/proxy secrets stay
  * per-host, and a bulk credential change picks a saved profile or a saved key. [addTags] adds
  * to each host's tags; nothing is removed. Applying a tunnel ([tunnelTouched]) clears each
  * host's separate tunnel address: one address cannot be right for every host. [autoRefresh] is
@@ -1783,6 +1786,9 @@ class AppViewModel @JvmOverloads constructor(
         set(value) {
             if (value) {
                 TerminalSessionManager.terminalTyping.stop()
+                // Same feedback as the focus-change cancel in ShellScreen: never drop a pending
+                // paste silently just because App Lock engaged first.
+                pendingTerminalPaste?.let { cancelTerminalPaste(it.target) }
                 pendingTerminalPaste = null
             }
             appLockEngaged = value
@@ -1857,7 +1863,7 @@ class AppViewModel @JvmOverloads constructor(
             appLockGrace.shouldRelockOnReturn(
                 timeoutMs = appLockBackgroundTimeoutMs,
                 lockEnabled = isAppLockEnabled,
-                hasPin = !savedPin.isNullOrBlank(),
+                hasPin = !savedPin.isNullOrBlank() || pinStorageUnreadable,
                 nowMs = nowMs,
             )
         ) {
@@ -1875,7 +1881,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private fun shouldLockOnColdStart(): Boolean =
-        !savedPin.isNullOrBlank() && isAppLockEnabled
+        (!savedPin.isNullOrBlank() || pinStorageUnreadable) && isAppLockEnabled
 
     /**
      * Whether this screen, new to this process or rebuilt in it, starts locked: always with App
@@ -2905,6 +2911,11 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Name clashes awaiting a per-item decision; non-empty drives the conflict dialog. */
     var pasteConflicts by mutableStateOf<List<TransferConflict>>(emptyList()); private set
+    /**
+     * For each DIRECTORY clash in [pasteConflicts], how many files inside it also exist at the
+     * destination and would be overwritten by the merge (the dialog's per-folder warning).
+     */
+    var pasteConflictNestedOverwrites by mutableStateOf<Map<String, Int>>(emptyMap()); private set
     /** True while the byte-level comparison for those clashes is still running. */
     var pasteConflictScanRunning by mutableStateOf(false); private set
     /**
@@ -3241,7 +3252,8 @@ class AppViewModel @JvmOverloads constructor(
                     delay(200)
                     if (!current()) break
                     lanScanProgress = LanScanProgress(scope.cidr, done.get(), scope.hosts.size)
-                    hostScanResults = lanScanFound.values.sortedWith(scannedOrder)
+                    val live = lanScanFound.values.sortedWith(scannedOrder)
+                    if (live != hostScanResults) hostScanResults = live
                 }
             }
             val found = try {
@@ -3898,9 +3910,7 @@ class AppViewModel @JvmOverloads constructor(
         focusedTerminalSession?.inputLocked = enabled
         if (enabled) {
             listOfNotNull(focusedTerminalSession).forEach {
-                it.ctrlArmed = false
-                it.altArmed = false
-                it.shiftArmed = false
+                it.keyModifiers = it.keyModifiers.clearAll()
             }
             pendingSwipeFlush?.invoke()
         }
@@ -5230,8 +5240,12 @@ class AppViewModel @JvmOverloads constructor(
         // check, a host check) ends after that host's alerts paused: it opens, reopens and resolves
         // nothing. Read here, under the alert lock, as setAutoRefresh saves the choice before it
         // pauses the host's alerts under the same lock; the caller's copy of the host can be older.
-        if (AlertSubjects.kind(subject.id) == AlertSubjects.Kind.HOST &&
-            (autoRefreshOverride?.not() ?: (repository.getServerById(subject.id)?.autoRefresh == false))) return
+        // A host row that is gone (deleted while the check ran) fails closed the same way: its
+        // samples open nothing for a host that no longer exists, global rules included.
+        if (AlertSubjects.kind(subject.id) == AlertSubjects.Kind.HOST) {
+            val host = repository.getServerById(subject.id) ?: return
+            if (autoRefreshOverride?.not() ?: (host.autoRefresh == false)) return
+        }
         val breachKey = r.id to subject.id
         val triggered = alertBreachTracker.onSample(
             breachKey, overThreshold, now,
@@ -5297,7 +5311,7 @@ class AppViewModel @JvmOverloads constructor(
                         getApplication(), repository, r.id, subject.id,
                         failureNotice = AlertRunbooks.FailureNotice(
                             scriptName = scriptName,
-                            by = getString(R.string.alert_runbook_by, r.metricName, subject.name),
+                            by = getApplication<android.app.Application>().getString(R.string.alert_runbook_by, r.metricName, subject.name),
                             policy = RunNotify.of(r.runbookNotify),
                         ),
                         now = now,
@@ -5386,11 +5400,18 @@ class AppViewModel @JvmOverloads constructor(
                                 tunnelName = tunnelNow?.let { repository.getTunnel(it)?.name }.orEmpty(),
                                 pings = pingEngine,
                             )
-                            val now = System.currentTimeMillis()
-                            val breached = result.value?.let { EndpointChecks.breached(rule, it) } == true
-                            endpointChecksDueAt[key] = now + endpointCheckIntervalMs(rule, result, breached)
-                            withContext(Dispatchers.Main) { endpointCheckResults[key] = result }
-                            evaluateEndpointRule(rule, srv, result)
+                            // The rule may have been edited or deleted while the check ran:
+                            // a stale result must overwrite neither the edited rule's due
+                            // time nor its displayed result (evaluateEndpointRule re-checks
+                            // the same equality before it touches incidents).
+                            val current = repository.getAllRules().find { it.id == rule.id }
+                            if (current == rule) {
+                                val now = System.currentTimeMillis()
+                                val breached = result.value?.let { EndpointChecks.breached(rule, it) } == true
+                                endpointChecksDueAt[key] = now + endpointCheckIntervalMs(rule, result, breached)
+                                withContext(Dispatchers.Main) { endpointCheckResults[key] = result }
+                                evaluateEndpointRule(rule, srv, result)
+                            }
                         }
                     }
                 }
@@ -6002,7 +6023,10 @@ class AppViewModel @JvmOverloads constructor(
             for (wait in ALERT_FORWARD_RETRY_DELAYS_MS) {
                 if (!AlertForwarding.isRetryable(outcome)) break
                 delay(wait)
-                outcome = AlertForwarding.send(request)
+                // Forwarding may have been switched off or retargeted while waiting: rebuild
+                // the request from the current settings, and stop if there is none now.
+                val retry = AlertForwarding.request(alertForwarding, event) ?: return@launch
+                outcome = AlertForwarding.send(retry)
             }
             withContext(Dispatchers.Main) { alertForwardStatus = System.currentTimeMillis() to outcome }
         }
@@ -6012,17 +6036,17 @@ class AppViewModel @JvmOverloads constructor(
         val saved = config.copy(url = config.url.trim(), topic = config.topic.trim(), token = config.token.trim())
         alertForwarding = saved
         alertForwardStatus = null
-        safeScope.launch {
-            repository.insertSetting(AlertForwarding.SETTING_KIND, saved.kind)
-            repository.insertSetting(AlertForwarding.SETTING_URL, saved.url)
-            repository.insertSetting(AlertForwarding.SETTING_TOPIC, saved.topic)
-            if (saved.token.isEmpty()) {
-                repository.deleteSetting(AlertForwarding.SETTING_TOKEN)
-            } else {
-                repository.insertSetting(AlertForwarding.SETTING_TOKEN, saved.token)
-            }
-            repository.insertSetting(AlertForwarding.SETTING_RESOLVED, saved.includeResolved.toString())
-        }
+        // Through saveSetting like every other setting: each value is in the SettingWrites
+        // overlay before this returns, so a settings list read before these writes land cannot
+        // put the old forwarding config back on screen (or send alerts through it), and a
+        // process death cannot lose half the chain — the overlay is registered synchronously,
+        // the writes then land in the order they were saved. An empty token saves as an empty
+        // value, which the collector reads as no token, exactly as the old row deletion did.
+        saveSetting(AlertForwarding.SETTING_KIND, saved.kind)
+        saveSetting(AlertForwarding.SETTING_URL, saved.url)
+        saveSetting(AlertForwarding.SETTING_TOPIC, saved.topic)
+        saveSetting(AlertForwarding.SETTING_TOKEN, saved.token)
+        saveSetting(AlertForwarding.SETTING_RESOLVED, saved.includeResolved.toString())
     }
 
     /** Sends one test alert through [config], which need not be saved yet, and reports how it went. */
@@ -6627,7 +6651,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun handlePinTyping(digit: String) {
-        if (isPinThrottled(pinLockedUntilMs, System.currentTimeMillis())) {
+        if (pinThrottledNow) {
             lockScreenError = "Too many attempts — wait a moment"
             return
         }
@@ -6643,7 +6667,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun submitPinCode() {
-        if (isPinThrottled(pinLockedUntilMs, System.currentTimeMillis())) {
+        if (pinThrottledNow) {
             lockScreenError = "Too many attempts — wait a moment"
             return
         }
@@ -6989,16 +7013,6 @@ class AppViewModel @JvmOverloads constructor(
                 onResult(duplicateServerMessage(matchingServer.name))
                 return@launch
             }
-            if (createProfile && authType == "password" && password != null && password.isNotBlank()) {
-                // Mirror every other credential path: the free-tier limit counts profiles + keys combined.
-                if (repository.getAllProfiles().size + repository.getAllKeys().size >= credentialProfileLimit) {
-                    onResult(credentialProfileLimitMessage())
-                    return@launch
-                }
-                val profileName = "$name profile"
-                repository.insertProfile(CredentialProfileEntity(profileName = profileName, username = username, authType = "password", password = password))
-            }
-
             val server = ServerEntity(
                 name = name,
                 host = host,
@@ -7033,7 +7047,20 @@ class AppViewModel @JvmOverloads constructor(
                 autoRefresh = autoRefresh,
             )
             val newId = try {
-                repository.saveUniqueServer(server)
+                // The optional credential profile is created in the same transaction as the
+                // host, so a refused save (duplicate name/identity, profile limit) cannot
+                // leave an orphan profile behind counting against the limit.
+                repository.inTransaction {
+                    if (createProfile && authType == "password" && password != null && password.isNotBlank()) {
+                        // Mirror every other credential path: the free-tier limit counts profiles + keys combined.
+                        require(repository.getAllProfiles().size + repository.getAllKeys().size < credentialProfileLimit) {
+                            credentialProfileLimitMessage()
+                        }
+                        val profileName = "$name profile"
+                        repository.insertProfile(CredentialProfileEntity(profileName = profileName, username = username, authType = "password", password = password))
+                    }
+                    repository.saveUniqueServer(server)
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 onResult(error.message ?: "Could not save server.")
@@ -7226,7 +7253,6 @@ class AppViewModel @JvmOverloads constructor(
             }
             onResult(null)
         }
-    }
 
     /**
      * Shows [name] for [serverId] in the session lists: open sessions, their notification, and
@@ -7337,7 +7363,9 @@ class AppViewModel @JvmOverloads constructor(
             sshTransport.forgetCredentials(it)
             JschSftp.forgetCredentials(it)
         }
-        repository.deleteServerAndDependents(server.id)
+        // Under the alert lock, so a check finishing now cannot open an incident for this host
+        // between the dependents going and its own re-read: one side or the other goes first.
+        alertStateMutex.withLock { repository.deleteServerAndDependents(server.id) }
         LiveRoutes.forget(LiveRoutes.host(server.id))
         // Its failed connect goes with it: a host added later may be given the same id.
         withContext(Dispatchers.Main) { setConnectError(server.id, null) }
@@ -8313,7 +8341,15 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    data class ScannedWolDevice(val name: String, val mac: String, val ip: String, val isOnline: Boolean)
+    /**
+     * A scanned host handed to the WoL editor. [broadcastIp] is the directed broadcast of the
+     * scanned subnet (its real prefix), derived when the device is picked — empty when no scan
+     * subnet covers [ip], in which case the editor falls back to [WakeOnLan.directedBroadcast].
+     */
+    data class ScannedWolDevice(
+        val name: String, val mac: String, val ip: String, val isOnline: Boolean,
+        val broadcastIp: String = "",
+    )
 
     /**
      * A discovered host with as much best-effort detail as the OS exposes: reverse-DNS hostname,
@@ -8660,19 +8696,6 @@ class AppViewModel @JvmOverloads constructor(
                 wolSendRunning = false
             }
         }
-    }
-
-    private fun isValidMac(macStr: String): Boolean =
-        Regex("""^[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(\1[0-9A-Fa-f]{2}){4}$""").matches(macStr.trim())
-
-    private fun getMacBytes(macStr: String): ByteArray {
-        val bytes = ByteArray(6)
-        val hex = macStr.split(":", "-")
-        if (hex.size != 6) return bytes
-        for (i in 0..5) {
-            bytes[i] = Integer.parseInt(hex[i], 16).toByte()
-        }
-        return bytes
     }
 
     /** Run a saved quick-script command on the selected host; returns combined stdout/stderr. */
@@ -9039,6 +9062,10 @@ class AppViewModel @JvmOverloads constructor(
         onResult: (String?) -> Unit,
     ) {
         if (host.isBlank()) { onResult("Host is required."); return }
+        if (proxyType != "none" && (proxyHost.isBlank() || proxyHost.trim().any { it.isWhitespace() } || proxyPort !in 1..65535)) {
+            onResult("Proxy is incomplete: a $proxyType proxy needs a proxy host and a port 1-65535.")
+            return
+        }
         SshHostKeyTrust.allowPromptAgain(host, port)
         if (proxyHost.isNotBlank()) SshHostKeyTrust.allowPromptAgain(proxyHost, proxyPort)
         isTestingConnection = true
@@ -9735,10 +9762,17 @@ class AppViewModel @JvmOverloads constructor(
                     isTerminalConnecting = false
                     terminalConnectJob = null
                     terminalConnectionPhase = "Connecting…"
-                    onFinished?.invoke(setupComplete)
                 }
+                // Fire even when superseded: onFinished is the split-view queue's advance, and
+                // skipping it here strands pending panes that no later attempt will start (the
+                // superseding attempt, if any, has no onFinished of its own). startNext re-checks
+                // isTerminalConnecting/isMultiSsh, so a superseded attempt whose queue was already
+                // cleared by cancelConnect, or whose replacement is still connecting, is a no-op
+                // there rather than a second connect.
+                onFinished?.invoke(setupComplete)
             }
         }
+        return true
     }
 
     /**
@@ -10221,6 +10255,10 @@ class AppViewModel @JvmOverloads constructor(
         }
 
     fun resumePersistentSession(serverId: Int, tmuxName: String) {
+        // A disconnect may still have a remote kill in flight for this exact session: the user is
+        // resuming it, so suppress that kill before anything else. The kill job also re-checks
+        // for a live session before forgetting, in case its remote command already completed.
+        cancelInFlightTmuxKill(serverId, tmuxName)
         terminalTmuxRetry = HostTmuxSession(serverId, tmuxName)
         val existingSession = activeSessions.find { it.persistent && it.serverId == serverId && it.tmuxName == tmuxName }
         if (existingSession != null) {
@@ -10419,6 +10457,10 @@ class AppViewModel @JvmOverloads constructor(
         }
         shellSession.terminalInputJob = TerminalSessionManager.scope.launch(Dispatchers.IO) {
             try {
+                // App Lock gates enqueue (sendBytes returns early while locked, and the lock setter
+                // stops typing-to-many and cancels a pending paste), not this drain: bytes already
+                // queued when the lock engages are still written. Pinning that as intentional —
+                // changing it needs a product decision, not a drive-by here.
                 for (bytes in inputQueue.channel) {
                     if (!inputQueue.beginWrite(bytes)) break
                     try {
@@ -11890,11 +11932,20 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         val revisionAtStart = sshRevision(srv.id)
-        isTerminalConnecting = true
-        terminalConnectionPhase = "Checking tmux session…"
+        // Picker switches land here with the session already on screen (attachSession shows it
+        // first; the split resume assigns its pane first). Flipping isTerminalConnecting then
+        // replaced the whole body with the full-screen Connecting view for a background check.
+        // Validate silently in that case — failures still surface through the existing error row
+        // and the session's own disconnect banner — and keep the full-screen state only when no
+        // terminal is showing, as a connect from empty does.
+        val alreadyShowing = isMultiSsh || currentSession != null
+        if (!alreadyShowing) {
+            isTerminalConnecting = true
+            terminalConnectionPhase = "Checking tmux session…"
+            _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
+        }
         setConnectError(srv.id, null)
         val generation = ++terminalConnectGeneration
-        _terminalConnectionState.value = TerminalConnectionState.Connecting(SshConnectionPhase.Connecting)
         terminalConnectJob = safeScope.launch {
             try {
                 val raw = sshTransport.exec(buildCredentials(srv), RemoteCommands.tmuxHasSessionCommand(session.tmuxName))
@@ -11945,9 +11996,11 @@ class AppViewModel @JvmOverloads constructor(
                 }
             } finally {
                 if (generation == terminalConnectGeneration) {
-                    isTerminalConnecting = false
+                    if (!alreadyShowing) {
+                        isTerminalConnecting = false
+                        terminalConnectionPhase = "Connecting…"
+                    }
                     terminalConnectJob = null
-                    terminalConnectionPhase = "Connecting…"
                 }
             }
         }
@@ -12600,6 +12653,7 @@ class AppViewModel @JvmOverloads constructor(
                         syncStackRegistry(srv, parsedContainers)
 
                         val imgOut = imagesAsync.await()
+                        if (srv.id != selectedServerId) return@coroutineScope
                         dockerImages = RemoteParsers.parseDockerImages(imgOut).map { img ->
                             val inUse = parsedContainers.any { c ->
                                 c.runtime == img.runtime &&
@@ -12609,12 +12663,16 @@ class AppViewModel @JvmOverloads constructor(
                         }
 
                         val volOut = volumesAsync.await()
+                        if (srv.id != selectedServerId) return@coroutineScope
                         dockerVolumes = RemoteParsers.parseDockerVolumes(volOut)
 
                         val netOut = networksAsync.await()
+                        if (srv.id != selectedServerId) return@coroutineScope
                         dockerNetworks = RemoteParsers.parseDockerNetworks(netOut)
 
-                        availableContainerRuntimes = RemoteParsers.parseRuntimeList(runtimesAsync.await())
+                        val runtimesOut = runtimesAsync.await()
+                        if (srv.id != selectedServerId) return@coroutineScope
+                        availableContainerRuntimes = RemoteParsers.parseRuntimeList(runtimesOut)
                     }
                 }
             } catch (e: CancellationException) {
@@ -13523,11 +13581,36 @@ class AppViewModel @JvmOverloads constructor(
             )
             var operationSucceeded = false
             try {
-                val cmd = RemoteCommands.composeDeploy(composeFilePath, project, workingDir, configFiles, runtime, removeOrphans)
+                val cmd = RemoteCommands.composeDeploy(composeFilePath, project, workingDir, configFiles, runtime, removeOrphans, profiles)
                 val out = executeSshCommand(srv, cmd, stdin = yaml)
             // Success only when the runtime printed our end-of-pipeline sentinel AND the transport
             // didn't report an SSH/command failure. Any compose validation or `up` error trips this.
-                val ok = !out.startsWith("SSH Error") && out.contains("OMNITERM_DEPLOY_OK")
+                val sentinelOk = out.contains("OMNITERM_DEPLOY_OK")
+                var ok = !out.startsWith("SSH Error") && sentinelOk
+            // Sentinel missing but the transport reported no real remote failure — exit 0 with the
+            // echo lost, or no exit status when the connection dropped after `up` ran: the deploy
+            // may well have succeeded. Read the project back once, on this path only, and say
+            // "unconfirmed" instead of a flat failure. A real remote failure exits non-zero
+            // (sshCommandExit 1..) and never reaches the read-back: its output already says what
+            // happened, and the restored old stack would otherwise look like a deployed one.
+                var outcomeUnknown = false
+                var confirmedRunning = false
+                if (!ok && !sentinelOk) {
+                    val exit = sshCommandExit(out)
+                    if (exit == null || exit == 0 || exit == -1) {
+                        outcomeUnknown = true
+                        val psOut = try {
+                            executeSshCommand(srv, RemoteCommands.DOCKER_PS)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            ""
+                        }
+                        confirmedRunning = !psOut.startsWith("SSH Error") &&
+                            RemoteParsers.parseDockerPs(psOut).any { it.group == project }
+                        if (confirmedRunning) ok = true
+                    }
+                }
             // Strip the transport-wrapper prefix ("SSH Error: command failed (N): ") so the user
             // sees the actual docker/compose error text, not the JSch bookkeeping noise.
                 val cleaned = out
@@ -13602,7 +13685,7 @@ class AppViewModel @JvmOverloads constructor(
         }
         runStreamingAction(
             "$project/$service · $action",
-            RemoteCommands.dockerComposeAction(project, workingDir, configFiles, action, service, replicas, runtime = runtime),
+            RemoteCommands.dockerComposeAction(project, workingDir, configFiles, action, service, replicas, runtime = runtime, profiles = profiles),
         ) { loadDocker() }
     }
 
@@ -14829,7 +14912,7 @@ class AppViewModel @JvmOverloads constructor(
         } else {
             "Scanning share services for $protocolLabel."
         }
-        safeScope.launch(Dispatchers.IO) {
+        networkShareScanJob = safeScope.launch(Dispatchers.IO) {
             val operationId = "share-scan-${UUID.randomUUID()}"
             LongOperationNotifications.start(
                 getApplication(),
@@ -14919,7 +15002,10 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 succeeded = true
             } finally {
-                withContext(NonCancellable + Dispatchers.Main) { networkShareScanRunning = false }
+                withContext(NonCancellable + Dispatchers.Main) {
+                    networkShareScanRunning = false
+                    if (networkShareScanJob == coroutineContext[Job]) networkShareScanJob = null
+                }
                 LongOperationNotifications.finish(getApplication(), operationId, succeeded)
             }
         }
@@ -15284,6 +15370,11 @@ class AppViewModel @JvmOverloads constructor(
                 val transferClient = shareFsClient(share)
                 client = transferClient
                 for ((index, uri) in picked.withIndex()) {
+                    // Cancel-all stops the queue here, before the next row is even created.
+                    if (isTransferBatchCancelled(batchId)) {
+                        if (firstErr == null) firstErr = "Cancelled"
+                        break
+                    }
                     val name = pickedUploadName(context, uri, index)
                     val remotePath = joinPath(destDir, name)
                     val stagedPath = transferStagingPath(remotePath)
@@ -15875,11 +15966,13 @@ class AppViewModel @JvmOverloads constructor(
             (crossClipboard + refs).distinctBy { "${it.serverId}|${it.shareId}|${it.dir}|${it.name}" }
         }
         crossClipboardIsMove = move
+        invalidateCrossPasteWarning()
     }
 
     fun clearCrossClipboard() {
         crossClipboard = emptyList()
         crossClipboardIsMove = false
+        invalidateCrossPasteWarning()
     }
 
     /** True when the staged SFTP clipboard can be pasted server-side on the selected host. */
@@ -15936,6 +16029,12 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 val recurse = crossPasteRecurseFolders
                 for (ref in refs) {
+                    // Cancel-all stops the queue here, before the next item is started. The
+                    // finally below still advances the batch position for this item.
+                    if (isTransferBatchCancelled(batchId)) {
+                        if (firstErr == null) firstErr = "Cancelled"
+                        break
+                    }
                     // finally-based advance so `continue` paths (self-paste, skipped folder) and
                     // failures all still count the item as processed for the "X of N" banner.
                     try {
@@ -16038,11 +16137,15 @@ class AppViewModel @JvmOverloads constructor(
                         advanceTransferBatch(batchId)
                     }
                 }
+                if (skippedLinkPaths.isNotEmpty() && firstErr == null) {
+                    firstErr = "Skipped symbolic link(s) to folders: ${skippedLinkPaths.joinToString(", ")}"
+                }
                 val summary = buildString {
                     append(if (isMove) "Moved" else "Copied")
                     append(" $ok of ${refs.size} item(s) to $destLabel")
                     if (recurse && copiedFiles > 0) append(" ($copiedFiles file(s) total)")
                     if (skippedDirs > 0) append(" — $skippedDirs folder(s) skipped (enable \"Include folders\" to copy them)")
+                    if (skippedLinkPaths.isNotEmpty()) append(" — ${skippedLinkPaths.size} symbolic link(s) to folders skipped")
                 }
                 if (destShare != null) {
                     shareError = firstErr
@@ -16163,8 +16266,44 @@ class AppViewModel @JvmOverloads constructor(
         } finally {
             runCatching { pipeIn.close() }
         }
+        // A cancelled leg may return short without throwing (cancelling closes the client's
+        // stream, which some clients then read as EOF): mirror downloadToDevice and never let
+        // a cancelled copy reach the caller's commit.
+        if (transferId in cancelledTransferIds) throw TransferCancelledException()
         if (expectedSize > 0 && downloaded != expectedSize) {
             throw java.io.IOException("Source stream ended early: got $downloaded of $expectedSize bytes.")
+        }
+        if (expectedSize <= 0L && !skipSourceRestateSizeCheck) {
+            // No size from the listing that staged this copy (an FTP MLSD without a size, a
+            // WebDAV reply without getcontentlength): re-state the source and hold the
+            // download leg to it when it reports one.
+            val srcParent = srcPath.substringBeforeLast('/', "").ifBlank { "/" }
+            val srcSize = try {
+                src.list(srcParent).firstOrNull { it.name == srcPath.substringAfterLast('/') }?.size
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (srcSize != null && srcSize > 0L && downloaded != srcSize) {
+                throw java.io.IOException(
+                    "Source stream ended early: got $downloaded of $srcSize bytes (re-checked against the source).",
+                )
+            }
+        }
+        // Hold the upload leg to what landed: a staged size the destination reports must agree
+        // with the transferred count. A reported 0 while bytes moved means this protocol does
+        // not report sizes after an upload either, and the checks above are the only evidence.
+        val destParent = destPath.substringBeforeLast('/', "").ifBlank { "/" }
+        val destSize = try {
+            dest.list(destParent).firstOrNull { it.name == destPath.substringAfterLast('/') }?.size
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        if (destSize != null && destSize > 0L && destSize != downloaded) {
+            throw java.io.IOException("Copied file is short at the destination: got $destSize of $downloaded transferred bytes.")
         }
         downloaded
     }
@@ -17416,6 +17555,7 @@ class AppViewModel @JvmOverloads constructor(
     private fun clearPendingSftpPaste() {
         pendingSftpPaste = null
         pasteConflicts = emptyList()
+        pasteConflictNestedOverwrites = emptyMap()
         pasteConflictUnverified = false
     }
 
@@ -18058,6 +18198,7 @@ class AppViewModel @JvmOverloads constructor(
                 server != null -> sftpClientFor(server)
                 else -> {
                     finishSftpTransfer(item.id, SftpTransferStatus.Failure, message = "Original endpoint no longer exists")
+                    retryInFlightTransferIds.remove(item.id)
                     return@launch
                 }
             }
@@ -18078,6 +18219,7 @@ class AppViewModel @JvmOverloads constructor(
                 discardStagedFile(client, stagedPath)
                 finishSftpTransfer(retryId, SftpTransferStatus.Failure, message = e.message ?: "Retry failed")
             } finally {
+                retryInFlightTransferIds.remove(item.id)
                 withContext(NonCancellable + Dispatchers.IO) { runCatching { client.close() } }
             }
         }
@@ -18434,6 +18576,7 @@ class AppViewModel @JvmOverloads constructor(
     fun clearBroadcastOutputs() {
         if (isBroadcastExecuting) return
         broadcastResults.clear()
+        clearBroadcastBuilders()
         broadcastCardRun.clear()
         historyRuns.clear()
         // Without the cards there is nothing to retry, so the pushed file's copy can go.
@@ -18691,6 +18834,9 @@ class AppViewModel @JvmOverloads constructor(
      * then goes to the process scope, which outlives this model.
      */
     private fun saveFleetRunHistory() {
+        // Nothing is unpublished when a run ends: a chunk buffered inside its throttle window
+        // belongs in the saved card too.
+        flushBroadcastOutputs()
         val now = System.currentTimeMillis()
         val saves = historyRuns.values.filter { it.dirty }.map { run ->
             run.dirty = false
@@ -18825,6 +18971,7 @@ class AppViewModel @JvmOverloads constructor(
         broadcastStopRequested = false
         isBroadcastExecuting = true
         broadcastResults.clear()
+        clearBroadcastBuilders()
         broadcastCardRun.clear()
         historyRuns.clear()
 
@@ -18865,7 +19012,15 @@ class AppViewModel @JvmOverloads constructor(
      * every host at once, or a rolling run's batches, stopping as its failure limit says, each
      * batch within the run's time limit unless it runs in tmux. Runs in the Broadcast job.
      */
-    private suspend fun runFleetHosts(run: PendingFleetRun, selected: List<ServerEntity>, push: FleetPush?, attempts: Map<Int, Int>) {
+    private suspend fun runFleetHosts(
+        run: PendingFleetRun,
+        selected: List<ServerEntity>,
+        push: FleetPush?,
+        attempts: Map<Int, Int>,
+        // Confirmed hosts gone by execution time (id to the name the confirmation listed):
+        // each gets a not-run card with why, never a silent drop.
+        missing: List<Pair<Int, String>> = emptyList(),
+    ) {
         val options = run.options
         val cmd = run.command
         selected.forEach { broadcastCardRun[it.id] = run.runKey }
@@ -18873,8 +19028,8 @@ class AppViewModel @JvmOverloads constructor(
         LongOperationNotifications.start(
             getApplication(),
             operationId,
-            push?.let { getApplication<Application>().getString(R.string.fleet_push_running, it.fileName, selected.size) }
-                ?: "Running command on ${selected.size} hosts",
+            push?.let { getApplication<Application>().getString(R.string.fleet_push_running, it.fileName, selected.size + missing.size) }
+                ?: "Running command on ${selected.size + missing.size} hosts",
             destination = "fleet",
         )
         var succeeded = false
@@ -18884,7 +19039,16 @@ class AppViewModel @JvmOverloads constructor(
         val waiting = if (batches.size > 1) BroadcastStatus.Waiting else BroadcastStatus.Running
         // A retried host's card becomes its new attempt; the other cards keep their results.
         selected.map { BroadcastResultItem(serverId = it.id, serverName = it.name, status = waiting, attempt = attempts[it.id] ?: 1) }.forEach { item ->
+            resetBroadcastBuilder(item.serverId)
             val index = broadcastResults.indexOfFirst { it.serverId == item.serverId }
+            if (index >= 0) broadcastResults[index] = item else broadcastResults.add(item)
+        }
+        // A confirmed host that is gone gets its card too, saying it was removed.
+        val removed = getApplication<Application>().getString(R.string.broadcast_host_removed)
+        missing.forEach { (id, name) ->
+            broadcastCardRun[id] = run.runKey
+            val item = BroadcastResultItem(serverId = id, serverName = name, status = BroadcastStatus.NotRun, note = removed, attempt = attempts[id] ?: 1)
+            val index = broadcastResults.indexOfFirst { it.serverId == id }
             if (index >= 0) broadcastResults[index] = item else broadcastResults.add(item)
         }
         val timeoutMs = options.timeoutMs.takeIf { it > 0 } ?: BROADCAST_TIMEOUT_MS
@@ -18927,7 +19091,7 @@ class AppViewModel @JvmOverloads constructor(
                     break
                 }
             }
-            succeeded = selected.all { host -> broadcastResults.firstOrNull { it.serverId == host.id }?.status == BroadcastStatus.Success }
+            succeeded = missing.isEmpty() && selected.all { host -> broadcastResults.firstOrNull { it.serverId == host.id }?.status == BroadcastStatus.Success }
         } catch (e: TimeoutCancellationException) {
             markRunningBroadcastsFailed(app.getString(R.string.broadcast_timed_out, (timeoutMs / 60_000).coerceAtLeast(1L)))
             markWaitingBroadcastsNotRun(app.getString(R.string.broadcast_not_run_timed_out))
@@ -19127,6 +19291,8 @@ class AppViewModel @JvmOverloads constructor(
         val creds = buildCredentials(srv)
         var unreachableSince = 0L
         while (true) {
+            // The log replays from the start: buffered output of the last read goes with it.
+            resetBroadcastBuilder(srv.id)
             updateBroadcastResult(srv.id) {
                 it.copy(output = "", truncated = false, status = BroadcastStatus.Running, note = null, tmuxRunId = runId)
             }
@@ -19139,6 +19305,7 @@ class AppViewModel @JvmOverloads constructor(
             }
             // Chunks are posted to the main thread; let any still queued land before reading the card.
             yield()
+            flushBroadcastOutput(srv.id)
             val exit = broadcastExitStatus(result)
             if (exit == 0 && result.trimEnd().endsWith(RemoteCommands.BROADCAST_TMUX_GONE)) {
                 updateBroadcastResult(srv.id) {
@@ -19238,6 +19405,7 @@ class AppViewModel @JvmOverloads constructor(
         if (broadcastResults.none { it.serverId == serverId }) return
         broadcastStopRequested = false
         broadcastCardRun[serverId]?.let { historyRuns[it]?.dirty = true }
+        resetBroadcastBuilder(serverId)
         updateBroadcastResult(serverId) { it.copy(output = "", truncated = false, status = BroadcastStatus.Running, note = null) }
         lateinit var job: Job
         job = safeScope.launch(start = CoroutineStart.LAZY) {
@@ -19378,6 +19546,8 @@ class AppViewModel @JvmOverloads constructor(
      * why (its exit status, a dropped connection, an SSH error) unless its output already ends so.
      */
     private fun finishBroadcastResult(serverId: Int, result: String, sudo: Boolean = false) {
+        // The card, and the note worded from it below, see every chunk, buffered or not.
+        flushBroadcastOutput(serverId)
         val app = getApplication<Application>()
         val exit = broadcastExitStatus(result)
         // sudo's own refusal says more than the status it exits with.
@@ -19410,6 +19580,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private fun markRunningBroadcastsFailed(message: String, serverIds: List<Int>? = null) {
+        // A stopped or timed-out host keeps what it streamed, buffered chunks included.
+        broadcastResults.filter { current ->
+            (serverIds == null || current.serverId in serverIds) &&
+                current.status in listOf(BroadcastStatus.Running, BroadcastStatus.Reconnecting, BroadcastStatus.Detached)
+        }.forEach { flushBroadcastOutput(it.serverId) }
         for (i in broadcastResults.indices) {
             val current = broadcastResults[i]
             if (serverIds != null && current.serverId !in serverIds) continue
@@ -19562,6 +19737,12 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Stops a running lookup at once: its socket is closed, then its job cancelled. */
+    fun stopDnsLookup() {
+        runCatching { dnsActiveSocket?.close() }
+        dnsLookupJob?.cancel()
+    }
+
     /**
      * Send a raw DNS query and return the raw response. The system resolver (DnsResolver, API 29+)
      * goes first: it uses whatever DNS the current network actually provides — including Private
@@ -19651,8 +19832,14 @@ class AppViewModel @JvmOverloads constructor(
             out.flush()
             val input = java.io.DataInputStream(socket.getInputStream())
             val len = input.readUnsignedShort()
+            require(len >= 12) { "Truncated DNS response" }
             val buf = ByteArray(len)
             input.readFully(buf)
+            // The stream comes from the server just dialled, but only a response to our query
+            // counts: same id, QR bit set (the UDP leg checks the same, plus the source).
+            val queryId = ((query[0].toInt() and 0xFF) shl 8) or (query[1].toInt() and 0xFF)
+            val replyId = ((buf[0].toInt() and 0xFF) shl 8) or (buf[1].toInt() and 0xFF)
+            require(replyId == queryId && buf[2].toInt() and 0x80 != 0) { "Reply does not match the DNS query" }
             buf
         }
 
@@ -19701,6 +19888,7 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!isActive) throw CancellationException("WHOIS lookup stopped")
                 whoisError = "WHOIS lookup failed: ${e.message}"
             } finally {
                 isWhoisRunning = false
@@ -19768,6 +19956,8 @@ class AppViewModel @JvmOverloads constructor(
                         setRequestProperty("User-Agent", "OmniTerm-SpeedTest")
                         instanceFollowRedirects = true
                     }
+                    activeSpeedTestConnection = conn
+                    var downloadInput: java.io.InputStream? = null
                     val startedAt = System.nanoTime()
                     // A non-2xx response and a cancelled download both leave the socket connected
                     // with its stream unread, which parks it in the keep-alive pool until GC.
@@ -19782,7 +19972,9 @@ class AppViewModel @JvmOverloads constructor(
                         if (code !in 200..299) {
                             throw java.io.IOException("HTTP $code from server")
                         }
-                        conn.inputStream.use { input ->
+                        downloadInput = conn.inputStream
+                        activeSpeedTestInput = downloadInput
+                        downloadInput!!.use { input ->
                             val buf = ByteArray(64 * 1024)
                             var total = 0L
                             val downloadStart = System.nanoTime()
@@ -19827,6 +20019,8 @@ class AppViewModel @JvmOverloads constructor(
                             succeeded = isActive
                         }
                     } finally {
+                        if (activeSpeedTestInput === downloadInput) activeSpeedTestInput = null
+                        if (activeSpeedTestConnection === conn) activeSpeedTestConnection = null
                         conn.disconnect()
                     }
                 }
@@ -21699,25 +21893,11 @@ class AppViewModel @JvmOverloads constructor(
                 val portForwards = repository.getAllPortForwards()
                 val activeAlerts = repository.getActiveAlerts()
                 val settings = backupSettingsSnapshot(repository.getAllSettings())
-                // Counts shown in the result toast must match what buildBackupJson actually writes.
-                // Pristine default rules are filtered unless a selected active alert references them.
-                val scriptsForCount = customScriptsOnly(scripts)
-                val customRules = customRulesOnly(rules)
-                val serverIdsForCount = srvs.mapTo(mutableSetOf()) { it.id }
-                val ruleIdsForCount = backupRuleIdsForSelection(
-                    customRuleIds = customRules.mapTo(mutableSetOf()) { it.id },
-                    activeAlertRuleIds = activeAlerts
-                        .filter { it.serverId == 0 || it.serverId in serverIdsForCount }
-                        .mapTo(mutableSetOf()) { it.ruleId },
-                    selection = closedSelection,
-                )
-                val rulesForCount = rules.count {
-                    it.id in ruleIdsForCount && (it.serverId == 0 || it.serverId in serverIdsForCount)
-                }
-                val historyForCount = alertHistories.count {
-                    it.serverId == 0 || it.serverId in serverIdsForCount
-                }
-                val portForwardsForCount = portForwards.count { it.serverId in serverIdsForCount }
+                // Result counts are read back from the JSON actually built (below), not
+                // recomputed from these lists: the builder filters by selection, drops
+                // pristine presets, keeps only backup-eligible settings, and averages
+                // monitoring points, so a recomputation here drifted from the file.
+                var written: BackupContents? = null
                 val encrypted = closedSelection.hasSensitiveData()
                 val history = backupHistoryRows(closedSelection)
                 var tooLarge: String? = null
@@ -21799,7 +21979,11 @@ class AppViewModel @JvmOverloads constructor(
         onResult: (Boolean, String) -> Unit,
     ) {
         val closedSelection = selection.withReferentialClosure()
-        if (backupRestoreRunning) return
+        // As in export: fail through the callback instead of stranding the caller silently.
+        if (backupRestoreRunning) {
+            onResult(false, "A backup restore is already running. Wait for it to finish and try again.")
+            return
+        }
         backupRestoreRunning = true
         safeScope.launch {
             val operationId = "backup-restore-${UUID.randomUUID()}"
@@ -21923,10 +22107,17 @@ class AppViewModel @JvmOverloads constructor(
                         val keyArr = root.optJSONArray("sshKeys") ?: org.json.JSONArray()
                         var importedKeys = 0
                         var skippedKeysByLimit = 0
+                        // Keys/profiles no restored host or share references are dropped below;
+                        // they are named in the result instead of vanishing silently.
+                        val skippedUnreferencedKeyNames = mutableListOf<String>()
+                        val skippedUnreferencedProfileNames = mutableListOf<String>()
                         for (i in 0 until if (closedSelection.sshKeys) keyArr.length() else 0) {
                             val o = keyArr.getJSONObject(i)
                             val alias = o.getString("alias")
-                            if ((closedSelection.servers || closedSelection.networkShares) && alias !in allowedKeyAliases) continue
+                            if ((closedSelection.servers || closedSelection.networkShares) && alias !in allowedKeyAliases) {
+                                if (alias.isNotBlank()) skippedUnreferencedKeyNames.add(alias)
+                                continue
+                            }
                             if (alias in existingKeys) continue
                             if (availableCredSlots <= 0) {
                                 skippedKeysByLimit++
@@ -21963,7 +22154,10 @@ class AppViewModel @JvmOverloads constructor(
                             val o = profileArr.getJSONObject(i)
                             val name = o.getString("profileName")
                             val oldId = o.optInt("id", 0)
-                            if ((closedSelection.servers || closedSelection.networkShares) && oldId != 0 && !allowedProfileOldIds.contains(oldId)) continue
+                            if ((closedSelection.servers || closedSelection.networkShares) && oldId != 0 && !allowedProfileOldIds.contains(oldId)) {
+                                if (name.isNotBlank()) skippedUnreferencedProfileNames.add(name)
+                                continue
+                            }
                             val existing = existingProfiles[name]
                             if (existing != null) {
                                 require(
@@ -22578,6 +22772,14 @@ class AppViewModel @JvmOverloads constructor(
                         } else {
                             ""
                         }
+                        val skippedUnreferencedSuffix = buildList {
+                            if (skippedUnreferencedKeyNames.isNotEmpty()) {
+                                add("${skippedUnreferencedKeyNames.size} key(s) not used by any restored host or share (${skippedUnreferencedKeyNames.joinToString(", ")})")
+                            }
+                            if (skippedUnreferencedProfileNames.isNotEmpty()) {
+                                add("${skippedUnreferencedProfileNames.size} profile(s) not used by any restored host or share (${skippedUnreferencedProfileNames.joinToString(", ")})")
+                            }
+                        }.joinToString(", ").let { if (it.isEmpty()) "" else " Skipped $it. They were not restored." }
                         Pair(
                             true,
                             "Restored $imported server(s), $importedKeys key(s), $importedProfiles profile(s), " +
@@ -22602,9 +22804,11 @@ class AppViewModel @JvmOverloads constructor(
                                 } +
                                 (if (restoredLock.isNotEmpty()) " App Lock now asks for the backup's PIN." else "") +
                                 skippedSuffix +
+                                skippedUnreferencedSuffix +
                                 skippedExistingServers.joinToString(separator = "\n", prefix = if (skippedExistingServers.isEmpty()) "" else "\n"),
                         )
                         }
+                        } // alertStateMutex
                         } catch (e: Throwable) {
                             // Room rolls its database transaction back. Compensate the two external
                             // stores touched by restore so a reported failure never leaves partial data.
@@ -23048,6 +23252,7 @@ internal fun parseDnsResponse(data: ByteArray, length: Int): List<DnsRecord> {
                 1 -> "A"
                 2 -> "NS"
                 5 -> "CNAME"
+                12 -> "PTR"
                 15 -> "MX"
                 16 -> "TXT"
                 28 -> "AAAA"
@@ -23060,7 +23265,7 @@ internal fun parseDnsResponse(data: ByteArray, length: Int): List<DnsRecord> {
                 } else {
                     "Invalid A record length: $rdlength"
                 }
-                2, 5 -> readName(data, rdataOffset, length).first
+                2, 5, 12 -> readName(data, rdataOffset, length).first
                 15 -> {
                     if (rdlength < 3) {
                         "Invalid MX record length: $rdlength"
