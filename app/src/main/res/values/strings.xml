@@ -208,6 +208,20 @@
     <string name="automation_var_sensitive_detail">"Keep out of plan output"</string>
     <string name="automation_variable_n">"Variable %1$d"</string>
     <string name="automation_delete_variable">"Delete variable %1$d"</string>
+    <string name="automation_setup">"Setup"</string>
+    <string name="automation_config">"Config"</string>
+    <string name="automation_task_n">"Task %1$d"</string>
+    <string name="automation_task_module">"Module: %1$s"</string>
+    <string name="automation_move_task_up">"Move task %1$d up"</string>
+    <string name="automation_move_task_down">"Move task %1$d down"</string>
+    <string name="automation_delete_task">"Delete task %1$d"</string>
+    <string name="automation_expand_task">"Expand task %1$d"</string>
+    <string name="automation_collapse_task">"Collapse task %1$d"</string>
+    <string name="automation_switch_module">"Switch module"</string>
+    <string name="automation_switch_task_module">"Switch %1$s to the %2$s module? Its current settings will be discarded."</string>
+    <string name="automation_playbook_yaml">"Playbook YAML"</string>
+    <string name="automation_main_tf_hint">"Terraform configuration, e.g. output \"x\" { value = var.region }."</string>
+    <string name="automation_tf_undefined_vars">"main.tf uses undeclared variable(s): %1$s. Add them on the Variables tab."</string>
     <plurals name="automation_problems_to_fix">
         <item quantity="one">"%1$d problem to fix before saving."</item>
         <item quantity="other">"%1$d problems to fix before saving."</item>

@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,7 +19,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -33,6 +42,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -144,8 +154,8 @@ private fun ControlHostPicker(
     }
 }
 
-/** One secondary action in a playbook/terraform card's overflow menu. */
-private data class AutomationCardAction(
+/** One secondary action in a card's overflow menu (playbook/terraform, Proxmox and SNMP cards). */
+internal data class AutomationCardAction(
     val label: String,
     val testTag: String? = null,
     val enabled: Boolean = true,
@@ -154,7 +164,7 @@ private data class AutomationCardAction(
 
 /** The ⋮ menu holding a card's secondary actions, so the row keeps name/host and the primary action only. */
 @Composable
-private fun AutomationCardOverflowMenu(actions: List<AutomationCardAction>, testTag: String) {
+internal fun AutomationCardOverflowMenu(actions: List<AutomationCardAction>, testTag: String) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }, modifier = Modifier.testTag(testTag)) {
@@ -184,6 +194,97 @@ private fun ClearStaleControlHostSelection(hosts: List<ServerEntity>, controlHos
         if (id != null && hosts.none { it.id == id }) onClear()
     }
 }
+
+/** The name and control-host fields both automation editors show (setup/config tab, and Ansible raw mode). */
+@Composable
+private fun AutomationNameAndControlFields(
+    name: String,
+    onNameChange: (String) -> Unit,
+    nameEnabled: Boolean,
+    controlHostId: Int?,
+    onControlPick: (ServerEntity) -> Unit,
+    hosts: List<ServerEntity>,
+    testTagPrefix: String,
+    saveAttempted: Boolean,
+    nameRequiredText: String,
+    controlRequiredText: String,
+) {
+    AutomationNameField(
+        name, onNameChange, "$testTagPrefix.name", enabled = nameEnabled,
+        isError = saveAttempted && name.isBlank(),
+        supportingText = if (saveAttempted && name.isBlank()) nameRequiredText else null,
+    )
+    Text(stringResource(R.string.automation_control_host), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+    ControlHostPicker(
+        hosts, controlHostId, onControlPick, "$testTagPrefix.control",
+        errorText = if (saveAttempted && controlHostId == null) controlRequiredText else null,
+    )
+}
+
+/** Dismisses a full-screen code editor shown from a dialog that is going away. */
+@Composable
+private fun DismissFullScreenEditorOnDispose(host: FullScreenEditorHost, isShowing: () -> Boolean) {
+    DisposableEffect(host) {
+        onDispose { if (isShowing()) host.dismiss() }
+    }
+}
+
+/**
+ * Opens the code in the shared full-screen editor, hosted above the scaffold like the Compose
+ * builder's raw editor. Edits write straight through [onValueChange]; Save/Discard only close it.
+ * [getValue] reads the caller's state at show time, so the stored content never goes stale.
+ */
+private fun showAutomationFullScreenEditor(
+    host: FullScreenEditorHost,
+    title: String,
+    language: CodeLanguage,
+    getValue: () -> String,
+    onValueChange: (String) -> Unit,
+    onClosed: () -> Unit,
+) {
+    host.show {
+        FullScreenCodeEditor(
+            title = title,
+            value = getValue(),
+            onValueChange = onValueChange,
+            onClose = { onClosed(); host.dismiss() },
+            onSave = { onClosed(); host.dismiss() },
+            dirty = false,
+            canSave = true,
+            saveLabel = stringResource(R.string.done),
+            language = language,
+        )
+    }
+}
+
+/** A bounded code editor with a full-screen expand button, for the editors' raw/main.tf areas. */
+@Composable
+private fun AutomationCodeEditorArea(
+    value: String,
+    onValueChange: (String) -> Unit,
+    language: CodeLanguage,
+    testTag: String,
+    fullscreenTestTag: String,
+    onFullScreen: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            IconButton(onClick = onFullScreen, modifier = Modifier.testTag(fullscreenTestTag)) {
+                Icon(Icons.Filled.Fullscreen, contentDescription = stringResource(R.string.edit_full_screen))
+            }
+        }
+        CodeEditor(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 320.dp).testTag(testTag),
+            language = language,
+        )
+    }
+}
+
+/** Every `var.<name>` a Terraform main.tf refers to. Pure for unit-testing. */
+internal fun terraformVarReferences(mainTf: String): Set<String> =
+    Regex("""\bvar\.([A-Za-z_][A-Za-z0-9_]*)""").findAll(mainTf).map { it.groupValues[1] }.toSet()
 
 // ── Ansible playbooks ──
 
@@ -382,8 +483,29 @@ private fun AnsiblePlaybookEditorDialog(
     var saveAttempted by remember(initial) { mutableStateOf(false) }
     var focusNewTaskIndex by remember(initial) { mutableStateOf(-1) }
     val newTaskBringIntoView = remember { BringIntoViewRequester() }
+    var activeTab by remember(initial) { mutableStateOf(0) }
+    // One expanded flag per task, moved with its task on reorder. Existing tasks start collapsed,
+    // unless they already have problems; a task added here starts expanded (see Add task below).
+    val expandedTasks = remember(initial) {
+        mutableStateListOf<Boolean>().apply {
+            addAll(parsed?.form?.tasks.orEmpty().map { ansibleTaskProblems(it).isNotEmpty() })
+        }
+    }
+    val moduleConfirm = rememberConfirm()
+    val fullScreenEditorHost = LocalFullScreenEditorHost.current
+    var rawFullScreen by remember(initial) { mutableStateOf(false) }
+    DismissFullScreenEditorOnDispose(fullScreenEditorHost) { rawFullScreen }
 
     fun currentForm() = PlaybookForm(name, group, become, becomeUser, tasks.toList())
+
+    fun moveTask(from: Int, to: Int) {
+        if (from !in tasks.indices || to !in tasks.indices) return
+        val movedTask = tasks.removeAt(from)
+        val movedExpanded = if (from in expandedTasks.indices) expandedTasks.removeAt(from) else false
+        tasks.add(to, movedTask)
+        if (to in 0..expandedTasks.size) expandedTasks.add(to, movedExpanded)
+        focusNewTaskIndex = -1
+    }
     val hasChanges = rememberEditorChanges {
         listOf(name, controlHostId, group, become, becomeUser, tasks.toList(), rawText, rawMode)
     }
@@ -397,6 +519,17 @@ private fun AnsiblePlaybookEditorDialog(
     val noTasksText = stringResource(R.string.automation_no_tasks)
     val saveFailedText = stringResource(R.string.automation_save_failed)
     val allTaskProblems = tasks.map { ansibleTaskProblems(it) }
+    // Problems per tab (0 Setup, 1 Tasks), marked only once a save was attempted, as in slice 3.
+    val setupProblemCount = (if (name.isBlank()) 1 else 0) +
+        (if (controlHostId == null) 1 else 0) +
+        if (!rawMode && become && becomeUser.isBlank()) 1 else 0
+    val tasksProblemCount = (if (!rawMode && tasks.isEmpty()) 1 else 0) +
+        if (rawMode) 0 else allTaskProblems.sumOf { it.size }
+    val flaggedTabs = buildSet {
+        if (saveAttempted && setupProblemCount > 0) add(0)
+        if (saveAttempted && tasksProblemCount > 0) add(1)
+    }
+    val playbookYamlTitle = stringResource(R.string.automation_playbook_yaml)
     val levelProblems = buildList<String> {
         if (name.isBlank()) add(nameRequiredText)
         if (controlHostId == null) add(controlRequiredText)
@@ -414,7 +547,11 @@ private fun AnsiblePlaybookEditorDialog(
         if (saving) return
         saveAttempted = true
         errorText = null
-        if (totalProblems > 0) return
+        if (totalProblems > 0) {
+            // Open the first tab with a problem, so the reason is on screen at once.
+            if (!rawMode) activeTab = if (setupProblemCount > 0) 0 else 1
+            return
+        }
         val hostId = controlHostId ?: return
         // Raw YAML is authoritative in raw mode: derive the stored name/group
         // from it so the entity can never describe a different run than the
@@ -459,67 +596,7 @@ private fun AnsiblePlaybookEditorDialog(
                 Modifier.verticalScrollWithIndicators(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                (errorText ?: problemsSummary.takeIf { saveAttempted && totalProblems > 0 })?.let {
-                    Text(
-                        it,
-                        color = OmniTheme.status.error,
-                        fontSize = 12.sp,
-                        modifier = Modifier.testTag("automation.playbook.problems"),
-                    )
-                }
-                AutomationNameField(
-                    name, { name = it }, "automation.playbook.name", enabled = !rawMode,
-                    isError = saveAttempted && name.isBlank(),
-                    supportingText = if (saveAttempted && name.isBlank()) nameRequiredText else null,
-                )
-                Text(stringResource(R.string.automation_control_host), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                ControlHostPicker(
-                    hosts, controlHostId, { controlHostId = it.id }, "automation.playbook.control",
-                    errorText = if (saveAttempted && controlHostId == null) controlRequiredText else null,
-                )
-                Text(stringResource(R.string.automation_target_group), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Box {
-                    OutlinedButton(
-                        onClick = { pickingGroup = true },
-                        enabled = !rawMode,
-                        modifier = Modifier.fillMaxWidth().testTag("automation.playbook.group"),
-                    ) {
-                        Text(
-                            group.ifBlank { stringResource(R.string.automation_all_fleet_hosts) },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null)
-                    }
-                    OverflowDropdownMenu(expanded = pickingGroup && !rawMode, onDismissRequest = { pickingGroup = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.automation_all_fleet_hosts)) },
-                            onClick = {
-                                group = ""
-                                pickingGroup = false
-                            },
-                        )
-                        val targetGroups = (
-                            hosts.mapNotNull { it.groupName?.takeIf { candidate -> candidate.isNotBlank() } } +
-                                listOfNotNull(group.takeIf { it.isNotBlank() })
-                            ).distinct().sorted()
-                        targetGroups.forEach { candidate ->
-                            DropdownMenuItem(
-                                text = { Text(candidate) },
-                                onClick = {
-                                    group = candidate
-                                    pickingGroup = false
-                                },
-                            )
-                        }
-                    }
-                }
-                Text(
-                    stringResource(R.string.automation_target_group_hint),
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                // The Form/Raw choice comes first: everything below it is that mode's editor.
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = !rawMode,
@@ -533,6 +610,10 @@ private fun AnsiblePlaybookEditorDialog(
                                     becomeUser = reparsed.form.becomeUser
                                     tasks.clear()
                                     tasks.addAll(reparsed.form.tasks)
+                                    expandedTasks.clear()
+                                    expandedTasks.addAll(
+                                        reparsed.form.tasks.map { ansibleTaskProblems(it).isNotEmpty() },
+                                    )
                                     parseNote = false
                                     rawMode = false
                                 } else {
@@ -553,6 +634,14 @@ private fun AnsiblePlaybookEditorDialog(
                         modifier = Modifier.testTag("automation.playbook.modeRaw"),
                     )
                 }
+                (errorText ?: problemsSummary.takeIf { saveAttempted && totalProblems > 0 })?.let {
+                    Text(
+                        it,
+                        color = OmniTheme.status.error,
+                        fontSize = 12.sp,
+                        modifier = Modifier.testTag("automation.playbook.problems"),
+                    )
+                }
                 if (parseNote) {
                     Text(
                         stringResource(R.string.automation_raw_incomplete),
@@ -562,67 +651,166 @@ private fun AnsiblePlaybookEditorDialog(
                     )
                 }
                 if (rawMode) {
-                    CodeEditor(
+                    AutomationNameAndControlFields(
+                        name = name, onNameChange = { name = it }, nameEnabled = false,
+                        controlHostId = controlHostId, onControlPick = { controlHostId = it.id },
+                        hosts = hosts, testTagPrefix = "automation.playbook",
+                        saveAttempted = saveAttempted,
+                        nameRequiredText = nameRequiredText, controlRequiredText = controlRequiredText,
+                    )
+                    AutomationCodeEditorArea(
                         value = rawText,
                         onValueChange = { rawText = it },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp).testTag("automation.playbook.raw"),
                         language = CodeLanguage.YAML,
+                        testTag = "automation.playbook.raw",
+                        fullscreenTestTag = "automation.playbook.raw.fullscreen",
+                        onFullScreen = {
+                            rawFullScreen = true
+                            showAutomationFullScreenEditor(
+                                fullScreenEditorHost, playbookYamlTitle, CodeLanguage.YAML,
+                                getValue = { rawText }, onValueChange = { rawText = it },
+                                onClosed = { rawFullScreen = false },
+                            )
+                        },
                     )
                 } else {
-                    CheckboxRow(
-                        checked = become,
-                        onCheckedChange = { become = it },
-                        label = stringResource(R.string.automation_become),
-                        fontSize = 13.sp,
+                    EditorTabRow(
+                        labels = listOf(
+                            stringResource(R.string.automation_setup),
+                            stringResource(R.string.automation_tasks),
+                        ),
+                        selected = activeTab,
+                        flagged = flaggedTabs,
+                        onSelect = { activeTab = it },
+                        tags = listOf(
+                            "automation.playbook.tab.setup",
+                            "automation.playbook.tab.tasks",
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    if (become) {
-                        OutlinedTextField(
-                            value = becomeUser,
-                            onValueChange = { becomeUser = it },
-                            label = { Text(stringResource(R.string.automation_become_user)) },
-                            singleLine = true,
-                            isError = saveAttempted && becomeUser.isBlank(),
-                            supportingText = if (saveAttempted && becomeUser.isBlank()) {
-                                ({ Text(becomeUserRequiredText) })
-                            } else {
-                                null
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("automation.playbook.becomeUser"),
+                    if (activeTab == 0) {
+                        AutomationNameAndControlFields(
+                            name = name, onNameChange = { name = it }, nameEnabled = true,
+                            controlHostId = controlHostId, onControlPick = { controlHostId = it.id },
+                            hosts = hosts, testTagPrefix = "automation.playbook",
+                            saveAttempted = saveAttempted,
+                            nameRequiredText = nameRequiredText, controlRequiredText = controlRequiredText,
                         )
-                    }
-                    Text(stringResource(R.string.automation_tasks), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    OutlinedButton(
-                        onClick = {
-                            tasks += AnsibleTask.Shell("", "")
-                            focusNewTaskIndex = tasks.lastIndex
-                        },
-                        modifier = Modifier.testTag("automation.playbook.addTask"),
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Text(stringResource(R.string.automation_add_task))
-                    }
-                    if (tasks.isEmpty()) {
+                        Text(stringResource(R.string.automation_target_group), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Box {
+                            OutlinedTextField(
+                                value = group,
+                                onValueChange = { group = it },
+                                placeholder = { Text(stringResource(R.string.automation_all_fleet_hosts)) },
+                                singleLine = true,
+                                trailingIcon = {
+                                    IconButton(onClick = { pickingGroup = true }) {
+                                        Icon(
+                                            Icons.Filled.ArrowDropDown,
+                                            contentDescription = stringResource(R.string.pick_existing_group),
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("automation.playbook.group"),
+                            )
+                            OverflowDropdownMenu(expanded = pickingGroup, onDismissRequest = { pickingGroup = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.automation_all_fleet_hosts)) },
+                                    onClick = {
+                                        group = ""
+                                        pickingGroup = false
+                                    },
+                                )
+                                val targetGroups = (
+                                    hosts.mapNotNull { it.groupName?.takeIf { candidate -> candidate.isNotBlank() } } +
+                                        listOfNotNull(group.takeIf { it.isNotBlank() })
+                                    ).distinct().sorted()
+                                targetGroups.forEach { candidate ->
+                                    DropdownMenuItem(
+                                        text = { Text(candidate) },
+                                        onClick = {
+                                            group = candidate
+                                            pickingGroup = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
                         Text(
-                            noTasksText,
-                            fontSize = 12.sp,
+                            stringResource(R.string.automation_target_group_hint),
+                            fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                    tasks.forEachIndexed { index, task ->
-                        TaskEditorRow(
-                            task = task,
-                            onChange = { tasks[index] = it },
-                            onRemove = { tasks.removeAt(index) },
-                            testTagPrefix = "automation.playbook.task.$index",
-                            problems = allTaskProblems[index],
-                            showProblems = saveAttempted,
-                            bringIntoViewRequester = if (index == focusNewTaskIndex) newTaskBringIntoView else null,
+                        CheckboxRow(
+                            checked = become,
+                            onCheckedChange = { become = it },
+                            label = stringResource(R.string.automation_become),
+                            fontSize = 13.sp,
                         )
+                        if (become) {
+                            OutlinedTextField(
+                                value = becomeUser,
+                                onValueChange = { becomeUser = it },
+                                label = { Text(stringResource(R.string.automation_become_user)) },
+                                singleLine = true,
+                                isError = saveAttempted && becomeUser.isBlank(),
+                                supportingText = if (saveAttempted && becomeUser.isBlank()) {
+                                    ({ Text(becomeUserRequiredText) })
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("automation.playbook.becomeUser"),
+                            )
+                        }
+                    } else {
+                        Text(stringResource(R.string.automation_tasks), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        OutlinedButton(
+                            onClick = {
+                                tasks += AnsibleTask.Shell("", "")
+                                expandedTasks += true
+                                focusNewTaskIndex = tasks.lastIndex
+                            },
+                            modifier = Modifier.testTag("automation.playbook.addTask"),
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Text(stringResource(R.string.automation_add_task))
+                        }
+                        if (tasks.isEmpty()) {
+                            Text(
+                                noTasksText,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        tasks.forEachIndexed { index, task ->
+                            TaskEditorRow(
+                                task = task,
+                                index = index,
+                                expanded = expandedTasks.getOrElse(index) { false },
+                                onExpandedChange = { value ->
+                                    if (index in expandedTasks.indices) expandedTasks[index] = value
+                                },
+                                onChange = { tasks[index] = it },
+                                onRemove = {
+                                    tasks.removeAt(index)
+                                    if (index in expandedTasks.indices) expandedTasks.removeAt(index)
+                                    focusNewTaskIndex = -1
+                                },
+                                onMoveUp = if (index > 0) ({ moveTask(index, index - 1) }) else null,
+                                onMoveDown = if (index < tasks.lastIndex) ({ moveTask(index, index + 1) }) else null,
+                                confirm = moduleConfirm,
+                                testTagPrefix = "automation.playbook.task.$index",
+                                problems = allTaskProblems[index],
+                                showProblems = saveAttempted,
+                                bringIntoViewRequester = if (index == focusNewTaskIndex) newTaskBringIntoView else null,
+                            )
+                        }
                     }
                 }
             }
         },
     )
+    ConfirmHost(moduleConfirm)
 }
 
 /** States the visual task form accepts (anything else only fails remotely, after the run). */
@@ -652,6 +840,7 @@ private fun AutomationNameField(
 }
 
 /** The name-plus-state field pair the service and package task editors share. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AutomationNamedStateFields(
     firstValue: String,
@@ -663,8 +852,8 @@ private fun AutomationNamedStateFields(
     firstTestTag: String? = null,
     firstError: String? = null,
     stateError: String? = null,
+    stateTestTagPrefix: String? = null,
 ) {
-    var pickingState by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = firstValue,
         onValueChange = onFirst,
@@ -675,26 +864,17 @@ private fun AutomationNamedStateFields(
         modifier = Modifier.fillMaxWidth().then(if (firstTestTag != null) Modifier.testTag(firstTestTag) else Modifier),
     )
     Text(stringResource(R.string.automation_task_state), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-    Box {
-        OutlinedButton(onClick = { pickingState = true }, modifier = Modifier.fillMaxWidth()) {
-            Text(
-                stateValue.ifBlank { stringResource(R.string.automation_task_state) },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        validStates.forEach { candidate ->
+            FilterChip(
+                selected = stateValue.equals(candidate, ignoreCase = true),
+                onClick = { onState(candidate) },
+                label = { Text(candidate) },
+                modifier = stateTestTagPrefix?.let { Modifier.testTag("$it.$candidate") } ?: Modifier,
             )
-            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null)
-        }
-        OverflowDropdownMenu(expanded = pickingState, onDismissRequest = { pickingState = false }) {
-            validStates.forEach { candidate ->
-                DropdownMenuItem(
-                    text = { Text(candidate) },
-                    onClick = {
-                        onState(candidate)
-                        pickingState = false
-                    },
-                )
-            }
         }
     }
     if (stateError != null) {
@@ -733,8 +913,14 @@ private fun ansibleTaskProblems(task: AnsibleTask): List<TaskProblem> = buildLis
 @Composable
 private fun TaskEditorRow(
     task: AnsibleTask,
+    index: Int,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
     onChange: (AnsibleTask) -> Unit,
     onRemove: () -> Unit,
+    onMoveUp: (() -> Unit)?,
+    onMoveDown: (() -> Unit)?,
+    confirm: ConfirmController,
     testTagPrefix: String,
     problems: List<TaskProblem>,
     showProblems: Boolean,
@@ -748,15 +934,75 @@ private fun TaskEditorRow(
     val serviceRequiredText = stringResource(R.string.automation_task_service_required)
     val packageRequiredText = stringResource(R.string.automation_task_package_required)
     val stateInvalidText = stringResource(R.string.automation_task_state_invalid)
+    val module = ansibleTaskModuleName(task)
     val shown = { problem: TaskProblem -> showProblems && problem in problems }
     SafeLaunchedEffect(bringIntoViewRequester) {
         bringIntoViewRequester?.bringIntoView()
     }
-    Column(
-        Modifier.fillMaxWidth()
-            .then(if (bringIntoViewRequester != null) Modifier.bringIntoViewRequester(bringIntoViewRequester) else Modifier),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+
+    fun switchModule(candidate: String) {
+        pickingModule = false
+        // Re-picking the current module must not wipe its fields.
+        if (candidate == module) return
+        val replacement = when (candidate) {
+            "copy" -> AnsibleTask.Copy(task.name, "", "")
+            "service" -> AnsibleTask.ServiceTask(task.name, "", "started")
+            "package" -> AnsibleTask.PackageTask(task.name, "")
+            else -> AnsibleTask.Shell(task.name, "")
+        }
+        fun applySwitch() {
+            onChange(replacement)
+            onExpandedChange(true)
+        }
+        // Switching discards the current module's settings: ask first when there are any.
+        if (task.hasModuleParams()) {
+            confirm.ask(
+                confirm.str(R.string.automation_switch_module),
+                confirm.str(
+                    R.string.automation_switch_task_module,
+                    task.name.ifBlank { module },
+                    candidate,
+                ),
+                confirmLabel = confirm.str(R.string.automation_switch_module),
+            ) { applySwitch() }
+        } else {
+            applySwitch()
+        }
+    }
+
+    OmniCard(
+        modifier = Modifier.fillMaxWidth()
+            .then(if (bringIntoViewRequester != null) Modifier.bringIntoViewRequester(bringIntoViewRequester) else Modifier)
+            .testTag("$testTagPrefix.card"),
     ) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable { onExpandedChange(!expanded) }
+                .testTag("$testTagPrefix.header"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(R.string.automation_task_n, index + 1),
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+            Text(
+                task.name.ifBlank { module },
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = stringResource(
+                    if (expanded) R.string.automation_collapse_task else R.string.automation_expand_task,
+                    index + 1,
+                ),
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
                 OutlinedButton(
@@ -764,109 +1010,132 @@ private fun TaskEditorRow(
                     modifier = Modifier.fillMaxWidth().testTag("$testTagPrefix.module"),
                 ) {
                     Text(
-                        when (task) {
-                            is AnsibleTask.Shell -> "shell"
-                            is AnsibleTask.Copy -> "copy"
-                            is AnsibleTask.ServiceTask -> "service"
-                            is AnsibleTask.PackageTask -> "package"
-                        },
+                        stringResource(R.string.automation_task_module, module),
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null)
                 }
                 OverflowDropdownMenu(expanded = pickingModule, onDismissRequest = { pickingModule = false }) {
-                    listOf("shell", "copy", "service", "package").forEach { module ->
+                    listOf("shell", "copy", "service", "package").forEach { candidate ->
                         DropdownMenuItem(
-                            text = { Text(module) },
-                            onClick = {
-                                pickingModule = false
-                                // Re-picking the current module must not wipe its fields.
-                                val current = when (task) {
-                                    is AnsibleTask.Shell -> "shell"
-                                    is AnsibleTask.Copy -> "copy"
-                                    is AnsibleTask.ServiceTask -> "service"
-                                    is AnsibleTask.PackageTask -> "package"
-                                }
-                                if (module != current) {
-                                    onChange(
-                                        when (module) {
-                                            "copy" -> AnsibleTask.Copy(task.name, "", "")
-                                            "service" -> AnsibleTask.ServiceTask(task.name, "", "started")
-                                            "package" -> AnsibleTask.PackageTask(task.name, "")
-                                            else -> AnsibleTask.Shell(task.name, "")
-                                        },
-                                    )
-                                }
-                            },
+                            text = { Text(candidate) },
+                            onClick = { switchModule(candidate) },
                         )
                     }
                 }
             }
-            IconButton(onClick = onRemove) {
-                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.delete))
+            IconButton(
+                onClick = { onMoveUp?.invoke() },
+                enabled = onMoveUp != null,
+                modifier = Modifier.testTag("$testTagPrefix.moveUp"),
+            ) {
+                Icon(
+                    Icons.Filled.ArrowUpward,
+                    contentDescription = stringResource(R.string.automation_move_task_up, index + 1),
+                )
+            }
+            IconButton(
+                onClick = { onMoveDown?.invoke() },
+                enabled = onMoveDown != null,
+                modifier = Modifier.testTag("$testTagPrefix.moveDown"),
+            ) {
+                Icon(
+                    Icons.Filled.ArrowDownward,
+                    contentDescription = stringResource(R.string.automation_move_task_down, index + 1),
+                )
+            }
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.testTag("$testTagPrefix.delete"),
+            ) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = stringResource(R.string.automation_delete_task, index + 1),
+                    tint = OmniTheme.status.error,
+                )
             }
         }
-        OutlinedTextField(
-            value = task.name,
-            onValueChange = { onChange(task.copyName(it)) },
-            label = { Text(stringResource(R.string.automation_task_name)) },
-            singleLine = true,
-            isError = shown(TaskProblem.NAME),
-            supportingText = if (shown(TaskProblem.NAME)) ({ Text(nameRequiredText) }) else null,
-            modifier = Modifier.fillMaxWidth().testTag("$testTagPrefix.name"),
-        )
-        when (task) {
-            is AnsibleTask.Shell -> OutlinedTextField(
-                value = task.command,
-                onValueChange = { onChange(task.copy(command = it)) },
-                label = { Text(stringResource(R.string.automation_task_command)) },
-                isError = shown(TaskProblem.COMMAND),
-                supportingText = if (shown(TaskProblem.COMMAND)) ({ Text(commandRequiredText) }) else null,
-                modifier = Modifier.fillMaxWidth().testTag("$testTagPrefix.command"),
+        if (expanded) {
+            OutlinedTextField(
+                value = task.name,
+                onValueChange = { onChange(task.copyName(it)) },
+                label = { Text(stringResource(R.string.automation_task_name)) },
+                singleLine = true,
+                isError = shown(TaskProblem.NAME),
+                supportingText = if (shown(TaskProblem.NAME)) ({ Text(nameRequiredText) }) else null,
+                modifier = Modifier.fillMaxWidth().testTag("$testTagPrefix.name"),
             )
-            is AnsibleTask.Copy -> {
-                OutlinedTextField(
-                    value = task.dest,
-                    onValueChange = { onChange(task.copy(dest = it)) },
-                    label = { Text(stringResource(R.string.automation_task_dest)) },
-                    singleLine = true,
-                    isError = shown(TaskProblem.DEST),
-                    supportingText = if (shown(TaskProblem.DEST)) ({ Text(destRequiredText) }) else null,
-                    modifier = Modifier.fillMaxWidth().testTag("$testTagPrefix.dest"),
+            when (task) {
+                is AnsibleTask.Shell -> OutlinedTextField(
+                    value = task.command,
+                    onValueChange = { onChange(task.copy(command = it)) },
+                    label = { Text(stringResource(R.string.automation_task_command)) },
+                    isError = shown(TaskProblem.COMMAND),
+                    supportingText = if (shown(TaskProblem.COMMAND)) ({ Text(commandRequiredText) }) else null,
+                    modifier = Modifier.fillMaxWidth().testTag("$testTagPrefix.command"),
                 )
-                OutlinedTextField(
-                    value = task.content,
-                    onValueChange = { onChange(task.copy(content = it)) },
-                    label = { Text(stringResource(R.string.automation_task_content)) },
-                    isError = shown(TaskProblem.CONTENT),
-                    supportingText = if (shown(TaskProblem.CONTENT)) ({ Text(contentRequiredText) }) else null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp).testTag("$testTagPrefix.content"),
+                is AnsibleTask.Copy -> {
+                    OutlinedTextField(
+                        value = task.dest,
+                        onValueChange = { onChange(task.copy(dest = it)) },
+                        label = { Text(stringResource(R.string.automation_task_dest)) },
+                        singleLine = true,
+                        isError = shown(TaskProblem.DEST),
+                        supportingText = if (shown(TaskProblem.DEST)) ({ Text(destRequiredText) }) else null,
+                        modifier = Modifier.fillMaxWidth().testTag("$testTagPrefix.dest"),
+                    )
+                    OutlinedTextField(
+                        value = task.content,
+                        onValueChange = { onChange(task.copy(content = it)) },
+                        label = { Text(stringResource(R.string.automation_task_content)) },
+                        isError = shown(TaskProblem.CONTENT),
+                        supportingText = if (shown(TaskProblem.CONTENT)) ({ Text(contentRequiredText) }) else null,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp).testTag("$testTagPrefix.content"),
+                    )
+                }
+                is AnsibleTask.ServiceTask -> AutomationNamedStateFields(
+                    firstValue = task.service,
+                    firstLabel = stringResource(R.string.automation_task_service),
+                    onFirst = { onChange(task.copy(service = it)) },
+                    stateValue = task.state,
+                    onState = { onChange(task.copy(state = it)) },
+                    validStates = SERVICE_STATES,
+                    firstTestTag = "$testTagPrefix.service",
+                    firstError = if (shown(TaskProblem.FIRST)) serviceRequiredText else null,
+                    stateError = if (shown(TaskProblem.STATE)) stateInvalidText else null,
+                    stateTestTagPrefix = "$testTagPrefix.state",
+                )
+                is AnsibleTask.PackageTask -> AutomationNamedStateFields(
+                    firstValue = task.pkg,
+                    firstLabel = stringResource(R.string.automation_task_package),
+                    onFirst = { onChange(task.copy(pkg = it)) },
+                    stateValue = task.state,
+                    onState = { onChange(task.copy(state = it)) },
+                    validStates = PACKAGE_STATES,
+                    firstTestTag = "$testTagPrefix.package",
+                    firstError = if (shown(TaskProblem.FIRST)) packageRequiredText else null,
+                    stateError = if (shown(TaskProblem.STATE)) stateInvalidText else null,
+                    stateTestTagPrefix = "$testTagPrefix.state",
                 )
             }
-            is AnsibleTask.ServiceTask -> AutomationNamedStateFields(
-                firstValue = task.service,
-                firstLabel = stringResource(R.string.automation_task_service),
-                onFirst = { onChange(task.copy(service = it)) },
-                stateValue = task.state,
-                onState = { onChange(task.copy(state = it)) },
-                validStates = SERVICE_STATES,
-                firstTestTag = "$testTagPrefix.service",
-                firstError = if (shown(TaskProblem.FIRST)) serviceRequiredText else null,
-                stateError = if (shown(TaskProblem.STATE)) stateInvalidText else null,
-            )
-            is AnsibleTask.PackageTask -> AutomationNamedStateFields(
-                firstValue = task.pkg,
-                firstLabel = stringResource(R.string.automation_task_package),
-                onFirst = { onChange(task.copy(pkg = it)) },
-                stateValue = task.state,
-                onState = { onChange(task.copy(state = it)) },
-                validStates = PACKAGE_STATES,
-                firstTestTag = "$testTagPrefix.package",
-                firstError = if (shown(TaskProblem.FIRST)) packageRequiredText else null,
-                stateError = if (shown(TaskProblem.STATE)) stateInvalidText else null,
-            )
         }
     }
+}
+
+private fun ansibleTaskModuleName(task: AnsibleTask): String = when (task) {
+    is AnsibleTask.Shell -> "shell"
+    is AnsibleTask.Copy -> "copy"
+    is AnsibleTask.ServiceTask -> "service"
+    is AnsibleTask.PackageTask -> "package"
+}
+
+/** Whether the module-specific fields hold anything a switch to another module would discard. */
+private fun AnsibleTask.hasModuleParams(): Boolean = when (this) {
+    is AnsibleTask.Shell -> command.isNotBlank()
+    is AnsibleTask.Copy -> dest.isNotBlank() || content.isNotBlank()
+    is AnsibleTask.ServiceTask -> service.isNotBlank() || state != "started"
+    is AnsibleTask.PackageTask -> pkg.isNotBlank() || state != "present"
 }
 
 private fun AnsibleTask.copyName(name: String): AnsibleTask = when (this) {
@@ -1059,6 +1328,10 @@ private fun TerraformConfigEditorDialog(
     var saving by remember(initial) { mutableStateOf(false) }
     var errorText by remember(initial) { mutableStateOf<String?>(null) }
     var saveAttempted by remember(initial) { mutableStateOf(false) }
+    var activeTab by remember(initial) { mutableStateOf(0) }
+    val fullScreenEditorHost = LocalFullScreenEditorHost.current
+    var mainTfFullScreen by remember(initial) { mutableStateOf(false) }
+    DismissFullScreenEditorOnDispose(fullScreenEditorHost) { mainTfFullScreen }
     val hasChanges = rememberEditorChanges {
         listOf(name, controlHostId, mainTf, variables.toList())
     }
@@ -1093,12 +1366,33 @@ private fun TerraformConfigEditorDialog(
     ).joinToString(" ").takeIf { it.isNotBlank() }
     val hostChanged = initial?.id?.let { it > 0 } == true && controlHostId != null &&
         controlHostId != initial.controlHostId
+    // Problems per tab (0 Config, 1 main.tf, 2 Variables), marked only after a save attempt.
+    val configProblemCount = (if (name.isBlank()) 1 else 0) + (if (controlHostId == null) 1 else 0)
+    val mainTfProblemCount = if (mainTf.isBlank()) 1 else 0
+    val flaggedTabs = buildSet {
+        if (saveAttempted && configProblemCount > 0) add(0)
+        if (saveAttempted && mainTfProblemCount > 0) add(1)
+        if (saveAttempted && varProblemRows > 0) add(2)
+    }
+    val declaredVarNames = trimmedVarNames.filter { it.isNotEmpty() }.toSet()
+    val undefinedVarNames = remember(mainTf, declaredVarNames) {
+        (terraformVarReferences(mainTf) - declaredVarNames).sorted()
+    }
+    val mainTfTitle = stringResource(R.string.automation_main_tf)
 
     fun saveConfig() {
         if (saving) return
         saveAttempted = true
         errorText = null
-        if (totalProblems > 0) return
+        if (totalProblems > 0) {
+            // Open the first tab with a problem, so the reason is on screen at once.
+            activeTab = when {
+                configProblemCount > 0 -> 0
+                mainTfProblemCount > 0 -> 1
+                else -> 2
+            }
+            return
+        }
         val hostId = controlHostId ?: return
         saving = true
         scope.launch {
@@ -1144,107 +1438,153 @@ private fun TerraformConfigEditorDialog(
                         modifier = Modifier.testTag("automation.terraform.problems"),
                     )
                 }
-                AutomationNameField(
-                    name, { name = it }, "automation.terraform.name",
-                    isError = saveAttempted && name.isBlank(),
-                    supportingText = if (saveAttempted && name.isBlank()) nameRequiredText else null,
+                EditorTabRow(
+                    labels = listOf(
+                        stringResource(R.string.automation_config),
+                        stringResource(R.string.automation_main_tf),
+                        "${stringResource(R.string.automation_variables)} (${variables.size})",
+                    ),
+                    selected = activeTab,
+                    flagged = flaggedTabs,
+                    onSelect = { activeTab = it },
+                    tags = listOf(
+                        "automation.terraform.tab.config",
+                        "automation.terraform.tab.mainTf",
+                        "automation.terraform.tab.variables",
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Text(stringResource(R.string.automation_control_host), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                ControlHostPicker(
-                    hosts, controlHostId, { controlHostId = it.id }, "automation.terraform.control",
-                    errorText = if (saveAttempted && controlHostId == null) controlRequiredText else null,
-                )
-                if (hostChanged) {
-                    Text(
-                        stringResource(R.string.automation_tf_host_change_warning),
-                        fontSize = 12.sp,
-                        color = OmniTheme.status.warn,
-                        modifier = Modifier.testTag("automation.terraform.hostChangeWarning"),
-                    )
-                }
-                Text(stringResource(R.string.automation_variables), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                if (saveAttempted) {
-                    varSummaryText?.let {
-                        Text(
-                            it,
-                            fontSize = 12.sp,
-                            color = OmniTheme.status.error,
-                            modifier = Modifier.testTag("automation.terraform.variables.problem"),
+                when (activeTab) {
+                    0 -> {
+                        AutomationNameAndControlFields(
+                            name = name, onNameChange = { name = it }, nameEnabled = true,
+                            controlHostId = controlHostId, onControlPick = { controlHostId = it.id },
+                            hosts = hosts, testTagPrefix = "automation.terraform",
+                            saveAttempted = saveAttempted,
+                            nameRequiredText = nameRequiredText, controlRequiredText = controlRequiredText,
                         )
-                    }
-                }
-                OutlinedButton(
-                    onClick = { variables += TfVariable("", "") },
-                    modifier = Modifier.testTag("automation.terraform.addVariable"),
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Text(stringResource(R.string.automation_add_variable))
-                }
-                variables.forEachIndexed { index, variable ->
-                    val duplicate = duplicateVarRows[index]
-                    val blankName = blankNameVarRows[index]
-                    OmniCard(Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (hostChanged) {
                             Text(
-                                stringResource(R.string.automation_variable_n, index + 1),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                modifier = Modifier.weight(1f),
+                                stringResource(R.string.automation_tf_host_change_warning),
+                                fontSize = 12.sp,
+                                color = OmniTheme.status.warn,
+                                modifier = Modifier.testTag("automation.terraform.hostChangeWarning"),
                             )
-                            IconButton(onClick = { variables.removeAt(index) }) {
-                                Icon(
-                                    Icons.Filled.Close,
-                                    contentDescription = stringResource(R.string.automation_delete_variable, index + 1),
+                        }
+                    }
+                    1 -> {
+                        Text(stringResource(R.string.automation_main_tf), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(
+                            stringResource(R.string.automation_main_tf_hint),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        AutomationCodeEditorArea(
+                            value = mainTf,
+                            onValueChange = { mainTf = it },
+                            language = CodeLanguage.NONE,
+                            testTag = "automation.terraform.mainTf",
+                            fullscreenTestTag = "automation.terraform.mainTf.fullscreen",
+                            onFullScreen = {
+                                mainTfFullScreen = true
+                                showAutomationFullScreenEditor(
+                                    fullScreenEditorHost, mainTfTitle, CodeLanguage.NONE,
+                                    getValue = { mainTf }, onValueChange = { mainTf = it },
+                                    onClosed = { mainTfFullScreen = false },
+                                )
+                            },
+                        )
+                        if (saveAttempted && mainTf.isBlank()) {
+                            Text(
+                                mainTfRequiredText,
+                                fontSize = 12.sp,
+                                color = OmniTheme.status.error,
+                                modifier = Modifier.testTag("automation.terraform.mainTf.problem"),
+                            )
+                        }
+                        if (undefinedVarNames.isNotEmpty()) {
+                            Text(
+                                stringResource(
+                                    R.string.automation_tf_undefined_vars,
+                                    undefinedVarNames.joinToString(", ") { "var.$it" },
+                                ),
+                                fontSize = 12.sp,
+                                color = OmniTheme.status.warn,
+                                modifier = Modifier.testTag("automation.terraform.mainTf.undefinedVars"),
+                            )
+                        }
+                    }
+                    else -> {
+                        Text(stringResource(R.string.automation_variables), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        if (saveAttempted) {
+                            varSummaryText?.let {
+                                Text(
+                                    it,
+                                    fontSize = 12.sp,
+                                    color = OmniTheme.status.error,
+                                    modifier = Modifier.testTag("automation.terraform.variables.problem"),
                                 )
                             }
                         }
-                        OutlinedTextField(
-                            value = variable.name,
-                            onValueChange = { variables[index] = variable.copy(name = it) },
-                            label = { Text(stringResource(R.string.automation_var_name)) },
-                            placeholder = { Text(stringResource(R.string.automation_var_name)) },
-                            singleLine = true,
-                            isError = saveAttempted && (duplicate || blankName),
-                            supportingText = if (saveAttempted && duplicate) {
-                                ({ Text(duplicateVarText) })
-                            } else if (saveAttempted && blankName) {
-                                ({ Text(blankVarNameText) })
-                            } else {
-                                null
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("automation.terraform.var.$index.name"),
-                        )
-                        OutlinedTextField(
-                            value = variable.defaultValue,
-                            onValueChange = { variables[index] = variable.copy(defaultValue = it) },
-                            label = { Text(stringResource(R.string.automation_var_value)) },
-                            placeholder = { Text(stringResource(R.string.automation_var_value)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("automation.terraform.var.$index.value"),
-                        )
-                        CheckboxRow(
-                            checked = variable.sensitive,
-                            onCheckedChange = { variables[index] = variable.copy(sensitive = it) },
-                            label = stringResource(R.string.automation_var_sensitive),
-                            detail = stringResource(R.string.automation_var_sensitive_detail),
-                            fontSize = 12.sp,
-                        )
+                        OutlinedButton(
+                            onClick = { variables += TfVariable("", "") },
+                            modifier = Modifier.testTag("automation.terraform.addVariable"),
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Text(stringResource(R.string.automation_add_variable))
+                        }
+                        variables.forEachIndexed { index, variable ->
+                            val duplicate = duplicateVarRows[index]
+                            val blankName = blankNameVarRows[index]
+                            OmniCard(Modifier.fillMaxWidth()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        stringResource(R.string.automation_variable_n, index + 1),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(onClick = { variables.removeAt(index) }) {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = stringResource(R.string.automation_delete_variable, index + 1),
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = variable.name,
+                                    onValueChange = { variables[index] = variable.copy(name = it) },
+                                    label = { Text(stringResource(R.string.automation_var_name)) },
+                                    placeholder = { Text(stringResource(R.string.automation_var_name)) },
+                                    singleLine = true,
+                                    isError = saveAttempted && (duplicate || blankName),
+                                    supportingText = if (saveAttempted && duplicate) {
+                                        ({ Text(duplicateVarText) })
+                                    } else if (saveAttempted && blankName) {
+                                        ({ Text(blankVarNameText) })
+                                    } else {
+                                        null
+                                    },
+                                    modifier = Modifier.fillMaxWidth().testTag("automation.terraform.var.$index.name"),
+                                )
+                                OutlinedTextField(
+                                    value = variable.defaultValue,
+                                    onValueChange = { variables[index] = variable.copy(defaultValue = it) },
+                                    label = { Text(stringResource(R.string.automation_var_value)) },
+                                    placeholder = { Text(stringResource(R.string.automation_var_value)) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("automation.terraform.var.$index.value"),
+                                )
+                                CheckboxRow(
+                                    checked = variable.sensitive,
+                                    onCheckedChange = { variables[index] = variable.copy(sensitive = it) },
+                                    label = stringResource(R.string.automation_var_sensitive),
+                                    detail = stringResource(R.string.automation_var_sensitive_detail),
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
                     }
-                }
-                Text(stringResource(R.string.automation_main_tf), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                CodeEditor(
-                    value = mainTf,
-                    onValueChange = { mainTf = it },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp).testTag("automation.terraform.mainTf"),
-                    language = CodeLanguage.NONE,
-                )
-                if (saveAttempted && mainTf.isBlank()) {
-                    Text(
-                        mainTfRequiredText,
-                        fontSize = 12.sp,
-                        color = OmniTheme.status.error,
-                        modifier = Modifier.testTag("automation.terraform.mainTf.problem"),
-                    )
                 }
             }
         },

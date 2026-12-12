@@ -53,6 +53,12 @@ class E2eAutomationEditorsTest {
 
     private fun editableText(tag: String): String = editableText(composeRule.onNodeWithTag(tag))
 
+    /** Selects an editor tab by its test tag and waits for the tab change to settle. */
+    private fun tapTab(tag: String) {
+        composeRule.onNodeWithTag(tag).performScrollTo().performClick()
+        composeRule.waitForIdle()
+    }
+
     /** Re-picks [hostId] in a control-host picker (the editors pre-select the current host). */
     private fun pickControlHost(tag: String, hostId: Int) {
         composeRule.onNodeWithTag(tag).performClick()
@@ -143,12 +149,13 @@ class E2eAutomationEditorsTest {
             composeRule.onNodeWithTag("automation.playbook.name").performScrollTo()
                 .performTextReplacement(PLAYBOOK_NAME)
             pickControlHost("automation.playbook.control", host.id)
+            tapTab("automation.playbook.tab.tasks")
             composeRule.onNodeWithTag("automation.playbook.addTask").performScrollTo().performClick()
             awaitTag("automation.playbook.task.0.name")
             // A new task is a shell task by default.
             val moduleText = composeRule.onNodeWithTag("automation.playbook.task.0.module")
                 .fetchSemanticsNode().config[SemanticsProperties.Text].joinToString("") { it.text }
-            assertEquals("shell", moduleText.trim())
+            assertEquals("Module: shell", moduleText.trim())
             composeRule.onNodeWithTag("automation.playbook.task.0.name").performScrollTo()
                 .performTextReplacement(TASK_NAME)
             composeRule.onNodeWithTag("automation.playbook.task.0.command").performScrollTo()
@@ -168,9 +175,15 @@ class E2eAutomationEditorsTest {
             )
             awaitTag("automation.playbook.name")
             assertEquals(PLAYBOOK_NAME, editableText("automation.playbook.name"))
+            tapTab("automation.playbook.tab.tasks")
+            // A reopened existing task starts collapsed; expand it to read its fields.
+            composeRule.onNodeWithTag("automation.playbook.task.0.header")
+                .performScrollTo().performClick()
+            awaitTag("automation.playbook.task.0.name")
             composeRule.onNodeWithTag("automation.playbook.task.0.name").performScrollTo()
             assertEquals(TASK_NAME, editableText("automation.playbook.task.0.name"))
             assertEquals(TASK_COMMAND, editableText("automation.playbook.task.0.command"))
+            tapTab("automation.playbook.tab.setup")
             composeRule.onNodeWithTag("automation.playbook.name").performScrollTo()
                 .performTextReplacement(PLAYBOOK_RENAMED)
             composeRule.onNodeWithTag("automation.playbook.save").performClick()
@@ -188,20 +201,26 @@ class E2eAutomationEditorsTest {
             awaitTag("automation.terraform.add")
             composeRule.onNodeWithTag("automation.terraform.add").performClick()
             awaitTag("automation.terraform.name")
+            tapTab("automation.terraform.tab.config")
             composeRule.onNodeWithTag("automation.terraform.name").assertExists()
             composeRule.onNodeWithTag("automation.terraform.name").performTextReplacement(TF_NAME)
             composeRule.onNodeWithTag("automation.terraform.save").performClick()
+            // The blank save jumps to the first flagged tab; the main.tf problem is on its tab.
+            tapTab("automation.terraform.tab.mainTf")
             awaitTag("automation.terraform.mainTf.problem")
             composeRule.onNodeWithTag("automation.terraform.mainTf.problem").assertExists()
+            tapTab("automation.terraform.tab.config")
             composeRule.onNodeWithTag("automation.terraform.name").assertExists()
 
             pickControlHost("automation.terraform.control", host.id)
+            tapTab("automation.terraform.tab.variables")
             composeRule.onNodeWithTag("automation.terraform.addVariable").performScrollTo().performClick()
             awaitTag("automation.terraform.var.0.name")
             composeRule.onNodeWithTag("automation.terraform.var.0.name").performScrollTo()
                 .performTextReplacement(VAR_NAME)
             composeRule.onNodeWithTag("automation.terraform.var.0.value").performScrollTo()
                 .performTextReplacement(VAR_VALUE)
+            tapTab("automation.terraform.tab.mainTf")
             composeRule.onNodeWithTag("automation.terraform.mainTf").performScrollTo().assertExists()
             mainTfInput().performTextReplacement(MAIN_TF)
             assertEquals(MAIN_TF, editableText(mainTfInput()))
@@ -221,10 +240,13 @@ class E2eAutomationEditorsTest {
                 "automation.terraform.edit.${savedConfig.id}",
             )
             awaitTag("automation.terraform.name")
+            tapTab("automation.terraform.tab.config")
             assertEquals(TF_NAME, editableText("automation.terraform.name"))
+            tapTab("automation.terraform.tab.variables")
             composeRule.onNodeWithTag("automation.terraform.var.0.name").performScrollTo()
             assertEquals(VAR_NAME, editableText("automation.terraform.var.0.name"))
             assertEquals(VAR_VALUE, editableText("automation.terraform.var.0.value"))
+            tapTab("automation.terraform.tab.mainTf")
             composeRule.onNodeWithTag("automation.terraform.mainTf").performScrollTo()
             assertEquals(MAIN_TF, editableText(mainTfInput()))
             composeRule.onNodeWithTag("editor.cancel").performClick()
