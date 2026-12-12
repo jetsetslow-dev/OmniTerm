@@ -357,6 +357,30 @@ fun ToolScaffold(
 
 // 7.1 ALERTS TOOL PANEL
 /**
+ * The current time, refreshed every minute while the activity is resumed; read it with `by` so
+ * the caller recomposes on each tick. Refreshing at the top of each tick (rather than after the
+ * delay) means returning from the background re-evaluates firing/muted windows at once instead
+ * of up to a minute late, and a stopped screen ticks never.
+ */
+@Composable
+private fun rememberResumedMinuteTick(): State<Long> {
+    val now = remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var resumed by remember { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        resumed = true
+        onPauseOrDispose { resumed = false }
+    }
+    SafeLaunchedEffect(Unit, resumed) {
+        if (!resumed) return@SafeLaunchedEffect
+        while (true) {
+            now.longValue = System.currentTimeMillis()
+            delay(60_000)
+        }
+    }
+    return now
+}
+
+/**
  * Compact global incident view used by the app-bar badge. It owns no navigation and exposes the
  * same immediate incident actions as the full Alerts Center, plus a host refresh for quick
  * verification after remediation.
@@ -368,13 +392,7 @@ fun AlertsPopup(
 ) {
     val alerts by viewModel.activeAlerts.collectAsStateWithLifecycle()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    SafeLaunchedEffect(Unit) {
-        while (true) {
-            delay(60_000)
-            now = System.currentTimeMillis()
-        }
-    }
+    val now by rememberResumedMinuteTick()
     val active = alerts.filter { OpenAlerts.isFiring(it, now) }
     val muted = alerts.filter { OpenAlerts.isMuted(it, now) }
     val paused = alerts.filter { OpenAlerts.isPaused(it) }
@@ -748,13 +766,7 @@ fun AlertsToolView(viewModel: AppViewModel) {
     ) { notificationsAllowed = alertNotificationsAllowed(context) }
     // A mute can expire without a database emission (for example while the host is offline), so a
     // lightweight minute tick keeps the Active/Muted partition honest even with no telemetry.
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    SafeLaunchedEffect(Unit) {
-        while (true) {
-            delay(60_000)
-            now = System.currentTimeMillis()
-        }
-    }
+    val now by rememberResumedMinuteTick()
 
 
     ToolScaffold(
@@ -3018,9 +3030,15 @@ private fun WolStatusDot(viewModel: AppViewModel, ip: String) {
     // null = unknown/checking, true = online, false = offline.
     var online by remember(ip) { mutableStateOf<Boolean?>(null) }
     // Keying on wolStatusRefreshTick restarts this effect when the WoL tab is pulled to refresh, so the
-    // dot re-pings immediately instead of waiting out the rest of its 10s poll interval.
-    SafeLaunchedEffect(ip, viewModel.wolStatusRefreshTick) {
-        if (ip.isBlank()) { online = null; return@SafeLaunchedEffect }
+    // dot re-pings immediately instead of waiting out the rest of its 10s poll interval. The ping
+    // loop itself runs only while resumed, so a backgrounded app stops probing every target.
+    var resumed by remember { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        resumed = true
+        onPauseOrDispose { resumed = false }
+    }
+    SafeLaunchedEffect(ip, viewModel.wolStatusRefreshTick, resumed) {
+        if (!resumed || ip.isBlank()) { if (ip.isBlank()) online = null; return@SafeLaunchedEffect }
         while (true) {
             online = viewModel.pingWolHost(ip)
             delay(10_000)

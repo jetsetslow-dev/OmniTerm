@@ -72,7 +72,7 @@ fun MonitorScreen(viewModel: AppViewModel) {
             },
             trailingContent = {
                 UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true)
-                IconButton(onClick = { showRebootDialog = true }, enabled = srv.status == "online", modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = { showRebootDialog = true }, enabled = srv.status == "online", modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
                 }
             }
@@ -498,10 +498,10 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
             }
         }
         Row {
-            IconButton(onClick = onEdit, enabled = line.editable, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onEdit, enabled = line.editable, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_cron_entry), modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_cron_entry), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
             }
         }
@@ -1279,8 +1279,15 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
 fun LogsTab(viewModel: AppViewModel) {
     val loadedLogs = viewModel.logs
 
-    // Pull real journalctl output; refresh every 5s while "LIVE" is on.
-    SafeLaunchedEffect(viewModel.selectedServerId, viewModel.logFilterType, viewModel.isLogsLive) {
+    // Pull real journalctl output; refresh every 5s while "LIVE" is on and the activity is
+    // resumed — a stopped screen must not keep issuing journalctl loads in the background.
+    var resumed by remember { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        resumed = true
+        onPauseOrDispose { resumed = false }
+    }
+    SafeLaunchedEffect(viewModel.selectedServerId, viewModel.logFilterType, viewModel.isLogsLive, resumed) {
+        if (!resumed) return@SafeLaunchedEffect
         while (true) {
             viewModel.loadLogs(viewModel.logFilterType)
             if (!viewModel.isLogsLive) break

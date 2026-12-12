@@ -54,7 +54,17 @@ fun MetricHistoryCard(
     // A range Settings no longer keeps falls back to the default.
     val days = if (ranges.any { it.days == picked && it.enabled }) picked else defaultHistoryDays(retention)
     var loaded by remember(srv.id) { mutableStateOf<MetricHistoryWindow?>(null) }
-    SafeLaunchedEffect(srv.id, days) {
+    // Reload only while resumed. Gating the whole effect (not just the throttle delay) still
+    // reloads promptly on return — the loop loads before it waits — and the revision wait below
+    // still reloads as soon as a new sample lands while resumed. A revision that lands while
+    // stopped is picked up by that same load on resume.
+    var resumed by remember { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        resumed = true
+        onPauseOrDispose { resumed = false }
+    }
+    SafeLaunchedEffect(srv.id, days, resumed) {
+        if (!resumed) return@SafeLaunchedEffect
         if (loaded?.let { it.end - it.start != days * DAY_MS } == true) loaded = null
         while (true) {
             val revision = viewModel.metricHistoryRevision(srv.id)

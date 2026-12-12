@@ -66,7 +66,14 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
             HostScanPanel(viewModel, networkTools = false)
         }
     }
-    SafeLaunchedEffect(devices.map { it.id to it.hashCode() }) {
+    // Poll only while resumed: a stopped screen must not keep polling its devices every 30s.
+    var resumed by remember { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        resumed = true
+        onPauseOrDispose { resumed = false }
+    }
+    SafeLaunchedEffect(devices.map { it.id to it.hashCode() }, resumed) {
+        if (!resumed) return@SafeLaunchedEffect
         while (true) {
             devices.forEach(viewModel::pollSnmpDevice)
             delay(SNMP_SCREEN_POLL_MS)

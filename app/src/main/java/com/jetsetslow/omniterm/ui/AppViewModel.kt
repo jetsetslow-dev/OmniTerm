@@ -6864,6 +6864,8 @@ class AppViewModel @JvmOverloads constructor(
                         privKey = privateKey
                         pubKey = publicKey
                         Pair(true, "Generated $type key '$alias'.")
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Pair(false, "Key generation failed: ${e.message ?: "unknown error"}")
                     }
@@ -6920,6 +6922,8 @@ class AppViewModel @JvmOverloads constructor(
                     Pair(true, "Imported $resolvedType key '$alias'.")
                 } catch (e: IllegalArgumentException) {
                     Pair(false, e.message ?: "Key import failed.")
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     val m = e.message?.takeUnless { it.contains("[B@") } ?: "unknown error"
                     Pair(false, "Key import failed: $m")
@@ -7073,6 +7077,8 @@ class AppViewModel @JvmOverloads constructor(
                     repository.insertKey(updated)
                     if (alias != original.alias) cascadeKeyAliasRename(original.alias, alias)
                     Pair(true, "Updated key '$alias'.")
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Pair(false, "Update failed: ${e.message?.takeUnless { it.contains("[B@") } ?: "unknown error"}")
                 }
@@ -7417,6 +7423,8 @@ class AppViewModel @JvmOverloads constructor(
                         cols.size >= 4 && cols[3] != "00:00:00:00:00:00"
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             false
         }
@@ -7962,6 +7970,8 @@ class AppViewModel @JvmOverloads constructor(
                     }
                     repository.updateLastWoken(target.id, System.currentTimeMillis())
                     true
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     // Invalid network/broadcast state should not crash or fake a successful wake.
                     false
@@ -8186,6 +8196,8 @@ class AppViewModel @JvmOverloads constructor(
             try {
                 if (pf.id == 0) repository.insertPortForward(pf) else repository.updatePortForward(pf)
                 onDone(null)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) { onDone(e.message ?: "Could not save tunnel") }
         }
     }
@@ -13308,6 +13320,8 @@ class AppViewModel @JvmOverloads constructor(
                                                             networkShareScanHits.add(NetworkShareScanHit(host, protocol, port))
                                                         }
                                                     }
+                                                } catch (e: CancellationException) {
+                                                    throw e
                                                 } catch(e: Exception) {
                                                     withContext(Dispatchers.Main) {
                                                         networkShareScanHits.add(NetworkShareScanHit(host, protocol, port))
@@ -17157,6 +17171,8 @@ class AppViewModel @JvmOverloads constructor(
                             limiter.withPermit {
                                 val status = try {
                                     probePort(target, port)
+                                } catch (e: CancellationException) {
+                                    throw e
                                 } catch (_: Exception) {
                                     "Closed"
                                 }
@@ -17330,6 +17346,8 @@ class AppViewModel @JvmOverloads constructor(
                         withContext(Dispatchers.IO) {
                             queryWhoisServer(referral, target)
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         firstResponse + "\n\n[Warning: Failed to query referred server '$referral': ${e.message}]"
                     }
@@ -17341,6 +17359,8 @@ class AppViewModel @JvmOverloads constructor(
                 if (finalResponse.isBlank()) {
                     whoisError = "No registration records returned."
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 whoisError = "WHOIS lookup failed: ${e.message}"
             } finally {
@@ -19080,6 +19100,8 @@ class AppViewModel @JvmOverloads constructor(
                     Triple(true, backupContents(root), "")
                 } catch (e: javax.crypto.AEADBadTagException) {
                     Triple(false, null, "Wrong passphrase or corrupted backup.")
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Triple(false, null, e.message ?: "Could not read backup.")
                 }
@@ -19098,6 +19120,8 @@ class AppViewModel @JvmOverloads constructor(
                     Triple(true, backupHosts(root), "")
                 } catch (e: javax.crypto.AEADBadTagException) {
                     Triple(false, emptyList<BackupHostOption>(), "Wrong passphrase or corrupted backup.")
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Triple(false, emptyList<BackupHostOption>(), e.message ?: "Could not read backup.")
                 }
@@ -19179,6 +19203,8 @@ class AppViewModel @JvmOverloads constructor(
                         context.contentResolver.openOutputStream(uri)?.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
                             ?: return@withContext false
                         true
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         android.util.Log.w("AppViewModel", "Backup export failed", e)
                         false
@@ -20076,6 +20102,8 @@ class AppViewModel @JvmOverloads constructor(
                         Pair(false, "Wrong passphrase or corrupted backup.")
                     } catch (e: org.json.JSONException) {
                         Pair(false, "Not a valid OmniTerm backup file.")
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Pair(false, e.message ?: "Restore failed.")
                     }
