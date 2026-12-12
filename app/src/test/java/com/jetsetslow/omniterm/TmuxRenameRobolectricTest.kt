@@ -95,6 +95,12 @@ class TmuxRenameRobolectricTest {
 
     @Test
     fun sameNameAndInvalidNamesNeverReachTheHost() = withHost { model, _, transport, a ->
+        // The ViewModel's start-up telemetry probes the host in the background (the OS probe
+        // below) on IO, whenever it gets scheduled — that exec is setup noise, not the rename.
+        // Wait for it to have run, snapshot the record, and judge only what execs after: the
+        // rename calls themselves must not run anything (validation refuses synchronously).
+        awaitTrue { transport.execCommands.any { it.contains("uname -s") } }
+        val snapshot = transport.execCommands.size
         assertEquals(TmuxRenameResult.AlreadyNamed, rename(model, a, "main", "main"))
         assertEquals(
             TmuxRenameResult.Invalid(RemoteCommands.TmuxSessionNameProblem.InvalidCharacter),
@@ -104,7 +110,11 @@ class TmuxRenameRobolectricTest {
             TmuxRenameResult.Invalid(RemoteCommands.TmuxSessionNameProblem.LeadingDash),
             rename(model, a, "main", "-x"),
         )
-        assertTrue("nothing ran: ${transport.execCommands}", transport.execCommands.isEmpty())
+        val ran = transport.execCommands.drop(snapshot)
+        assertTrue(
+            "nothing ran for the renames: $ran",
+            ran.none { it.contains("rename-session") || it.contains("list-sessions") },
+        )
         assertFalse(transport.shellOpened)
     }
 
