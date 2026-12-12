@@ -1769,8 +1769,12 @@ fun ComposeBuilder(viewModel: AppViewModel) {
         }
     }
 
-    var deploying by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    // Deploy state lives in the ViewModel beside the draft slots (see AppViewModel): paging
+    // away, rotating, or switching subtabs cannot lose a running deploy or its outcome, and
+    // the Stacks surface gates its buttons on the same state. The fields below lock while
+    // [deploying] — edits made mid-deploy would silently not be part of the deployed snapshot.
+    val deploying = viewModel.isComposeDeployRunning(draftServerId)
+    val result = viewModel.composeDeploySlot(draftServerId)?.result
     val copyToClipboard = rememberClipboardCopy()
 
     val confirm = rememberConfirm()
@@ -1796,6 +1800,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
     }
 
     fun attemptClearOrExit(exitBuilder: Boolean) {
+        if (deploying) return
         if (isDirty()) {
             confirm.ask(
                 confirm.str(R.string.discard_changes),
@@ -1863,7 +1868,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                         Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_deploy_output))
                     }
                 }
-                TextButton(onClick = { result = null }) { Text(stringResource(R.string.dismiss)) }
+                TextButton(onClick = { viewModel.recordComposeDeployResult(draftServerId, null) }) { Text(stringResource(R.string.dismiss)) }
             }
         }
 
@@ -1877,7 +1882,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     Text(if (isExisting) stringResource(R.string.editing_existing_stack) else stringResource(R.string.new_stack), fontSize = 11.sp, color = OmniTheme.status.muted)
                 }
                 if (active != null) {
-                    TextButton(onClick = { attemptClearOrExit(exitBuilder = false) }) { Text(stringResource(R.string.new_clear)) }
+                    TextButton(onClick = { attemptClearOrExit(exitBuilder = false) }, enabled = !deploying) { Text(stringResource(R.string.new_clear)) }
                 }
             }
 
@@ -1906,6 +1911,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                 tabs.forEachIndexed { i, t ->
                     Tab(
                             selected = (i == 1) == rawMode,
+                            enabled = !deploying,
                             onClick = {
                                 when {
                                     i == 1 && !rawMode -> {
@@ -1944,7 +1950,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     } else {
                         Spacer(Modifier.weight(1f))
                     }
-                    IconButton(onClick = {
+                    IconButton(enabled = !deploying, onClick = {
                         rawFullScreen = true
                         fullScreenEditorHost.show {
                             FullScreenCodeEditor(
@@ -1975,6 +1981,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                 CodeEditor(
                     value = rawText,
                     onValueChange = { rawText = it },
+                    enabled = !deploying,
                     fontSize = 12.sp,
                     language = CodeLanguage.YAML,
                     highlightMaxChars = viewModel.editorHighlightLimit,
@@ -1988,10 +1995,11 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     label = { Text(stringResource(R.string.stack_name_compose_name_key_optional)) },
                     placeholder = { Text(stringResource(R.string.e_g_example_stack)) },
                     singleLine = true,
+                    enabled = !deploying,
                     colors = omniTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                    VisualEditor(draft) { draft = it }
+                    VisualEditor(draft) { if (!deploying) draft = it }
                     if (validationIssues.isNotEmpty()) {
                         Column(
                             Modifier.fillMaxWidth()
@@ -2043,6 +2051,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     label = { Text(stringResource(R.string.project_name_name_deploy_directory)) },
                     placeholder = { Text(stringResource(R.string.e_g_my_stack)) },
                     singleLine = true,
+                    enabled = !deploying,
                     colors = omniTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2064,11 +2073,13 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     // Docker renders as the default selection until the user picks explicitly.
                     FilterChip(
                         selected = draft.runtime != "podman",
+                        enabled = !deploying,
                         onClick = { draft = draft.copy(runtime = "docker") },
                         label = { Text(stringResource(R.string.docker)) },
                     )
                     FilterChip(
                         selected = draft.runtime == "podman",
+                        enabled = !deploying,
                         onClick = {
                             draft = draft.copy(
                                 runtime = "podman",
@@ -2114,16 +2125,28 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     modifier = Modifier.testTag("compose.builder.offline"),
                 )
             }
+            if (deploying) {
+                // Snapshot-labelled: what is deploying is the text captured at the tap, and the
+                // locked fields below cannot change it until the deploy lands.
+                Text(
+                    "Deploying — edits are locked until the deploy finishes.",
+                    fontSize = 11.sp,
+                    color = OmniTheme.status.warn,
+                    modifier = Modifier.testTag("compose.builder.deploying"),
+                )
+            }
             OmniActionButton(
                 label = if (deploying) "Deploying…" else if (isExisting) "Validate & Deploy" else "Deploy Stack",
                 containerColor = OmniTheme.status.warn,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !deploying && hostOnline,
+                // One shared gate with the Stacks surface: no deploy over a running stream,
+                // no second deploy anywhere while one is in flight (the ViewModel refuses too).
+                enabled = !deploying && hostOnline && !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
                 loading = deploying,
                     onClick = {
-                        if (viewModel.selectedServer == null) { result = false to "No host selected."; return@OmniActionButton }
+                        if (viewModel.selectedServer == null) { viewModel.recordComposeDeployResult(draftServerId, false to "No host selected."); return@OmniActionButton }
                         if (!rawMode && validationIssues.isNotEmpty()) {
-                            result = false to validationIssues.joinToString("\n")
+                            viewModel.recordComposeDeployResult(draftServerId, false to validationIssues.joinToString("\n"))
                             return@OmniActionButton
                         }
                         val yaml = yamlToDeploy()
@@ -2150,8 +2173,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                         confirmLabel = confirm.str(R.string.deploy),
                     ) {
                         dismissKeyboard()
-                        deploying = true
-                        result = null
+                        viewModel.recordComposeDeployResult(draftServerId, null)
                             viewModel.deployComposeStack(
                                 composeFilePath = composeFilePath,
                                 project = project,
@@ -2163,8 +2185,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                                 removeOrphans = dropsServices,
                                 profiles = deployProfiles,
                             ) { ok, out ->
-                            deploying = false
-                            result = ok to out
+                            viewModel.recordComposeDeployResult(draftServerId, ok to out)
                         }
                     }
                 },

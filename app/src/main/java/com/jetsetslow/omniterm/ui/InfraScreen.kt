@@ -61,6 +61,10 @@ fun InfraScreen(viewModel: AppViewModel) {
             alsoOffer = { it.id == srv?.id || viewModel.hasUnsavedComposeDraft(it.id) },
             onServerChange = { viewModel.loadDocker() },
         )
+        // An automation run lives in the ViewModel, so its trace renders once here for every
+        // Infra section (Containers/Kubernetes included), not only inside the Ansible/Terraform
+        // views that started it; its dialog is mounted at the foot of this Column.
+        AutomationBusyBanner(viewModel)
         if (srv == null) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(stringResource(R.string.no_online_hosts_available_container_data), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -174,6 +178,7 @@ fun InfraScreen(viewModel: AppViewModel) {
             }
             }
         }
+        if (viewModel.automationOutputVisible) AutomationRunDialog(viewModel) { viewModel.hideAutomationOutput() }
     }
 }
 
@@ -380,29 +385,53 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(R.string.no_compose_stacks_found), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         return
     }
+    // The row whose Edit-in-Builder read is in flight ("host:runtime:name"): its button spins
+    // and every Edit button waits, so a double tap cannot race two reads into the Builder.
+    var openingStackKey by remember { mutableStateOf<String?>(null) }
+    // One action-panel stream (or one deploy) at a time, everywhere on this surface: every
+    // streaming button — mutating and read-only alike — disables while either runs, because a
+    // second stream would cancel the first (the ViewModel refuses the same tap as a backstop).
+    val streamsBlocked = viewModel.actionStreamRunning || viewModel.composeDeployRunning
     // Resolve the ABSOLUTE path of the exact compose file the stack's labels reported and load it
     // into the visual builder. Shared by live and downed stacks — the file outlives the containers.
-    suspend fun openStackInBuilder(project: String, workingDir: String, configFiles: String, runtime: String) {
-        val firstConfig = configFiles.split(',').map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
-        val composePath = when {
-            firstConfig.startsWith("/") -> firstConfig
-            firstConfig.isNotEmpty() -> "${workingDir.trimEnd('/')}/$firstConfig"
-            else -> "${workingDir.trimEnd('/')}/docker-compose.yml"
-        }
-        val yaml = viewModel.readComposeFile(composePath)
-        if (yaml != null && yaml.isNotBlank()) {
-            editBuilderError = null
-            viewModel.beginComposeDraft(parseDockerComposeYaml(
-                yaml, project,
-                workingDir = workingDir,
-                fileName = composePath.substringAfterLast('/'),
-                composeFilePath = composePath,
-                composeConfigFiles = configFiles,
-                runtime = runtime,
-            ))
-            viewModel.activeInfraTab = INFRA_TAB_BUILDER
-        } else {
-            editBuilderError = viewModel.composeFileReadError ?: "Could not read compose file: $composePath"
+    // [expectedServerId] is the card's host captured at the tap: the read runs on it, and if the
+    // selection moved on while it was in flight nothing is seeded and the Builder does not open.
+    suspend fun openStackInBuilder(project: String, workingDir: String, configFiles: String, runtime: String, expectedServerId: Int?) {
+        val openingKey = "$expectedServerId:$runtime:$project"
+        if (openingStackKey != null) return
+        openingStackKey = openingKey
+        try {
+            val firstConfig = configFiles.split(',').map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+            val composePath = when {
+                firstConfig.startsWith("/") -> firstConfig
+                firstConfig.isNotEmpty() -> "${workingDir.trimEnd('/')}/$firstConfig"
+                else -> "${workingDir.trimEnd('/')}/docker-compose.yml"
+            }
+            val yaml = viewModel.readComposeFile(composePath, expectedServerId)
+            if (viewModel.selectedServer?.id != expectedServerId) {
+                editBuilderError = "Action skipped: the host changed. Refresh and retry."
+                return
+            }
+            if (yaml != null && yaml.isNotBlank()) {
+                val seeded = viewModel.beginComposeDraft(parseDockerComposeYaml(
+                    yaml, project,
+                    workingDir = workingDir,
+                    fileName = composePath.substringAfterLast('/'),
+                    composeFilePath = composePath,
+                    composeConfigFiles = configFiles,
+                    runtime = runtime,
+                ), expectedServerId = expectedServerId)
+                if (seeded) {
+                    editBuilderError = null
+                    viewModel.activeInfraTab = INFRA_TAB_BUILDER
+                } else {
+                    editBuilderError = "Action skipped: the host changed. Refresh and retry."
+                }
+            } else {
+                editBuilderError = viewModel.composeFileReadError ?: "Could not read compose file: $composePath"
+            }
+        } finally {
+            if (openingStackKey == openingKey) openingStackKey = null
         }
     }
     // Which stacks have their service list open, per host (see AppViewModel.expandedStacks). Held
@@ -450,10 +479,12 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                 }
             }
         }
-        items(stacks) { stack ->
+        val stackKeys = LazyKeys.uniqueKeys(stacks.map { "${it.runtime}:${it.name}" })
+        stacks.forEachIndexed { stackIndex, stack ->
             val canCompose = stack.name != "standalone" && stack.workingDir.isNotBlank()
             val expandedKey = "${stack.runtime}:${stack.name}"
             val servicesExpanded = viewModel.expandedStacks.isPicked(host, expandedKey)
+            item(key = stackKeys[stackIndex]) {
             OmniCard(modifier = Modifier.fillMaxWidth().testTag("infra.stack.${stack.runtime}.${stack.name}"), ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     StackCardHeader(
@@ -467,8 +498,8 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End, modifier = Modifier.fillMaxWidth()) {
                         if (canCompose) {
-                            OmniActionButton(label = stringResource(R.string.edit_in_builder), containerColor = OmniTheme.status.accent, modifier = Modifier.fillMaxWidth(), onClick = {
-                                scope.launch { openStackInBuilder(stack.name, stack.workingDir, stack.configFiles, stack.runtime) }
+                            OmniActionButton(label = stringResource(R.string.edit_in_builder), containerColor = OmniTheme.status.accent, modifier = Modifier.fillMaxWidth(), enabled = openingStackKey == null, loading = openingStackKey == "$host:${stack.runtime}:${stack.name}", onClick = {
+                                scope.launch { openStackInBuilder(stack.name, stack.workingDir, stack.configFiles, stack.runtime, expectedServerId = host) }
                             })
                         }
                         // Compose lifecycle actions need a working dir + config files to run.
@@ -479,14 +510,16 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                         StackActionRow(
                             stack = stack,
                             actions = STACK_READ_ONLY_ACTIONS,
+                            // Read-only taps wait too: a second stream would cancel the running
+                            // one (an Update killed by a stray Logs tap), so every streaming
+                            // button disables while a stream or a deploy runs.
+                            enabled = !streamsBlocked,
                             onAction = { action -> viewModel.dockerStackAction(stack.name, stack.workingDir, stack.configFiles, action, runtime = stack.runtime, expectedServerId = host) },
                         )
                         StackActionRow(
                             stack = stack,
                             actions = STACK_MUTATING_ACTIONS,
-                            // A running action-panel job would be cancelled by a second tap's
-                            // stream; mutating buttons wait for it, read-only ones stay live.
-                            enabled = !viewModel.actionStreamRunning,
+                            enabled = !streamsBlocked,
                             onAction = { action ->
                                 // One rule for the whole row, held in StackActions.kt: anything that
                                 // changes the host warns first. DOWN is the single exemption because
@@ -537,35 +570,35 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                             )
                         }
                         // Each service/container is an indented nested card so it visibly belongs
-                        // to this stack rather than reading as one flat list.
-                        if (servicesExpanded) {
-                            if (stack.services.size > LARGE_STACK_SERVICE_THRESHOLD) {
-                                // Past the same threshold the Compose builder virtualizes at, a
-                                // plain Column would compose every service row inside this one
-                                // lazy item (a 400-service stack froze the tab). Bound it with an
-                                // inner lazy list of fixed height instead.
-                                OverflowLazyColumn(
-                                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp).height(560.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    uniqueItems(stack.services, key = { it.name }) { service ->
-                                        StackServiceCard(viewModel, stack, service, canCompose, host, confirm, containerConfirm) {
-                                            scaleTarget = ScaleTarget(stack, service, host)
-                                        }
-                                    }
-                                }
-                            } else {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    stack.services.forEach { service ->
-                                        StackServiceCard(viewModel, stack, service, canCompose, host, confirm, containerConfirm) {
-                                            scaleTarget = ScaleTarget(stack, service, host)
-                                        }
+                        // to this stack rather than reading as one flat list. Past the same
+                        // threshold the Compose builder virtualizes at, a plain Column would
+                        // compose every service row inside this one lazy item (a 400-service
+                        // stack froze the tab) — those services are emitted as items of THIS
+                        // list below the card instead (see after the card): a nested
+                        // same-direction lazy list traps every drag that starts on it.
+                        if (servicesExpanded && stack.services.size <= LARGE_STACK_SERVICE_THRESHOLD) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                stack.services.forEach { service ->
+                                    StackServiceCard(viewModel, stack, service, canCompose, host, confirm, containerConfirm) {
+                                        scaleTarget = ScaleTarget(stack, service, host)
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            }
+            // Large expanded service lists ride this outer list (see the card above), indented
+            // to belong to the stack card they follow.
+            if (servicesExpanded && stack.services.size > LARGE_STACK_SERVICE_THRESHOLD) {
+                uniqueItems(stack.services, key = { "${stack.runtime}:${stack.name}:${it.name}" }) { service ->
+                    Box(Modifier.fillMaxWidth().padding(start = 12.dp)) {
+                        StackServiceCard(viewModel, stack, service, canCompose, host, confirm, containerConfirm) {
+                            scaleTarget = ScaleTarget(stack, service, host)
                         }
                     }
                 }
@@ -589,7 +622,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        OmniActionButton(label = stringResource(R.string.up_d), containerColor = OmniTheme.status.ok, modifier = Modifier.fillMaxWidth(), enabled = !viewModel.actionStreamRunning, onClick = {
+                        OmniActionButton(label = stringResource(R.string.up_d), containerColor = OmniTheme.status.ok, modifier = Modifier.fillMaxWidth(), enabled = !streamsBlocked, onClick = {
                             confirm.ask(
                                 confirm.str(R.string.bring_up, stack.project),
                                 confirm.str(R.string.run_compose_up_d_from_containers, stack.workingDir),
@@ -597,8 +630,8 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                             ) { viewModel.bringUpDownedStack(stack) }
                         })
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            OmniActionButton(label = stringResource(R.string.edit_in_builder), containerColor = OmniTheme.status.accent, modifier = Modifier.weight(1f), onClick = {
-                                scope.launch { openStackInBuilder(stack.project, stack.workingDir, stack.configFiles, stack.runtime) }
+                            OmniActionButton(label = stringResource(R.string.edit_in_builder), containerColor = OmniTheme.status.accent, modifier = Modifier.weight(1f), enabled = openingStackKey == null, loading = openingStackKey == "$host:${stack.runtime}:${stack.project}", onClick = {
+                                scope.launch { openStackInBuilder(stack.project, stack.workingDir, stack.configFiles, stack.runtime, expectedServerId = host) }
                             })
                             OmniActionButton(label = stringResource(R.string.forget), containerColor = OmniTheme.status.error, modifier = Modifier.weight(1f), onClick = {
                                 confirm.ask(
@@ -643,7 +676,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
             },
             confirmButton = {
                 TextButton(
-                    enabled = !viewModel.actionStreamRunning,
+                    enabled = !streamsBlocked,
                     onClick = {
                         viewModel.dockerStackAction(stack.name, stack.workingDir, stack.configFiles, "down", removeOrphans = pendingDownRemoveOrphans, runtime = stack.runtime, expectedServerId = host)
                         pendingDown = null
@@ -675,7 +708,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
             },
             confirmButton = {
                 TextButton(
-                    enabled = replicasError == null && !viewModel.actionStreamRunning,
+                    enabled = replicasError == null && !streamsBlocked,
                     onClick = {
                         viewModel.dockerStackServiceAction(
                             target.stack.name,
@@ -798,8 +831,9 @@ private const val LARGE_STACK_SERVICE_THRESHOLD = 40
  * One expanded service's nested card: its containers' and the service's actions. Every mutating
  * action carries [expectedServerId] — the host this list was loaded for, captured when the row
  * composed — so a host switch between tap and confirmation refuses instead of landing the action
- * on the newly selected host. Mutating buttons are disabled while an action-panel job runs
- * (a second stream would cancel the first); logs and shells stay tappable.
+ * on the newly selected host. Every streaming button (mutating and logs/follow alike) is
+ * disabled while an action-panel job or a deploy runs (a second stream would cancel the
+ * first); shells stay tappable — they open a terminal, they do not stream to the panel.
  */
 @Composable
 private fun StackServiceCard(
@@ -817,7 +851,8 @@ private fun StackServiceCard(
             service = service,
             canCompose = canCompose,
             runtime = stack.runtime,
-            actionsEnabled = !viewModel.actionStreamRunning,
+            actionsEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
+            streamingEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
             onContainerAction = { container, action ->
                 val verb = action.replaceFirstChar { it.uppercase() }
                 containerConfirm.ask(
@@ -827,9 +862,9 @@ private fun StackServiceCard(
                     confirmLabel = verb,
                 ) { viewModel.dockerAction(container.id, action, stack.runtime, expectedServerId = expectedServerId) }
             },
-            onContainerLogs = { container -> viewModel.dockerContainerLogs(container.id, container.name, stack.runtime) },
-            onContainerFollow = { container -> viewModel.dockerContainerFollowLogs(container.id, container.name, stack.runtime) },
-            onContainerShell = { container -> viewModel.openDockerExecShell(container.id, stack.runtime) },
+            onContainerLogs = { container -> viewModel.dockerContainerLogs(container.id, container.name, stack.runtime, expectedServerId = expectedServerId) },
+            onContainerFollow = { container -> viewModel.dockerContainerFollowLogs(container.id, container.name, stack.runtime, expectedServerId = expectedServerId) },
+            onContainerShell = { container -> viewModel.openDockerExecShell(container.id, stack.runtime, expectedServerId = expectedServerId) },
             onLogs = { follow ->
                 viewModel.dockerStackServiceAction(
                     stack.name,
@@ -855,7 +890,7 @@ private fun StackServiceCard(
                     confirmLabel = confirm.str(R.string.stop),
                 ) { viewModel.dockerStackServiceAction(stack.name, stack.workingDir, stack.configFiles, service.name, "serviceStop", runtime = stack.runtime, expectedServerId = expectedServerId) }
             },
-            onShell = { viewModel.openDockerExecShell(service.containerId, stack.runtime) },
+            onShell = { viewModel.openDockerExecShell(service.containerId, stack.runtime, expectedServerId = expectedServerId) },
             onScale = onScale,
             onRemove = {
                 confirm.ask(
@@ -874,6 +909,9 @@ private fun StackServiceRow(
     canCompose: Boolean,
     runtime: String,
     actionsEnabled: Boolean = true,
+    // False while an action-panel stream or a deploy runs: Logs/Follow stream to the same
+    // panel, so they wait with the mutating buttons instead of cancelling the running job.
+    streamingEnabled: Boolean = true,
     onContainerAction: (StackContainer, String) -> Unit,
     onContainerLogs: (StackContainer) -> Unit,
     onContainerShell: (StackContainer) -> Unit,
@@ -904,16 +942,16 @@ private fun StackServiceRow(
                             modifier = Modifier.testTag("infra.container.$runtime.${c.id}.$action"),
                             containerColor = if (action in listOf("stop", "remove")) OmniTheme.status.error else OmniTheme.status.warn)
                     }
-                    OmniActionButton(stringResource(R.string.logs), onClick = { onContainerLogs(c) }, containerColor = OmniTheme.status.info, small = true)
-                    OmniActionButton(stringResource(R.string.follow), onClick = { onContainerFollow(c) }, containerColor = OmniTheme.status.info, small = true)
+                    OmniActionButton(stringResource(R.string.logs), onClick = { onContainerLogs(c) }, containerColor = OmniTheme.status.info, small = true, enabled = streamingEnabled)
+                    OmniActionButton(stringResource(R.string.follow), onClick = { onContainerFollow(c) }, containerColor = OmniTheme.status.info, small = true, enabled = streamingEnabled)
                     OmniActionButton(stringResource(R.string.shell), onClick = { onContainerShell(c) }, containerColor = OmniTheme.status.accent, small = true)
                 }
             }
         }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (canCompose) {
-                OmniActionButton(stringResource(R.string.service_logs), onClick = { onLogs(false) }, containerColor = OmniTheme.status.info, small = true)
-                OmniActionButton(stringResource(R.string.follow_service), onClick = { onLogs(true) }, containerColor = OmniTheme.status.info, small = true)
+                OmniActionButton(stringResource(R.string.service_logs), onClick = { onLogs(false) }, containerColor = OmniTheme.status.info, small = true, enabled = streamingEnabled)
+                OmniActionButton(stringResource(R.string.follow_service), onClick = { onLogs(true) }, containerColor = OmniTheme.status.info, small = true, enabled = streamingEnabled)
                 OmniActionButton(stringResource(R.string.scale), onClick = onScale, containerColor = OmniTheme.status.ok, small = true, enabled = actionsEnabled)
             }
             OmniActionButton(stringResource(R.string.restart_all), onClick = onRestart, containerColor = OmniTheme.status.warn, small = true, enabled = actionsEnabled)
@@ -1049,7 +1087,7 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
                 pruneTitle = R.string.prune_unused_images,
                 pruneMessage = R.string.remove_all_images_not_currently_used,
                 onPrune = { viewModel.dockerPruneImages(expectedServerId = server?.id) },
-                mutatingEnabled = !viewModel.actionStreamRunning,
+                mutatingEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
             )
         }
         if (images.isEmpty()) {
@@ -1094,7 +1132,7 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
                         }
                         OmniActionButton(
                             label = stringResource(R.string.remove),
-                            enabled = !viewModel.actionStreamRunning,
+                            enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
                             onClick = {
                                 val target = RemoteCommands.dockerImageRemoveTarget(img)
                                 val message = if (target == img.id) confirm.str(R.string.remove_untagged_image, img.id)
@@ -1187,7 +1225,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                 pruneTitle = R.string.prune_unused_volumes,
                 pruneMessage = R.string.remove_all_volumes_not_used_by,
                 onPrune = { viewModel.dockerPruneVolumes(expectedServerId = server?.id) },
-                mutatingEnabled = !viewModel.actionStreamRunning,
+                mutatingEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
             )
         }
         if (volumes.isEmpty()) {
@@ -1233,7 +1271,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                         RuntimeTag(vol.runtime)
                         OmniActionButton(
                             label = stringResource(R.string.remove),
-                            enabled = !viewModel.actionStreamRunning,
+                            enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
                             onClick = {
                                 confirm.ask(confirm.str(R.string.remove_volume), confirm.str(R.string.permanently_remove_volume, vol.name), confirmLabel = confirm.str(R.string.remove)) {
                                     viewModel.dockerVolumeAction(vol.name, "remove", vol.runtime, expectedServerId = server?.id)
@@ -1261,7 +1299,7 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Button(
-                    enabled = !viewModel.actionStreamRunning,
+                    enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
                     onClick = {
                         confirm.ask(
                             confirm.str(R.string.prune_unused_networks),
@@ -1322,7 +1360,7 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
                         if (!isBuiltin) {
                             OmniActionButton(
                                 label = stringResource(R.string.remove),
-                                enabled = !viewModel.actionStreamRunning,
+                                enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
                                 onClick = {
                                     confirm.ask(confirm.str(R.string.remove_network), confirm.str(R.string.permanently_remove_network, net.name), confirmLabel = confirm.str(R.string.remove)) {
                                         viewModel.dockerNetworkAction(net.id, "remove", net.runtime, expectedServerId = server?.id)

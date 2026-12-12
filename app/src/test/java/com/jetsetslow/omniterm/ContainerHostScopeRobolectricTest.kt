@@ -18,6 +18,8 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -186,6 +188,80 @@ class ContainerHostScopeRobolectricTest {
     }
 
     /**
+     * N1: Edit in Builder reads a's compose file, but the user switches to b while the read is
+     * still in flight. The read must run on a (captured at the tap) and the delayed seeding must
+     * not land on b — nor under a: the tap was overtaken by the switch, so nothing is seeded.
+     */
+    @Test
+    fun editingAStackAfterSwitchingHostsDoesNotSeedTheBuilder() = withHosts { model, transport, a, b ->
+        transport.composeReadOutput = "services:\n  web:\n    image: nginx\n"
+        transport.composeReadGate = CompletableDeferred()
+        val read = withContext(main) {
+            CoroutineScope(main).async { model.readComposeFile("/srv/web/docker-compose.yml", expectedServerId = a) }
+        }
+        withTimeout(5_000) { transport.composeReadStarted.await() }
+        withContext(main) { model.selectedServerId = b }
+        transport.composeReadGate?.complete(Unit)
+        val yaml = withTimeout(5_000) { read.await() }
+        assertEquals(transport.composeReadOutput, yaml)
+        assertEquals(listOf("a.invalid" to RemoteCommands.composeRead("/srv/web/docker-compose.yml")), transport.streamed.toList())
+
+        val seeded = withContext(main) {
+            model.beginComposeDraft(
+                ComposeStackDraft(projectName = "web", composeFilePath = "/srv/web/docker-compose.yml"),
+                expectedServerId = a,
+            )
+        }
+        assertFalse("seeding for a after switching to b is refused", seeded)
+        assertEquals("no draft is seeded on b", null, model.activeComposeDraft)
+        withContext(main) { model.selectedServerId = a }
+        assertEquals("and none under a either — the edit was abandoned by the switch", null, model.activeComposeDraft)
+
+        // Positive control: the same seed while a is still selected lands, as before.
+        val draft = ComposeStackDraft(projectName = "web", composeFilePath = "/srv/web/docker-compose.yml")
+        assertTrue(withContext(main) { model.beginComposeDraft(draft, expectedServerId = a) })
+        assertEquals(draft, model.activeComposeDraft)
+    }
+
+    /** N2: a shell tap with no container behind it used to do nothing at all, silently. */
+    @Test
+    fun aContainerShellWithNoContainerSaysSo() = withHosts { model, transport, _, _ ->
+        withContext(main) { model.openDockerExecShell("", "docker") }
+        assertTrue(model.actionStreamOutput, model.actionStreamOutput.contains("no container"))
+        assertTrue(transport.openShellHosts.isEmpty())
+    }
+
+    /**
+     * N2: with a live session on b focused, a Shell tap on a's container must open an a-bound
+     * session (selected host switches to a, `docker exec` runs there) — never type the exec
+     * command into b's focused terminal.
+     */
+    @Test
+    fun aContainerShellForAOpensOnAWhileBIsFocused() = withHosts { model, transport, a, b ->
+        withContext(main) { model.connectTerminalTo(b) }
+        waitWhileOnMain(main) { "b.invalid" !in transport.openShellHosts }
+        waitWhileOnMain(main) { model.isTerminalConnecting }
+        withContext(main) { model.openDockerExecShell("c0ffee000001", "docker", expectedServerId = a) }
+        withTimeout(5_000) { while ("a.invalid" !in transport.openShellHosts) delay(10) }
+        assertEquals(a, model.selectedServerId)
+        assertTrue(model.activeSessions.any { it.serverId == a })
+    }
+
+    /** N12: container logs/follow/stats rows belong to host a; after a switch to b they refuse. */
+    @Test
+    fun containerLogsRefuseAfterAHostSwitch() = withHosts { model, transport, a, b ->
+        withContext(main) {
+            model.selectedServerId = b
+            model.dockerContainerLogs("c0ffee000001", "web", "docker", expectedServerId = a)
+            model.dockerContainerFollowLogs("c0ffee000001", "web", "docker", expectedServerId = a)
+            model.dockerContainerStats("c0ffee000001", "web", "docker", expectedServerId = a)
+        }
+        delay(300)
+        assertTrue("nothing streamed to either host", transport.streamed.isEmpty())
+        assertTrue(model.actionStreamOutput, model.actionStreamOutput.contains("Action skipped"))
+    }
+
+    /**
      * Every mutating container action carries the host its list belongs to: after a switch to b,
      * an action confirmed for a's list must refuse — with the panel's skipped message — and stream
      * nothing to either host. The same prune aimed at the selected host still runs there.
@@ -253,14 +329,8 @@ class ContainerHostScopeRobolectricTest {
     fun aDeployWhoseSentinelWasLostIsUnconfirmedWhenTheStackRuns() = withHosts { model, transport, a, _ ->
         transport.deployOutput = " Container web-1 Started"
         transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
-        withContext(main) { model.beginComposeDraft(ComposeStackDraft(projectName = "web")) }
         val deployed = CompletableDeferred<Pair<Boolean, String>>()
-        withContext(main) {
-            model.deployComposeStack(
-                "/srv/web/docker-compose.yml", "web", "services: {}\n",
-                workingDir = "/srv/web", configFiles = "docker-compose.yml", runtime = "docker", expectedServerId = a,
-            ) { ok, out -> deployed.complete(ok to out) }
-        }
+        model.deployWebFixture(a, deployed)
         val (ok, msg) = withTimeout(5_000) { deployed.await() }
         assertTrue(msg, ok)
         assertTrue(msg, msg.contains("unconfirmed"))
@@ -269,18 +339,26 @@ class ContainerHostScopeRobolectricTest {
     @Test
     fun aDeployTheRemoteRejectedStillReportsFailure() = withHosts { model, transport, a, _ ->
         transport.deployOutput = "SSH Error: command failed (1): VALIDATION FAILED — stack unchanged:"
-        withContext(main) { model.beginComposeDraft(ComposeStackDraft(projectName = "web")) }
         val deployed = CompletableDeferred<Pair<Boolean, String>>()
-        withContext(main) {
-            model.deployComposeStack(
-                "/srv/web/docker-compose.yml", "web", "services: {}\n",
-                workingDir = "/srv/web", configFiles = "docker-compose.yml", runtime = "docker", expectedServerId = a,
-            ) { ok, out -> deployed.complete(ok to out) }
-        }
+        model.deployWebFixture(a, deployed)
         val (ok, msg) = withTimeout(5_000) { deployed.await() }
         assertFalse(msg, ok)
         assertTrue(msg, msg.contains("VALIDATION FAILED"))
         assertFalse(msg, msg.contains("unconfirmed"))
+    }
+
+    /** Begin the `web` draft on [hostId] and deploy it, reporting the outcome into [deployed]. */
+    private suspend fun AppViewModel.deployWebFixture(
+        hostId: Int,
+        deployed: CompletableDeferred<Pair<Boolean, String>>,
+    ) {
+        withContext(main) { beginComposeDraft(ComposeStackDraft(projectName = "web")) }
+        withContext(main) {
+            deployComposeStack(
+                "/srv/web/docker-compose.yml", "web", "services: {}\n",
+                workingDir = "/srv/web", configFiles = "docker-compose.yml", runtime = "docker", expectedServerId = hostId,
+            ) { ok, out -> deployed.complete(ok to out) }
+        }
     }
 
     private lateinit var main: CoroutineDispatcher
@@ -323,6 +401,12 @@ class ContainerHostScopeRobolectricTest {
         @Volatile var psOutput = ""
         /** What the deploy script answers (its command carries the success sentinel's name). */
         @Volatile var deployOutput = ""
+        /** What a compose-file read (`cat …`) answers, and the gate that can hold it open. */
+        @Volatile var composeReadOutput = ""
+        @Volatile var composeReadGate: CompletableDeferred<Unit>? = null
+        val composeReadStarted = CompletableDeferred<Unit>()
+        /** Host each opened shell was bound to, in order. */
+        val openShellHosts = CopyOnWriteArrayList<String>()
         val streamed = CopyOnWriteArrayList<Pair<String, String>>()
 
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = when {
@@ -341,6 +425,12 @@ class ContainerHostScopeRobolectricTest {
             onChunk: suspend (String) -> Unit,
         ): String {
             streamed.add(creds.host to command)
+            if (command.startsWith("cat ")) {
+                composeReadStarted.complete(Unit)
+                composeReadGate?.await()
+                onChunk(composeReadOutput)
+                return composeReadOutput
+            }
             return ""
         }
 
@@ -351,6 +441,9 @@ class ContainerHostScopeRobolectricTest {
             cols: Int,
             rows: Int,
             onPhaseChange: ((String) -> Unit)?,
-        ): TerminalSession = IdleShell()
+        ): TerminalSession {
+            openShellHosts.add(creds.host)
+            return IdleShell()
+        }
     }
 }

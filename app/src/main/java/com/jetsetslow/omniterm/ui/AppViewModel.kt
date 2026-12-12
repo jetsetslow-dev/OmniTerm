@@ -2972,9 +2972,69 @@ class AppViewModel @JvmOverloads constructor(
     val activeComposeRawMode: Boolean get() = activeComposeSlot?.rawMode ?: false
     val activeComposeRawSeedKey: String? get() = activeComposeSlot?.rawSeedKey
 
-    fun beginComposeDraft(draft: com.jetsetslow.omniterm.ui.ComposeStackDraft) {
-        val host = composeHostId ?: return
+    /**
+     * Seed (or re-seed) the Builder draft. With [expectedServerId] — the host captured when the
+     * user tapped Edit in Builder — the draft is stored under that host only if it is still the
+     * selected host: an async compose-file read that finishes after a host switch must not seed
+     * either host (the tap was overtaken by the switch). Without it, the selected host owns the
+     * draft, as before. Returns whether the draft was stored.
+     */
+    fun beginComposeDraft(
+        draft: com.jetsetslow.omniterm.ui.ComposeStackDraft,
+        expectedServerId: Int? = null,
+    ): Boolean {
+        if (expectedServerId != null && composeHostId != expectedServerId) return false
+        val host = expectedServerId ?: composeHostId ?: return false
         composeDrafts[host] = ComposeDraftSlot(draft = draft, baseline = draft, generation = ++composeDraftGenerations)
+        return true
+    }
+
+    /**
+     * One host's Compose deploy as the Builder surfaces it: whether it runs, and its last
+     * outcome. Held beside the draft slots — not in the Builder's `remember` — so paging away,
+     * rotating, or switching subtabs cannot lose a running deploy or its result, and the Stacks
+     * surface can consult the same gate ([composeDeployRunning]) as the Builder.
+     */
+    data class ComposeDeploySlot(
+        val serverId: Int,
+        val running: Boolean = false,
+        val result: Pair<Boolean, String>? = null,
+        val filePath: String = "",
+        val project: String = "",
+    )
+
+    private val composeDeploySlots = mutableStateMapOf<Int, ComposeDeploySlot>()
+
+    /** True while any host's deploy is in flight; action-panel streams refuse to start then. */
+    val composeDeployRunning: Boolean get() = composeDeploySlots.values.any { it.running }
+
+    /** [serverId]'s deploy slot, if one was ever started there. */
+    fun composeDeploySlot(serverId: Int?): ComposeDeploySlot? = serverId?.let { composeDeploySlots[it] }
+
+    /** Whether [serverId]'s Builder has a deploy in flight. */
+    fun isComposeDeployRunning(serverId: Int?): Boolean =
+        serverId != null && composeDeploySlots[serverId]?.running == true
+
+    /** Record a deploy outcome for [serverId]'s Builder; a null [result] dismisses it. */
+    fun recordComposeDeployResult(serverId: Int?, result: Pair<Boolean, String>?) {
+        if (serverId == null) return
+        if (result == null) {
+            composeDeploySlots.remove(serverId)
+        } else {
+            val slot = composeDeploySlots[serverId] ?: ComposeDeploySlot(serverId)
+            composeDeploySlots[serverId] = slot.copy(running = false, result = result)
+        }
+    }
+
+    private fun setComposeDeployRunning(serverId: Int, filePath: String, project: String) {
+        composeDeploySlots[serverId] = ComposeDeploySlot(
+            serverId = serverId, running = true, result = null, filePath = filePath, project = project,
+        )
+    }
+
+    private fun clearComposeDeployRunning(serverId: Int) {
+        val slot = composeDeploySlots[serverId] ?: return
+        if (slot.running) composeDeploySlots[serverId] = slot.copy(running = false)
     }
 
     fun updateComposeDraft(
@@ -3023,6 +3083,12 @@ class AppViewModel @JvmOverloads constructor(
     // Read from the execStream onChunk callback (IO dispatcher) and written from Main, so it must
     // be volatile for the late-chunk guard to observe the latest epoch across threads.
     @Volatile private var actionStreamEpoch = 0
+    /**
+     * Whether the streaming action changes its host. A read-only stream (logs/follow/ps/config)
+     * must never supersede — i.e. silently cancel — a mutating one (update/down/up/…): see
+     * [streamToActionPanel]. Written on Main at stream start, read there too.
+     */
+    private var actionStreamMutating = false
 
     var processes by mutableStateOf<List<SimProcess>>(emptyList()); private set
     /** Whether the host reported per-process disk use, so the Disk column and sort apply. */
@@ -13757,18 +13823,26 @@ class AppViewModel @JvmOverloads constructor(
         runStreamingAction("prune unused networks", RemoteCommands.dockerPruneNetworks()) { loadDocker() }
     }
 
-    /** Stream a container's recent logs into the shared action panel. */
-    fun dockerContainerLogs(containerId: String, name: String, runtime: String = "") {
-        runStreamingAction("logs · $name", RemoteCommands.dockerLogs(containerId, runtime))
+    /**
+     * Stream a container's recent logs into the shared action panel. [expectedServerId] is the
+     * host the tapped row belongs to: after a switch it refuses (the shared host-changed guard)
+     * instead of reading the same-named container on the newly selected host. Read-only, so a
+     * tap refuses rather than cancelling a mutating stream (see [streamToActionPanel]).
+     */
+    fun dockerContainerLogs(containerId: String, name: String, runtime: String = "", expectedServerId: Int? = null) {
+        if (containerHostChanged("logs · $name", expectedServerId)) return
+        runStreamingAction("logs · $name", RemoteCommands.dockerLogs(containerId, runtime), mutating = false)
     }
 
-    fun dockerContainerFollowLogs(containerId: String, name: String, runtime: String = "") {
-        runStreamingAction("follow logs · $name", RemoteCommands.dockerFollowLogs(containerId, runtime))
+    fun dockerContainerFollowLogs(containerId: String, name: String, runtime: String = "", expectedServerId: Int? = null) {
+        if (containerHostChanged("follow logs · $name", expectedServerId)) return
+        runStreamingAction("follow logs · $name", RemoteCommands.dockerFollowLogs(containerId, runtime), mutating = false)
     }
 
     /** Show a one-shot resource-usage sample (CPU/mem/net/IO) for a container in the action panel. */
-    fun dockerContainerStats(containerId: String, name: String, runtime: String = "") {
-        runStreamingAction("stats · $name", RemoteCommands.dockerStats(containerId, runtime))
+    fun dockerContainerStats(containerId: String, name: String, runtime: String = "", expectedServerId: Int? = null) {
+        if (containerHostChanged("stats · $name", expectedServerId)) return
+        runStreamingAction("stats · $name", RemoteCommands.dockerStats(containerId, runtime), mutating = false)
     }
 
     /**
@@ -13777,10 +13851,7 @@ class AppViewModel @JvmOverloads constructor(
      * [SimContainer.serverId]: matching by name opened the wrong host when two shared a name.
      */
     fun dockerExecIntoContainer(container: SimContainer) {
-        val srv = servers.value.firstOrNull { it.id == container.serverId }
-            ?: selectedServer
-            ?: return
-        openTerminalWithCommand(srv, RemoteCommands.dockerExecShell(container.id, container.runtime))
+        openDockerExecShell(container.id, container.runtime, expectedServerId = container.serverId)
     }
 
     // ── KUBERNETES (a host's kubectl over SSH, or a saved cluster reached from the phone) ──
@@ -14364,10 +14435,14 @@ class AppViewModel @JvmOverloads constructor(
         stdin: String? = null,
         server: ServerEntity? = selectedServer,
         inLoginShell: Boolean = false,
+        // False for read-only taps (logs/follow/ps/config/stats): they refuse to cancel a
+        // running mutating stream instead of superseding it. See [streamToActionPanel].
+        // Before [onComplete] so existing trailing-lambda callers still bind to it.
+        mutating: Boolean = true,
         onComplete: (() -> Unit)? = null,
     ) {
         val srv = server ?: return showActionMessage(title, "No host is selected. Select a host and retry.")
-        streamToActionPanel(title, onComplete) { append ->
+        streamToActionPanel(title, onComplete, mutating = mutating) { append ->
             val creds = if (inLoginShell) loginShellCredentials(srv) else buildCredentials(srv)
             sshTransport.execStream(creds, command, stdin) { chunk -> append(chunk) }
         }
@@ -14382,14 +14457,23 @@ class AppViewModel @JvmOverloads constructor(
     private fun streamToActionPanel(
         title: String,
         onComplete: (() -> Unit)?,
+        mutating: Boolean = true,
         produce: suspend (append: suspend (String) -> Unit) -> String,
     ) {
+        // One stream at a time, and never over a deploy. The Infra screens disable every
+        // streaming button while one runs; this is the backstop for taps that bypass the UI
+        // (and for the other surfaces): a refused tap leaves the running stream and its panel
+        // untouched instead of cancelling it — superseding used to kill a mutating Update when
+        // a stray Logs tap landed, with the epoch then suppressing even the Stopped note.
+        if (composeDeployRunning) return
+        if (!mutating && actionStreamRunning && actionStreamMutating) return
         // Supersede any previous action so its late chunks can't bleed into this one.
         actionStreamJob?.cancel()
         val epoch = ++actionStreamEpoch
         actionStreamTitle = title
         actionStreamOutput = ""
         actionStreamRunning = true
+        actionStreamMutating = mutating
         actionStreamJob = safeScope.launch {
             try {
                 val result = produce { chunk ->
@@ -14443,6 +14527,7 @@ class AppViewModel @JvmOverloads constructor(
         actionStreamOutput = ""
         actionStreamTitle = ""
         actionStreamRunning = false
+        actionStreamMutating = false
     }
 
     fun dockerStackAction(project: String, workingDir: String, configFiles: String, action: String, removeOrphans: Boolean = false, runtime: String = "", profiles: List<String> = emptyList(), expectedServerId: Int? = null) {
@@ -14451,7 +14536,11 @@ class AppViewModel @JvmOverloads constructor(
             showActionMessage(project, "This stack does not expose compose working directory labels, so OmniTerm cannot run compose actions for it.")
             return
         }
-        runStreamingAction("$project · $action", RemoteCommands.dockerComposeAction(project, workingDir, configFiles, action, removeOrphans = removeOrphans, runtime = runtime, profiles = profiles)) { loadDocker() }
+        runStreamingAction(
+            "$project · $action",
+            RemoteCommands.dockerComposeAction(project, workingDir, configFiles, action, removeOrphans = removeOrphans, runtime = runtime, profiles = profiles),
+            mutating = STACK_READ_ONLY_ACTIONS.none { it.first == action },
+        ) { loadDocker() }
     }
 
     fun dockerStackUpdate(project: String, workingDir: String, configFiles: String, runtime: String = "", expectedServerId: Int? = null) {
@@ -14535,8 +14624,17 @@ class AppViewModel @JvmOverloads constructor(
     var composeFileReadError by mutableStateOf<String?>(null)
         private set
 
-    suspend fun readComposeFile(composeFilePath: String): String? {
-        val srv = selectedServer ?: return null
+    suspend fun readComposeFile(composeFilePath: String, expectedServerId: Int? = null): String? {
+        // The host is resolved once, here: with [expectedServerId] (captured when the user tapped
+        // Edit in Builder) the read runs on that host even if the selection changes while it is
+        // in flight; the caller rechecks the selection before seeding the Builder from the text.
+        val srv = when {
+            expectedServerId != null -> servers.value.firstOrNull { it.id == expectedServerId } ?: run {
+                composeFileReadError = "Action skipped: the host changed. Refresh and retry."
+                return null
+            }
+            else -> selectedServer ?: return null
+        }
         composeFileReadError = null
         val text = StringBuilder()
         var tooLarge = false
@@ -14590,12 +14688,24 @@ class AppViewModel @JvmOverloads constructor(
         }
         val srv = servers.value.find { it.id == expectedServerId }
             ?: return onResult(false, "The Compose file's host is no longer available.")
+        // Deploy and the action-panel stream are mutually exclusive (one shared VM gate, also
+        // consulted by [streamToActionPanel] in the other direction): a deploy sent while an
+        // update streams — or a stream started over a deploy — would cancel/confuse the other.
+        if (actionStreamRunning) {
+            val msg = "Another action is running. Wait for it to finish before deploying."
+            recordComposeDeployResult(srv.id, false to msg)
+            return onResult(false, msg)
+        }
         val deployKey = "${srv.id}:$composeFilePath"
         if (!composeDeployInFlight.add(deployKey)) {
             return onResult(false, "A deploy to $composeFilePath is already running. Wait for it to finish.")
         }
+        setComposeDeployRunning(srv.id, composeFilePath, project)
         safeScope.launch {
-            if (!requireUnixShell(srv, "Deploying a Compose stack") { onResult(false, it) }) {
+            if (!requireUnixShell(srv, "Deploying a Compose stack") { msg ->
+                recordComposeDeployResult(srv.id, false to msg)
+                onResult(false, msg)
+            }) {
                 composeDeployInFlight.remove(deployKey)
                 return@launch
             }
@@ -14663,15 +14773,19 @@ class AppViewModel @JvmOverloads constructor(
                 else -> cleaned.ifBlank { "Deploy failed." }
             }
                 operationSucceeded = ok
+                recordComposeDeployResult(srv.id, ok to msg)
                 onResult(ok, msg)
                 if (ok) loadDocker()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onResult(false, e.message ?: "Deploy failed.")
+                val failure = e.message ?: "Deploy failed."
+                recordComposeDeployResult(srv.id, false to failure)
+                onResult(false, failure)
             } finally {
                 LongOperationNotifications.finish(getApplication(), operationId, operationSucceeded)
                 composeDeployInFlight.remove(deployKey)
+                clearComposeDeployRunning(srv.id)
             }
         }
     }
@@ -14713,30 +14827,39 @@ class AppViewModel @JvmOverloads constructor(
         runStreamingAction(
             "$project/$service · $action",
             RemoteCommands.dockerComposeAction(project, workingDir, configFiles, action, service, replicas, runtime = runtime, profiles = profiles),
+            // Service Logs/Follow are read-only: they must not cancel a running mutating stream.
+            mutating = action != "serviceLogs" && action != "followLogs",
         ) { loadDocker() }
     }
 
     /**
+     * Open a shell inside a container, on the host that owns the tapped row.
+     *
      * [runtime] is passed in rather than looked up by [containerId]. Docker and Podman issue IDs
      * from independent spaces, so on a host running both, matching on the ID alone can resolve to
      * the other runtime's container and exec with the wrong CLI. Every caller already knows which
      * runtime owns the container it is acting on.
+     *
+     * [expectedServerId] is that host (the card's host, captured at tap time). The exec runs in a
+     * fresh [openTerminalWithCommand] session bound to it — never typed into whatever terminal
+     * happens to be focused (poll-and-type into the focused session exec'd into the container on
+     * the wrong host whenever a session on another host was focused). A blank [containerId] or a
+     * missing host says so in the action panel instead of silently doing nothing.
      */
-    fun openDockerExecShell(containerId: String, runtime: String) {
-        if (containerId.isBlank()) return
-        navigateTo(Screen.Shell)
-        if (!isTerminalConnected && !isTerminalConnecting) connectTerminal()
-        safeScope.launch {
-            // Wait (up to ~6s) for the shell to connect, then send the exec command as soon as
-            // it's ready. `return@repeat` only ends one iteration, so exit via return@launch.
-            repeat(30) {
-                if (isTerminalConnected) {
-                    typeText(RemoteCommands.dockerComposeExecShellCommand(containerId, runtime) + "\r")
-                    return@launch
-                }
-                delay(200)
-            }
+    fun openDockerExecShell(containerId: String, runtime: String, expectedServerId: Int? = null) {
+        if (containerId.isBlank()) {
+            showActionMessage("container shell", "Action skipped: no container to open a shell in. Refresh and retry.")
+            return
         }
+        val srv = when {
+            expectedServerId != null -> servers.value.firstOrNull { it.id == expectedServerId }
+            else -> selectedServer
+        }
+        if (srv == null) {
+            showActionMessage("container shell", "Action skipped: the container's host is no longer available. Refresh and retry.")
+            return
+        }
+        openTerminalWithCommand(srv, RemoteCommands.dockerExecShell(containerId, runtime))
     }
 
     // ── SERVICES (systemd, OpenRC, rc.d, launchd or Windows services over SSH) ──
