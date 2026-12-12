@@ -1509,7 +1509,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(8.dp)
-                                .size(44.dp),
+                                .size(48.dp),
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
                         ) {
                             BadgedBox(
@@ -3307,7 +3307,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                 title = { Text(stringResource(R.string.bulk_edit_title)) },
                 text = {
                     Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(stringResource(R.string.servers_selected, viewModel.selectedServerIdsForBulk.size))
@@ -3522,7 +3522,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                 title = { Text(stringResource(R.string.bulk_test_title)) },
                 text = {
                     Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         viewModel.bulkTestResults.forEach { result ->

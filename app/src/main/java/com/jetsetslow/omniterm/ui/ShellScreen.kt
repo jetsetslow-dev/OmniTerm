@@ -657,7 +657,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                         )
                         TerminalOpenPicker(viewModel, actionSession, modifier = Modifier.widthIn(min = 56.dp, max = 120.dp))
                         Row(
-                            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.weight(1f).horizontalScrollWithIndicators(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             // Disconnect is ALWAYS available whenever a session exists — including
@@ -2504,13 +2504,13 @@ private fun PaneTerminalContent(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(22.dp))
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(24.dp))
                         .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.30f))
                         .border(
                             1.dp,
                             MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                            RoundedCornerShape(22.dp),
+                            RoundedCornerShape(24.dp),
                         ),
                 ) {
                     Icon(

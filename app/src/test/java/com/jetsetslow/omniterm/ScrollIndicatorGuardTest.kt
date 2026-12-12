@@ -6,10 +6,12 @@ import java.io.File
 
 /**
  * Every list and every popup that scrolls shows that more lies above or below
- * (`verticalScrollWithIndicators`, `OverflowLazyColumn`, `OverflowDropdownMenu`). The helpers
- * existed, but 17 places, most of them popups (Install key, Attach tmux, the SNMP and Proxmox
- * forms, Fleet's schedule and push dialogs), scrolled without them, so a long form or list looked
- * complete when it was cut off.
+ * (`verticalScrollWithIndicators`, `OverflowLazyColumn`, `OverflowLazyVerticalGrid`,
+ * `OverflowDropdownMenu`), and every sideways scroller shows that more lies left or right
+ * (`horizontalScrollWithIndicators`, `OverflowLazyRow`, `OverflowLazyHorizontalGrid`). The
+ * helpers existed, but 17 places, most of them popups (Install key, Attach tmux, the SNMP and
+ * Proxmox forms, Fleet's schedule and push dialogs), scrolled without them, so a long form or
+ * list looked complete when it was cut off.
  */
 class ScrollIndicatorGuardTest {
 
@@ -23,7 +25,11 @@ class ScrollIndicatorGuardTest {
 
     private val plain = listOf(
         Regex("""\.verticalScroll\("""),
+        Regex("""\.horizontalScroll\("""),
         Regex("""(?<![A-Za-z])LazyColumn\s*[({]"""),
+        Regex("""(?<![A-Za-z])LazyRow\s*[({]"""),
+        Regex("""(?<![A-Za-z])LazyVerticalGrid\s*[({]"""),
+        Regex("""(?<![A-Za-z])LazyHorizontalGrid\s*[({]"""),
     )
 
     /** `path:line: text` for each plain scroller in [sources]: each Kotlin file's text, comments removed. */
@@ -46,18 +52,18 @@ class ScrollIndicatorGuardTest {
             .associate { it.relativeTo(root).path to stripComments(it.readText()).replace(Regex("^import .*$", RegexOption.MULTILINE), "") }
         val found = plainScrollers(sources)
         assertTrue(
-            "${found.size} scrollers without indicators; use verticalScrollWithIndicators or OverflowLazyColumn:\n" + found.joinToString("\n"),
+            "${found.size} scrollers without indicators; use verticalScrollWithIndicators, horizontalScrollWithIndicators, OverflowLazyColumn, OverflowLazyRow, OverflowLazyVerticalGrid or OverflowLazyHorizontalGrid:\n" + found.joinToString("\n"),
             found.isEmpty(),
         )
     }
 
-    /** The guard itself: a plain scroller of either kind is caught, and the helpers are not. */
+    /** The guard itself: a plain scroller of either kind, lazy lists and grids included, is caught, and the helpers are not. */
     @Test
     fun theGuardCatchesBothKinds() {
         val planted = mapOf(
-            "ui/Planted.kt" to "Column(Modifier.verticalScroll(rememberScrollState())) {}\nLazyColumn { items(x) {} }\nLazyColumn(Modifier) {}",
-            "ui/Fine.kt" to "Column(Modifier.verticalScrollWithIndicators(s)) {}\nOverflowLazyColumn(Modifier) {}",
+            "ui/Planted.kt" to "Column(Modifier.verticalScroll(rememberScrollState())) {}\nLazyColumn { items(x) {} }\nLazyColumn(Modifier) {}\nRow(Modifier.horizontalScroll(rememberScrollState())) {}\nLazyRow { items(x) {} }\nLazyVerticalGrid(GridCells.Fixed(2)) {}\nLazyHorizontalGrid(GridCells.Fixed(2)) {}",
+            "ui/Fine.kt" to "Column(Modifier.verticalScrollWithIndicators(s)) {}\nOverflowLazyColumn(Modifier) {}\nRow(Modifier.horizontalScrollWithIndicators(s)) {}\nOverflowLazyRow(Modifier) {}\nOverflowLazyVerticalGrid(GridCells.Fixed(2)) {}\nOverflowLazyHorizontalGrid(GridCells.Fixed(2)) {}",
         )
-        assertTrue(plainScrollers(planted).joinToString(), plainScrollers(planted).size == 3 && plainScrollers(planted).all { it.startsWith("ui/Planted.kt") })
+        assertTrue(plainScrollers(planted).joinToString(), plainScrollers(planted).size == 7 && plainScrollers(planted).all { it.startsWith("ui/Planted.kt") })
     }
 }
