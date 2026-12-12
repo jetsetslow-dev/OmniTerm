@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -75,13 +76,17 @@ import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 
 /**
  * Reusable monospace code editor with a line-number gutter and a collapsible find / find-and-replace
@@ -155,19 +160,34 @@ fun CodeEditor(
 
     var matches by remember { mutableStateOf(emptyList<Pair<Int, Int>>()) }
     var matchGeneration by remember { mutableIntStateOf(0) }
+    // What [matches] were computed from (text + query + flags). While the current editor
+    // state differs from it a computation for the CURRENT text/query is still pending, so
+    // Next/Prev/Replace stay disabled and the bar says it is searching — never silently
+    // acting on the previous query's matches (which spliced at stale offsets).
+    var matchesKey by remember { mutableStateOf<CodeFindKey?>(null) }
+    var searchTimedOut by remember { mutableStateOf(false) }
+    var replaceAllRunning by remember { mutableStateOf(false) }
+    val editorScope = rememberCoroutineScope()
+    val findTimedOutText = stringResource(R.string.code_find_timed_out)
+    val findKey = CodeFindKey(value, query, caseSensitive, useRegex)
+    val searching = matchesKey != findKey
     val invalidPatternText = stringResource(R.string.invalid_pattern)
     // Debounced find off Main, as terminal find does: searching the whole buffer on every
     // keystroke — with a pattern the user typed as a regex — must not run during composition.
     // A result is published only while its generation is still the latest, and the search
     // itself is time-bounded (see computeCodeFindMatches), so neither a stale answer nor a
-    // catastrophic pattern can land. No state is written inside remember any more.
+    // catastrophic pattern can land. A timeout clears the matches and says so, instead of
+    // silently keeping the previous query's. No state is written inside remember any more.
     SafeLaunchedEffect(value, query, caseSensitive, useRegex) {
         val generation = ++matchGeneration
+        val key = CodeFindKey(value, query, caseSensitive, useRegex)
         delay(150)
         val result = computeCodeFindMatches(generation, value, query, caseSensitive, useRegex)
-        if (result != null && acceptCodeFindResult(matchGeneration, result)) {
-            matches = result.matches
-            regexError = if (result.invalid) invalidPatternText else null
+        codeFindPublication(generation, matchGeneration, result, key)?.let { publication ->
+            matches = publication.matches
+            matchesKey = publication.key
+            searchTimedOut = publication.timedOut
+            regexError = if (publication.invalid) invalidPatternText else null
         }
     }
     // Which match the cursor is on (or the next one after it).
@@ -177,32 +197,51 @@ fun CodeEditor(
     }
 
     fun selectMatch(index: Int) {
-        if (matches.isEmpty()) return
+        if (searching || matches.isEmpty()) return
         val m = matches[(index % matches.size + matches.size) % matches.size]
         field = field.copy(selection = TextRange(m.first, m.second))
         scrollToCursorTrigger++
     }
 
     fun replaceCurrent() {
-        if (readOnly || matches.isEmpty() || currentMatchIndex !in matches.indices) return
-        val (start, end) = matches[currentMatchIndex]
-        val next = value.substring(0, start) + replacement + value.substring(end)
+        if (readOnly) return
+        // Generation-checked splice: matches computed from older text/a query never splice.
+        val (start, _) = matches.getOrNull(currentMatchIndex) ?: return
+        val next = spliceCodeReplacement(value, matchesKey, findKey, matches, currentMatchIndex, replacement) ?: return
         onValueChange(next)
         field = field.copy(selection = TextRange(start + replacement.length))
         scrollToCursorTrigger++
     }
 
     fun replaceAll() {
-        if (readOnly || query.isEmpty()) return
-        val next = runCatching {
-            if (useRegex) {
-                val opts = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
-                query.toRegex(opts).replace(value, Regex.escapeReplacement(replacement))
-            } else {
-                value.replace(query, replacement, ignoreCase = !caseSensitive)
+        if (readOnly || query.isEmpty() || searching || replaceAllRunning) return
+        // Off Main on the bounded find worker: the same regex that can catastrophically
+        // backtrack in find must not run unbounded (or on Main) here either. A timeout
+        // splices nothing and says so; a result computed from text the user has since
+        // edited is dropped rather than clobbering that edit.
+        val textAtStart = value
+        val queryAtStart = query
+        val caseAtStart = caseSensitive
+        val regexAtStart = useRegex
+        val replacementAtStart = replacement
+        replaceAllRunning = true
+        editorScope.launch {
+            try {
+                val next = computeCodeReplaceAll(
+                    textAtStart, queryAtStart, replacementAtStart, caseAtStart, regexAtStart,
+                )
+                when {
+                    next == null -> regexError = findTimedOutText
+                    value == textAtStart -> onValueChange(next)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                regexError = invalidPatternText
+            } finally {
+                replaceAllRunning = false
             }
-        }.getOrElse { regexError = invalidPatternText; return }
-        onValueChange(next)
+        }
     }
 
     Column(modifier = modifier) {
@@ -225,6 +264,9 @@ fun CodeEditor(
                 useRegex = useRegex, onRegex = { useRegex = it },
                 matchCount = matches.size,
                 currentIndex = currentMatchIndex,
+                searching = searching,
+                timedOut = searchTimedOut && !searching,
+                replaceAllRunning = replaceAllRunning,
                 error = regexError,
                 readOnly = readOnly,
                 onNext = { selectMatch(currentMatchIndex + 1) },
@@ -625,6 +667,9 @@ private fun FindReplaceBar(
     useRegex: Boolean, onRegex: (Boolean) -> Unit,
     matchCount: Int,
     currentIndex: Int,
+    searching: Boolean,
+    timedOut: Boolean,
+    replaceAllRunning: Boolean,
     error: String?,
     readOnly: Boolean,
     onNext: () -> Unit,
@@ -640,19 +685,25 @@ private fun FindReplaceBar(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        FindFieldRow(query, onQuery, matchCount, currentIndex, onPrev = onPrev, onNext = onNext, onClose = onClose)
+        FindFieldRow(query, onQuery, matchCount, currentIndex, onPrev = onPrev, onNext = onNext, onClose = onClose, searching = searching)
         Row(verticalAlignment = Alignment.CenterVertically) {
             FindBarInput(replacement, onReplacement, "Replace with", Modifier.weight(1f))
             Spacer(Modifier.width(6.dp))
             // Shown in a read-only editor too, but disabled there: these do nothing when the text
-            // cannot change, and an enabled button that does nothing reads as broken.
-            TextButton(onClick = onReplace, enabled = !readOnly && matchCount > 0) { Text(stringResource(R.string.replace), fontSize = 12.sp) }
-            TextButton(onClick = onReplaceAll, enabled = !readOnly && matchCount > 0) { Text(stringResource(R.string.all), fontSize = 12.sp) }
+            // cannot change, and an enabled button that does nothing reads as broken. Disabled
+            // while a search for the current text/query is pending, too: the matches on show
+            // may belong to the previous query.
+            TextButton(onClick = onReplace, enabled = !readOnly && !searching && matchCount > 0) { Text(stringResource(R.string.replace), fontSize = 12.sp) }
+            TextButton(onClick = onReplaceAll, enabled = !readOnly && !searching && !replaceAllRunning && matchCount > 0) { Text(stringResource(R.string.all), fontSize = 12.sp) }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(selected = caseSensitive, onClick = { onCase(!caseSensitive) }, label = { Text(stringResource(R.string.aa), fontSize = 11.sp) })
             FilterChip(selected = useRegex, onClick = { onRegex(!useRegex) }, label = { Text(".*", fontSize = 11.sp) })
-            if (error != null) Text(error, color = OmniTheme.status.error, fontSize = 11.sp)
+            when {
+                error != null -> Text(error, color = OmniTheme.status.error, fontSize = 11.sp)
+                searching && query.isNotEmpty() -> Text(stringResource(R.string.code_find_searching), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                timedOut -> Text(stringResource(R.string.code_find_timed_out), color = OmniTheme.status.error, fontSize = 11.sp)
+            }
         }
     }
 }
@@ -911,14 +962,94 @@ internal data class CodeFindResult(
 internal fun acceptCodeFindResult(latestGeneration: Int, result: CodeFindResult?): Boolean =
     result != null && result.generation == latestGeneration
 
+/** The text + query + flags one set of matches was computed from. Pure for unit-testing. */
+internal data class CodeFindKey(
+    val text: String,
+    val query: String,
+    val caseSensitive: Boolean,
+    val useRegex: Boolean,
+)
+
+/** What publishing one find computation does to the editor's match state. */
+internal data class CodeFindPublication(
+    val matches: List<Pair<Int, Int>>,
+    val key: CodeFindKey,
+    val invalid: Boolean,
+    val timedOut: Boolean,
+)
+
+/**
+ * The publication for a finished computation, or null when a newer generation has taken
+ * over. A timeout (null [result] for the latest generation) clears the matches and marks
+ * the timeout, instead of silently keeping the previous query's. Pure for unit-testing.
+ */
+internal fun codeFindPublication(
+    generation: Int,
+    latestGeneration: Int,
+    result: CodeFindResult?,
+    key: CodeFindKey,
+): CodeFindPublication? {
+    if (generation != latestGeneration) return null
+    return if (result == null) {
+        CodeFindPublication(emptyList(), key, invalid = false, timedOut = true)
+    } else {
+        CodeFindPublication(result.matches, key, invalid = result.invalid, timedOut = false)
+    }
+}
+
+/**
+ * The text after replacing match [index] in [value] with [replacement], or null when the
+ * splice must not happen: [matches] were computed from a different text/query than the
+ * current one ([matchesKey] != [currentKey]), the index is out of range, or the span no
+ * longer fits. Pure for unit-testing; the edit-then-Replace-inside-the-debounce case.
+ */
+internal fun spliceCodeReplacement(
+    value: String,
+    matchesKey: CodeFindKey?,
+    currentKey: CodeFindKey,
+    matches: List<Pair<Int, Int>>,
+    index: Int,
+    replacement: String,
+): String? {
+    if (matchesKey != currentKey) return null
+    val (start, end) = matches.getOrNull(index) ?: return null
+    if (start < 0 || end < start || end > value.length) return null
+    return value.substring(0, start) + replacement + value.substring(end)
+}
+
 /** How long one find may run before its result is discarded as too slow. */
 internal const val CODE_FIND_TIMEOUT_MS = 800L
 
+/** How long a Replace-all may run before it is refused as too slow (nothing is spliced). */
+internal const val CODE_REPLACE_ALL_TIMEOUT_MS = 2_000L
+
 /**
- * Runs [findMatches] on [dispatcher] bounded by [timeoutMs], for the async find above. Returns
- * null when the bound passes (the caller keeps its previous matches; the blocked worker is
- * abandoned, its late answer discarded by the timeout, not by faith), and an invalid-result
- * for a pattern that does not compile. Cancellation still propagates.
+ * The find/replace-all worker: ONE dedicated daemon thread, never the shared
+ * [Dispatchers.Default] pool. A timeout cannot interrupt a catastrophic regex running
+ * there — `withTimeoutOrNull` only stops waiting — so on the shared pool every debounced
+ * keystroke could strand a Default worker forever, starving PIN verify, terminal find and
+ * everything else on that pool. Here the expendable thread is the only casualty.
+ *
+ * [gate] admits one computation at a time and is released by the worker thread itself when
+ * its callable actually exits, not when the waiter times out: while an abandoned
+ * computation still occupies the thread, new computations are skipped (reported as a
+ * timed-out search) instead of queueing — so at most one abandoned computation/thread ever
+ * accumulates, and a later normal find runs as soon as the stuck one ends.
+ */
+private object CodeFindWorker {
+    val gate = Semaphore(1)
+    val executor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "omniterm-code-find").apply { isDaemon = true }
+    }
+}
+
+/**
+ * Runs [findMatches] on the dedicated [CodeFindWorker] thread bounded by [timeoutMs], for
+ * the async find above. Returns null when the bound passes (or when a previous computation
+ * still occupies the worker: skipped, never queued), an invalid-result for a pattern that
+ * does not compile. On timeout the future is cancelled with interrupt; a regex that ignores
+ * interrupts keeps the worker (and the gate) until it ends on its own. Cancellation of the
+ * caller propagates the same way.
  */
 internal suspend fun computeCodeFindMatches(
     generation: Int,
@@ -927,21 +1058,90 @@ internal suspend fun computeCodeFindMatches(
     caseSensitive: Boolean,
     useRegex: Boolean,
     timeoutMs: Long = CODE_FIND_TIMEOUT_MS,
-    dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ): CodeFindResult? {
     if (query.isEmpty()) return CodeFindResult(generation, emptyList(), invalid = false)
-    return try {
-        withTimeoutOrNull(timeoutMs) {
-            CodeFindResult(
-                generation,
-                withContext(dispatcher) { findMatches(text, query, caseSensitive, useRegex) },
-                invalid = false,
-            )
+    if (!CodeFindWorker.gate.tryAcquire()) return null
+    val future = CodeFindWorker.executor.submit(Callable {
+        try {
+            findMatches(text, query, caseSensitive, useRegex)
+        } finally {
+            CodeFindWorker.gate.release()
         }
+    })
+    try {
+        val matches = withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.IO) {
+                try {
+                    future.get()
+                } catch (e: InterruptedException) {
+                    throw CancellationException("find interrupted")
+                }
+            }
+        }
+        if (matches == null) {
+            future.cancel(true)
+            return null
+        }
+        return CodeFindResult(generation, matches, invalid = false)
     } catch (e: CancellationException) {
+        future.cancel(true)
         throw e
+    } catch (e: ExecutionException) {
+        return CodeFindResult(generation, emptyList(), invalid = true)
     } catch (e: Exception) {
-        CodeFindResult(generation, emptyList(), invalid = true)
+        return CodeFindResult(generation, emptyList(), invalid = true)
+    }
+}
+
+/** Replace-all's pure text transform. Throws on a pattern that does not compile. */
+internal fun replaceAllMatches(
+    text: String,
+    query: String,
+    replacement: String,
+    caseSensitive: Boolean,
+    useRegex: Boolean,
+): String =
+    if (useRegex) {
+        val opts = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+        query.toRegex(opts).replace(text, Regex.escapeReplacement(replacement))
+    } else {
+        text.replace(query, replacement, ignoreCase = !caseSensitive)
+    }
+
+/**
+ * [replaceAllMatches] on the same dedicated worker, bounded by [timeoutMs]: null when the
+ * bound passes (the caller splices nothing and says so), the pattern's own throw when it
+ * does not compile. A catastrophic pattern therefore cannot hang Replace-all on Main — or
+ * anywhere else — forever.
+ */
+internal suspend fun computeCodeReplaceAll(
+    text: String,
+    query: String,
+    replacement: String,
+    caseSensitive: Boolean,
+    useRegex: Boolean,
+    timeoutMs: Long = CODE_REPLACE_ALL_TIMEOUT_MS,
+): String? {
+    val future = CodeFindWorker.executor.submit(Callable {
+        replaceAllMatches(text, query, replacement, caseSensitive, useRegex)
+    })
+    try {
+        val replaced = withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.IO) {
+                try {
+                    future.get()
+                } catch (e: InterruptedException) {
+                    throw CancellationException("replace-all interrupted")
+                }
+            }
+        }
+        if (replaced == null) future.cancel(true)
+        return replaced
+    } catch (e: CancellationException) {
+        future.cancel(true)
+        throw e
+    } catch (e: ExecutionException) {
+        throw e.cause ?: e
     }
 }
 

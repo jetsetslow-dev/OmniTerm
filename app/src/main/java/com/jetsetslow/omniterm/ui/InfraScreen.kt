@@ -65,10 +65,16 @@ fun InfraScreen(viewModel: AppViewModel) {
         // Infra section (Containers/Kubernetes included), not only inside the Ansible/Terraform
         // views that started it; its dialog is mounted at the foot of this Column.
         AutomationBusyBanner(viewModel)
+        // A refused second run attempt, at this level alongside the banner: it used to
+        // render only inside the Ansible/Terraform views that started the refused run.
+        AutomationAlreadyRunningNotice(viewModel)
         if (srv == null) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(stringResource(R.string.no_online_hosts_available_container_data), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            // A finished run's dialog must stay reachable with no host selected (the
+            // run lives in the ViewModel): render it before this early return too.
+            if (viewModel.automationOutputVisible) AutomationRunDialog(viewModel) { viewModel.hideAutomationOutput() }
             return@Column
         }
 
@@ -498,7 +504,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End, modifier = Modifier.fillMaxWidth()) {
                         if (canCompose) {
-                            OmniActionButton(label = stringResource(R.string.edit_in_builder), containerColor = OmniTheme.status.accent, modifier = Modifier.fillMaxWidth(), enabled = openingStackKey == null, loading = openingStackKey == "$host:${stack.runtime}:${stack.name}", onClick = {
+                            OmniActionButton(label = stringResource(R.string.edit_in_builder), containerColor = OmniTheme.status.accent, modifier = Modifier.fillMaxWidth(), enabled = openingStackKey == null && !streamsBlocked, loading = openingStackKey == "$host:${stack.runtime}:${stack.name}", onClick = {
                                 scope.launch { openStackInBuilder(stack.name, stack.workingDir, stack.configFiles, stack.runtime, expectedServerId = host) }
                             })
                         }
@@ -630,7 +636,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                             ) { viewModel.bringUpDownedStack(stack) }
                         })
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            OmniActionButton(label = stringResource(R.string.edit_in_builder), containerColor = OmniTheme.status.accent, modifier = Modifier.weight(1f), enabled = openingStackKey == null, loading = openingStackKey == "$host:${stack.runtime}:${stack.project}", onClick = {
+                            OmniActionButton(label = stringResource(R.string.edit_in_builder), containerColor = OmniTheme.status.accent, modifier = Modifier.weight(1f), enabled = openingStackKey == null && !streamsBlocked, loading = openingStackKey == "$host:${stack.runtime}:${stack.project}", onClick = {
                                 scope.launch { openStackInBuilder(stack.project, stack.workingDir, stack.configFiles, stack.runtime, expectedServerId = host) }
                             })
                             OmniActionButton(label = stringResource(R.string.forget), containerColor = OmniTheme.status.error, modifier = Modifier.weight(1f), onClick = {

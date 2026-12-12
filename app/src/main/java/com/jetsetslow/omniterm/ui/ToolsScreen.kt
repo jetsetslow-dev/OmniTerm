@@ -1848,7 +1848,6 @@ private fun presetOffMessage(confirm: ConfirmController, base: String, tokens: I
 fun QuickScriptsToolView(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
-    val scope = rememberSafeCoroutineScope("ToolsScreen")
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
     var showCreateScriptSheet by remember { mutableStateOf(false) }
     // VM-held so the global swipe gesture can page between Quick scripts / Fleet commands.
@@ -1929,16 +1928,9 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                             viewModel.toggleHomelabPresets(true)
                                         }
                                     } else {
-                                        scope.launch {
-                                            val (tokens, schedules) = viewModel.homelabPresetOffCounts()
-                                            confirm.ask(
-                                                confirm.str(R.string.disable_preset_scripts),
-                                                presetOffMessage(confirm, confirm.str(R.string.this_removes_the_curated_preset_scripts), tokens, schedules),
-                                                confirmLabel = confirm.str(R.string.disable),
-                                            ) {
-                                                viewModel.toggleHomelabPresets(false)
-                                            }
-                                        }
+                                        // Counts fetch and confirm state are the ViewModel's:
+                                        // a rotation or tab switch cannot cancel them away.
+                                        viewModel.requestPresetOffConfirm(AppViewModel.PresetOffFamily.HOMELAB)
                                     }
                                 },
                             )
@@ -1958,16 +1950,34 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                             viewModel.toggleFleetPresets(true)
                                         }
                                     } else {
-                                        scope.launch {
-                                            val (tokens, schedules) = viewModel.fleetPresetOffCounts()
-                                            confirm.ask(
-                                                confirm.str(R.string.disable_fleet_defaults),
-                                                presetOffMessage(confirm, confirm.str(R.string.this_removes_the_built_in_fleet), tokens, schedules),
-                                                confirmLabel = confirm.str(R.string.disable),
-                                            ) {
-                                                viewModel.toggleFleetPresets(false)
-                                            }
-                                        }
+                                        viewModel.requestPresetOffConfirm(AppViewModel.PresetOffFamily.FLEET)
+                                    }
+                                },
+                            )
+                        }
+                        // The preset-off confirm, from ViewModel-held state (see
+                        // requestPresetOffConfirm): rotation rebuilds it with its counts.
+                        viewModel.pendingPresetOffConfirm?.let { pending ->
+                            val (titleRes, baseRes) = when (pending.family) {
+                                AppViewModel.PresetOffFamily.HOMELAB ->
+                                    R.string.disable_preset_scripts to R.string.this_removes_the_curated_preset_scripts
+                                AppViewModel.PresetOffFamily.FLEET ->
+                                    R.string.disable_fleet_defaults to R.string.this_removes_the_built_in_fleet
+                            }
+                            AlertDialog(
+                                onDismissRequest = { viewModel.cancelPresetOffConfirm() },
+                                title = { Text(stringResource(titleRes)) },
+                                text = {
+                                    Text(presetOffMessage(confirm, confirm.str(baseRes), pending.tokens, pending.schedules))
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = { viewModel.confirmPresetOff() }) {
+                                        Text(stringResource(R.string.disable))
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { viewModel.cancelPresetOffConfirm() }) {
+                                        Text(stringResource(R.string.cancel))
                                     }
                                 },
                             )
@@ -3084,7 +3094,7 @@ private fun WolTab(viewModel: AppViewModel) {
                             )
                         },
                     )
-                    OutlinedTextField(value = ipAddress, onValueChange = { ipAddress = it }, label = { Text(stringResource(R.string.host_ip_address_for_online_status)) }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true)
+                    OutlinedTextField(value = ipAddress, onValueChange = { ipAddress = it }, label = { Text(stringResource(R.string.host_ip_address_for_online_status)) }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true)
                     OutlinedTextField(
                         value = port,
                         onValueChange = { port = it.filter { c -> c.isDigit() } },

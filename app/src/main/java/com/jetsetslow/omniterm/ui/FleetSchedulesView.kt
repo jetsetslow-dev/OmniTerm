@@ -23,7 +23,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,7 +39,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
-import com.jetsetslow.omniterm.automation.FleetSchedules
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
 import com.jetsetslow.omniterm.data.HostTags
 import com.jetsetslow.omniterm.data.FleetScheduleTiming
@@ -62,11 +60,9 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
     val schedules by viewModel.fleetSchedules.collectAsStateWithLifecycle()
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
     var deleting by remember { mutableStateOf<FleetScheduleEntity?>(null) }
-    // Each card's own Run now outcome, said on the card it belongs to (not one notice at the list top).
-    val runNowNotices = remember { mutableStateMapOf<Int, String>() }
-    val started = stringResource(R.string.fleet_schedule_started)
-    val notStarted = stringResource(R.string.fleet_schedule_not_started)
-    val alreadyRunning = stringResource(R.string.fleet_schedule_already_running)
+    // Each card's own Run now outcome, said on the card it belongs to (not one notice at
+    // the list top). The notices are the ViewModel's (fleetScheduleRunNowNotices), so a
+    // rotation cannot vanish one from its card.
 
     OverflowLazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize().testTag("fleet.schedules")) {
         item {
@@ -92,14 +88,8 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
             FleetScheduleCard(
                 viewModel, schedule, scripts.firstOrNull { it.id == schedule.scriptId }, allHosts,
                 runNowBusy = viewModel.fleetScheduleRunNowBusy[schedule.id] == true,
-                runNowNotice = runNowNotices[schedule.id],
-                onRunNow = {
-                    runNowNotices[schedule.id] = when (viewModel.runFleetScheduleNow(schedule.id)) {
-                        FleetSchedules.RunNowOutcome.STARTED -> started
-                        FleetSchedules.RunNowOutcome.ALREADY_RUNNING -> alreadyRunning
-                        FleetSchedules.RunNowOutcome.REFUSED -> notStarted
-                    }
-                },
+                runNowNotice = viewModel.fleetScheduleRunNowNotices[schedule.id],
+                onRunNow = { viewModel.runFleetScheduleNow(schedule.id) },
                 onEdit = { viewModel.openFleetScheduleEditor(schedule) },
                 onDelete = { deleting = schedule },
             )

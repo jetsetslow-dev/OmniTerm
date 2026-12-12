@@ -328,7 +328,9 @@ fun UpdatedAgoText(
         color = color,
         fontFamily = OmniFonts.mono,
         fontSize = 11.sp,
-        maxLines = 1,
+        // Short bars at font scale 2 truncated the cadence away: allow the soft wrap to
+        // a second line there (semantics already carried the whole text either way).
+        maxLines = if (short && intervalMs != null) 2 else 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier.semantics { contentDescription = text },
     )
@@ -537,10 +539,10 @@ fun OmniActionButton(
 ) {
     val cdMod = if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier
     val effectiveRole = if (small && role == OmniButtonRole.Filled) OmniButtonRole.Tonal else role
-    // Small keeps a dense 40.dp visual height; the interactive-size floor lifts the touch
-    // target to 48.dp (non-small was already 44.dp visual, likewise floored to 48.dp).
-    val buttonModifier = modifier.then(cdMod).defaultMinSize(minHeight = if (small) 40.dp else 44.dp)
-        .minimumInteractiveComponentSize()
+    // Measured (UiFixesSemanticsRobolectricTest): minimumInteractiveComponentSize does
+    // NOT enlarge the layout bounds — a small button laid out at 40.dp — so the 48.dp
+    // floor is a real layout floor on the button itself, visuals included.
+    val buttonModifier = modifier.then(cdMod).heightIn(min = 48.dp)
     val padding = PaddingValues(horizontal = if (small) 10.dp else 14.dp, vertical = 4.dp)
     val textStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = if (small) 11.sp else 13.sp)
     when (effectiveRole) {

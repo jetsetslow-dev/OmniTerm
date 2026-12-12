@@ -196,9 +196,10 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
     val credentialProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     val credentialProfilesById = credentialProfiles.associateBy { it.id }
     val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
-    var showDialog by remember { mutableStateOf(false) }
     var showScanDialog by remember { mutableStateOf(false) }
-    var editingShare by remember { mutableStateOf<NetworkShareEntity?>(null) }
+    // The share editor's visibility derives from the ViewModel draft (shareDialogDraft):
+    // a rotation recomposes this tab around the same draft — password and save error
+    // included — instead of stranding it invisibly behind a plain remember flag.
     val protocols = listOf("SMB", "FTP", "SFTP", "NFS", "WEBDAV", "CUSTOM")
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
@@ -237,9 +238,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                 )
             }
             Button(onClick = {
-                editingShare = null
                 viewModel.beginShareDialog(null)
-                showDialog = true
             }) {
                 Icon(Icons.Filled.Add, null)
                 Spacer(Modifier.width(6.dp))
@@ -292,9 +291,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                             viewModel.testNetworkShare(share)
                         },
                         onEdit = {
-                            editingShare = share
                             viewModel.beginShareDialog(share)
-                            showDialog = true
                         },
                         onDelete = {
                             confirm.ask(
@@ -309,9 +306,11 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
         }
     }
 
-    if (showDialog) {
+    // Open exactly while a draft exists: a rotation (or a save finishing mid-rotation)
+    // recomposes around the same draft and its error instead of losing the dialog.
+    viewModel.shareDialogDraft?.let { shareDraft ->
         NetworkShareDialog(
-            initial = editingShare,
+            initial = shareDraft.takeIf { it.editingId > 0 }?.toEntity(viewModel::defaultNetworkSharePort),
             protocols = protocols,
             credentialProfiles = credentialProfiles,
             tunnels = savedTunnels,
@@ -320,22 +319,18 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                 // Dismissing forgets the ViewModel draft (password included); a rotation is
                 // not a dismiss and keeps it.
                 viewModel.dismissShareDialogDraft()
-                showDialog = false
             },
             onSave = {
                 viewModel.saveNetworkShare(it)
-                showDialog = false
             },
-            draft = viewModel.shareDialogDraft,
+            draft = shareDraft,
             onDraftChange = viewModel::updateShareDialogDraft,
             saving = viewModel.shareDialogSaving,
             saveError = viewModel.shareDialogSaveError,
             onSaveRequest = {
-                // The dialog stays open until the persist answers: success closes it (and the
-                // ViewModel has cleared the draft); failure leaves draft + dialog in place.
-                viewModel.saveShareDialogDraft { saved ->
-                    if (saved) showDialog = false
-                }
+                // The dialog stays open until the persist answers: success clears the draft
+                // (and with it this dialog); failure leaves both in place.
+                viewModel.saveShareDialogDraft { }
             },
         )
     }
@@ -350,10 +345,8 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                 showScanDialog = false
             },
             onConfigure = { hit ->
-                editingShare = shareDraftFromScan(hit, anonymous = hit.protocol != "SFTP")
-                viewModel.beginShareDialog(editingShare)
+                viewModel.beginShareDialog(shareDraftFromScan(hit, anonymous = hit.protocol != "SFTP"))
                 showScanDialog = false
-                showDialog = true
             },
             onSave = { hit ->
                 // Close only once the save actually landed; on failure the dialog stays open

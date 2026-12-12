@@ -172,6 +172,50 @@ class FleetSudoRobolectricTest {
         assertTrue("the schedule is on again", repository.fleetSchedule(scheduleId)!!.enabled)
     }
 
+    /**
+     * Fast OFF→ON→OFF: the ON's rearm must not land after the final OFF. Rearming after the
+     * alert mutex was released let a stale rearm list switch a schedule back on (and arm its
+     * job) after the last OFF had deleted its script — an enabled schedule on a deleted
+     * script, firing forever into a refusal.
+     */
+    @Test
+    fun fastPresetOffOnOffLeavesNoEnabledScheduleOnTheDeletedScript() = withFleet { model, main, _, ids ->
+        repository.getAllScripts().filter { it.presetKey == "fleet.cpu" }.forEach { repository.deleteScript(it) }
+        repository.insertScript(
+            QuickScriptEntity(emoji = "CPU", name = "CPU/RAM", command = "edited-command", color = "cyan", category = "Fleet", availableForFleet = true, presetKey = "fleet.cpu"),
+        )
+        val preset = repository.getAllScripts().single { it.presetKey == "fleet.cpu" }
+        val picks = FleetTargets(FleetTargetMode.Servers, serverIds = setOf(ids[0])).toSet("Preset nightly")
+        val scheduleId = repository.saveFleetSchedule(
+            FleetScheduleEntity(name = "Preset nightly", scriptId = preset.id, mode = picks.mode, serverIds = picks.serverIds, groups = picks.groups, tags = picks.tags, allTags = picks.allTags),
+        )
+        // Three toggles back to back, none awaited in between.
+        withContext(main) {
+            model.toggleFleetPresets(false)
+            model.toggleFleetPresets(true)
+            model.toggleFleetPresets(false)
+        }
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val scheduler = application.getSystemService(JobScheduler::class.java)
+        withTimeout(15_000) {
+            while (repository.getAllScripts().any { it.presetKey == "fleet.cpu" } ||
+                repository.fleetSchedule(scheduleId)?.enabled != false
+            ) {
+                delay(10)
+            }
+        }
+        // Quiescence: nothing rearms afterwards.
+        delay(500)
+        assertTrue(
+            "no enabled schedule on the deleted script",
+            repository.fleetSchedule(scheduleId)?.enabled == false,
+        )
+        assertNull(
+            "no timer job waits for the deleted script",
+            scheduler.getPendingJob(FleetSchedules.timerJobId(scheduleId)),
+        )
+    }
+
     @Test
     fun deletingAScriptCancelsItsSchedulesJobs() = withFleet { model, main, _, ids ->
         val application = ApplicationProvider.getApplicationContext<Application>()

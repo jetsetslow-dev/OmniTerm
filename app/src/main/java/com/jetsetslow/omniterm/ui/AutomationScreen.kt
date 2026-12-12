@@ -383,6 +383,14 @@ private fun NewTokenDialog(
         title = { Text(stringResource(R.string.automation_new_token)) },
         text = {
             Column(modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                draft.errorText?.let { message ->
+                    Text(
+                        message,
+                        fontSize = 12.sp,
+                        color = OmniTheme.status.error,
+                        modifier = Modifier.testTag("automation.new.error"),
+                    )
+                }
                 OutlinedTextField(
                     value = label,
                     onValueChange = { label = it.take(60) },

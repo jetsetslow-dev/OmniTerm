@@ -31,15 +31,11 @@ internal fun TerminalTypingBanner(viewModel: AppViewModel, session: ShellSession
     Surface(color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
         modifier = Modifier.fillMaxWidth().testTag("terminal.typing.banner.${session.id}")
-            // A real button for assistive tech (role + the same words as its label), at least
-            // the 48.dp touch floor — it used to be a ~28.dp clickable strip TalkBack read as
-            // unlabelled text.
-            .semantics {
-                role = Role.Button
-                contentDescription = label
-            }
+            // One merged clickable for assistive tech: role Button with the label's own
+            // words as its click label, at least the 48.dp touch floor. A separate
+            // non-merging semantics node carrying the same text announced it twice.
             .defaultMinSize(minHeight = 48.dp)
-            .clickable(role = Role.Button) { viewModel.showTerminalTypingPicker = true }) {
+            .clickable(role = Role.Button, onClickLabel = label) { viewModel.showTerminalTypingPicker = true }) {
         Text(
             label,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),

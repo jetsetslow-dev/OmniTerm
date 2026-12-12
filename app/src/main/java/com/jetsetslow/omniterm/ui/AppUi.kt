@@ -2320,7 +2320,8 @@ fun ServersMainView(viewModel: AppViewModel) {
     var historyFor by remember { mutableStateOf<ServerEntity?>(null) }
     var showBulkGroupDialog by remember { mutableStateOf(false) }
     var bulkGroupName by remember { mutableStateOf("") }
-    var showBulkEditDialog by remember { mutableStateOf(false) }
+    // The bulk-edit dialog's open state is the ViewModel's (bulkEditDialogOpen): a
+    // rotation reopens it with its running progress instead of stranding the edit.
     var showServerFilter by remember { mutableStateOf(false) }
     var scoreDialogServer by remember { mutableStateOf<ServerEntity?>(null) }
     val hostLimitReached = viewModel.hasHostLimit && srvList.size >= viewModel.hostLimit
@@ -3348,7 +3349,7 @@ fun ServersMainView(viewModel: AppViewModel) {
         // Bulk edit (owner, 2026-12-12): the editor's settings for a whole selection, except
         // the per-host identity (name, address, port, username) and typed secrets. Every
         // field starts at "don't change"; only what the user sets is applied.
-        if (showBulkEditDialog) {
+        if (viewModel.bulkEditDialogOpen) {
             val bulkKeys by viewModel.keys.collectAsStateWithLifecycle()
             val bulkProfiles by viewModel.profiles.collectAsStateWithLifecycle()
             val bulkTunnels by viewModel.tunnels.collectAsStateWithLifecycle()

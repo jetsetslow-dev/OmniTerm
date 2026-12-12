@@ -7,19 +7,26 @@ import com.jetsetslow.omniterm.ui.HIGHLIGHT_MAX_CHARS_CAP
 import com.jetsetslow.omniterm.ui.HiKind
 import com.jetsetslow.omniterm.ui.HighlightPalette
 import com.jetsetslow.omniterm.ui.clampHighlightLimit
+import com.jetsetslow.omniterm.ui.CodeFindKey
 import com.jetsetslow.omniterm.ui.CodeFindResult
 import com.jetsetslow.omniterm.ui.acceptCodeFindResult
+import com.jetsetslow.omniterm.ui.codeFindPublication
 import com.jetsetslow.omniterm.ui.computeCodeFindMatches
+import com.jetsetslow.omniterm.ui.computeCodeReplaceAll
 import com.jetsetslow.omniterm.ui.findMatches
 import com.jetsetslow.omniterm.ui.goToLine
 import com.jetsetslow.omniterm.ui.highlightAll
 import com.jetsetslow.omniterm.ui.highlightLine
 import com.jetsetslow.omniterm.ui.languageForFileName
 import com.jetsetslow.omniterm.ui.largeEditorWindowEnd
+import com.jetsetslow.omniterm.ui.spliceCodeReplacement
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -224,12 +231,143 @@ class CodeEditorTest {
             caseSensitive = true,
             useRegex = true,
             timeoutMs = 250,
-            dispatcher = Dispatchers.Default,
         )
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
         assertNull("catastrophic pattern must time out, not complete", result)
         assertTrue("bounded by the timeout, took ${elapsedMs}ms", elapsedMs < 10_000)
         assertTrue(!acceptCodeFindResult(latestGeneration = 2, result))
+    }
+
+    // Stale-replace: matches computed from older text must never splice into new text.
+    @Test
+    fun replaceAfterEditInsideDebounceWindowDoesNotSpliceStaleSpan() {
+        val oldText = "foo bar foo"
+        val matches = findMatches(oldText, "foo", caseSensitive = false, useRegex = false)
+        val computedKey = CodeFindKey(oldText, "foo", caseSensitive = false, useRegex = false)
+        // The user edits (or retypes the query) while the recompute is debounced: the key
+        // no longer matches, so the splice is refused instead of landing at stale offsets.
+        val editedText = "xfoo bar foo"
+        assertNull(
+            spliceCodeReplacement(
+                editedText, computedKey,
+                CodeFindKey(editedText, "foo", caseSensitive = false, useRegex = false),
+                matches, index = 0, replacement = "baz",
+            ),
+        )
+        assertNull(
+            spliceCodeReplacement(
+                oldText, computedKey,
+                CodeFindKey(oldText, "bar", caseSensitive = false, useRegex = false),
+                matches, index = 0, replacement = "baz",
+            ),
+        )
+        // Unchanged text+query: the splice lands exactly on the match.
+        assertEquals(
+            "baz bar foo",
+            spliceCodeReplacement(
+                oldText, computedKey,
+                CodeFindKey(oldText, "foo", caseSensitive = false, useRegex = false),
+                matches, index = 0, replacement = "baz",
+            ),
+        )
+        assertNull(
+            spliceCodeReplacement(
+                oldText, computedKey,
+                CodeFindKey(oldText, "foo", caseSensitive = false, useRegex = false),
+                matches, index = 9, replacement = "baz",
+            ),
+        )
+    }
+
+    @Test
+    fun timedOutFindClearsMatchesInsteadOfKeepingThePreviousQuerys() {
+        val key = CodeFindKey("abc abc", "abc", caseSensitive = true, useRegex = false)
+        val publication = codeFindPublication(
+            generation = 2, latestGeneration = 2, result = null, key = key,
+        )
+        assertEquals(emptyList<Pair<Int, Int>>(), publication?.matches)
+        assertEquals(key, publication?.key)
+        assertEquals(true, publication?.timedOut)
+        // A superseded generation publishes nothing at all.
+        assertNull(codeFindPublication(generation = 1, latestGeneration = 2, result = null, key = key))
+        assertNull(
+            codeFindPublication(
+                generation = 1, latestGeneration = 2,
+                result = CodeFindResult(1, listOf(0 to 3), invalid = false), key = key,
+            ),
+        )
+    }
+
+    // The dedicated-worker bound: repeated catastrophic patterns return promptly (the
+    // expendable worker thread is abandoned/gated, the shared Default pool is not), and
+    // a normal find still completes once the stuck computation ends.
+    @Test
+    fun repeatedCatastrophicFindsLeaveTheSharedPoolUsable() = runBlocking {
+        val text = "a".repeat(24) + "b"
+        val started = System.nanoTime()
+        val results = (1..6).map { generation ->
+            async {
+                computeCodeFindMatches(
+                    generation = generation, text = text, query = "((a+)+)+$",
+                    caseSensitive = true, useRegex = true, timeoutMs = 120,
+                )
+            }
+        }.awaitAll()
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("six catastrophic finds bounded, took ${elapsedMs}ms", elapsedMs < 15_000)
+        assertTrue("every catastrophic attempt is null (timeout/skip): $results", results.all { it == null })
+        // The shared pool PIN verify and friends rely on still answers at once.
+        val poolAnswer = withTimeout(5_000) {
+            kotlinx.coroutines.withContext(Dispatchers.Default) { 42 }
+        }
+        assertEquals(42, poolAnswer)
+    }
+
+    @Test
+    fun normalFindCompletesAfterACatastrophicAttempt() = runBlocking {
+        val text = "a".repeat(24) + "b"
+        computeCodeFindMatches(
+            generation = 1, text = text, query = "((a+)+)+$",
+            caseSensitive = true, useRegex = true, timeoutMs = 120,
+        )
+        // Poll: while the abandoned computation still holds the worker, normal finds are
+        // skipped (null); once it ends, the next normal find completes with its matches.
+        val deadline = System.nanoTime() + 30_000L * 1_000_000
+        var result: CodeFindResult? = null
+        while (System.nanoTime() < deadline && result == null) {
+            result = computeCodeFindMatches(
+                generation = 2, text = "Foo foo FOO", query = "foo",
+                caseSensitive = false, useRegex = false, timeoutMs = 2_000,
+            )
+        }
+        assertEquals(
+            CodeFindResult(2, listOf(0 to 3, 4 to 7, 8 to 11), invalid = false),
+            result,
+        )
+    }
+
+    @Test
+    fun replaceAllCatastrophicPatternTimesOutWithoutHanging() = runBlocking {
+        val started = System.nanoTime()
+        val replaced = computeCodeReplaceAll(
+            text = "a".repeat(24) + "b", query = "((a+)+)+$", replacement = "x",
+            caseSensitive = true, useRegex = true, timeoutMs = 200,
+        )
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertNull("a timed-out replace-all splices nothing", replaced)
+        assertTrue("bounded by the timeout, took ${elapsedMs}ms", elapsedMs < 10_000)
+    }
+
+    @Test
+    fun replaceAllNormalPatternsReplace() = runBlocking {
+        assertEquals(
+            "baz bar baz",
+            computeCodeReplaceAll("foo bar foo", "foo", "baz", caseSensitive = false, useRegex = false),
+        )
+        assertEquals(
+            "a# b# c#",
+            computeCodeReplaceAll("a1 b22 c333", "\\d+", "#", caseSensitive = true, useRegex = true),
+        )
     }
 
     @Test

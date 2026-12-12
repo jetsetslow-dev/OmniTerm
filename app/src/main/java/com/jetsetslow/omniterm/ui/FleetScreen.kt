@@ -734,7 +734,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                     stringResource(R.string.fleet_history),
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.minimumInteractiveComponentSize().clickable { showRunHistory = true }.padding(vertical = 4.dp).testTag("fleet.history"),
+                    modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable { showRunHistory = true }.padding(vertical = 4.dp).testTag("fleet.history"),
                 )
             if (viewModel.broadcastResults.isNotEmpty() && !viewModel.isBroadcastExecuting) {
                     val retryable = viewModel.broadcastRetryableIds.size
@@ -743,21 +743,21 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                             stringResource(R.string.broadcast_retry_failed, retryable),
                             fontSize = 11.sp,
                             color = OmniTheme.status.warn,
-                            modifier = Modifier.minimumInteractiveComponentSize().clickable { confirmRetryFailed() }.padding(vertical = 4.dp).testTag("fleet.broadcast.retry"),
+                            modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable { confirmRetryFailed() }.padding(vertical = 4.dp).testTag("fleet.broadcast.retry"),
                         )
                     }
                     Text(
                         stringResource(R.string.broadcast_share_output),
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.minimumInteractiveComponentSize().clickable { shareFleetReport(context, viewModel.broadcastReport()) }
+                        modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable { shareFleetReport(context, viewModel.broadcastReport()) }
                             .padding(vertical = 4.dp).testTag("fleet.broadcast.share"),
                     )
                     Text(
                         stringResource(R.string.clear_outputs),
                         fontSize = 11.sp,
                         color = OmniTheme.status.error,
-                        modifier = Modifier.minimumInteractiveComponentSize().clickable { confirmClearOutputs = true }.padding(vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable { confirmClearOutputs = true }.padding(vertical = 4.dp),
                     )
             }
             }
@@ -1081,7 +1081,7 @@ private fun BroadcastTargetPicker(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.minimumInteractiveComponentSize().clickable { showSaved = true }.testTag("broadcast.targets.saved"),
+                modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable { showSaved = true }.testTag("broadcast.targets.saved"),
             )
         },
     )
@@ -1152,7 +1152,7 @@ internal fun FleetTargetPicker(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.minimumInteractiveComponentSize().clickable {
+                    modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable {
                         if (mode == FleetTargetMode.Servers) {
                             onTargetsChange(targets.copy(serverIds = onlineHosts(srvList).map { it.id }.toSet()))
                         } else {
@@ -1166,7 +1166,7 @@ internal fun FleetTargetPicker(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = OmniTheme.status.error,
-                modifier = Modifier.minimumInteractiveComponentSize().clickable {
+                modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable {
                     onTargetsChange(targets.copy(serverIds = emptySet(), groups = emptySet(), tags = emptyList()))
                 }
             )

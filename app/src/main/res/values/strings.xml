@@ -2518,4 +2518,10 @@
     <string name="reconnect_current_session">"Reconnect current session"</string>
     <string name="return_to_single_terminal">"Return to single terminal"</string>
     <string name="terminal_output_prefix">"Terminal output: "</string>
+    <string name="code_find_searching">"Searching…"</string>
+    <string name="code_find_timed_out">"Search timed out — narrow the pattern and try again."</string>
+    <string name="copy_showing_first_of_total">"Showing the first %1$d of %2$d characters here; Copy all copies the full buffer."</string>
+    <string name="copy_visible_screen_action">"Copy visible screen"</string>
+    <string name="copy_full_buffer_action">"Copy full buffer"</string>
+    <string name="deploy_in_progress_wait">"Another action is running. Wait for it to finish, then try again."</string>
 </resources>

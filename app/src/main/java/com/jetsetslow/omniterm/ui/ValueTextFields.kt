@@ -112,6 +112,8 @@ fun OmniSecretField(
     filter: ((String) -> String)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
+    isError: Boolean = false,
+    supportingText: (@Composable () -> Unit)? = null,
 ) {
     val field = rememberValueFieldState(value, onValueChange)
     val currentAction by rememberUpdatedState(onImeAction)
@@ -119,6 +121,8 @@ fun OmniSecretField(
         state = field.state,
         modifier = modifier,
         enabled = enabled,
+        isError = isError,
+        supportingText = supportingText,
         label = label?.let { content -> { content() } },
         trailingIcon = trailingIcon,
         inputTransformation = rememberFilter(filter),

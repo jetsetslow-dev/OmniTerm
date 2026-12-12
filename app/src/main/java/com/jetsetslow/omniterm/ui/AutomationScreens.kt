@@ -125,16 +125,15 @@ internal fun AutomationRunDialog(viewModel: AppViewModel, onClose: () -> Unit) {
 internal fun AutomationBusyBanner(viewModel: AppViewModel) {
     if (viewModel.automationBusy && !viewModel.automationOutputVisible) {
         val bannerTitle = viewModel.automationRunTitle.ifBlank { stringResource(R.string.automation_running) }
+        // One merged clickable: its label is the banner's own words (onClickLabel), so
+        // TalkBack stops once here. A separate non-merging semantics node with the same
+        // text as the child announced the banner twice.
         Row(
             Modifier
                 .fillMaxWidth()
                 .minimumInteractiveComponentSize()
                 .heightIn(min = 48.dp)
-                .clickable { viewModel.showAutomationOutput() }
-                .semantics {
-                    role = Role.Button
-                    contentDescription = bannerTitle
-                }
+                .clickable(role = Role.Button, onClickLabel = bannerTitle) { viewModel.showAutomationOutput() }
                 .padding(vertical = 4.dp)
                 .testTag("automation.run.banner"),
             verticalAlignment = Alignment.CenterVertically,
@@ -152,7 +151,7 @@ internal fun AutomationBusyBanner(viewModel: AppViewModel) {
 
 /** A refused second run attempt's notice, on its own — never inside the winner's dialog. */
 @Composable
-private fun AutomationAlreadyRunningNotice(viewModel: AppViewModel) {
+internal fun AutomationAlreadyRunningNotice(viewModel: AppViewModel) {
     viewModel.automationAlreadyRunningNotice?.let { notice ->
         Row(
             Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -356,14 +355,11 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
     val playbooks = allPlaybooks.filter { it.controlHostId == host.id }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
-    val scope = rememberSafeCoroutineScope("Automation")
     var confirmingRun by remember { mutableStateOf<Pair<AnsiblePlaybookEntity, Boolean>?>(null) }
-    var pendingDelete by remember { mutableStateOf<AnsiblePlaybookEntity?>(null) }
-    var deleteError by remember { mutableStateOf<String?>(null) }
-    val deleteFailedText = stringResource(R.string.automation_delete_failed)
+    // The delete confirm and its error are ViewModel-held (pendingAnsibleDelete): a
+    // rotation rebuilds this view around them instead of vanishing mid-delete.
 
     Column(Modifier.fillMaxSize()) {
-        AutomationAlreadyRunningNotice(viewModel)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Button(
                 onClick = {
@@ -437,10 +433,7 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                                         label = stringResource(R.string.delete),
                                         testTag = "automation.playbook.delete.${playbook.id}",
                                         enabled = viewModel.runningAnsiblePlaybookId != playbook.id,
-                                        onClick = {
-                                            deleteError = null
-                                            pendingDelete = playbook
-                                        },
+                                        onClick = { viewModel.beginAnsibleDelete(playbook) },
                                     ),
                                 ),
                             )
@@ -494,11 +487,11 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
             },
         )
     }
-    pendingDelete?.let { playbook ->
+    viewModel.pendingAnsibleDelete?.let { playbook ->
         AlertDialog(
-            onDismissRequest = { pendingDelete = null },
+            onDismissRequest = { viewModel.cancelAnsibleDelete() },
             title = { Text(stringResource(R.string.automation_delete_confirm, playbook.name)) },
-            text = deleteError?.let { message ->
+            text = viewModel.ansibleDeleteError?.let { message ->
                 {
                     Text(
                         message,
@@ -509,26 +502,15 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                 }
             },
             confirmButton = {
+                // Runs in ViewModel scope: a refusal (its run is in flight) stays in this
+                // dialog with the reason, across rotation.
                 TextButton(
-                    onClick = {
-                        scope.launch {
-                            try {
-                                viewModel.deleteAnsiblePlaybook(playbook)
-                                pendingDelete = null
-                                deleteError = null
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                // A refusal (its run is in flight) stays in this dialog.
-                                deleteError = e.message ?: deleteFailedText
-                            }
-                        }
-                    },
+                    onClick = { viewModel.confirmAnsibleDelete() },
                     modifier = Modifier.testTag("automation.playbook.delete.confirm"),
                 ) { Text(stringResource(R.string.delete)) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { viewModel.cancelAnsibleDelete() }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }
@@ -1273,14 +1255,11 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
     val configs = allConfigs.filter { it.controlHostId == host.id }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
-    val scope = rememberSafeCoroutineScope("Automation")
     var confirmingApply by remember { mutableStateOf<TerraformConfigEntity?>(null) }
-    var pendingDelete by remember { mutableStateOf<TerraformConfigEntity?>(null) }
-    var deleteError by remember { mutableStateOf<String?>(null) }
-    val deleteFailedText = stringResource(R.string.automation_delete_failed)
+    // The delete confirm and its error are ViewModel-held (pendingTerraformDelete), as
+    // for playbooks: rotation rebuilds this view around them.
 
     Column(Modifier.fillMaxSize()) {
-        AutomationAlreadyRunningNotice(viewModel)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Button(
                 onClick = {
@@ -1356,10 +1335,7 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                                         label = stringResource(R.string.delete),
                                         testTag = "automation.terraform.delete.${config.id}",
                                         enabled = viewModel.runningTerraformConfigId != config.id,
-                                        onClick = {
-                                            deleteError = null
-                                            pendingDelete = config
-                                        },
+                                        onClick = { viewModel.beginTerraformDelete(config) },
                                     ),
                                 ),
                             )
@@ -1403,11 +1379,11 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
             },
         )
     }
-    pendingDelete?.let { config ->
+    viewModel.pendingTerraformDelete?.let { config ->
         AlertDialog(
-            onDismissRequest = { pendingDelete = null },
+            onDismissRequest = { viewModel.cancelTerraformDelete() },
             title = { Text(stringResource(R.string.automation_delete_confirm, config.name)) },
-            text = deleteError?.let { message ->
+            text = viewModel.terraformDeleteError?.let { message ->
                 {
                     Text(
                         message,
@@ -1418,27 +1394,15 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                 }
             },
             confirmButton = {
+                // ViewModel scope, as for playbooks: a refusal (its run is in flight, or
+                // its remote state could not be removed) stays in this dialog.
                 TextButton(
-                    onClick = {
-                        scope.launch {
-                            try {
-                                viewModel.deleteTerraformConfig(config)
-                                pendingDelete = null
-                                deleteError = null
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                // A refusal (its run is in flight, or its remote state
-                                // could not be removed) stays in this dialog.
-                                deleteError = e.message ?: deleteFailedText
-                            }
-                        }
-                    },
+                    onClick = { viewModel.confirmTerraformDelete() },
                     modifier = Modifier.testTag("automation.terraform.delete.confirm"),
                 ) { Text(stringResource(R.string.delete)) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { viewModel.cancelTerraformDelete() }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }

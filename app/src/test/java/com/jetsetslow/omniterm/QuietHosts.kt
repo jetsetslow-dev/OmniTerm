@@ -11,8 +11,12 @@ internal class QuietHosts : SshTransport {
     /** What `pwd` answers (a control host's home dir); blank, as an unreachable host's is. */
     @Volatile var pwdReply = ""
 
+    /** Optional per-command reply override (tests driving a specific exec outcome); null = default. */
+    @Volatile var execHook: ((String) -> String?)? = null
+
     override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
         commands.add(command)
+        execHook?.invoke(command)?.let { return it }
         return if (command == "pwd") pwdReply else ""
     }
 

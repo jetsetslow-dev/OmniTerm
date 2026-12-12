@@ -1773,14 +1773,21 @@ fun ComposeBuilder(viewModel: AppViewModel) {
     // away, rotating, or switching subtabs cannot lose a running deploy or its outcome, and
     // the Stacks surface gates its buttons on the same state. The fields below lock while
     // [deploying] — edits made mid-deploy would silently not be part of the deployed snapshot.
+    val isExisting = draft.originalText != null
+    // This stack's deploy identity (the same file/project the Deploy button computes):
+    // a result recorded for another stack on this host never displays here.
+    val deployProject = if (isExisting) draft.projectName else draft.stackName.ifBlank { draft.projectName.ifBlank { "stack" } }
+    val deployFilePath = if (isExisting && draft.composeFilePath.isNotBlank()) {
+        draft.composeFilePath
+    } else {
+        "~/${draft.projectName.ifBlank { "stack" }}/${draft.fileName.ifBlank { "docker-compose.yml" }}"
+    }
     val deploying = viewModel.isComposeDeployRunning(draftServerId)
-    val result = viewModel.composeDeploySlot(draftServerId)?.result
+    val result = viewModel.composeDeploySlotFor(draftServerId, deployFilePath, deployProject)?.result
     val copyToClipboard = rememberClipboardCopy()
 
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
-
-    val isExisting = draft.originalText != null
 
     fun yamlToDeploy(): String =
         if (rawMode) rawText else renderComposeYaml(draft, parsedBaseline)
@@ -1868,7 +1875,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                         Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_deploy_output))
                     }
                 }
-                TextButton(onClick = { viewModel.recordComposeDeployResult(draftServerId, null) }) { Text(stringResource(R.string.dismiss)) }
+                TextButton(onClick = { viewModel.recordComposeDeployResult(draftServerId, null, deployFilePath, deployProject) }) { Text(stringResource(R.string.dismiss)) }
             }
         }
 
@@ -2144,9 +2151,9 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                 enabled = !deploying && hostOnline && !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
                 loading = deploying,
                     onClick = {
-                        if (viewModel.selectedServer == null) { viewModel.recordComposeDeployResult(draftServerId, false to "No host selected."); return@OmniActionButton }
+                        if (viewModel.selectedServer == null) { viewModel.recordComposeDeployResult(draftServerId, false to "No host selected.", deployFilePath, deployProject); return@OmniActionButton }
                         if (!rawMode && validationIssues.isNotEmpty()) {
-                            viewModel.recordComposeDeployResult(draftServerId, false to validationIssues.joinToString("\n"))
+                            viewModel.recordComposeDeployResult(draftServerId, false to validationIssues.joinToString("\n"), deployFilePath, deployProject)
                             return@OmniActionButton
                         }
                         val yaml = yamlToDeploy()
@@ -2156,27 +2163,21 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                             .filterNot { it.isCommentedOut }
                             .flatMap { it.profiles }
                             .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-                        val fileName = draft.fileName.ifBlank { "docker-compose.yml" }
-                        val project = if (isExisting) draft.projectName else draft.stackName.ifBlank { draft.projectName.ifBlank { "stack" } }
-                    // Always operate on the EXACT absolute compose-file path. For an existing stack
-                    // this is the running file Docker reported; for a new stack, ~/<project>/<file>.
-                    val composeFilePath = if (isExisting && draft.composeFilePath.isNotBlank()) {
-                        draft.composeFilePath
-                    } else {
-                        "~/${draft.projectName.ifBlank { "stack" }}/$fileName"
-                    }
+                    // Always operate on the EXACT absolute compose-file path (deployFilePath
+                    // above): for an existing stack the running file Docker reported; for a
+                    // new stack, ~/<project>/<file>.
                     val dropsServices = isExisting && composeDeployDropsServices(yaml, parsedBaseline)
                     confirm.ask(
                         if (isExisting) confirm.str(R.string.deploy_changes) else confirm.str(R.string.deploy_stack),
-                            confirm.str(R.string.target_file_it_s_validated_first, composeFilePath) +
+                            confirm.str(R.string.target_file_it_s_validated_first, deployFilePath) +
                                 if (dropsServices) "\n\n" + confirm.str(R.string.deploy_removes_dropped_services) else "",
                         confirmLabel = confirm.str(R.string.deploy),
                     ) {
                         dismissKeyboard()
-                        viewModel.recordComposeDeployResult(draftServerId, null)
+                        viewModel.recordComposeDeployResult(draftServerId, null, deployFilePath, deployProject)
                             viewModel.deployComposeStack(
-                                composeFilePath = composeFilePath,
-                                project = project,
+                                composeFilePath = deployFilePath,
+                                project = deployProject,
                                 yaml = yaml,
                                 workingDir = draft.workingDir,
                                 configFiles = draft.composeConfigFiles,
@@ -2185,7 +2186,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                                 removeOrphans = dropsServices,
                                 profiles = deployProfiles,
                             ) { ok, out ->
-                            viewModel.recordComposeDeployResult(draftServerId, ok to out)
+                            viewModel.recordComposeDeployResult(draftServerId, ok to out, deployFilePath, deployProject)
                         }
                     }
                 },

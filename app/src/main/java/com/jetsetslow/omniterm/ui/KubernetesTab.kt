@@ -334,7 +334,7 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
                 tag = "kube.namespace",
                 modifier = Modifier.weight(1f),
             )
-            OutlinedButton(onClick = { viewModel.kubeEvents(serverId) }, enabled = !viewModel.actionStreamRunning, modifier = Modifier.testTag("kube.events")) {
+            OutlinedButton(onClick = { viewModel.kubeEvents(serverId) }, enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning, modifier = Modifier.testTag("kube.events")) {
                 Icon(Icons.AutoMirrored.Filled.EventNote, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(stringResource(R.string.kube_events), fontSize = 12.sp)
@@ -490,9 +490,9 @@ private fun KubeActions(content: @Composable () -> Unit) {
 private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>, now: Long) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
-    // While an action stream runs, every button that would start another (and supersede it in
-    // the shared panel) is disabled, as on the Containers screen.
-    val streaming = viewModel.actionStreamRunning
+    // While an action stream runs — or a Compose deploy runs anywhere, the same shared
+    // gate Containers uses — every button that would start another stream is disabled.
+    val streaming = viewModel.actionStreamRunning || viewModel.composeDeployRunning
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (pods.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_pods)) }
         uniqueItems(pods, key = { "${it.namespace}/${it.name}" }) { pod ->
@@ -572,7 +572,7 @@ private fun PodShellButton(enabled: Boolean, containers: List<String>, onOpen: (
 private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: List<KubeDeployment>, now: Long) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
-    val streaming = viewModel.actionStreamRunning
+    val streaming = viewModel.actionStreamRunning || viewModel.composeDeployRunning
     var scaling by remember { mutableStateOf<KubeDeployment?>(null) }
     scaling?.let { deployment ->
         ScaleDialog(deployment, streaming = streaming, onDismiss = { scaling = null }) { replicas ->
@@ -670,7 +670,7 @@ private fun ScaleDialog(deployment: KubeDeployment, streaming: Boolean, onDismis
 
 @Composable
 private fun ServiceList(viewModel: AppViewModel, serverId: Int, services: List<KubeService>) {
-    val streaming = viewModel.actionStreamRunning
+    val streaming = viewModel.actionStreamRunning || viewModel.composeDeployRunning
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (services.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_services)) }
         uniqueItems(services, key = { "${it.namespace}/${it.name}" }) { service ->
@@ -695,7 +695,7 @@ private fun ServiceList(viewModel: AppViewModel, serverId: Int, services: List<K
 private fun NodeList(viewModel: AppViewModel, serverId: Int, nodes: List<KubeNode>, now: Long) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
-    val streaming = viewModel.actionStreamRunning
+    val streaming = viewModel.actionStreamRunning || viewModel.composeDeployRunning
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (nodes.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_nodes)) }
         uniqueItems(nodes, key = { it.name }) { node ->

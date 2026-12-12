@@ -1664,16 +1664,17 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        // Tap again to deselect — key auth on the jump host is optional.
-                                        .selectable(selected = proxyKeyAlias == key.alias, role = Role.RadioButton) {
+                                        // Tap again to deselect — key auth on the jump host is
+                                        // optional, so the row toggles: Checkbox, not radio.
+                                        .toggleable(value = proxyKeyAlias == key.alias, role = Role.Checkbox) {
                                             proxyKeyAlias = if (proxyKeyAlias == key.alias) "" else key.alias
                                         }
                                         .defaultMinSize(minHeight = 48.dp)
                                         .padding(vertical = 4.dp),
                                 ) {
-                                    RadioButton(
-                                        selected = proxyKeyAlias == key.alias,
-                                        onClick = null,
+                                    Checkbox(
+                                        checked = proxyKeyAlias == key.alias,
+                                        onCheckedChange = null,
                                         modifier = Modifier.clearAndSetSemantics {},
                                     )
                                     Spacer(Modifier.width(8.dp))
@@ -2624,6 +2625,26 @@ private fun PaneTerminalContent(
                     .fillMaxSize()
                     .semantics {
                         contentDescription = terminalContentDescription
+                        customActions = listOf(
+                            CustomAccessibilityAction(copyVisibleActionLabel) {
+                                currentSession.copyCaptureError = null
+                                val liveSnapshot = currentSession.terminalScreen
+                                val start = viewport.firstVisibleRow.coerceIn(0, liveSnapshot.totalRows)
+                                currentSession.copyDialogKind = CopyDialogKind.Visible
+                                currentSession.copyDialogText = viewModel.terminalBufferTextFor(
+                                    currentSession,
+                                    full = false,
+                                    firstRow = start,
+                                    rowCount = visibleRowCount,
+                                )
+                                true
+                            },
+                            CustomAccessibilityAction(copyFullActionLabel) {
+                                currentSession.copyOptionsOpen = true
+                                captureFullBufferText(fromOptions = true, kindBefore = null)
+                                true
+                            },
+                        )
                     }
                     .pointerInput(currentSession.id, cellWidth, cellHeight) {
                         // Initial-pass tracker: records the pointer's current position before
@@ -4304,33 +4325,13 @@ private fun KeyCap(
     val haptics = LocalHapticFeedback.current
     val currentOnClick by rememberUpdatedState(onClick)
     val scope = rememberSafeCoroutineScope("ShellScreen")
+    // Measured (see OmniActionButton): minimumInteractiveComponentSize does not enlarge
+    // layout bounds, so the 48.dp floor is real layout here — this outer box is the
+    // clickable, and the drawn 34.dp cap sits centred inside it (below).
     Box(
         modifier = modifier
-            // 48.dp touch floor around the 34.dp visual cap: the drawn cap below keeps its
-            // height (this reserves the footprint and centres the cap in it).
-            .minimumInteractiveComponentSize()
+            .heightIn(min = 48.dp)
             .padding(horizontal = 2.dp)
-            .heightIn(min = 34.dp)
-            .background(
-                when {
-                    latched -> chrome.latchedStrong
-                    active -> chrome.latched
-                    else -> chrome.keyCap
-                },
-                OmniShapes.key,
-            )
-            .border(
-                if (latched) 2.dp else 1.dp,
-                if (active || latched) chrome.latchedEdge else chrome.keyEdge,
-                OmniShapes.key,
-            )
-            .then(
-                when {
-                    latched -> Modifier.semantics { stateDescription = "latched" }
-                    active -> Modifier.semantics { stateDescription = "armed" }
-                    else -> Modifier
-                },
-            )
             .then(
                 if (repeatable) {
                     // The clickable supplies focus and a Button semantics click (one press)
@@ -4365,42 +4366,75 @@ private fun KeyCap(
                     // plus the latch custom action give TalkBack the same two operations touch
                     // has (tap, and latch) without a double-tap gesture.
                     Modifier
-                        .semantics {
-                            if (onAccessibilityLatch != null) {
-                                customActions = listOf(
-                                    CustomAccessibilityAction("Latch/Hold") {
-                                        onAccessibilityLatch()
-                                        true
-                                    },
-                                )
-                            }
-                        }
                         .clickable(role = Role.Button) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             currentOnClick()
                         }
                 }
+            )
+            // Inside the clickable so state and the latch action land on its node: a
+            // semantics node placed before the clickable is a separate stop whose custom
+            // action TalkBack never offers on the cap itself (the SftpScreen pattern).
+            .then(
+                if (latched || active || onAccessibilityLatch != null) {
+                    Modifier.semantics {
+                        if (latched) stateDescription = "latched"
+                        else if (active) stateDescription = "armed"
+                        if (onAccessibilityLatch != null) {
+                            customActions = listOf(
+                                CustomAccessibilityAction("Latch/Hold") {
+                                    onAccessibilityLatch()
+                                    true
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    Modifier
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
-        val fs = when (label) {
-            "↵", "-" -> 18.sp
-            else -> 12.sp
+        // The drawn cap: 34.dp visual height, centred in the 48.dp clickable above.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 34.dp)
+                .background(
+                    when {
+                        latched -> chrome.latchedStrong
+                        active -> chrome.latched
+                        else -> chrome.keyCap
+                    },
+                    OmniShapes.key,
+                )
+                .border(
+                    if (latched) 2.dp else 1.dp,
+                    if (active || latched) chrome.latchedEdge else chrome.keyEdge,
+                    OmniShapes.key,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            val fs = when (label) {
+                "↵", "-" -> 18.sp
+                else -> 12.sp
+            }
+            Text(
+                label,
+                color = when {
+                    latched -> chrome.onLatchedStrong
+                    active -> chrome.onLatched
+                    else -> chrome.keyText
+                },
+                fontSize = fs,
+                fontWeight = if (latched) FontWeight.Bold else FontWeight.Medium,
+                textDecoration = if (latched) TextDecoration.Underline else TextDecoration.None,
+                fontFamily = OmniFonts.mono,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
         }
-        Text(
-            label,
-            color = when {
-                latched -> chrome.onLatchedStrong
-                active -> chrome.onLatched
-                else -> chrome.keyText
-            },
-            fontSize = fs,
-            fontWeight = if (latched) FontWeight.Bold else FontWeight.Medium,
-            textDecoration = if (latched) TextDecoration.Underline else TextDecoration.None,
-            fontFamily = OmniFonts.mono,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

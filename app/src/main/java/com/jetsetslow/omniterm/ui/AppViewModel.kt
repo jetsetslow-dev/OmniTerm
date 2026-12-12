@@ -2585,6 +2585,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Deletes schedule [id]; a run of it in progress stops. */
     fun deleteFleetSchedule(id: Int) {
         fleetScheduleRunNowBusy.remove(id)
+        fleetScheduleRunNowNotices.remove(id)
         safeScope.launch {
             repository.deleteFleetSchedule(id)
             // With the schedule gone, its jobs go, in turn with the app start's reconcile.
@@ -2595,6 +2596,10 @@ class AppViewModel @JvmOverloads constructor(
     /** Schedules whose Run now was accepted and whose run has not finished yet, by schedule id: their cards disable Run now. */
     val fleetScheduleRunNowBusy = mutableStateMapOf<Int, Boolean>()
 
+    /** Each schedule card's own last Run now outcome, said on its card. Held here (not in
+     * the list's plain remember) so a rotation cannot vanish the notice from its card. */
+    val fleetScheduleRunNowNotices = mutableStateMapOf<Int, String>()
+
     /**
      * Runs schedule [id] once now, in the background; its run shows in Fleet's history. An
      * accepted run marks the card busy until the run records its last run (or the schedule goes),
@@ -2602,6 +2607,13 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun runFleetScheduleNow(id: Int): FleetSchedules.RunNowOutcome {
         val outcome = FleetSchedules.runNow(getApplication(), id)
+        fleetScheduleRunNowNotices[id] = getApplication<Application>().getString(
+            when (outcome) {
+                FleetSchedules.RunNowOutcome.STARTED -> R.string.fleet_schedule_started
+                FleetSchedules.RunNowOutcome.ALREADY_RUNNING -> R.string.fleet_schedule_already_running
+                FleetSchedules.RunNowOutcome.REFUSED -> R.string.fleet_schedule_not_started
+            },
+        )
         if (outcome == FleetSchedules.RunNowOutcome.STARTED) {
             val before = fleetSchedules.value.firstOrNull { it.id == id }?.lastRunAt
             fleetScheduleRunNowBusy[id] = true
@@ -3049,38 +3061,65 @@ class AppViewModel @JvmOverloads constructor(
         val project: String = "",
     )
 
-    private val composeDeploySlots = mutableStateMapOf<Int, ComposeDeploySlot>()
+    // Keyed by host + stack identity (file path + project): a deploy result for one
+    // stack must never display under another stack that happens to share the host.
+    private val composeDeploySlots = mutableStateMapOf<String, ComposeDeploySlot>()
+
+    private fun composeDeploySlotKey(serverId: Int, filePath: String, project: String): String =
+        "$serverId\n$filePath\n$project"
 
     /** True while any host's deploy is in flight; action-panel streams refuse to start then. */
     val composeDeployRunning: Boolean get() = composeDeploySlots.values.any { it.running }
 
-    /** [serverId]'s deploy slot, if one was ever started there. */
-    fun composeDeploySlot(serverId: Int?): ComposeDeploySlot? = serverId?.let { composeDeploySlots[it] }
+    /** [serverId]'s deploy slot, if one was ever started there (any stack on the host). */
+    fun composeDeploySlot(serverId: Int?): ComposeDeploySlot? =
+        serverId?.let { id -> composeDeploySlots.values.firstOrNull { it.serverId == id } }
 
-    /** Whether [serverId]'s Builder has a deploy in flight. */
+    /** The deploy slot for one stack ([filePath] + [project]) on [serverId], if any. */
+    fun composeDeploySlotFor(serverId: Int?, filePath: String, project: String): ComposeDeploySlot? =
+        serverId?.let { composeDeploySlots[composeDeploySlotKey(it, filePath, project)] }
+
+    /** Whether [serverId] has a deploy in flight (any stack). */
     fun isComposeDeployRunning(serverId: Int?): Boolean =
-        serverId != null && composeDeploySlots[serverId]?.running == true
+        serverId != null && composeDeploySlots.values.any { it.serverId == serverId && it.running }
 
-    /** Record a deploy outcome for [serverId]'s Builder; a null [result] dismisses it. */
-    fun recordComposeDeployResult(serverId: Int?, result: Pair<Boolean, String>?) {
+    /**
+     * Record a deploy outcome for one stack on [serverId]'s Builder; a null [result]
+     * dismisses that stack's outcome. [filePath]/[project] stamp the stack identity,
+     * kept from the running slot when a caller does not restamp it.
+     */
+    fun recordComposeDeployResult(
+        serverId: Int?,
+        result: Pair<Boolean, String>?,
+        filePath: String = "",
+        project: String = "",
+    ) {
         if (serverId == null) return
+        val key = composeDeploySlotKey(serverId, filePath, project)
         if (result == null) {
-            composeDeploySlots.remove(serverId)
+            // A dismiss without an identity (legacy callers) clears the host's slots.
+            if (filePath.isBlank() && project.isBlank()) {
+                composeDeploySlots.keys.filter { composeDeploySlots[it]?.serverId == serverId }
+                    .forEach { composeDeploySlots.remove(it) }
+            } else {
+                composeDeploySlots.remove(key)
+            }
         } else {
-            val slot = composeDeploySlots[serverId] ?: ComposeDeploySlot(serverId)
-            composeDeploySlots[serverId] = slot.copy(running = false, result = result)
+            val slot = composeDeploySlots[key] ?: ComposeDeploySlot(serverId, filePath = filePath, project = project)
+            composeDeploySlots[key] = slot.copy(running = false, result = result)
         }
     }
 
     private fun setComposeDeployRunning(serverId: Int, filePath: String, project: String) {
-        composeDeploySlots[serverId] = ComposeDeploySlot(
+        composeDeploySlots[composeDeploySlotKey(serverId, filePath, project)] = ComposeDeploySlot(
             serverId = serverId, running = true, result = null, filePath = filePath, project = project,
         )
     }
 
-    private fun clearComposeDeployRunning(serverId: Int) {
-        val slot = composeDeploySlots[serverId] ?: return
-        if (slot.running) composeDeploySlots[serverId] = slot.copy(running = false)
+    private fun clearComposeDeployRunning(serverId: Int, filePath: String = "", project: String = "") {
+        val key = composeDeploySlotKey(serverId, filePath, project)
+        val slot = composeDeploySlots[key] ?: return
+        if (slot.running) composeDeploySlots[key] = slot.copy(running = false)
     }
 
     fun updateComposeDraft(
@@ -8844,6 +8883,40 @@ class AppViewModel @JvmOverloads constructor(
     /** [fleetPresetOffCounts] for the homelab presets. */
     suspend fun homelabPresetOffCounts(): Pair<Int, Int> = presetOffCounts(homelabPresetScripts)
 
+    /** Which preset family a pending toggle-off confirm is for. */
+    enum class PresetOffFamily { HOMELAB, FLEET }
+
+    /** A preset toggle-off waiting on its confirm: the family and the dependent counts
+     * its dialog names. Held here (counts fetched in this scope, not the screen's) so a
+     * rotation or tab switch cannot silently cancel the fetch and lose the confirm. */
+    class PendingPresetOffConfirm(val family: PresetOffFamily, val tokens: Int, val schedules: Int)
+
+    var pendingPresetOffConfirm by mutableStateOf<PendingPresetOffConfirm?>(null); private set
+
+    /** Asks for [family]'s toggle-off confirm, fetching its counts in ViewModel scope. */
+    fun requestPresetOffConfirm(family: PresetOffFamily) {
+        safeScope.launch {
+            val (tokens, schedules) = when (family) {
+                PresetOffFamily.HOMELAB -> homelabPresetOffCounts()
+                PresetOffFamily.FLEET -> fleetPresetOffCounts()
+            }
+            pendingPresetOffConfirm = PendingPresetOffConfirm(family, tokens, schedules)
+        }
+    }
+
+    fun confirmPresetOff() {
+        val pending = pendingPresetOffConfirm ?: return
+        pendingPresetOffConfirm = null
+        when (pending.family) {
+            PresetOffFamily.HOMELAB -> toggleHomelabPresets(false)
+            PresetOffFamily.FLEET -> toggleFleetPresets(false)
+        }
+    }
+
+    fun cancelPresetOffConfirm() {
+        pendingPresetOffConfirm = null
+    }
+
     private suspend fun presetOffCounts(presets: List<QuickScriptEntity>): Pair<Int, Int> {
         val keys = presets.mapNotNull { it.presetKey }.toSet()
         val ids = repository.getAllScripts().filter { it.presetKey in keys }.map { it.id }.toSet()
@@ -9788,6 +9861,18 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Hosts a bulk edit left unchanged (a duplicate identity), named for the dialog that reports them. */
     var bulkEditSkippedNames by mutableStateOf<List<String>>(emptyList())
+
+    /** The bulk-edit dialog's open state, held here so a rotation reopens it (with its
+     * progress and refusal message, also here) instead of stranding a running edit. */
+    var bulkEditDialogOpen by mutableStateOf(false); private set
+
+    fun openBulkEditDialog() {
+        bulkEditDialogOpen = true
+    }
+
+    fun closeBulkEditDialog() {
+        bulkEditDialogOpen = false
+    }
 
     /** True while a bulk edit run is applying; the dialog shows progress and offers Cancel. */
     var bulkEditRunning by mutableStateOf(false)
@@ -13542,6 +13627,72 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    // Delete-confirm state, held here so a rotation cannot vanish the confirm (or its
+    // failure) the way the screens' plain remembers did. Confirms run in this scope.
+    var pendingAnsibleDelete by mutableStateOf<AnsiblePlaybookEntity?>(null); private set
+    var ansibleDeleteError by mutableStateOf<String?>(null); private set
+
+    fun beginAnsibleDelete(playbook: AnsiblePlaybookEntity) {
+        ansibleDeleteError = null
+        pendingAnsibleDelete = playbook
+    }
+
+    fun cancelAnsibleDelete() {
+        pendingAnsibleDelete = null
+        ansibleDeleteError = null
+    }
+
+    fun confirmAnsibleDelete() {
+        val playbook = pendingAnsibleDelete ?: return
+        safeScope.launch {
+            try {
+                deleteAnsiblePlaybook(playbook)
+                if (pendingAnsibleDelete === playbook || pendingAnsibleDelete?.id == playbook.id) {
+                    pendingAnsibleDelete = null
+                    ansibleDeleteError = null
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (pendingAnsibleDelete?.id == playbook.id) {
+                    ansibleDeleteError = e.message
+                        ?: getApplication<Application>().getString(R.string.automation_delete_failed)
+                }
+            }
+        }
+    }
+
+    var pendingTerraformDelete by mutableStateOf<TerraformConfigEntity?>(null); private set
+    var terraformDeleteError by mutableStateOf<String?>(null); private set
+
+    fun beginTerraformDelete(config: TerraformConfigEntity) {
+        terraformDeleteError = null
+        pendingTerraformDelete = config
+    }
+
+    fun cancelTerraformDelete() {
+        pendingTerraformDelete = null
+        terraformDeleteError = null
+    }
+
+    fun confirmTerraformDelete() {
+        val config = pendingTerraformDelete ?: return
+        safeScope.launch {
+            try {
+                deleteTerraformConfig(config)
+                if (pendingTerraformDelete?.id == config.id) {
+                    pendingTerraformDelete = null
+                    terraformDeleteError = null
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (pendingTerraformDelete?.id == config.id) {
+                    terraformDeleteError = e.message
+                        ?: getApplication<Application>().getString(R.string.automation_delete_failed)
+                }
+            }
+        }
+    }
+
     suspend fun deleteAnsiblePlaybook(playbook: AnsiblePlaybookEntity) {
         // Refuse while this playbook's own run is in flight (its sync/run dir is in
         // use), as Terraform deletion already does: callers surface the thrown message.
@@ -16179,6 +16330,8 @@ class AppViewModel @JvmOverloads constructor(
         val tunnelHost: String,
         val lastChecked: Long,
         val lastStatus: String,
+        /** Which share this draft is for: its id, or 'new' + the address it opened from. Fixed at open. */
+        val draftKey: String = if (editingId > 0) "share:$editingId" else "share:new:$address",
     ) {
         fun toEntity(defaultPort: (String) -> Int): NetworkShareEntity = NetworkShareEntity(
             id = editingId,
@@ -16231,10 +16384,25 @@ class AppViewModel @JvmOverloads constructor(
     var shareDialogSaving by mutableStateOf(false); private set
     var shareDialogSaveError by mutableStateOf<String?>(null); private set
 
-    /** Seed a fresh editor draft from [initial] (an edit, a scan-configure, or null for Add). */
-    fun beginShareDialog(initial: NetworkShareEntity?) {
+    /**
+     * Seed a fresh editor draft from [initial] (an edit, a scan-configure, or null for Add).
+     * The dialog's visibility derives from [shareDialogDraft], so a draft still open for a
+     * DIFFERENT share/host is never silently overwritten: the open draft (password included)
+     * is preserved, the refusal is recorded in [shareDialogSaveError], and false is returned.
+     * Re-opening the same share keeps its edits, exactly as a rotation does.
+     */
+    fun beginShareDialog(initial: NetworkShareEntity?): Boolean {
+        val incoming = ShareDialogDraft.from(initial, ::defaultNetworkSharePort)
+        val existing = shareDialogDraft
+        if (existing != null) {
+            if (existing.draftKey == incoming.draftKey) return true
+            shareDialogSaveError =
+                "Finish or cancel the share editor that is already open before opening another share."
+            return false
+        }
         shareDialogSaveError = null
-        shareDialogDraft = ShareDialogDraft.from(initial, ::defaultNetworkSharePort)
+        shareDialogDraft = incoming
+        return true
     }
 
     fun updateShareDialogDraft(draft: ShareDialogDraft) {
@@ -22383,6 +22551,10 @@ class AppViewModel @JvmOverloads constructor(
         serverIds: List<Int>,
         label: String,
         onOutcome: ((AutomationGrantScopeOutcome) -> Unit)? = null,
+        saveGrantScope: suspend (Int, List<Int>, String, Collection<Int>?) -> AutomationGrantScopeSave =
+            { saveId, saveIds, saveLabel, authenticatedFor ->
+                repository.saveAutomationGrantScope(saveId, saveIds, saveLabel, authenticatedFor)
+            },
     ) {
         // The edit dialog stays open in its saving state until the outcome below is
         // known: applied and staged-for-reauthentication close its draft (the
@@ -22439,16 +22611,35 @@ class AppViewModel @JvmOverloads constructor(
                     onOutcome?.invoke(AutomationGrantScopeOutcome.ChangedSinceAuthentication)
                 }
             }
+          } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            // A throw here used to be swallowed by CrashGuard with saving never cleared:
+            // the dialog then trapped the user (Back ignored, Cancel disabled). Say so in
+            // the still-open dialog instead, and let the finally below reopen it.
+            val notice = getApplication<Application>().getString(R.string.automation_save_failed) +
+                " (${e.message ?: "unknown error"})"
+            automationGrantScopeNotice = notice
+            draft?.errorText = notice
+            onOutcome?.invoke(AutomationGrantScopeOutcome.Failed)
+          } finally {
+            draft?.saving = false
+          }
         }
     }
 
     /** Apply the staged widening (called by the UI after successful re-authentication). */
-    fun confirmPendingAutomationGrantScope() {
+    fun confirmPendingAutomationGrantScope(
+        saveGrantScope: suspend (Int, List<Int>, String, Collection<Int>?) -> AutomationGrantScopeSave =
+            { saveId, saveIds, saveLabel, authenticatedFor ->
+                repository.saveAutomationGrantScope(saveId, saveIds, saveLabel, authenticatedFor)
+            },
+    ) {
         val pending = pendingAutomationGrantScope ?: return
         pendingAutomationGrantScope = null
         safeScope.launch {
             val draft = automationEditTokenDrafts.current?.takeIf { it.grantId == pending.grantId }
-            when (repository.saveAutomationGrantScope(
+          try {
+            when (saveGrantScope(
                 pending.grantId, pending.serverIds, pending.label, pending.storedServerIds,
             )) {
                 AutomationGrantScopeSave.Applied -> {
