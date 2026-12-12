@@ -119,9 +119,13 @@ class FleetRunHistoryRobolectricTest {
         waitWhileOnMain(main, 10_000) {
             model.isBroadcastExecuting || model.broadcastResults.single { it.serverId == piId }.status != BroadcastStatus.Success
         }
-        // Saved: once as a second run, now as the run's second attempt on pi.
+        // Saved: once as a second run, now as the run's second attempt on pi. Persist-at-start
+        // lands the attempt-2 row as Running before the retry executes, and the final save
+        // launches after `isBroadcastExecuting` flips off — so await pi's last attempt reaching
+        // its persisted Success, not merely a second row existing (attempt 2 Running read
+        // [Failure, Running] under load).
         withTimeout(10_000) {
-            while (repository.fleetRunsFlow.first().size < 2 && repository.fleetRunHosts(first.run.id).count { it.serverId == piId } < 2) {
+            while (repository.fleetRunHosts(first.run.id).filter { it.serverId == piId }.maxByOrNull { it.attempt }?.status != BroadcastStatus.Success.name) {
                 kotlinx.coroutines.delay(20)
             }
         }
@@ -204,6 +208,13 @@ class FleetRunHistoryRobolectricTest {
             while (repository.fleetRunHosts(run.id).count { it.serverId == piId } < 2) kotlinx.coroutines.delay(20)
         }
         waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting }
+        // The run's final save launches after `isBroadcastExecuting` flips off
+        // (saveFleetRunHistory is async by design), so the persisted summary can still
+        // read succeeded=1 (attempt 2 Running) at this instant under load: await the
+        // persisted state itself, as the rows==2 wait above awaits persist-at-start.
+        withTimeout(10_000) {
+            while (repository.fleetRunsFlow.first().singleOrNull()?.succeeded != 2) kotlinx.coroutines.delay(20)
+        }
         val runs = repository.fleetRunsFlow.first()
         assertEquals("Tasker's run, not a new one", listOf("tasker-run"), runs.map { it.run.runKey })
         assertEquals(FleetRunHistory.SOURCE_AUTOMATION, runs.single().run.source)
