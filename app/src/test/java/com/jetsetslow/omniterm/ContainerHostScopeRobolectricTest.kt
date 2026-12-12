@@ -242,7 +242,12 @@ class ContainerHostScopeRobolectricTest {
         waitWhileOnMain(main) { "b.invalid" !in transport.openShellHosts }
         waitWhileOnMain(main) { model.isTerminalConnecting }
         withContext(main) { model.openDockerExecShell("c0ffee000001", "docker", expectedServerId = a) }
-        withTimeout(5_000) { while ("a.invalid" !in transport.openShellHosts) delay(10) }
+        // Await the asserted state itself, on main: openShellHosts flips when the transport
+        // opens the shell, which is before connectTerminal registers the session on the main
+        // dispatcher (activeSessions.add) — polling the transport list from this thread once
+        // raced ahead of that registration under full-suite load and failed on a session that
+        // landed a moment later.
+        waitWhileOnMain(main) { model.activeSessions.none { it.serverId == a } }
         assertEquals(a, model.selectedServerId)
         assertTrue(model.activeSessions.any { it.serverId == a })
     }
@@ -345,6 +350,48 @@ class ContainerHostScopeRobolectricTest {
         assertFalse(msg, ok)
         assertTrue(msg, msg.contains("VALIDATION FAILED"))
         assertFalse(msg, msg.contains("unconfirmed"))
+    }
+
+    /**
+     * A stale-host tap while a mutating stream is running refuses WITHOUT cancelling it:
+     * containerHostChanged used showActionMessage, which cancelled the running stream job
+     * (and wiped its panel), so a stray tap on a stale list killed a long prune mid-flight.
+     */
+    @Test
+    fun aStaleHostTapRefusesWithoutCancellingTheRunningStream() = withHosts { model, transport, a, b ->
+        val gate = CompletableDeferred<Unit>()
+        transport.streamGate = gate
+        withContext(main) {
+            model.selectedServerId = a
+            model.dockerPruneImages(expectedServerId = a)
+        }
+        withTimeout(5_000) { while (!transport.streamStarted.isCompleted) delay(10) }
+        assertTrue(model.actionStreamRunning)
+
+        withContext(main) {
+            model.selectedServerId = b
+            model.dockerPruneImages(expectedServerId = a)
+        }
+        // The refusal neither cancels the stream nor writes into its output: it lands on the
+        // notice channel (Toast), the panel output is exactly what the winner streamed (here
+        // nothing yet), and the stale action never streamed.
+        assertEquals(
+            "Action skipped: the host changed. Refresh and retry.",
+            model.actionStreamRefusalNotice,
+        )
+        assertEquals("winner's output untouched", "", model.actionStreamOutput)
+        assertTrue("stream still running after the refusal", model.actionStreamRunning)
+        assertEquals(1, transport.streamed.size)
+        assertEquals(
+            "Action skipped: the host changed. Refresh and retry.",
+            model.consumeActionStreamRefusalNotice(),
+        )
+        assertEquals(null, model.actionStreamRefusalNotice)
+
+        gate.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        assertEquals(1, transport.streamed.size)
+        assertEquals("Done (no output)", model.actionStreamOutput)
     }
 
     /** Begin the `web` draft on [hostId] and deploy it, reporting the outcome into [deployed]. */
