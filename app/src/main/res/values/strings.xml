@@ -204,7 +204,9 @@
     <string name="automation_task_state_invalid">"Pick a valid state."</string>
     <string name="automation_save_failed">"Could not save. Try again."</string>
     <string name="automation_main_tf_required">"main.tf is required before saving."</string>
-    <string name="automation_var_name_required">"Variable name is required when a default is set."</string>
+    <string name="automation_var_name_required">"Variable name is required."</string>
+    <string name="automation_run_already_running">"Already running. This attempt did not start a second run."</string>
+    <string name="automation_delete_failed">"Could not delete. Try again."</string>
     <string name="automation_duplicate_task_name">"Another task already uses this name. Task names must be unique."</string>
     <string name="automation_var_name_invalid">"Variable names must start with a letter or underscore and contain only letters, digits and underscores."</string>
     <string name="automation_var_sensitive_detail">"Keep out of plan output"</string>
@@ -495,6 +497,7 @@
     <string name="machine_name">"Machine Name"</string>
     <string name="mac_address_target">"MAC Address target"</string>
     <string name="broadcast_ip_network_segment">"Broadcast IP network segment"</string>
+    <string name="wol_broadcast_hint">"The host network\'s broadcast, or its IPv6 address itself"</string>
     <string name="host_ip_address_for_online_status">"Host IP address (for online status)"</string>
     <string name="udp_port">"UDP port"</string>
     <string name="notes">"Notes"</string>
@@ -1267,6 +1270,7 @@
     <string name="pick_existing_group">"Pick existing group"</string>
     <string name="saved_password_will_be_removed_when">"Saved password will be removed when you save."</string>
     <string name="a_password_is_saved_never_shown">"A password is saved (never shown here). Leave blank to keep it, or type to replace."</string>
+    <string name="stored_password_unreadable_retype">"Stored password unreadable on this phone — type it again to replace it."</string>
     <string name="keep">"Keep"</string>
     <string name="forget">"Forget"</string>
     <string name="duplicate_host">"Duplicate Host"</string>
@@ -1601,7 +1605,7 @@
     <string name="remove_the_bookmark_for_2">"Remove the bookmark for \"%1$s\"?"</string>
     <string name="bookmark_this_directory">"Bookmark this directory"</string>
     <string name="extract_here_2">"Extract here?"</string>
-    <string name="unpacks_into_this_folder_existing_files">"Unpacks \"%1$s\" into this folder. Existing files with the same names as entries in the archive will be overwritten. This cannot be undone."</string>
+    <string name="unpacks_into_this_folder_existing_files">"Unpacks \"%1$s\" into a new subfolder of this folder named after the archive. Files already in that subfolder with the same names as archive entries will be overwritten. This cannot be undone."</string>
     <string name="extract">"Extract"</string>
     <string name="replace_3">"Replace \"%1$s\"?"</string>
     <string name="a_file_named_already_exists_in_2">"A file named \"%1$s\" already exists in this folder and will be overwritten. This cannot be undone."</string>
@@ -1654,6 +1658,11 @@
     <string name="this_adds_built_in_fleet_broadcast">"This adds built-in fleet broadcast commands, resetting any earlier edits to them. You can edit or delete them afterwards."</string>
     <string name="disable_fleet_defaults">"Disable fleet defaults?"</string>
     <string name="this_removes_the_built_in_fleet">"This removes the built-in fleet commands, including edits to those defaults. Your own commands are kept."</string>
+    <string name="preset_off_token_one">"1 token uses a built-in script and will not run while presets are off."</string>
+    <string name="preset_off_tokens_many">"%1$d tokens use built-in scripts and will not run while presets are off."</string>
+    <string name="preset_off_schedule_one">"1 schedule uses a built-in script and will be switched off while presets are off."</string>
+    <string name="preset_off_schedules_many">"%1$d schedules use built-in scripts and will be switched off while presets are off."</string>
+    <string name="preset_off_restored">"Turning presets back on restores the scripts, so those tokens and schedules will work again."</string>
     <string name="delete_script">"Delete script?"</string>
     <string name="delete_quick_script">"Delete quick script \"%1$s\"?"</string>
     <string name="send_wake_packet">"Send wake packet?"</string>
@@ -1707,6 +1716,10 @@
     <string name="n_saved_tmux_sessions">"%1$d saved tmux sessions"</string>
     <string name="one_recorded_compose_stack">"1 recorded Compose stack"</string>
     <string name="n_recorded_compose_stacks">"%1$d recorded Compose stacks"</string>
+    <string name="one_ansible_playbook">"1 Ansible playbook"</string>
+    <string name="n_ansible_playbooks">"%1$d Ansible playbooks"</string>
+    <string name="one_terraform_config">"1 Terraform config"</string>
+    <string name="n_terraform_configs">"%1$d Terraform configs"</string>
     <string name="one_trusted_host_key">"1 trusted host key"</string>
     <string name="n_trusted_host_keys">"%1$d trusted host keys"</string>
     <string name="monitoring_and_alert_history_and_launcher_shortcuts">"Monitoring and alert history, and launcher shortcuts"</string>
@@ -1759,6 +1772,10 @@
     <string name="auto_refresh_last_checked_ago">"Last checked %1$s ago"</string>
     <string name="updated_seconds_ago">"Updated %1$d s ago"</string>
     <string name="updated_seconds_ago_short">"%1$ds ago"</string>
+    <string name="updated_every">"every %1$s"</string>
+    <string name="updated_interval_second_unit">"s"</string>
+    <string name="updated_interval_minute_unit">"min"</string>
+    <string name="updated_interval_minute_unit_short">"m"</string>
     <string name="servers_chip_other">"Other"</string>
     <string name="critical_count">"%1$d critical"</string>
     <string name="no_matching_broadcast_results">"No results match the current filter."</string>
@@ -1770,6 +1787,7 @@
     <string name="wake_2">"WAKE"</string>
     <string name="magic_packet_sent_to">"Magic packet sent to %1$s"</string>
     <string name="failed_to_send_magic_packet_to">"Failed to send magic packet to %1$s"</string>
+    <string name="wol_already_sending_to">"Already sending a wake packet to %1$s. Wait for it to finish."</string>
     <string name="wol_secure_on_password">"SecureOn password (optional, 6 bytes)"</string>
     <string name="copy_ssh_command">"Copy SSH command"</string>
     <string name="sort_disk">"DISK"</string>
@@ -1854,6 +1872,8 @@
     <string name="kube_uncordon">"Uncordon"</string>
     <string name="kube_cordon_title">"Cordon node?"</string>
     <string name="kube_cordon_message">"Stop new pods being placed on %1$s? Pods already on it keep running."</string>
+    <string name="kube_uncordon_title">"Uncordon node?"</string>
+    <string name="kube_uncordon_message">"Let new pods be placed on %1$s again?"</string>
     <string name="kube_cluster">"Cluster"</string>
     <string name="kube_via_host">"kubectl on %1$s"</string>
     <string name="kube_import_kubeconfig">"Import kubeconfig…"</string>
@@ -2113,6 +2133,8 @@
     <string name="fleet_schedule_started">"Started. Its run shows in Broadcast → History."</string>
     <string name="fleet_schedule_not_started">"Android did not start the run. Try again in a moment."</string>
     <string name="fleet_schedule_already_running">"Already running. This attempt did not start a second run."</string>
+    <string name="fleet_schedule_running">"Running…"</string>
+    <string name="fleet_sudo_run_cancelled">"Sudo authentication was cancelled, so the run was not started. Nothing ran."</string>
     <string name="fleet_schedule_no_hosts_blocked">"None of the picked hosts exists now. Pick a host that is still here, or a group or tag."</string>
     <string name="fleet_schedule_no_hosts_later">"No host matches this group or tag yet. It may match later, when a host joins it."</string>
     <string name="fleet_schedule_toggle_cd">"Run %1$s on schedule"</string>
@@ -2163,6 +2185,8 @@
     <string name="automation_no_hosts">"None of this token's hosts are saved in OmniTerm any more."</string>
     <string name="automation_stopped">"Android stopped the run before it finished."</string>
     <string name="automation_not_started">"Android would not start the run."</string>
+    <string name="automation_revoked_mid_run">"Not run: the grant was revoked, automation was turned off, or its script was deleted while this run was in progress."</string>
+    <string name="automation_grant_changed_queued">"This run was queued for a different script than the grant now names, so it did not run."</string>
     <string name="automation_blurb">"%1$s on %2$s"</string>
     <string name="automation_var_output">"Output"</string>
     <string name="automation_var_output_help">"What the hosts printed, each under its name when there are several."</string>
@@ -2261,6 +2285,7 @@
     <string name="mcp_no_calls">"No calls yet."</string>
     <string name="mcp_calls_clear">"Clear the list"</string>
     <string name="token_use_ok">"Succeeded"</string>
+    <string name="token_use_running">"Running"</string>
     <string name="token_use_failed">"Failed"</string>
     <string name="token_use_refused">"Refused"</string>
     <string name="token_use_skipped">"Skipped: auto refresh off"</string>
@@ -2284,6 +2309,8 @@
     <string name="mcp_tunnel_failed">"Could not open the port on %1$s: %2$s. Trying again shortly."</string>
     <string name="mcp_host_unreachable">"Could not reach %1$s."</string>
     <string name="mcp_run_skipped_not_shared">"Not run: no longer shared with AI assistants."</string>
+    <string name="mcp_script_changed_while_waiting">"The saved script changed or was deleted while this run waited for approval, so nothing ran."</string>
+    <string name="mcp_approval_use_deny">"Use Deny to cancel."</string>
     <string name="mcp_server_instructions">"OmniTerm manages the user\'s servers from their phone. Call list_hosts for host ids. host_status reads OmniTerm\'s latest metrics and alerts without touching the host. run_script and run_command wait until the user approves the run on their phone, so tell the user to check their phone when you call them."</string>
     <string name="mcp_approval_channel">"AI assistant requests"</string>
     <string name="mcp_approval_title">"%1$s wants to run something"</string>
@@ -2482,4 +2509,13 @@
     <string name="theme_light_short">"Light"</string>
     <string name="theme_system_short">"System"</string>
     <string name="user_guide">"User guide"</string>
+    <string name="invalid_pattern">"Invalid pattern"</string>
+    <string name="all_hosts">"All hosts"</string>
+    <string name="all_hosts_detail">"Applies to every saved host"</string>
+    <string name="free_build_one_host_fallback">"The free Play Store build supports one saved host."</string>
+    <string name="disconnect_current_session">"Disconnect current session"</string>
+    <string name="open_split_terminal">"Open split terminal"</string>
+    <string name="reconnect_current_session">"Reconnect current session"</string>
+    <string name="return_to_single_terminal">"Return to single terminal"</string>
+    <string name="terminal_output_prefix">"Terminal output: "</string>
 </resources>

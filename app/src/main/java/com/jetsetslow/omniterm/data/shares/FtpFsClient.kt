@@ -49,30 +49,45 @@ class FtpFsClient(
         return dial().also { ftp = it }
     }
 
-    /** Fresh logged-in binary/passive connection; the socket never outlives a failed setup step. */
+    /**
+     * Fresh logged-in binary/passive connection; the socket never outlives a failed setup step.
+     * UTF-8 is asked for first (see [negotiateFtpUtf8]); a server that refuses OPTS UTF8 gets
+     * one redial in its own default encoding, so its listing bytes are decoded as it sends
+     * them instead of being forced through UTF-8 anyway.
+     */
     private fun dial(): FTPClient {
-        val client = FTPClient()
-        client.controlEncoding = "UTF-8"
-        client.connectTimeout = route.connectTimeoutMs
-        client.defaultTimeout = 15_000
-        ShareTunnelSockets.connectFtp(client, host, if (port > 0) port else 21, route)
-        try {
-            client.soTimeout = 30_000
-            if (!FTPReply.isPositiveCompletion(client.replyCode)) {
-                throw IOException("FTP server refused connection: ${client.replyString?.trim()}")
+        var utf8 = true
+        while (true) {
+            val client = FTPClient()
+            // Set before connect: commons-net builds its control readers then, so changing
+            // the encoding afterwards would not change how replies are decoded.
+            client.controlEncoding = if (utf8) "UTF-8" else FTP.DEFAULT_CONTROL_ENCODING
+            client.connectTimeout = route.connectTimeoutMs
+            client.defaultTimeout = 15_000
+            ShareTunnelSockets.connectFtp(client, host, if (port > 0) port else 21, route)
+            try {
+                client.soTimeout = 30_000
+                if (!FTPReply.isPositiveCompletion(client.replyCode)) {
+                    throw IOException("FTP server refused connection: ${client.replyString?.trim()}")
+                }
+                val user = if (anonymous || username.isBlank()) "anonymous" else username
+                val pass = if (anonymous || username.isBlank()) "guest@omniterm.app" else password
+                if (!client.login(user, pass)) {
+                    throw IOException("FTP login failed: ${client.replyString?.trim()}")
+                }
+                if (utf8 && !negotiateFtpUtf8(client)) {
+                    runCatching { client.disconnect() }
+                    utf8 = false
+                    continue
+                }
+                client.enterLocalPassiveMode()
+                if (!client.setFileType(FTP.BINARY_FILE_TYPE)) throw IOException("FTP server rejected binary mode.")
+                return client
+            } catch (e: Exception) {
+                runCatching { client.disconnect() }
+                throw e
             }
-            val user = if (anonymous || username.isBlank()) "anonymous" else username
-            val pass = if (anonymous || username.isBlank()) "guest@omniterm.app" else password
-            if (!client.login(user, pass)) {
-                throw IOException("FTP login failed: ${client.replyString?.trim()}")
-            }
-            client.enterLocalPassiveMode()
-            if (!client.setFileType(FTP.BINARY_FILE_TYPE)) throw IOException("FTP server rejected binary mode.")
-        } catch (e: Exception) {
-            runCatching { client.disconnect() }
-            throw e
         }
-        return client
     }
 
     private fun teardownLocked() {
@@ -250,3 +265,16 @@ class FtpFsClient(
         pooledTransferFtp?.let { client -> runCatching { client.disconnect() } }
     }
 }
+
+/**
+ * Asks [client]'s server for UTF-8 names (RFC 2640 OPTS UTF8 ON) before any listing: true
+ * when it agreed, so the UTF-8 control encoding set before connecting stands. A refusal —
+ * any non-completion reply, or the command failing outright — is false, and the caller
+ * redials in the server's default encoding rather than forcing UTF-8 on a server that
+ * does not speak it. [client] must already be connected and logged in.
+ */
+internal fun negotiateFtpUtf8(client: FTPClient): Boolean =
+    runCatching {
+        client.sendCommand("OPTS UTF8 ON")
+        FTPReply.isPositiveCompletion(client.replyCode)
+    }.getOrDefault(false)

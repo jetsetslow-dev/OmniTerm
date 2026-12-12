@@ -45,6 +45,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -130,6 +131,31 @@ class ShareTunnelRouteRobolectricTest {
         withContext(main) { model.dismissNetworkShareMessage(); model.testNetworkShare(share) }
         assertEquals("media: online through tunnel \"Tailnet\" on nas.invalid:445.", waitForMessage(model, main))
         assertFalse(withContext(main) { share.id in model.shareTunnelDownReasons })
+    }
+
+    /**
+     * A browsable (SMB) share behind a tunnel whose peer never answers: the one reach dial
+     * classifies it tunnel-down by itself — exactly one dial, no authenticated retry behind
+     * it and no second dial to classify with. (Probing authenticated first and dialling again
+     * to classify took two dial sequences through the silent peer, ~90 s on device.)
+     */
+    @Test
+    fun aBrowsableShareWhoseTunnelPeerNeverAnswersIsClassifiedByTheOneReachDial() = withModel { model, main, repository ->
+        engine.dialFailure = IOException(
+            "Tunnel \"Home\" is not answering: its WireGuard peer has not replied since the tunnel started. " +
+                "Check the peer's Endpoint and that WireGuard runs there.",
+        )
+        val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF))
+        val share = share(repository, "media", tunnelId = home)
+
+        withContext(main) { model.testNetworkShare(share) }
+        val message = waitForMessage(model, main)
+        assertTrue(message, message.startsWith("media: unreachable through tunnel \"Home\" on nas.invalid:445. Tunnel \"Home\" is not answering"))
+        val reason = withContext(main) { model.shareTunnelDownReasons[share.id] }
+        assertTrue("its card says why: $reason", reason.orEmpty().contains("is not answering"))
+        assertEquals("one dial only: ${engine.dials}", listOf("nas.invalid:445"), engine.dials.toList())
+        assertTrue("never directly: ${probe.asked}", probe.asked.isEmpty())
+        assertEquals("unreachable", repository.getAllNetworkShares().single { it.id == share.id }.lastStatus)
     }
 
     /** A share whose tunnel no longer exists (a backup's that did not come back) names the share, and is never tried directly. */
@@ -227,6 +253,9 @@ class ShareTunnelRouteRobolectricTest {
     private class LoopbackEngine : TunnelEngine {
         val dials = CopyOnWriteArrayList<String>()
         @Volatile var state = TunnelStates.RUNNING
+
+        /** When set, every dial fails with it (after recording), as a silent peer's does. */
+        @Volatile var dialFailure: IOException? = null
         private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress()).also { server ->
             thread(isDaemon = true) { while (!server.isClosed) runCatching { server.accept().close() } }
         }
@@ -235,6 +264,7 @@ class ShareTunnelRouteRobolectricTest {
             override val state: String get() = this@LoopbackEngine.state
             override fun dial(host: String, port: Int, timeoutMs: Int): TunnelLink {
                 dials += "$host:$port"
+                dialFailure?.let { throw it }
                 return SocketLink(Socket(InetAddress.getLoopbackAddress(), server.localPort))
             }
             override val connections = 0

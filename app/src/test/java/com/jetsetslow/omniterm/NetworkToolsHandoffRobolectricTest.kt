@@ -267,6 +267,23 @@ class NetworkToolsHandoffRobolectricTest {
         }
     }
 
+    /** A scan's already-found ports join that one run only; the user's own range field is untouched. */
+    @Test
+    fun portScanFromAScanMergesKnownPortsForOneRunWithoutRewritingTheRange() = withModel { _, model, main, _ ->
+        val probed = CopyOnWriteArrayList<Int>()
+        withContext(main) {
+            model.portScanProbe = { _, port -> probed += port; "Open" }
+            model.portScannerRange = "22"
+            model.portScanTargetFromScan("192.0.2.11", knownOpenPorts = listOf(445, 22))
+        }
+        waitWhileOnMain(main, 10_000) { model.isPortScannerScanning || model.portScannerResults.isEmpty() }
+        withContext(main) {
+            assertFalse(model.isPortScannerScanning)
+            assertEquals("the known ports were probed in this run", listOf(22, 445), probed.sorted())
+            assertEquals("the user's range is not rewritten forever", "22", model.portScannerRange)
+        }
+    }
+
     @Test
     fun stoppingAPortScanKeepsThePortsThatAlreadyCompleted() = withModel { _, model, main, _ ->
         val enteredSecond = CompletableDeferred<Unit>()

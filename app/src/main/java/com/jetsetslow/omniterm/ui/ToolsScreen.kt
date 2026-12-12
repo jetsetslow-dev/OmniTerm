@@ -2971,8 +2971,10 @@ private fun WolTab(viewModel: AppViewModel) {
         val seedMac = target?.macAddress ?: prefill?.mac ?: ""
         // The scanned subnet's real directed broadcast, threaded through the prefill by
         // wolBroadcastFor (its /24 fallback for an IPv4 host with no known scan prefix, and
-        // blank for an IPv6 host, which has no broadcast). The old default only with no host.
-        val seedBroadcastIp = target?.broadcastIp ?: prefill?.broadcastIp ?: "192.168.1.255"
+        // the host's own address for an IPv6 host, whose packet goes unicast). With no host
+        // at all, the current network's broadcast when one is known — never a fabricated
+        // 192.168.1.255; blank stays blank behind the field's hint.
+        val seedBroadcastIp = target?.broadcastIp ?: prefill?.broadcastIp ?: viewModel.wolManualDefaultBroadcast()
         val seedIpAddress = target?.ipAddress ?: prefill?.ip ?: ""
         val seedPort = (target?.port ?: 9).toString()
         val seedNotes = target?.notes ?: ""
@@ -3027,9 +3029,15 @@ private fun WolTab(viewModel: AppViewModel) {
                         onValueChange = { broadcastIp = it },
                         label = { Text(stringResource(R.string.broadcast_ip_network_segment)) },
                         modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        // Not the phone pad: an IPv6 unicast target needs hex letters and ':'.
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         isError = broadcastIp.isNotEmpty() && broadcastError != null,
-                        supportingText = broadcastError?.takeIf { broadcastIp.isNotEmpty() }?.let { { Text(it) } },
+                        supportingText = {
+                            Text(
+                                broadcastError?.takeIf { broadcastIp.isNotEmpty() }
+                                    ?: stringResource(R.string.wol_broadcast_hint),
+                            )
+                        },
                     )
                     OutlinedTextField(value = ipAddress, onValueChange = { ipAddress = it }, label = { Text(stringResource(R.string.host_ip_address_for_online_status)) }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true)
                     OutlinedTextField(
@@ -3042,15 +3050,15 @@ private fun WolTab(viewModel: AppViewModel) {
                         isError = wolPortError != null,
                         supportingText = wolPortError?.let { { Text(it) } },
                     )
-                    OutlinedTextField(
+                    OmniPasswordField(
                         value = secureOnPassword,
                         onValueChange = { secureOnPassword = it },
-                        label = { Text(stringResource(R.string.wol_secure_on_password)) },
+                        label = stringResource(R.string.wol_secure_on_password),
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        isError = secureOnFieldError != null,
-                        supportingText = secureOnFieldError?.let { { Text(it) } },
                     )
+                    secureOnFieldError?.let { error ->
+                        Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    }
                     OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
                     saveError?.let { error ->
                         Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)

@@ -238,4 +238,58 @@ class EndpointChecksTest {
         assertEquals(EndpointChecks.NOT_THROUGH_TUNNEL, dns.summary)
         assertEquals("example.com @ 127.0.0.1", dns.target)
     }
+
+    /**
+     * A resolver that never answers (a blackhole DNS): every direct check must still return
+     * inside its own budget, because the lookup rides the abandoned-thread bound instead of
+     * the JDK resolver's unbounded wait. The sleeping lookups are left on daemon threads.
+     */
+    private fun withBlockingResolver(block: () -> Unit) {
+        val original = EndpointChecks.addressLookup
+        EndpointChecks.addressLookup = {
+            Thread.sleep(60_000)
+            InetAddress.getByName("127.0.0.1")
+        }
+        try {
+            block()
+        } finally {
+            EndpointChecks.addressLookup = original
+        }
+    }
+
+    @Test
+    fun aConnectCheckGivesUpOnResolutionInsideItsTimeout() = withBlockingResolver {
+        val started = System.nanoTime()
+        val (value, problem) = EndpointChecks.connect("blackhole.invalid", 443, timeoutMs = 300)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(EndpointChecks.URL_NO_RESPONSE, value)
+        assertTrue("$problem", problem!!.contains("could not resolve"))
+        assertTrue("took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
+    @Test
+    fun aDnsLookupGivesUpOnResolutionInsideItsTimeout() = withBlockingResolver {
+        val started = System.nanoTime()
+        val (value, problem) = EndpointChecks.dnsLookup("example.com", "blackhole.invalid", 53, timeoutMs = 300)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(EndpointChecks.URL_NO_RESPONSE, value)
+        assertTrue("$problem", problem!!.contains("could not resolve"))
+        assertTrue("took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
+    @Test
+    fun aCertificateCheckGivesUpOnResolutionInsideItsTimeout() = withBlockingResolver {
+        val started = System.nanoTime()
+        val failure = runCatching { EndpointChecks.serverCertificate("blackhole.invalid", 443, timeoutMs = 300) }
+            .exceptionOrNull()
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("$failure", failure is java.io.IOException && failure.message!!.contains("could not resolve"))
+        assertTrue("took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
+    @Test
+    fun anIpLiteralNeedsNoResolverEvenWhenItWouldBlock() = withBlockingResolver {
+        assertEquals("127.0.0.1", EndpointChecks.resolveBounded("127.0.0.1", timeoutMs = 1)!!.hostAddress)
+        assertTrue(EndpointChecks.resolveBounded("::1", timeoutMs = 1)!!.isLoopbackAddress)
+    }
 }

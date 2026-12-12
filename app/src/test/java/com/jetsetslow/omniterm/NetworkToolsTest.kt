@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.ANDROID_PING_BINARY
+import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.SystemPingEngine
 import com.jetsetslow.omniterm.data.tracerouteHop
 import com.jetsetslow.omniterm.data.serializeDnsQuery
@@ -603,6 +604,34 @@ class NetworkToolsTest {
         // A real trace (header plus hops) is never a rejection, whatever the exit code.
         assertFalse(looksLikeTracerouteRejected(listOf("traceroute to x", " 1  10.0.0.1 1 ms"), 0))
         assertFalse(looksLikeTracerouteRejected(listOf("traceroute to x", " 1  10.0.0.1 1 ms"), 1))
+    }
+
+    @Test
+    fun traceroutePreambleOverflowCapsLinesAndChars() {
+        assertFalse(traceroutePreambleOverflow(0, 0))
+        assertFalse(traceroutePreambleOverflow(TRACEROUTE_PREAMBLE_MAX_LINES, TRACEROUTE_PREAMBLE_MAX_CHARS))
+        assertTrue(traceroutePreambleOverflow(TRACEROUTE_PREAMBLE_MAX_LINES + 1, 0))
+        assertTrue(traceroutePreambleOverflow(0, TRACEROUTE_PREAMBLE_MAX_CHARS + 1))
+    }
+
+    @Test
+    fun aWhoisQueryGivesUpOnResolutionInsideItsConnectBudget() {
+        val original = EndpointChecks.addressLookup
+        EndpointChecks.addressLookup = {
+            Thread.sleep(60_000)
+            java.net.InetAddress.getByName("127.0.0.1")
+        }
+        try {
+            val started = System.nanoTime()
+            val failure = runCatching {
+                queryWhoisServer("whois.blackhole.invalid", "example.com", connectTimeoutMs = 300, readDeadlineMs = 5_000)
+            }.exceptionOrNull()
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue("$failure", failure is java.io.IOException && failure.message!!.contains("Could not resolve WHOIS server"))
+            assertTrue("took ${elapsedMs}ms", elapsedMs < 5_000)
+        } finally {
+            EndpointChecks.addressLookup = original
+        }
     }
 
     @Test

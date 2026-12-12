@@ -80,4 +80,14 @@ class WakeOnLanTest {
         assertNull(wolTargetError("pc", "00:11:22:33:44:55", "192.168.1.255", 9, ""))
         assertNull(wolTargetError("pc", "00:11:22:33:44:55", "192.168.1.255", 9, "a1b2c3d4e5f6"))
     }
+
+    @Test
+    fun wolTargetErrorAcceptsAnIpv6UnicastTargetAndRefusesLoopback() {
+        // A scanned IPv6 host prefills its own address ([WakeOnLan.directedBroadcast] returns
+        // it as itself) and must be saveable: the packet goes unicast to it.
+        assertNull(wolTargetError("pc", "00:11:22:33:44:55", "2001:db8::5", 9, ""))
+        assertNull(wolTargetError("pc", "00:11:22:33:44:55", "fe80::1", 9, ""))
+        assertNotNull(wolTargetError("pc", "00:11:22:33:44:55", "127.0.0.1", 9, ""))
+        assertNotNull(wolTargetError("pc", "00:11:22:33:44:55", "::1", 9, ""))
+    }
 }

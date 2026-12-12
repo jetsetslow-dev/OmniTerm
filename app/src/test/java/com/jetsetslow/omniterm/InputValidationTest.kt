@@ -76,14 +76,29 @@ class InputValidationTest {
     }
 
     @Test
-    fun `a wol broadcast must be an ipv4 dotted quad`() {
+    fun `a wol target is a plausible broadcast ipv4 or an ipv6 unicast`() {
         assertNull(broadcastIpError("192.168.1.255"))
         assertNull(broadcastIpError(" 10.0.0.255 "))
+        // A unicast quad wakes its host too (sent with SO_BROADCAST); the subnet is not
+        // known here, so no true-broadcast shape is demanded.
+        assertNull(broadcastIpError("192.168.1.50"))
+        assertNull(broadcastIpError("255.255.255.255"))
+        // IPv6 has no broadcast: the host's own unicast address is the target.
+        assertNull(broadcastIpError("2001:db8::1"))
+        assertNull(broadcastIpError("fe80::1"))
+        assertNull(broadcastIpError("[fd00::42]"))
         assertNotNull(broadcastIpError(""))
         assertNotNull(broadcastIpError("nas.lan"))
         assertNotNull(broadcastIpError("192.168.1.300"))
         assertNotNull(broadcastIpError("192.168.1"))
-        assertNotNull(broadcastIpError("fe80::1"))
+        // Loopback and unspecified can never be woken from another machine.
+        assertNotNull(broadcastIpError("127.0.0.1"))
+        assertNotNull(broadcastIpError("127.5.0.9"))
+        assertNotNull(broadcastIpError("0.0.0.0"))
+        assertNotNull(broadcastIpError("::1"))
+        assertNotNull(broadcastIpError("::"))
+        assertNotNull(broadcastIpError("2001:db8::1::2"))
+        assertNotNull(broadcastIpError("12345::1"))
     }
 
     @Test

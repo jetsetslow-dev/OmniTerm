@@ -44,14 +44,33 @@ fun percentError(input: String): String? {
 }
 
 /**
- * A Wake-on-LAN broadcast address: an IPv4 dotted quad, because a magic packet is broadcast to an
- * IPv4 subnet address. A hostname is refused (it could resolve anywhere, or nowhere, at send time).
- * The one dotted-quad judgement is [LanNetwork.isIpv4Address], shared with the LAN sweep.
+ * A Wake-on-LAN target address: where the magic packet is sent. Two shapes are usable:
+ *
+ * - an IPv4 dotted quad that is neither loopback (127/8) nor the unspecified 0.0.0.0 — a
+ *   unicast host address works too (the socket sends with SO_BROADCAST, and a unicast send
+ *   still reaches that host), so no subnet is known here to demand a true broadcast, and
+ *   refusing every non-broadcast quad would refuse targets that wake fine;
+ * - an IPv6 literal that is neither loopback nor unspecified: IPv6 has no broadcast, so the
+ *   packet goes to the host's unicast address ([WakeOnLan.directedBroadcast] returns it as
+ *   itself), which the send path already dials by name.
+ *
+ * A hostname is refused (it could resolve anywhere, or nowhere, at send time). Both literal
+ * judgements are [LanNetwork]'s, shared with the LAN sweep.
  */
 fun broadcastIpError(input: String): String? {
     val trimmed = input.trim()
     if (trimmed.isEmpty()) return "Required"
-    return if (LanNetwork.isIpv4Address(trimmed)) null else "Use an IPv4 address like 192.168.1.255"
+    val unusable = "Use a broadcast IPv4 address like 192.168.1.255, or the host's IPv6 address"
+    if (LanNetwork.isIpv4Address(trimmed)) {
+        val firstOctet = trimmed.substringBefore('.').toInt()
+        return if (firstOctet == 127 || trimmed == "0.0.0.0") "That address is loopback or unspecified, not a Wake-on-LAN target" else null
+    }
+    LanNetwork.ipv6Groups(trimmed)?.let { groups ->
+        val loopback = groups == listOf(0, 0, 0, 0, 0, 0, 0, 1)
+        val unspecified = groups.all { it == 0 }
+        return if (loopback || unspecified) "That address is loopback or unspecified, not a Wake-on-LAN target" else null
+    }
+    return unusable
 }
 
 /**
@@ -86,7 +105,7 @@ fun secureOnError(input: String): String? {
 fun wolTargetError(name: String, mac: String, broadcast: String, port: Int, secureOnPassword: String): String? = when {
     name.isBlank() -> "Enter a name for this target."
     macAddressError(mac) != null -> "Use the form AA:BB:CC:DD:EE:FF for the MAC address."
-    broadcastIpError(broadcast) != null -> "Use an IPv4 broadcast address like 192.168.1.255."
+    broadcastIpError(broadcast) != null -> "Use an IPv4 broadcast address like 192.168.1.255, or the host's IPv6 address."
     port !in 1..65535 -> "UDP port must be 1-65535."
     secureOnError(secureOnPassword) != null -> "SecureOn password must be 6 bytes (12 hex digits), or blank."
     else -> null

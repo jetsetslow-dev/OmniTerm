@@ -307,6 +307,14 @@ internal fun tracerouteHopNumber(line: String): Int? {
  * (for example `-m`) does exactly this, so the caller tries the bare invocation instead of
  * presenting the usage text as the trace.
  */
+/** Pre-hop lines buffered before a candidate proves it traces: past either cap it is rejected. */
+internal const val TRACEROUTE_PREAMBLE_MAX_LINES = 200
+internal const val TRACEROUTE_PREAMBLE_MAX_CHARS = 64 * 1024
+
+/** Whether [lines] pre-hop [chars] pass the cap: a binary printing endless usage never proves a hop. */
+internal fun traceroutePreambleOverflow(lines: Int, chars: Int): Boolean =
+    lines > TRACEROUTE_PREAMBLE_MAX_LINES || chars > TRACEROUTE_PREAMBLE_MAX_CHARS
+
 internal fun looksLikeTracerouteRejected(lines: List<String>, exitCode: Int?): Boolean {
     if (lines.any { tracerouteHopNumber(it) != null }) return false
     if (exitCode != null && exitCode != 0) return true
@@ -3093,6 +3101,9 @@ class AppViewModel @JvmOverloads constructor(
     var lastLanScanTime by mutableStateOf(0L)
         private set
     var lastLanScanCidr by mutableStateOf<String?>(null)
+
+    /** The broadcast of the subnet the last scan covered; a manual WoL Add prefills from it. */
+    var currentLanBroadcastIp by mutableStateOf<String?>(null)
         private set
     private val lanScanFreshnessMs = 5 * 60 * 1000L // 5 minutes
 
@@ -3238,9 +3249,13 @@ class AppViewModel @JvmOverloads constructor(
         try {
             val scope = LanNetwork.scope(lanLinks())
             if (scope !is LanNetwork.Scope.Subnet) {
-                if (current()) lanScanOutcome = LanScanOutcome.Refused((scope as LanNetwork.Scope.Refused).reason)
+                if (current()) {
+                    lanScanOutcome = LanScanOutcome.Refused((scope as LanNetwork.Scope.Refused).reason)
+                    currentLanBroadcastIp = null
+                }
                 return
             }
+            if (current()) currentLanBroadcastIp = LanNetwork.broadcastForCidr(scope.cidr)
             LongOperationNotifications.start(getApplication(), operationId, "Scanning local network", destination = "network")
             notified = true
             lanScanFound.clear()
@@ -8423,15 +8438,19 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun portScanTargetFromScan(ip: String, knownOpenPorts: List<Int> = emptyList()) {
         portScannerTarget = ip
-        if (knownOpenPorts.isNotEmpty()) {
+        // The sweep's open ports join this one run only: merging them into the saved
+        // portScannerRange field would change the user's own port list forever for one scan.
+        val extraPorts = if (knownOpenPorts.isEmpty()) {
+            emptyList()
+        } else {
             val existing = portScannerRange.split(",").mapNotNull { it.trim().toIntOrNull() }
-            portScannerRange = (existing + knownOpenPorts).distinct().sorted().joinToString(",")
+            (existing + knownOpenPorts).distinct().sorted()
         }
         openNetworkTab(NetworkTab.PORT_SCAN)
         safeScope.launch {
             stopPortScanner()
             portScanJob?.join()
-            runPortScanner()
+            runPortScanner(extraPorts)
         }
     }
 
@@ -8469,17 +8488,37 @@ class AppViewModel @JvmOverloads constructor(
      * the last scan's subnet at its real prefix, when [ip] lies in it (a /23's broadcast is not
      * the ".255" a /24 guess makes, and a /16's is not under the host's third octet); otherwise
      * [WakeOnLan.directedBroadcast] of the address alone — its documented /24 fallback. An IPv6
-     * address has no broadcast, so it prefills blank for the user to fill in rather than a
-     * fabricated address.
+     * address has no broadcast, so it prefills as itself: the packet goes to that unicast
+     * address, and the editor's validator accepts it, instead of a blank field no save can use.
      */
     internal fun wolBroadcastFor(ip: String): String {
-        if (ip.trim().trim('[', ']').contains(':')) return ""
+        if (ip.trim().trim('[', ']').contains(':')) return WakeOnLan.directedBroadcast(ip) ?: ""
         val cidr = lastLanScanCidr
         if (cidr != null && LanNetwork.contains(cidr, ip)) {
             LanNetwork.broadcastForCidr(cidr)?.let { return it }
         }
         return WakeOnLan.directedBroadcast(ip) ?: ""
     }
+
+    /**
+     * The broadcast a manual WoL Add should prefill: the current network's, from the last scan's
+     * scope or subnet when one is known — never a fabricated "192.168.1.255" for whatever
+     * network the phone happens to be on. Blank (with the editor's hint) when none is known.
+     */
+    internal fun wolManualDefaultBroadcast(): String =
+        currentLanBroadcastIp ?: lastLanScanCidr?.let { LanNetwork.broadcastForCidr(it) } ?: ""
+
+    /**
+     * The address a saved-host picker should fill for [srv]: its tunnel address while its
+     * tunnel is the route now ([HostRoute.tunnelNow] — so on a Wi-Fi the tunnel is not needed
+     * on, the direct host), else its direct address.
+     */
+    internal suspend fun effectiveHostAddress(srv: ServerEntity): String =
+        if (srv.tunnelHost.isNotBlank() && HostRoute.tunnelNow(repository, srv.tunnelId) != null) {
+            srv.tunnelHost.trim()
+        } else {
+            srv.host
+        }
 
     /** Send a scanned host to the WoL tab's Add dialog. Only meaningful when its MAC is known. */
     fun addWolTargetFromScan(host: ScannedHost) {
@@ -14341,6 +14380,14 @@ class AppViewModel @JvmOverloads constructor(
                             if (line.isBlank()) continue
                             if (!hopsSeen && tracerouteHopNumber(line) == null) {
                                 buffered += line
+                                bufferedChars += line.length + 1
+                                if (traceroutePreambleOverflow(buffered.size, bufferedChars)) {
+                                    // Endless pre-hop output never proves a trace: treat this
+                                    // candidate as rejected and fall through to the next.
+                                    preambleOverflowed = true
+                                    process.destroy()
+                                    break
+                                }
                                 continue
                             }
                             val publish = if (hopsSeen) listOf(line) else buffered + line
@@ -14385,6 +14432,13 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 if (!isActive) return@launch
+                if (timedOut && !traced) {
+                    // The binary path produced no hop at all before its deadline: try the
+                    // TTL-stepped ping fallback before giving up, exactly as a rejected
+                    // binary does below. A partial trace keeps the timeout line instead.
+                    pingSteppedTraceroute(target)
+                    return@launch
+                }
                 if (timedOut) {
                     withContext(Dispatchers.Main) {
                         tracerouteLines = tracerouteLines + "Traceroute timed out after ${TRACEROUTE_BINARY_TIMEOUT_MS / 1000} seconds."
@@ -14625,17 +14679,30 @@ class AppViewModel @JvmOverloads constructor(
                 withContext(Dispatchers.Main) { scanNetworkShares() }
                 return@launch
             }
-            coroutineScope {
-                shares.forEach { share ->
-                    launch {
-                        repository.getAllNetworkShares().firstOrNull { it.id == share.id }?.let {
-                            repository.updateNetworkShare(it.copy(lastStatus = "checking"))
+            checkSharesCapped(shares, markChecking = true)
+            withContext(Dispatchers.Main) { showNetworkShareMessage("Checked ${shares.size} share(s).") }
+        }
+    }
+
+    /**
+     * Checks every share, at most eight authenticated probes at a time however many are saved:
+     * each opens its own connection, and a manual refresh-all used to launch them all at once.
+     */
+    private suspend fun checkSharesCapped(shares: List<NetworkShareEntity>, markChecking: Boolean) {
+        val semaphore = Semaphore(8)
+        coroutineScope {
+            shares.forEach { share ->
+                launch {
+                    semaphore.withPermit {
+                        if (markChecking) {
+                            repository.getAllNetworkShares().firstOrNull { it.id == share.id }?.let {
+                                repository.updateNetworkShare(it.copy(lastStatus = "checking"))
+                            }
                         }
                         updateNetworkShareAvailability(share)
                     }
                 }
             }
-            withContext(Dispatchers.Main) { showNetworkShareMessage("Checked ${shares.size} share(s).") }
         }
     }
 
@@ -14656,21 +14723,7 @@ class AppViewModel @JvmOverloads constructor(
         try {
             val shares = repository.getAllNetworkShares()
             if (shares.isEmpty()) return
-            val semaphore = Semaphore(8)
-            coroutineScope {
-                shares.forEach { share ->
-                    launch {
-                        semaphore.withPermit {
-                            if (markChecking) {
-                                repository.getAllNetworkShares().firstOrNull { it.id == share.id }?.let {
-                                    repository.updateNetworkShare(it.copy(lastStatus = "checking"))
-                                }
-                            }
-                            updateNetworkShareAvailability(share)
-                        }
-                    }
-                }
-            }
+            checkSharesCapped(shares, markChecking)
         } finally {
             networkShareAvailabilityRunning = false
         }
@@ -14701,24 +14754,33 @@ class AppViewModel @JvmOverloads constructor(
                 status = "unknown"
             }
             browsable -> {
-                why = try {
-                    probeShareAuthenticated(share)
+                // Through a tunnel, dial once first and let that result classify: when the
+                // tunnel cannot carry the share or nothing answers through it, that — not an
+                // auth failure behind it — is the reason (and the tunnel-down badge below).
+                // Probing authenticated first and dialling again to classify doubled every
+                // silent-peer wait (the first-handshake redials, three timeouts per dial):
+                // a broken WireGuard peer took ~90 s to answer a check that now takes one
+                // dial sequence. Only a share the dial reached gets the authenticated probe,
+                // which is what tells a wrong password from a live share.
+                val tunnelWhy: String? = if (tunnelId == null) {
                     null
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    e.message ?: "could not sign in or list the share"
-                }
-                if (why != null && tunnelId != null) {
-                    // Keep the tunnel classification: when the tunnel itself cannot carry the
-                    // share or is down, that — not the auth failure behind it — is the reason.
+                } else {
                     try {
                         withContext(Dispatchers.IO) { ShareTunnelSockets.reach(route, share.protocol, dialled, share.port, ShareRoute.TUNNEL_CHECK_MS) }
                     } catch (e: TunnelCannotCarry) {
-                        why = e.message ?: "This tunnel cannot carry this share."
+                        e.message ?: "This tunnel cannot carry this share."
+                    }
+                }
+                why = if (tunnelId != null && tunnelWhy != null) {
+                    tunnelWhy
+                } else {
+                    try {
+                        probeShareAuthenticated(share)
+                        null
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        val message = e.message
-                        if (message != null && TunnelManager.isTunnelDown(message)) why = message
+                        e.message ?: "could not sign in or list the share"
                     }
                 }
                 status = if (why == null) "online" else "unreachable"
@@ -14764,7 +14826,24 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun probeShareAuthenticated(share: NetworkShareEntity) {
         val client = routedShareClient(share).first
         try {
-            withContext(Dispatchers.IO) { client.list(ShareClients.startPath(share, client)) }
+            val start = withContext(Dispatchers.IO) { ShareClients.startPath(share, client) }
+            try {
+                withContext(Dispatchers.IO) { client.list(start) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A missing configured starting directory is not a dead share: the server
+                // signed in and answered, it just has no such folder. Liveness is the root
+                // listing then — same authenticated connection, one more list.
+                val root = withContext(Dispatchers.IO) { client.home() }
+                if (start == root) throw e
+                try {
+                    withContext(Dispatchers.IO) { client.list(root) }
+                } catch (fallbackFailure: Exception) {
+                    if (fallbackFailure is CancellationException) throw fallbackFailure
+                    throw e
+                }
+            }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { runCatching { client.close() } }
         }
@@ -14858,8 +14937,10 @@ class AppViewModel @JvmOverloads constructor(
                         port = hit.port,
                         anonymous = true,
                         useHttps = hit.protocol == "WEBDAV" && (hit.port == 443 || hit.port == 8443),
-                        lastChecked = System.currentTimeMillis(),
-                        lastStatus = "online",
+                        // Scanned is not checked: a hit answered a scan probe, but this saved
+                        // share has not had an availability check yet, so it starts unknown.
+                        lastChecked = 0L,
+                        lastStatus = "unknown",
                     ),
                 ) {
                     invalidMessage = it
@@ -19595,12 +19676,14 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // PORT SCANNER MODULE
-    fun runPortScanner() {
+    fun runPortScanner(extraPorts: List<Int> = emptyList()) {
         val target = portScannerTarget.trim()
         if (target.isBlank()) return
-        val ports = portScannerRange
+        // [extraPorts] join this run only (a scan's already-found ports); the field the user
+        // typed is never rewritten by a one-off run.
+        val ports = (portScannerRange
             .split(",")
-            .mapNotNull { it.trim().toIntOrNull() }
+            .mapNotNull { it.trim().toIntOrNull() } + extraPorts)
             .filter { it in 1..65535 }
             .distinct()
         if (ports.isEmpty()) return
@@ -20027,7 +20110,10 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (runGeneration == speedTestRunGeneration) {
+                // A cancelled run's torn-down connection throws here too: that is the user
+                // stopping it, not a failure to flash on screen (the notification path
+                // already suppresses it the same way, in the finally below).
+                if (runGeneration == speedTestRunGeneration && operationId !in cancelledSpeedTestOperationIds) {
                     speedTestError = "Speed test failed: ${e.message}"
                 }
             } finally {
@@ -23121,7 +23207,12 @@ internal fun queryWhoisServer(
     trackSocket(socket)
     try {
         val connectMs = minOf(connectTimeoutMs, msUntil(deadline).toInt().coerceAtLeast(1))
-        socket.connect(java.net.InetSocketAddress(cleanWhoisServerUri(server), port), connectMs)
+        // Resolve inside the connect budget (a referral hostname can blackhole DNS past it):
+        // the abandoned-thread bound is EndpointChecks', shared with the endpoint checks.
+        val hostName = cleanWhoisServerUri(server)
+        val address = EndpointChecks.resolveBounded(hostName, connectMs.toLong())
+            ?: throw java.io.IOException("Could not resolve WHOIS server $hostName")
+        socket.connect(java.net.InetSocketAddress(address, port), connectMs)
         val out = socket.getOutputStream()
         out.write(("$target\r\n").toByteArray(Charsets.US_ASCII))
         out.flush()

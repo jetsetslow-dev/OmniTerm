@@ -480,8 +480,9 @@ private fun shareDraftFromScan(hit: NetworkShareScanHit, anonymous: Boolean): Ne
         sharePath = hit.sharePath,
         anonymous = anonymous,
         useHttps = hit.protocol == "WEBDAV" && (hit.port == 443 || hit.port == 8443),
-        lastChecked = System.currentTimeMillis(),
-        lastStatus = "online",
+        // Scanned is not checked: this draft has had no availability check yet.
+        lastChecked = 0L,
+        lastStatus = "unknown",
     )
 
 /**
@@ -1452,23 +1453,63 @@ internal fun NetworkShareDialog(
     defaultPort: (String) -> Int,
     onDismiss: () -> Unit,
     onSave: (NetworkShareEntity) -> Unit,
+    // Production wiring: the ViewModel-held draft (survives rotation; see
+    // AppViewModel.ShareDialogDraft). When [draft] is given the fields seed from it and every
+    // edit is pushed back through [onDraftChange]; [onSaveRequest] then persists the draft in
+    // the ViewModel and the dialog stays open until that answers ([saving]/[saveError] report
+    // its state). Null draft keeps the standalone behaviour the dialog tests exercise.
+    draft: AppViewModel.ShareDialogDraft? = null,
+    onDraftChange: (AppViewModel.ShareDialogDraft) -> Unit = {},
+    saving: Boolean = false,
+    saveError: String? = null,
+    onSaveRequest: (() -> Unit)? = null,
 ) {
-    var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
-    var protocol by remember(initial) { mutableStateOf(initial?.protocol ?: "SMB") }
-    var address by remember(initial) { mutableStateOf(initial?.address.orEmpty()) }
-    var portText by remember(initial) { mutableStateOf((initial?.port ?: defaultPort(protocol)).toString()) }
-    var sharePath by remember(initial) { mutableStateOf(initial?.sharePath.orEmpty()) }
-    var workgroup by remember(initial) { mutableStateOf(initial?.workgroup.orEmpty()) }
-    var username by remember(initial) { mutableStateOf(initial?.username.orEmpty()) }
-    var password by remember(initial) { mutableStateOf(initial?.password.orEmpty()) }
-    var authProfileId by remember(initial) { mutableStateOf(initial?.authProfileId) }
-    var anonymous by remember(initial) { mutableStateOf(initial?.anonymous ?: true) }
-    var useHttps by remember(initial) { mutableStateOf(initial?.useHttps ?: (protocol == "WEBDAV")) }
-    var notes by remember(initial) { mutableStateOf(initial?.notes.orEmpty()) }
-    var tunnelId by remember(initial) { mutableStateOf(initial?.tunnelId) }
-    var tunnelHost by remember(initial) { mutableStateOf(initial?.tunnelHost.orEmpty()) }
+    val seedProtocol = draft?.protocol ?: initial?.protocol ?: "SMB"
+    var name by remember { mutableStateOf(draft?.name ?: initial?.name.orEmpty()) }
+    var protocol by remember { mutableStateOf(seedProtocol) }
+    var address by remember { mutableStateOf(draft?.address ?: initial?.address.orEmpty()) }
+    var portText by remember { mutableStateOf(draft?.portText ?: (initial?.port ?: defaultPort(seedProtocol)).toString()) }
+    var sharePath by remember { mutableStateOf(draft?.sharePath ?: initial?.sharePath.orEmpty()) }
+    var workgroup by remember { mutableStateOf(draft?.workgroup ?: initial?.workgroup.orEmpty()) }
+    var username by remember { mutableStateOf(draft?.username ?: initial?.username.orEmpty()) }
+    var password by remember { mutableStateOf(draft?.password ?: initial?.password.orEmpty()) }
+    var authProfileId by remember { mutableStateOf(draft?.authProfileId ?: initial?.authProfileId) }
+    var anonymous by remember { mutableStateOf(draft?.anonymous ?: initial?.anonymous ?: true) }
+    var useHttps by remember { mutableStateOf(draft?.useHttps ?: initial?.useHttps ?: (seedProtocol == "WEBDAV")) }
+    var notes by remember { mutableStateOf(draft?.notes ?: initial?.notes.orEmpty()) }
+    var tunnelId by remember { mutableStateOf(draft?.tunnelId ?: initial?.tunnelId) }
+    var tunnelHost by remember { mutableStateOf(draft?.tunnelHost ?: initial?.tunnelHost.orEmpty()) }
     var menuExpanded by remember { mutableStateOf(false) }
-    var errorText by remember(initial) { mutableStateOf<String?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    // Mirror every edit into the ViewModel draft as it happens, so a rotation (which kills the
+    // remembers above) re-seeds from the draft instead of losing the half-typed share. The
+    // effect itself is unconditional (its keys are the fields); the draft seed it writes from
+    // is read through rememberUpdatedState, and with no draft (standalone use) it is a no-op.
+    val currentDraft by rememberUpdatedState(draft)
+    SafeLaunchedEffect(name, protocol, address, portText, sharePath, workgroup, username, password, authProfileId, anonymous, useHttps, notes, tunnelId, tunnelHost) {
+        val seed = currentDraft ?: return@SafeLaunchedEffect
+        onDraftChange(
+            AppViewModel.ShareDialogDraft(
+                editingId = seed.editingId,
+                name = name,
+                protocol = protocol,
+                address = address,
+                portText = portText,
+                sharePath = sharePath,
+                workgroup = workgroup,
+                username = username,
+                password = password,
+                authProfileId = authProfileId,
+                anonymous = anonymous,
+                useHttps = useHttps,
+                notes = notes,
+                tunnelId = tunnelId,
+                tunnelHost = tunnelHost,
+                lastChecked = seed.lastChecked,
+                lastStatus = seed.lastStatus,
+            ),
+        )
+    }
     // Why the tunnel picked cannot carry this protocol (a Cloudflare Access tunnel and an SMB share).
     val tunnelProblem = tunnelId?.let { id -> tunnels.firstOrNull { it.id == id } }
         ?.let { ShareRoute.cannotCarry(protocol, it.kind, it.name) }
@@ -3150,13 +3191,19 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
                 if (hasRunningTransfers) {
                     TextButton(
                         onClick = { confirmCancelAllTransfers = true },
-                        modifier = Modifier.testTag("sftp.transfers.cancelAll"),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("sftp.transfers.cancelAll").heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Text(stringResource(R.string.cancel_all), fontSize = 11.sp, color = OmniTheme.status.warn)
                     }
                 } else {
-                    Text(stringResource(R.string.clear_logs), fontSize = 11.sp, color = OmniTheme.status.error, modifier = Modifier.clickable { confirmClearTransfers = true })
+                    TextButton(
+                        onClick = { confirmClearTransfers = true },
+                        modifier = Modifier.testTag("sftp.transfers.clearLogs").heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(stringResource(R.string.clear_logs), fontSize = 11.sp, color = OmniTheme.status.error)
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))

@@ -121,12 +121,12 @@ class WakeOnLanRobolectricTest {
 
     @Test
     fun savingAnInvalidTargetReturnsTheReasonAndWritesNothing() = withModel { model, repository ->
-        val error = withContext(main) { model.addWolTarget("pc", "bad-mac", "127.0.0.1", "", 9, "") }
+        val error = withContext(main) { model.addWolTarget("pc", "bad-mac", "192.168.1.255", "", 9, "") }
         assertNotNull(error)
         assertTrue(repository.getAllWolTargets().isEmpty())
 
         val saved = withContext(main) {
-            model.addWolTarget("pc", mac, "127.0.0.1", "127.0.0.1", 9, "", secureOnPassword = "A1B2C3D4E5F6")
+            model.addWolTarget("pc", mac, "192.168.1.255", "127.0.0.1", 9, "", secureOnPassword = "A1B2C3D4E5F6")
         }
         assertNull(saved)
         withTimeout(5_000) {
@@ -137,7 +137,7 @@ class WakeOnLanRobolectricTest {
 
         // An invalid edit is refused the same way, and the stored target is untouched.
         val editError = withContext(main) {
-            model.updateWolTarget(stored, "pc", mac, "127.0.0.1", "", 9, "", secureOnPassword = "a1b2")
+            model.updateWolTarget(stored, "pc", mac, "192.168.1.255", "", 9, "", secureOnPassword = "a1b2")
         }
         assertNotNull(editError)
         delay(300)
