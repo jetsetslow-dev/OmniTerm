@@ -78,6 +78,7 @@ class ComposeCommandTest {
             ).output
             assertTrue(output, output.contains("OMNITERM_DEPLOY_OK"))
             org.junit.Assert.assertEquals(yaml, File(path).readText())
+            assertTrue("the backup is removed once the deploy succeeds", !File("$path.omniterm.bak").exists())
             assertTrue(File(dir, "calls").readText().contains("up -d"))
         } finally {
             dir.deleteRecursively()
@@ -93,6 +94,7 @@ class ComposeCommandTest {
         assertTrue("prefers podman-compose when Podman is the usable runtime", cmd.indexOf("grep -qi podman") < cmd.indexOf("docker-compose"))
         assertTrue("validates with config before swapping", cmd.contains("config > /dev/null"))
         assertTrue("backs up the live file", cmd.contains(".omniterm.bak"))
+        assertTrue("removes the backup after a successful deploy", cmd.contains("rm -f '$path.omniterm.bak'"))
         assertTrue("restores on failure", cmd.contains("restoring previous compose file"))
         assertTrue("emits success sentinel", cmd.contains("OMNITERM_DEPLOY_OK"))
         // Operates on the EXACT absolute file via -f, never a guessed relative name.

@@ -479,11 +479,14 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                         StackActionRow(
                             stack = stack,
                             actions = STACK_READ_ONLY_ACTIONS,
-                            onAction = { action -> viewModel.dockerStackAction(stack.name, stack.workingDir, stack.configFiles, action, runtime = stack.runtime) },
+                            onAction = { action -> viewModel.dockerStackAction(stack.name, stack.workingDir, stack.configFiles, action, runtime = stack.runtime, expectedServerId = host) },
                         )
                         StackActionRow(
                             stack = stack,
                             actions = STACK_MUTATING_ACTIONS,
+                            // A running action-panel job would be cancelled by a second tap's
+                            // stream; mutating buttons wait for it, read-only ones stay live.
+                            enabled = !viewModel.actionStreamRunning,
                             onAction = { action ->
                                 // One rule for the whole row, held in StackActions.kt: anything that
                                 // changes the host warns first. DOWN is the single exemption because
@@ -494,7 +497,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                                 } else {
                                     val run = {
                                         viewModel.dockerStackAction(
-                                            stack.name, stack.workingDir, stack.configFiles, action, runtime = stack.runtime,
+                                            stack.name, stack.workingDir, stack.configFiles, action, runtime = stack.runtime, expectedServerId = host,
                                         )
                                     }
                                     val warning = stackActionConfirm(action, stack.name, stack.workingDir)
@@ -536,71 +539,32 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                         // Each service/container is an indented nested card so it visibly belongs
                         // to this stack rather than reading as one flat list.
                         if (servicesExpanded) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                              stack.services.forEach { service ->
-                                OmniCard(
-                                    modifier = Modifier.fillMaxWidth(),
-
+                            if (stack.services.size > LARGE_STACK_SERVICE_THRESHOLD) {
+                                // Past the same threshold the Compose builder virtualizes at, a
+                                // plain Column would compose every service row inside this one
+                                // lazy item (a 400-service stack froze the tab). Bound it with an
+                                // inner lazy list of fixed height instead.
+                                OverflowLazyColumn(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp).height(560.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                  StackServiceRow(
-                                    service = service,
-                                    canCompose = canCompose,
-                                    runtime = stack.runtime,
-                                    onContainerAction = { container, action ->
-                                        val hostId = viewModel.selectedServer?.id
-                                        val verb = action.replaceFirstChar { it.uppercase() }
-                                        containerConfirm.ask(
-                                            "$verb ${container.name}?",
-                                            if (action == "remove") containerConfirm.str(R.string.stop_and_remove_only_this_container)
-                                            else containerConfirm.str(R.string.only_this_container_other_containers_in, verb),
-                                            confirmLabel = verb,
-                                        ) { viewModel.dockerAction(container.id, action, stack.runtime, expectedServerId = hostId) }
-                                    },
-                                    onContainerLogs = { container -> viewModel.dockerContainerLogs(container.id, container.name, stack.runtime) },
-                                    onContainerFollow = { container -> viewModel.dockerContainerFollowLogs(container.id, container.name, stack.runtime) },
-                                    onContainerShell = { container -> viewModel.openDockerExecShell(container.id, stack.runtime) },
-                                    onLogs = { follow ->
-                                        viewModel.dockerStackServiceAction(
-                                            stack.name,
-                                            stack.workingDir,
-                                            stack.configFiles,
-                                            service.name,
-                                            if (follow) "followLogs" else "serviceLogs",
-                                            runtime = stack.runtime,
-                                        )
-                                    },
-                                    onRestart = {
-                                        val hostId = viewModel.selectedServer?.id
-                                        confirm.ask(
-                                            confirm.str(R.string.restart_2, service.name),
-                                            confirm.str(R.string.restart_all_current_containers_for_this, service.total, stack.name),
-                                            confirmLabel = confirm.str(R.string.restart),
-                                        ) { viewModel.dockerStackServiceAction(stack.name, stack.workingDir, stack.configFiles, service.name, "serviceRestart", runtime = stack.runtime, expectedServerId = hostId) }
-                                    },
-                                    onStop = {
-                                        val hostId = viewModel.selectedServer?.id
-                                        confirm.ask(
-                                            confirm.str(R.string.stop_2, service.name),
-                                            confirm.str(R.string.stop_all_current_containers_for_this, service.total, stack.name),
-                                            confirmLabel = confirm.str(R.string.stop),
-                                        ) { viewModel.dockerStackServiceAction(stack.name, stack.workingDir, stack.configFiles, service.name, "serviceStop", runtime = stack.runtime, expectedServerId = hostId) }
-                                    },
-                                    onShell = { viewModel.openDockerExecShell(service.containerId, stack.runtime) },
-                                    onScale = { scaleTarget = ScaleTarget(stack, service) },
-                                    onRemove = {
-                                        val hostId = viewModel.selectedServer?.id
-                                        confirm.ask(
-                                            confirm.str(R.string.remove_2, service.name),
-                                            confirm.str(R.string.stop_and_remove_all_current_containers, service.total, stack.name),
-                                            confirmLabel = confirm.str(R.string.remove),
-                                        ) { viewModel.dockerStackServiceAction(stack.name, stack.workingDir, stack.configFiles, service.name, "serviceRemove", runtime = stack.runtime, expectedServerId = hostId) }
-                                    },
-                                  )
+                                    items(stack.services, key = { it.name }) { service ->
+                                        StackServiceCard(viewModel, stack, service, canCompose, host, confirm, containerConfirm) {
+                                            scaleTarget = ScaleTarget(stack, service, host)
+                                        }
+                                    }
                                 }
-                              }
+                            } else {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    stack.services.forEach { service ->
+                                        StackServiceCard(viewModel, stack, service, canCompose, host, confirm, containerConfirm) {
+                                            scaleTarget = ScaleTarget(stack, service, host)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -679,8 +643,9 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
             },
             confirmButton = {
                 TextButton(
+                    enabled = !viewModel.actionStreamRunning,
                     onClick = {
-                        viewModel.dockerStackAction(stack.name, stack.workingDir, stack.configFiles, "down", removeOrphans = pendingDownRemoveOrphans, runtime = stack.runtime)
+                        viewModel.dockerStackAction(stack.name, stack.workingDir, stack.configFiles, "down", removeOrphans = pendingDownRemoveOrphans, runtime = stack.runtime, expectedServerId = host)
                         pendingDown = null
                     }
                 ) { Text(stringResource(R.string.down), color = OmniTheme.status.error) }
@@ -720,6 +685,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                             "scale",
                             replicas.trim().toIntOrNull() ?: return@TextButton,
                             runtime = target.stack.runtime,
+                            expectedServerId = target.serverId,
                         )
                         scaleTarget = null
                     }
@@ -823,11 +789,89 @@ private fun ContainerActionConfirmHost(controller: ConfirmController) {
     )
 }
 
+/** Above this many services an expanded stack renders its rows in a lazy list (see StacksView). */
+private const val LARGE_STACK_SERVICE_THRESHOLD = 40
+
+/**
+ * One expanded service's nested card: its containers' and the service's actions. Every mutating
+ * action carries [expectedServerId] — the host this list was loaded for, captured when the row
+ * composed — so a host switch between tap and confirmation refuses instead of landing the action
+ * on the newly selected host. Mutating buttons are disabled while an action-panel job runs
+ * (a second stream would cancel the first); logs and shells stay tappable.
+ */
+@Composable
+private fun StackServiceCard(
+    viewModel: AppViewModel,
+    stack: StackSummary,
+    service: StackService,
+    canCompose: Boolean,
+    expectedServerId: Int?,
+    confirm: ConfirmController,
+    containerConfirm: ConfirmController,
+    onScale: () -> Unit,
+) {
+    OmniCard(modifier = Modifier.fillMaxWidth()) {
+        StackServiceRow(
+            service = service,
+            canCompose = canCompose,
+            runtime = stack.runtime,
+            actionsEnabled = !viewModel.actionStreamRunning,
+            onContainerAction = { container, action ->
+                val verb = action.replaceFirstChar { it.uppercase() }
+                containerConfirm.ask(
+                    "$verb ${container.name}?",
+                    if (action == "remove") containerConfirm.str(R.string.stop_and_remove_only_this_container)
+                    else containerConfirm.str(R.string.only_this_container_other_containers_in, verb),
+                    confirmLabel = verb,
+                ) { viewModel.dockerAction(container.id, action, stack.runtime, expectedServerId = expectedServerId) }
+            },
+            onContainerLogs = { container -> viewModel.dockerContainerLogs(container.id, container.name, stack.runtime) },
+            onContainerFollow = { container -> viewModel.dockerContainerFollowLogs(container.id, container.name, stack.runtime) },
+            onContainerShell = { container -> viewModel.openDockerExecShell(container.id, stack.runtime) },
+            onLogs = { follow ->
+                viewModel.dockerStackServiceAction(
+                    stack.name,
+                    stack.workingDir,
+                    stack.configFiles,
+                    service.name,
+                    if (follow) "followLogs" else "serviceLogs",
+                    runtime = stack.runtime,
+                    expectedServerId = expectedServerId,
+                )
+            },
+            onRestart = {
+                confirm.ask(
+                    confirm.str(R.string.restart_2, service.name),
+                    confirm.str(R.string.restart_all_current_containers_for_this, service.total, stack.name),
+                    confirmLabel = confirm.str(R.string.restart),
+                ) { viewModel.dockerStackServiceAction(stack.name, stack.workingDir, stack.configFiles, service.name, "serviceRestart", runtime = stack.runtime, expectedServerId = expectedServerId) }
+            },
+            onStop = {
+                confirm.ask(
+                    confirm.str(R.string.stop_2, service.name),
+                    confirm.str(R.string.stop_all_current_containers_for_this, service.total, stack.name),
+                    confirmLabel = confirm.str(R.string.stop),
+                ) { viewModel.dockerStackServiceAction(stack.name, stack.workingDir, stack.configFiles, service.name, "serviceStop", runtime = stack.runtime, expectedServerId = expectedServerId) }
+            },
+            onShell = { viewModel.openDockerExecShell(service.containerId, stack.runtime) },
+            onScale = onScale,
+            onRemove = {
+                confirm.ask(
+                    confirm.str(R.string.remove_2, service.name),
+                    confirm.str(R.string.stop_and_remove_all_current_containers, service.total, stack.name),
+                    confirmLabel = confirm.str(R.string.remove),
+                ) { viewModel.dockerStackServiceAction(stack.name, stack.workingDir, stack.configFiles, service.name, "serviceRemove", runtime = stack.runtime, expectedServerId = expectedServerId) }
+            },
+        )
+    }
+}
+
 @Composable
 private fun StackServiceRow(
     service: StackService,
     canCompose: Boolean,
     runtime: String,
+    actionsEnabled: Boolean = true,
     onContainerAction: (StackContainer, String) -> Unit,
     onContainerLogs: (StackContainer) -> Unit,
     onContainerShell: (StackContainer) -> Unit,
@@ -854,7 +898,7 @@ private fun StackServiceRow(
                 Text(stringResource(R.string.ports_2, c.ports), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontFamily = OmniFonts.mono)
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     for ((action, label) in listOf("start" to "Start", "stop" to "Stop", "restart" to "Restart", "pause" to "Pause", "unpause" to "Unpause", "remove" to "Remove")) {
-                        OmniActionButton(label, onClick = { onContainerAction(c, action) }, small = true,
+                        OmniActionButton(label, onClick = { onContainerAction(c, action) }, small = true, enabled = actionsEnabled,
                             modifier = Modifier.testTag("infra.container.$runtime.${c.id}.$action"),
                             containerColor = if (action in listOf("stop", "remove")) OmniTheme.status.error else OmniTheme.status.warn)
                     }
@@ -868,12 +912,12 @@ private fun StackServiceRow(
             if (canCompose) {
                 OmniActionButton(stringResource(R.string.service_logs), onClick = { onLogs(false) }, containerColor = OmniTheme.status.info, small = true)
                 OmniActionButton(stringResource(R.string.follow_service), onClick = { onLogs(true) }, containerColor = OmniTheme.status.info, small = true)
-                OmniActionButton(stringResource(R.string.scale), onClick = onScale, containerColor = OmniTheme.status.ok, small = true)
+                OmniActionButton(stringResource(R.string.scale), onClick = onScale, containerColor = OmniTheme.status.ok, small = true, enabled = actionsEnabled)
             }
-            OmniActionButton(stringResource(R.string.restart_all), onClick = onRestart, containerColor = OmniTheme.status.warn, small = true)
+            OmniActionButton(stringResource(R.string.restart_all), onClick = onRestart, containerColor = OmniTheme.status.warn, small = true, enabled = actionsEnabled)
             OmniActionButton(stringResource(R.string.shell_2), onClick = onShell, containerColor = OmniTheme.status.accent, small = true)
-            OmniActionButton(stringResource(R.string.stop_all), onClick = onStop, containerColor = OmniTheme.status.error, small = true)
-            OmniActionButton(stringResource(R.string.remove_all), onClick = onRemove, containerColor = OmniTheme.status.error, small = true)
+            OmniActionButton(stringResource(R.string.stop_all), onClick = onStop, containerColor = OmniTheme.status.error, small = true, enabled = actionsEnabled)
+            OmniActionButton(stringResource(R.string.remove_all), onClick = onRemove, containerColor = OmniTheme.status.error, small = true, enabled = actionsEnabled)
         }
     }
 }
@@ -905,7 +949,7 @@ private data class StackService(
 
 private data class StackContainer(val id: String, val name: String, val status: String, val ports: String)
 private data class ContainerPortDetail(val container: String, val service: String, val ports: String)
-private data class ScaleTarget(val stack: StackSummary, val service: StackService)
+private data class ScaleTarget(val stack: StackSummary, val service: StackService, val serverId: Int? = null)
 
 /**
  * The top of the images and volumes lists: multi-select, remove the picked ones, prune the unused
@@ -923,6 +967,8 @@ private fun PruneListHeader(
     @StringRes pruneTitle: Int,
     @StringRes pruneMessage: Int,
     onPrune: () -> Unit,
+    // False while an action-panel job runs: prune/remove would cancel its stream.
+    mutatingEnabled: Boolean = true,
 ) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = onToggleSelecting) {
@@ -931,6 +977,7 @@ private fun PruneListHeader(
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (selecting && pickedCount > 0) {
                 Button(
+                    enabled = mutatingEnabled,
                     onClick = {
                         confirm.ask(confirm.str(removeTitle), confirm.str(removeMessage, pickedCount), confirmLabel = confirm.str(R.string.remove)) {
                             onRemovePicked()
@@ -940,6 +987,7 @@ private fun PruneListHeader(
                 ) { Text(stringResource(R.string.delete_selected)) }
             }
             Button(
+                enabled = mutatingEnabled,
                 onClick = {
                     confirm.ask(confirm.str(pruneTitle), confirm.str(pruneMessage), confirmLabel = confirm.str(R.string.prune)) { onPrune() }
                 },
@@ -998,7 +1046,8 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
                 onRemovePicked = { viewModel.removeDockerImages(picked, server) },
                 pruneTitle = R.string.prune_unused_images,
                 pruneMessage = R.string.remove_all_images_not_currently_used,
-                onPrune = viewModel::dockerPruneImages,
+                onPrune = { viewModel.dockerPruneImages(expectedServerId = server?.id) },
+                mutatingEnabled = !viewModel.actionStreamRunning,
             )
         }
         if (images.isEmpty()) {
@@ -1134,7 +1183,8 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                 onRemovePicked = { viewModel.removeDockerVolumes(picked, server) },
                 pruneTitle = R.string.prune_unused_volumes,
                 pruneMessage = R.string.remove_all_volumes_not_used_by,
-                onPrune = viewModel::dockerPruneVolumes,
+                onPrune = { viewModel.dockerPruneVolumes(expectedServerId = server?.id) },
+                mutatingEnabled = !viewModel.actionStreamRunning,
             )
         }
         if (volumes.isEmpty()) {
@@ -1180,9 +1230,10 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
                         RuntimeTag(vol.runtime)
                         OmniActionButton(
                             label = stringResource(R.string.remove),
+                            enabled = !viewModel.actionStreamRunning,
                             onClick = {
                                 confirm.ask(confirm.str(R.string.remove_volume), confirm.str(R.string.permanently_remove_volume, vol.name), confirmLabel = confirm.str(R.string.remove)) {
-                                    viewModel.dockerVolumeAction(vol.name, "remove", vol.runtime)
+                                    viewModel.dockerVolumeAction(vol.name, "remove", vol.runtime, expectedServerId = server?.id)
                                 }
                             },
                             containerColor = OmniTheme.status.error,
@@ -1200,17 +1251,20 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
 private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork>) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
+    // The host this list belongs to, for the expected-host guard on prune/remove below.
+    val server = viewModel.selectedServer
 
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Button(
+                    enabled = !viewModel.actionStreamRunning,
                     onClick = {
                         confirm.ask(
                             confirm.str(R.string.prune_unused_networks),
                             confirm.str(R.string.remove_all_networks_not_used_by),
                             confirmLabel = confirm.str(R.string.prune),
-                        ) { viewModel.dockerPruneNetworks() }
+                        ) { viewModel.dockerPruneNetworks(expectedServerId = server?.id) }
                     },
                     colors = statusButtonColors(OmniTheme.status.warn),
                 ) { Text(stringResource(R.string.prune_unused)) }
@@ -1265,9 +1319,10 @@ private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork
                         if (!isBuiltin) {
                             OmniActionButton(
                                 label = stringResource(R.string.remove),
+                                enabled = !viewModel.actionStreamRunning,
                                 onClick = {
                                     confirm.ask(confirm.str(R.string.remove_network), confirm.str(R.string.permanently_remove_network, net.name), confirmLabel = confirm.str(R.string.remove)) {
-                                        viewModel.dockerNetworkAction(net.id, "remove", net.runtime)
+                                        viewModel.dockerNetworkAction(net.id, "remove", net.runtime, expectedServerId = server?.id)
                                     }
                                 },
                                 containerColor = OmniTheme.status.error,

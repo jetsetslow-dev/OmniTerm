@@ -1516,7 +1516,7 @@
     <string name="remove_images">"Remove Images?"</string>
     <string name="permanently_remove_images">"Remove the %1$s picked images? Each picked tag is removed, and an image goes with its last tag."</string>
     <string name="prune_unused_images">"Prune Unused Images?"</string>
-    <string name="remove_all_images_not_currently_used">"Remove ALL images not currently used by a container (docker image prune -a). This may reclaim significant disk space and cannot be undone."</string>
+    <string name="remove_all_images_not_currently_used">"Remove ALL images not currently used by a container, on every container runtime present on this host (Docker and Podman are both pruned when both are installed), including tagged-but-unused images (image prune -a). This may reclaim significant disk space and cannot be undone."</string>
     <string name="prune">"Prune"</string>
     <string name="remove_image">"Remove Image?"</string>
     <string name="remove_image_tag">"Remove %1$s? Only this tag is removed; the image goes with its last tag."</string>
@@ -1529,7 +1529,7 @@
     <string name="remove_volumes">"Remove Volumes?"</string>
     <string name="permanently_remove_volumes">"Permanently remove %1$s volumes?"</string>
     <string name="prune_unused_volumes">"Prune Unused Volumes?"</string>
-    <string name="remove_all_volumes_not_used_by">"Remove ALL volumes not used by any container (volume prune). DATA WILL BE PERMANENTLY DELETED. This cannot be undone."</string>
+    <string name="remove_all_volumes_not_used_by">"Remove ALL volumes not used by any container, on every container runtime present on this host (Docker and Podman are both pruned when both are installed), including tagged-but-unused volumes (volume prune -a). DATA WILL BE PERMANENTLY DELETED. This cannot be undone."</string>
     <string name="remove_volume">"Remove Volume?"</string>
     <string name="permanently_remove_volume">"Permanently remove volume %1$s?"</string>
     <string name="prune_unused_networks">"Prune Unused Networks?"</string>

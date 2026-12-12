@@ -1299,7 +1299,8 @@ object RemoteCommands {
      *   4. Back up the current live file (if any) to `<name>.omniterm.bak`, move the temp file into
      *      place, and `up -d`.
      *   5. If `up -d` fails, restore the backup over the live file so the on-disk config matches the
-     *      still-running (old) stack, and exit non-zero so the UI reports failure.
+     *      still-running (old) stack, and exit non-zero so the UI reports failure. If it succeeds,
+     *      the backup is removed (a failed deploy's restore/move already consumed it).
      *
      * The new file's contents go to the command's stdin, byte for byte. Written into the command,
      * a large stack outgrew the longest argument a host accepts, and needed a `base64` the host
@@ -1343,7 +1344,7 @@ object RemoteCommands {
                 "-f $flagPath"
             }
             val finalFlags = if (matched) flags else "-f $replacement $flags"
-            return "$finalFlags -p ${shellQuote(project)}"
+            return "$finalFlags -p ${shellQuote(project)}$profileFlags"
         }
         val file = expandPath(composeFilePath)
         val bak = expandPath("$composeFilePath.omniterm.bak")
@@ -1385,6 +1386,10 @@ object RemoteCommands {
                 append(" && { if $IS_PODMAN_COMPOSE; then { ${removePodmanComposeOrphans("\$OT_COMPOSE $liveFlags", project)}; } 2>&1 ")
                 append("|| echo 'Some containers of removed services could not be removed.' >&2; fi; }")
             }
+            // Reached only when up succeeded (a failure above restores or removes and exits 1):
+            // the backup has done its job, so remove it — keeping it would leave stale configs,
+            // which may carry secrets, beside every stack ever redeployed.
+            append(" && rm -f $bak")
             append(" && echo 'OMNITERM_DEPLOY_OK'")
         }
     }

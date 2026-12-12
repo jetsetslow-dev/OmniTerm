@@ -11542,14 +11542,28 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     suspend fun deleteTerraformConfig(config: TerraformConfigEntity) {
-        // The remote dir holds Terraform state (which can carry secrets): deleting the
-        // config deletes it too, best-effort, while the control host is still known.
+        // The remote dir holds Terraform state (which can carry secrets): deleting the config
+        // deletes it too, while the control host is still known. Refuse while this config's own
+        // run is in flight (its state dir is in use), and fail loudly — keeping the row so the
+        // delete can be retried — when the remote cleanup cannot be done: swallowing that
+        // failure and deleting the row would orphan the state dir on the control host forever.
+        // Callers surface the thrown message (the editor's runCatching / CrashGuard tellUser).
+        check(runningTerraformConfigId != config.id) {
+            "'${config.name}' is running. Wait for the run to finish, then delete it."
+        }
         servers.value.find { it.id == config.controlHostId }?.let { control ->
-            runCatching {
-                val home = executeSshCommand(control, "pwd").trim().lines().firstOrNull()?.trim().orEmpty()
-                if (home.startsWith("/")) {
-                    executeSshCommand(control, "rm -rf ${RemoteCommands.shellQuote("$home/${remoteTfDir(config.id)}")}")
-                }
+            val home = executeSshCommand(control, "pwd").trim().lines().firstOrNull()?.trim().orEmpty()
+            check(home.startsWith("/")) {
+                "Could not tell ${control.name}'s home directory, so the Terraform state for " +
+                    "'${config.name}' was not removed. The config was kept — try deleting it again."
+            }
+            val removed = executeSshCommand(
+                control,
+                "rm -rf ${RemoteCommands.shellQuote("$home/${remoteTfDir(config.id)}")}",
+            )
+            check(!removed.startsWith("SSH Error")) {
+                "Removing the Terraform state for '${config.name}' on ${control.name} failed. " +
+                    "The config was kept — try deleting it again."
             }
         }
         repository.deleteTerraformConfig(config)
@@ -11956,6 +11970,19 @@ class AppViewModel @JvmOverloads constructor(
         downedStacks = emptyList()
     }
 
+    /**
+     * True (and says so in the action panel) when [expectedServerId] — the host the acted-on list
+     * belongs to — is no longer the selected host. A list can outlive the selection that loaded
+     * it for a frame during a host switch; without this the action would run on the new host.
+     */
+    private fun containerHostChanged(title: String, expectedServerId: Int?): Boolean {
+        if (expectedServerId != null && selectedServer?.id != expectedServerId) {
+            showActionMessage(title, "Action skipped: the host changed. Refresh and retry.")
+            return true
+        }
+        return false
+    }
+
     fun dockerAction(containerId: String, action: String, runtime: String = "", expectedServerId: Int? = null) {
         if ((expectedServerId != null && selectedServer?.id != expectedServerId) ||
             dockerContainers.none { it.id == containerId && it.runtime == runtime }) {
@@ -11965,7 +11992,8 @@ class AppViewModel @JvmOverloads constructor(
         runStreamingAction("container $action", RemoteCommands.dockerAction(containerId, action, runtime)) { loadDocker() }
     }
 
-    fun dockerVolumeAction(volumeName: String, action: String, runtime: String = "") {
+    fun dockerVolumeAction(volumeName: String, action: String, runtime: String = "", expectedServerId: Int? = null) {
+        if (containerHostChanged("volume $action", expectedServerId)) return
         runStreamingAction("volume $action", RemoteCommands.dockerVolumeAction(volumeName, action, runtime)) { loadDocker() }
     }
 
@@ -12026,19 +12054,23 @@ class AppViewModel @JvmOverloads constructor(
         runStreamingAction("volume remove", command, server = server) { loadDocker() }
     }
 
-    fun dockerNetworkAction(networkId: String, action: String, runtime: String = "") {
+    fun dockerNetworkAction(networkId: String, action: String, runtime: String = "", expectedServerId: Int? = null) {
+        if (containerHostChanged("network $action", expectedServerId)) return
         runStreamingAction("network $action", RemoteCommands.dockerNetworkAction(networkId, action, runtime)) { loadDocker() }
     }
 
-    fun dockerPruneImages() {
+    fun dockerPruneImages(expectedServerId: Int? = null) {
+        if (containerHostChanged("prune unused images", expectedServerId)) return
         runStreamingAction("prune unused images", RemoteCommands.dockerPruneImages()) { loadDocker() }
     }
 
-    fun dockerPruneVolumes() {
+    fun dockerPruneVolumes(expectedServerId: Int? = null) {
+        if (containerHostChanged("prune unused volumes", expectedServerId)) return
         runStreamingAction("prune unused volumes", RemoteCommands.dockerPruneVolumes()) { loadDocker() }
     }
 
-    fun dockerPruneNetworks() {
+    fun dockerPruneNetworks(expectedServerId: Int? = null) {
+        if (containerHostChanged("prune unused networks", expectedServerId)) return
         runStreamingAction("prune unused networks", RemoteCommands.dockerPruneNetworks()) { loadDocker() }
     }
 
@@ -12527,16 +12559,17 @@ class AppViewModel @JvmOverloads constructor(
         actionStreamRunning = false
     }
 
-    fun dockerStackAction(project: String, workingDir: String, configFiles: String, action: String, removeOrphans: Boolean = false, runtime: String = "") {
+    fun dockerStackAction(project: String, workingDir: String, configFiles: String, action: String, removeOrphans: Boolean = false, runtime: String = "", profiles: List<String> = emptyList(), expectedServerId: Int? = null) {
+        if (containerHostChanged("$project · $action", expectedServerId)) return
         if (project == "standalone" || workingDir.isBlank()) {
             showActionMessage(project, "This stack does not expose compose working directory labels, so OmniTerm cannot run compose actions for it.")
             return
         }
-        runStreamingAction("$project · $action", RemoteCommands.dockerComposeAction(project, workingDir, configFiles, action, removeOrphans = removeOrphans, runtime = runtime)) { loadDocker() }
+        runStreamingAction("$project · $action", RemoteCommands.dockerComposeAction(project, workingDir, configFiles, action, removeOrphans = removeOrphans, runtime = runtime, profiles = profiles)) { loadDocker() }
     }
 
-    fun dockerStackUpdate(project: String, workingDir: String, configFiles: String, runtime: String = "") {
-        dockerStackAction(project, workingDir, configFiles, "update", runtime = runtime)
+    fun dockerStackUpdate(project: String, workingDir: String, configFiles: String, runtime: String = "", expectedServerId: Int? = null) {
+        dockerStackAction(project, workingDir, configFiles, "update", runtime = runtime, expectedServerId = expectedServerId)
     }
 
     /**
@@ -12579,7 +12612,10 @@ class AppViewModel @JvmOverloads constructor(
      * compose's own missing-file error is confusing; a clear message + Forget is more honest.
      */
     fun bringUpDownedStack(stack: StackRegistryEntity) {
-        val srv = selectedServer ?: return
+        // The registry row knows its host: probe and bring up there, never on whichever host
+        // happens to be selected when the probe returns (the guard in dockerStackAction then
+        // refuses if the selection moved on meanwhile).
+        val srv = servers.value.find { it.id == stack.serverId } ?: selectedServer ?: return
         safeScope.launch {
             val probe = runCatching {
                 executeSshCommand(srv, RemoteCommands.composeConfigPresent(stack.workingDir, stack.configFiles))
@@ -12594,7 +12630,7 @@ class AppViewModel @JvmOverloads constructor(
                 )
                 return@launch
             }
-            dockerStackAction(stack.project, stack.workingDir, stack.configFiles, "up", runtime = stack.runtime)
+            dockerStackAction(stack.project, stack.workingDir, stack.configFiles, "up", runtime = stack.runtime, expectedServerId = stack.serverId)
         }
     }
 
@@ -12658,6 +12694,7 @@ class AppViewModel @JvmOverloads constructor(
         runtime: String = "",
         expectedServerId: Int? = activeComposeServerId,
         removeOrphans: Boolean = false,
+        profiles: List<String> = emptyList(),
         onResult: (Boolean, String) -> Unit,
     ) {
         if (expectedServerId == null || expectedServerId != selectedServerId ||
@@ -12702,6 +12739,14 @@ class AppViewModel @JvmOverloads constructor(
                 Regex("""(?m)^\s*Container\s+\S+\s+(Created|Recreated|Started|Stopped|Removed)\s*$""")
             )
                 val msg = when {
+                confirmedRunning -> listOf(
+                    "Deployed (unconfirmed): the deploy result was lost, but $project is running on ${srv.name}.",
+                    cleaned,
+                ).filter(String::isNotBlank).joinToString("\n")
+                outcomeUnknown -> listOf(
+                    "Deploy unconfirmed: the result was lost and $project could not be confirmed running on ${srv.name}. Check the stack there before redeploying.",
+                    cleaned,
+                ).filter(String::isNotBlank).joinToString("\n")
                 ok && anyContainerChanged -> cleaned.ifBlank { "Stack deployed." }
                 ok -> cleaned.ifBlank { "Stack deployed — no containers changed (config already up to date)." }
                 else -> cleaned.ifBlank { "Deploy failed." }
@@ -12720,15 +12765,15 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    fun dockerStackServiceAction(project: String, workingDir: String, configFiles: String, service: String, action: String, replicas: Int? = null, runtime: String = "", expectedServerId: Int?) {
+    fun dockerStackServiceAction(project: String, workingDir: String, configFiles: String, service: String, action: String, replicas: Int? = null, runtime: String = "", expectedServerId: Int?, profiles: List<String> = emptyList()) {
         if (expectedServerId != null && selectedServer?.id != expectedServerId) {
             showActionMessage("$project/$service", "Action skipped: the selected host changed. Refresh and retry.")
             return
         }
-        dockerStackServiceAction(project, workingDir, configFiles, service, action, replicas, runtime)
+        dockerStackServiceAction(project, workingDir, configFiles, service, action, replicas, runtime, profiles)
     }
 
-    fun dockerStackServiceAction(project: String, workingDir: String, configFiles: String, service: String, action: String, replicas: Int? = null, runtime: String = "") {
+    fun dockerStackServiceAction(project: String, workingDir: String, configFiles: String, service: String, action: String, replicas: Int? = null, runtime: String = "", profiles: List<String> = emptyList()) {
         val containerVerb = when (action) {
             "serviceRestart" -> "restart"
             "serviceStop" -> "stop"

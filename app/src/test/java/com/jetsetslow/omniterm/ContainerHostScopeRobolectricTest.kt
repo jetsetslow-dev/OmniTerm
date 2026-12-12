@@ -10,10 +10,13 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SimContainer
 import com.jetsetslow.omniterm.data.SimDockerImage
 import com.jetsetslow.omniterm.data.SimDockerVolume
+import com.jetsetslow.omniterm.data.TerraformConfigEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.ComposeStackDraft
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -182,6 +185,104 @@ class ContainerHostScopeRobolectricTest {
         assertEquals(a, model.selectedServerId)
     }
 
+    /**
+     * Every mutating container action carries the host its list belongs to: after a switch to b,
+     * an action confirmed for a's list must refuse — with the panel's skipped message — and stream
+     * nothing to either host. The same prune aimed at the selected host still runs there.
+     */
+    @Test
+    fun mutatingActionsRefuseAfterAHostSwitch() = withHosts { model, transport, a, b ->
+        withContext(main) {
+            model.selectedServerId = b
+            model.dockerVolumeAction("data", "remove", "docker", expectedServerId = a)
+            model.dockerNetworkAction("net1", "remove", "docker", expectedServerId = a)
+            model.dockerPruneImages(expectedServerId = a)
+            model.dockerPruneVolumes(expectedServerId = a)
+            model.dockerPruneNetworks(expectedServerId = a)
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "down", runtime = "docker", expectedServerId = a)
+            model.dockerStackServiceAction("web", "/srv/web", "docker-compose.yml", "svc", "scale", replicas = 2, runtime = "docker", expectedServerId = a)
+            model.dockerStackServiceAction("web", "/srv/web", "docker-compose.yml", "svc", "serviceStop", runtime = "docker", expectedServerId = a)
+        }
+        assertTrue("nothing streamed to either host", transport.streamed.isEmpty())
+        assertTrue(model.actionStreamOutput, model.actionStreamOutput.contains("Action skipped"))
+
+        withContext(main) {
+            model.selectedServerId = a
+            model.dockerPruneImages(expectedServerId = a)
+        }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        assertEquals("a.invalid", transport.streamed.single().first)
+        assertTrue(transport.streamed.single().second, "image prune" in transport.streamed.single().second)
+    }
+
+    /**
+     * Deleting a Terraform config removes its state dir on the control host first: when that
+     * cleanup cannot run, the delete is refused with a message and the row stays, so a retry
+     * once the host answers can still remove the state instead of orphaning it. With the host
+     * answering, both the dir (via `rm -rf`) and the row go.
+     */
+    @Test
+    fun terraformDeleteKeepsItsRowWhenTheRemoteCleanupFails() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val id = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        val config = checkNotNull(repository.getTerraformConfig(id))
+        // The fake answers `pwd` with "" by default: no home, so the cleanup cannot run.
+        var refused = false
+        try {
+            model.deleteTerraformConfig(config)
+        } catch (e: IllegalStateException) {
+            refused = true
+        }
+        assertTrue("the delete was refused where the UI can surface it", refused)
+        assertTrue("the row survives for a retry", repository.getTerraformConfig(id) != null)
+
+        transport.pwdHome = "/home/fixture"
+        model.deleteTerraformConfig(config)
+        assertTrue("the row goes once the state dir was removed", repository.getTerraformConfig(id) == null)
+    }
+
+    /**
+     * A deploy whose `OMNITERM_DEPLOY_OK` sentinel never arrives (lost with the connection)
+     * is not a flat failure when the project is in fact running: the read-back finds it and
+     * the outcome says so, unconfirmed. A real remote failure (non-zero exit) still reports
+     * its own error text and never reaches the read-back.
+     */
+    @Test
+    fun aDeployWhoseSentinelWasLostIsUnconfirmedWhenTheStackRuns() = withHosts { model, transport, a, _ ->
+        transport.deployOutput = " Container web-1 Started"
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+        withContext(main) { model.beginComposeDraft(ComposeStackDraft(projectName = "web")) }
+        val deployed = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            model.deployComposeStack(
+                "/srv/web/docker-compose.yml", "web", "services: {}\n",
+                workingDir = "/srv/web", configFiles = "docker-compose.yml", runtime = "docker", expectedServerId = a,
+            ) { ok, out -> deployed.complete(ok to out) }
+        }
+        val (ok, msg) = withTimeout(5_000) { deployed.await() }
+        assertTrue(msg, ok)
+        assertTrue(msg, msg.contains("unconfirmed"))
+    }
+
+    @Test
+    fun aDeployTheRemoteRejectedStillReportsFailure() = withHosts { model, transport, a, _ ->
+        transport.deployOutput = "SSH Error: command failed (1): VALIDATION FAILED — stack unchanged:"
+        withContext(main) { model.beginComposeDraft(ComposeStackDraft(projectName = "web")) }
+        val deployed = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            model.deployComposeStack(
+                "/srv/web/docker-compose.yml", "web", "services: {}\n",
+                workingDir = "/srv/web", configFiles = "docker-compose.yml", runtime = "docker", expectedServerId = a,
+            ) { ok, out -> deployed.complete(ok to out) }
+        }
+        val (ok, msg) = withTimeout(5_000) { deployed.await() }
+        assertFalse(msg, ok)
+        assertTrue(msg, msg.contains("VALIDATION FAILED"))
+        assertFalse(msg, msg.contains("unconfirmed"))
+    }
+
     private lateinit var main: CoroutineDispatcher
 
     private fun withHosts(body: suspend (AppViewModel, HostTransport, Int, Int) -> Unit) = runBlocking {
@@ -216,11 +317,20 @@ class ContainerHostScopeRobolectricTest {
         @Volatile var volumes = ""
         /** What the host answers when asked which removed images are left and who uses them. */
         @Volatile var imageUsers = ""
+        /** What `pwd` answers (the control host's home); blank when the host cannot be told apart. */
+        @Volatile var pwdHome = ""
+        /** What `DOCKER_PS` answers, for the deploy read-back. */
+        @Volatile var psOutput = ""
+        /** What the deploy script answers (its command carries the success sentinel's name). */
+        @Volatile var deployOutput = ""
         val streamed = CopyOnWriteArrayList<Pair<String, String>>()
 
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = when {
             command == RemoteCommands.DOCKER_VOLUMES -> volumes
+            command == RemoteCommands.DOCKER_PS -> psOutput
+            command == "pwd" -> pwdHome
             RemoteCommands.IMAGE_LEFT_MARK in command -> imageUsers
+            "OMNITERM_DEPLOY_OK" in command -> deployOutput
             else -> ""
         }
 
