@@ -129,12 +129,22 @@ class TerminalEmulator(
     private val csiParams = StringBuilder()
     private val intermediates = StringBuilder()
     private var oscEscSeen = false
+    private val oscPayload = StringBuilder()
+    private var oscMalformed = false
     private var discardEscSeen = false
 
     private val utf8Decoder = Utf8StreamDecoder()
 
     // Answers to the remote's terminal queries, waiting for [takeReplies].
     private val replies = StringBuilder()
+
+    /**
+     * Answers OSC 10 (foreground) / OSC 11 (background) colour queries (`OSC 11 ; ?`): called
+     * with true for the background, false for the foreground, and returns packed ARGB. Null (the
+     * default) leaves such queries unanswered, as before; the UI layer sets this from the
+     * active terminal palette. Set/reset OSC colour operations are never answered this way.
+     */
+    @Volatile var colorQueryResponder: ((background: Boolean) -> Int)? = null
 
     // ─────────────────────────────────────────────────────────────────────────
     // Public API
@@ -160,6 +170,7 @@ class TerminalEmulator(
         state = State.GROUND
         csiParams.setLength(0)
         intermediates.setLength(0)
+        oscPayload.setLength(0); oscEscSeen = false; oscMalformed = false
         utf8Decoder.reset()
         replies.setLength(0)
     }
@@ -557,7 +568,7 @@ class TerminalEmulator(
     private fun escDispatch(c: Char) {
         when (c) {
             '[' -> { csiParams.setLength(0); intermediates.setLength(0); state = State.CSI }
-            ']' -> { oscEscSeen = false; state = State.OSC }
+            ']' -> { oscEscSeen = false; oscPayload.setLength(0); oscMalformed = false; state = State.OSC }
             'P', '_', '^', 'X' -> { discardEscSeen = false; state = State.DISCARD_STRING }
             'M' -> reverseIndex()
             'D' -> lineFeed()
@@ -595,13 +606,54 @@ class TerminalEmulator(
     }
 
     private fun osc(c: Char) {
-        // OSC string terminated by BEL or ST (ESC \). We ignore the payload (titles, etc.).
+        // OSC string terminated by BEL or ST (ESC \). The payload is buffered only so a colour
+        // query can be recognised (see [dispatchOscColourQuery]); titles and every other OSC
+        // payload are consumed and ignored, exactly as before. CAN/SUB cancel with no dispatch.
         when {
-            c.code == 0x07 -> state = State.GROUND          // BEL
-            oscEscSeen && c == '\\' -> state = State.GROUND // ST
-            c.code == 0x18 || c.code == 0x1A -> state = State.GROUND
-            else -> oscEscSeen = (c.code == 0x1B)           // ESC seen → maybe ST next
+            c.code == 0x07 -> { dispatchOscColourQuery(); state = State.GROUND }          // BEL
+            oscEscSeen && c == '\\' -> { dispatchOscColourQuery(); state = State.GROUND } // ST
+            c.code == 0x18 || c.code == 0x1A -> {
+                oscPayload.setLength(0); oscMalformed = false; state = State.GROUND
+            }
+            else -> {
+                if (oscEscSeen) {
+                    // ESC not followed by '\' is not ST: the byte is still consumed as OSC
+                    // text (as before), but the payload can no longer be a clean query.
+                    oscMalformed = true
+                } else if (c.code in 0x20..0x7E) {
+                    if (oscPayload.length >= MAX_CONTROL_SEQUENCE_CHARS) oscMalformed = true
+                    else oscPayload.append(c)
+                } else if (c.code != 0x1B) {
+                    oscMalformed = true // stray C0/DEL inside the string: consumed, not a query
+                }
+                oscEscSeen = (c.code == 0x1B) // ESC seen → maybe ST next
+            }
         }
+    }
+
+    /**
+     * OSC 10/11 colour queries (`11;?`, `11?`): ask [colorQueryResponder] and reply
+     * `ESC ] 11 ; rgb:RR/GG/BB BEL` (10 for the foreground) through the same bounded
+     * [reply] queue as the DA/CPR answers. A null responder, a set operation, any other OSC
+     * code and any malformed payload stay unanswered.
+     */
+    private fun dispatchOscColourQuery() {
+        val payload = oscPayload.toString()
+        val malformed = oscMalformed
+        oscPayload.setLength(0); oscMalformed = false; oscEscSeen = false
+        if (malformed) return
+        val background = when (payload) {
+            "10?", "10;?" -> false
+            "11?", "11;?" -> true
+            else -> return
+        }
+        val responder = colorQueryResponder ?: return
+        val argb = responder(background)
+        fun hex(channel: Int) = channel.toString(16).padStart(2, '0')
+        val code = if (background) 11 else 10
+        reply(
+            "\u001B]$code;rgb:${hex((argb shr 16) and 0xFF)}/${hex((argb shr 8) and 0xFF)}/${hex(argb and 0xFF)}\u0007"
+        )
     }
 
     private fun csi(c: Char) {
@@ -1445,8 +1497,12 @@ class TerminalEmulator(
         /** Tab stops kept for the columns that remain; new columns get the default every 8. */
         private fun resizedTabStops(old: BooleanArray, columns: Int) =
             BooleanArray(columns) { if (it < old.size) old[it] else it > 0 && it % 8 == 0 }
-        const val DEFAULT_FG: Int = 0xFFC8D4E8.toInt() // Nexus.textPrimary
-        const val DEFAULT_BG: Int = 0xFF000000.toInt() // Nexus.bg0 (AMOLED black)
+        // Sentinels for "no colour set" (SGR 39/49, reset): alpha 0x00, RGB of the old opaque
+        // defaults (Nexus.textPrimary / AMOLED black). No SGR path can emit alpha 0x00 — the
+        // palette and truecolour are always 0xFF — so explicit ANSI black (PALETTE_256[0],
+        // 0xFF000000) and a truecolour fg of 0xFFC8D4E8 stay distinct from the defaults.
+        const val DEFAULT_FG: Int = 0x00C8D4E8
+        const val DEFAULT_BG: Int = 0x00000000
 
         /** Standard xterm 256-colour palette (16 base + 6×6×6 cube + 24 greys). */
         val PALETTE_256: IntArray = buildPalette()

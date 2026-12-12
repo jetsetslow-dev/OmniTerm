@@ -50,6 +50,56 @@ class TerminalEmulatorTest {
         assertEquals("xyz", rowText(e, 1).trimEnd())
     }
 
+    /**
+     * The default-colour sentinels carry alpha 0x00, which no SGR path emits (palette and
+     * truecolour are always 0xFF), so explicit ANSI black / an RGB-identical truecolour stay
+     * distinct from "default" (SGR 49/39, reset) instead of colliding with it.
+     */
+    @Test
+    fun explicitBlackBackgroundAndTruecolourForegroundAreNotTheDefaults() {
+        val e = TerminalEmulator(80, 24)
+        e.feedStr("${esc}[40mX${esc}[49mY${esc}[0mZ")
+        val spans = e.snapshot().rows[0].spans
+        val x = spans.first { it.text.contains("X") }
+        val yz = spans.first { it.text.contains("Y") }
+        assertEquals(TerminalEmulator.PALETTE_256[0], x.bg)
+        assertTrue("explicit SGR 40 black must differ from the DEFAULT_BG sentinel",
+            x.bg != TerminalEmulator.DEFAULT_BG)
+        assertEquals(TerminalEmulator.DEFAULT_BG, yz.bg) // SGR 49, and reset keeps it
+        assertEquals(TerminalEmulator.DEFAULT_FG, yz.fg)
+        // Truecolour with the default fg's exact RGB (C8 D4 E8) is still not the default.
+        e.feedStr("\r${esc}[38;2;200;212;232mW")
+        val w = e.snapshot().rows[0].spans.first { it.text.contains("W") }
+        assertEquals(0xFFC8D4E8.toInt(), w.fg)
+        assertTrue(w.fg != TerminalEmulator.DEFAULT_FG)
+        assertEquals(TerminalEmulator.DEFAULT_BG, w.bg)
+    }
+
+    /** OSC 10/11 queries are answered only through the responder, in xterm's reply format. */
+    @Test
+    fun answersOscColourQueriesThroughTheResponder() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        // No responder: unanswered, as before.
+        e.feedStr("${esc}]11;?$bel")
+        assertEquals(null, e.takeReplies())
+        e.colorQueryResponder = { background -> if (background) 0xFF112233.toInt() else 0xFF445566.toInt() }
+        e.feedStr("${esc}]11;?$bel")
+        assertEquals("${esc}]11;rgb:11/22/33$bel", e.takeReplies()?.decodeToString())
+        // The no-semicolon query form, ST-terminated, split across feed chunks.
+        e.feedStr("${esc}]10")
+        assertEquals(null, e.takeReplies())
+        e.feedStr("?${esc}\\")
+        assertEquals("${esc}]10;rgb:44/55/66$bel", e.takeReplies()?.decodeToString())
+        // Set operations, other OSC codes and malformed queries stay unanswered and unprinted.
+        e.feedStr("${esc}]11;rgb:ff/00/00$bel${esc}]2;title$bel${esc}]11;?junk$bel${esc}]52;c;AAAA$bel")
+        assertEquals(null, e.takeReplies())
+        assertEquals("", rowText(e, 0))
+        e.colorQueryResponder = null
+        e.feedStr("${esc}]10;?$bel")
+        assertEquals(null, e.takeReplies())
+    }
+
     @Test
     fun unreadRepliesStayBounded() {
         val e = TerminalEmulator(80, 24)

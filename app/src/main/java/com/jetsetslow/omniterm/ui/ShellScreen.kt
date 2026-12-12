@@ -418,6 +418,25 @@ fun ShellScreen(viewModel: AppViewModel) {
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val compactIme = typingInLandscape()
     val currentSession = viewModel.currentSession
+    // OSC 10/11 color queries (TerminalEmulator.colorQueryResponder): every active session's
+    // emulator answers with the colors this theme actually draws, so a background session (not
+    // just the visible pane) replies correctly. Keyed on the palette's resolved background /
+    // foreground colors and the active session ids — currentTerminalPalette rebuilds the
+    // palette object per recomposition, so keying on it would re-arm on every recomposition —
+    // which covers both a theme switch and a newly opened session. The responder captures only
+    // those two ints: when a session leaves the list, its emulator (and the lambda it holds) is
+    // dropped with it, so no clearing on dispose is needed to avoid retaining a dead session.
+    val colorQueryPalette = currentTerminalPalette(viewModel.terminalTheme)
+    val colorQueryBgArgb = colorQueryPalette.background.toArgb()
+    val colorQueryFgArgb = colorQueryPalette.foreground.toArgb()
+    val sessionsForColorQueries = viewModel.activeSessions.toList()
+    SafeLaunchedEffect(colorQueryBgArgb, colorQueryFgArgb, sessionsForColorQueries.map { it.id }) {
+        sessionsForColorQueries.forEach { session ->
+            session.emulator.colorQueryResponder = { background ->
+                if (background) colorQueryBgArgb else colorQueryFgArgb
+            }
+        }
+    }
     // The header identifies exactly the focused terminal. Do not fall back to the other split pane
     // when the focused pane is empty; that made the top host name actively misleading.
     val headerSession = if (viewModel.isMultiSsh) {
@@ -3426,8 +3445,11 @@ private fun TerminalCanvas(
                     val bgInt = if (span.inverse) span.fg else span.bg
                     val paint = if (span.bold) boldPaint else regularPaint
                     // Cell background: theme background for the default, theme foreground for an
-                    // inverse-of-default block, raw colour otherwise. (DEFAULT_FG can't collide with
-                    // a palette value — 0xFFC8D4E8 is not in the xterm 256 table.)
+                    // inverse-of-default block, raw colour otherwise; foreground likewise (an
+                    // inverse span whose bg was the default resolves to the theme background).
+                    // The DEFAULT_* sentinels carry alpha 0x00, which no SGR path emits (palette
+                    // and truecolour are always 0xFF), so they can't collide with a real colour:
+                    // explicit black and a truecolour in the old default's RGB stay distinct.
                     val effectiveBg = when {
                         bgInt == TerminalEmulator.DEFAULT_BG -> backgroundArgb
                         bgInt == TerminalEmulator.DEFAULT_FG -> foregroundArgb
@@ -3436,6 +3458,7 @@ private fun TerminalCanvas(
                     }
                     val resolvedFg = when {
                         fgInt == TerminalEmulator.DEFAULT_FG -> foregroundArgb
+                        fgInt == TerminalEmulator.DEFAULT_BG -> backgroundArgb
                         ansiFg != null -> ansi16Index(fgInt).let { if (it >= 0) ansiFg[it] else fgInt }
                         else -> fgInt
                     }

@@ -617,6 +617,13 @@ fixtures = []
 lab_host = true
 seconds = 60
 
+[suite.terminal-theme-matrix]
+run = "E2eTerminalThemeMatrixTest"
+args = ["omniterm_e2e_terminal_theme_matrix=yes"]
+fixtures = []
+lab_host = true
+seconds = 180
+
 [suite.terminal-typing]
 run = "E2eTerminalTypingTest"
 args = ["omniterm_e2e_terminal_typing=yes", "host", "port", "second_port"]
@@ -657,7 +664,7 @@ suites = ["ping", "crash-smoke"]
 suites = ["applock-window", "crash-smoke", "app-lock-biometric-cancel-pin", "biometric-prompt-visual"]
 
 [area.theme]
-suites = ["colours", "app-surfaces", "theme-tour", "crash-smoke"]
+suites = ["colours", "app-surfaces", "theme-tour", "terminal-theme-matrix", "crash-smoke"]
 
 [area.fleet]
 suites = ["fleet-tags", "host-sort", "bulk-host-edit", "ux-screens", "crash-smoke", "automation", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet"]
