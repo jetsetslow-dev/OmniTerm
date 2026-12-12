@@ -167,6 +167,14 @@ data class ComposeStackDraft(
     // refuse to run it. Format 2.x, 3.x and the current Compose Spec are structurally identical here
     // (`version:` is obsolete and merely informative), so they need no special casing.
     var hasServicesSection: Boolean = true,
+    // Services written in flow style (`web: {image: ...}`) at the service column. The visual editor
+    // cannot represent a flow mapping, so they are never parsed as editable services — but they ARE
+    // real services, and silently hiding one (say, a database) would be worse than naming it.
+    val flowStyleServices: MutableList<String> = mutableListOf(),
+    // True when a second `---` document follows content. Both documents merge into one model here,
+    // which would corrupt edits across the boundary, so validation names it instead of offering a
+    // visual save; Raw YAML still round-trips byte-for-byte.
+    var hasMultipleDocuments: Boolean = false,
     // Non-null when editing a real on-disk file. Drives surgical (non-destructive) saves.
     var originalText: String? = null,
     // Absolute working directory of the stack being edited (empty for brand-new drafts).
@@ -288,9 +296,11 @@ private fun renameYamlKey(line: String, newKey: String): String {
     return line.substring(0, start) + (if (quote != null) "$quote$newKey$quote" else newKey) + line.substring(colon)
 }
 
-// A YAML anchor ("&name") or alias ("*name") standing alone as a line's value.
+// A YAML anchor ("&name") standing alone as a line's value.
 private val ANCHOR_ONLY = Regex("""^&\S+$""")
-private val ALIAS_ONLY = Regex("""^\*(\S+)$""")
+
+// Every alias in a merge-key value: `<<: *base` pulls one mapping in, `<<: [*a, *b]` several.
+private val ALIAS_ANY = Regex("""\*([^\s,\[\]{}]+)""")
 
 /**
  * The key of a BLOCK mapping line — `web:` or, when the author anchors it for reuse, `web: &web` —
@@ -396,6 +406,7 @@ private val TOP_ENTRY_CONFIG_KEYS = setOf(
     "ipam", "labels", "name",
 )
 
+private val FLOW_SERVICE_HEADER = Regex("""^([A-Za-z0-9][A-Za-z0-9_.-]*):\s*\{""")
 private val FLOW_EXTENDS_SERVICE = Regex("(?:^|[,{]\\s*)service\\s*:\\s*([^,}]+)")
 private val FLOW_EXTENDS_FILE = Regex("(?:^|[,{]\\s*)file\\s*:")
 private val FLOW_EXTERNAL_TRUE = Regex("(?:^|[,{]\\s*)external\\s*:\\s*true(?:\\s*[,}]|$)")
@@ -476,6 +487,13 @@ fun validateComposeDraft(draft: ComposeStackDraft, baseline: ComposeStackDraft? 
     if (!draft.hasServicesSection) {
         issues += "No services: section. This looks like the Compose v1 format, " +
             "which current Docker/Podman Compose cannot run — convert it in Raw YAML."
+    }
+    if (draft.hasMultipleDocuments) {
+        issues += "This file has more than one YAML document. The visual editor cannot edit " +
+            "across documents — use Raw YAML."
+    }
+    draft.flowStyleServices.forEach {
+        issues += "$it uses flow-style YAML, which the visual editor cannot show. Edit it in Raw YAML."
     }
     val activeServices = draft.services.filterNot { it.isCommentedOut }
     // Compose has nothing to run once every service is deleted or commented out, and the file it

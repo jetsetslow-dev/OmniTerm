@@ -84,7 +84,7 @@ fun InfraScreen(viewModel: AppViewModel) {
             }
             IconButton(
                 onClick = {
-                    if (viewModel.infraSection == INFRA_SECTION_KUBERNETES) viewModel.loadKubernetes(srv) else viewModel.loadDocker()
+                    if (viewModel.infraSection == INFRA_SECTION_KUBERNETES) viewModel.loadKubernetes(srv, refreshAll = true) else viewModel.loadDocker()
                 },
                 enabled = !refreshing,
                 modifier = Modifier.testTag("infra.reload"),
@@ -589,7 +589,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        OmniActionButton(label = stringResource(R.string.up_d), containerColor = OmniTheme.status.ok, modifier = Modifier.fillMaxWidth(), onClick = {
+                        OmniActionButton(label = stringResource(R.string.up_d), containerColor = OmniTheme.status.ok, modifier = Modifier.fillMaxWidth(), enabled = !viewModel.actionStreamRunning, onClick = {
                             confirm.ask(
                                 confirm.str(R.string.bring_up, stack.project),
                                 confirm.str(R.string.run_compose_up_d_from_containers, stack.workingDir),
@@ -675,7 +675,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
             },
             confirmButton = {
                 TextButton(
-                    enabled = replicasError == null,
+                    enabled = replicasError == null && !viewModel.actionStreamRunning,
                     onClick = {
                         viewModel.dockerStackServiceAction(
                             target.stack.name,
@@ -724,6 +724,7 @@ private fun StackActionRow(
     actions: List<Pair<String, String>>,
     onAction: (String) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     FlowRow(
         modifier = modifier.fillMaxWidth(),
@@ -733,6 +734,7 @@ private fun StackActionRow(
         actions.forEach { (action, label) ->
             OmniActionButton(
                 label = label,
+                enabled = enabled,
                 onClick = { onAction(action) },
                 containerColor = when (action) {
                     "down", "removeOrphans" -> OmniTheme.status.error
@@ -1092,6 +1094,7 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
                         }
                         OmniActionButton(
                             label = stringResource(R.string.remove),
+                            enabled = !viewModel.actionStreamRunning,
                             onClick = {
                                 val target = RemoteCommands.dockerImageRemoveTarget(img)
                                 val message = if (target == img.id) confirm.str(R.string.remove_untagged_image, img.id)

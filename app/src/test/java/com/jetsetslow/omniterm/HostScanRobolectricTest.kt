@@ -287,4 +287,37 @@ class HostScanRobolectricTest {
             assertFalse("a stopped scan is not a fresh one", model.isLanScanFresh())
         }
     }
+
+    @Test
+    fun aCompletedEmptyScanIsFreshForItsSubnetAndStaleOnAnother() = scanTest { model, main ->
+        val pings = Pings(answering = emptySet())
+        var links = listOf(LanNetwork.Link(LanNetwork.Kind.WIFI, "192.0.2.9", 29, active = true))
+        withContext(main) {
+            model.pingEngine = pings
+            model.portProbe = PortProbe { _, _, _ -> false }
+            model.hostScanSnmp = false
+            model.lanLinks = { links }
+            model.startLanScan()
+        }
+        assertTrue("finished", waitUntil(main, check = { !isLanScanInProgress && lanScanOutcome != null }, model = model))
+        withContext(main) {
+            assertEquals(LanScanOutcome.Found(0, "192.0.2.8/29"), model.lanScanOutcome)
+            assertTrue(model.hostScanResults.isEmpty())
+            assertTrue("an empty completed scan is still fresh", model.isLanScanFresh())
+            assertTrue(model.isLanScanFresh("192.0.2.8/29"))
+            assertFalse("freshness carries the subnet's identity", model.isLanScanFresh("192.0.2.16/29"))
+        }
+        val askedAfterScan = pings.asked.size
+        withContext(main) { model.refreshLanScan(force = false) }
+        assertEquals("a picker open reuses the fresh empty result", askedAfterScan, pings.asked.size)
+
+        // On another subnet the same window no longer counts: the refresh sweeps the new /29.
+        links = listOf(LanNetwork.Link(LanNetwork.Kind.WIFI, "192.0.2.17", 29, active = true))
+        withContext(main) { model.refreshLanScan(force = false) }
+        withContext(main) {
+            assertEquals(LanScanOutcome.Found(0, "192.0.2.16/29"), model.lanScanOutcome)
+            assertTrue("the new subnet was swept: ${pings.asked}", pings.asked.contains("192.0.2.17"))
+            assertTrue(model.isLanScanFresh("192.0.2.16/29"))
+        }
+    }
 }

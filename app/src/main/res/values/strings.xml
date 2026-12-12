@@ -205,6 +205,8 @@
     <string name="automation_save_failed">"Could not save. Try again."</string>
     <string name="automation_main_tf_required">"main.tf is required before saving."</string>
     <string name="automation_var_name_required">"Variable name is required when a default is set."</string>
+    <string name="automation_duplicate_task_name">"Another task already uses this name. Task names must be unique."</string>
+    <string name="automation_var_name_invalid">"Variable names must start with a letter or underscore and contain only letters, digits and underscores."</string>
     <string name="automation_var_sensitive_detail">"Keep out of plan output"</string>
     <string name="automation_variable_n">"Variable %1$d"</string>
     <string name="automation_delete_variable">"Delete variable %1$d"</string>
@@ -1580,7 +1582,8 @@
     <string name="remove_bookmark_2">"Remove bookmark"</string>
     <string name="bookmark_this_folder">"Bookmark this folder"</string>
     <string name="delete_4">"Delete \"%1$s\"?"</string>
-    <string name="deletes_this_folder_on_the_share">"Deletes this folder on the share (must be empty on most servers). This cannot be undone."</string>
+    <string name="deletes_this_folder_on_the_share">"Deletes this folder and everything in it on the share. This cannot be undone."</string>
+    <string name="deletes_this_link_on_the_share">"Deletes this symbolic link on the share (whatever it points to is not touched). This cannot be undone."</string>
     <string name="deletes_this_file_on_the_share">"Deletes this file on the share. This cannot be undone."</string>
     <string name="large_paste">"Large paste"</string>
     <string name="overwrite_existing_item_s">"Overwrite existing item(s)?"</string>
@@ -1657,6 +1660,7 @@
     <string name="send_a_wake_on_lan_magic">"Send a Wake-on-LAN magic packet to \"%1$s\" (%2$s)?"</string>
     <string name="delete_wol_target_2">"Delete WOL target?"</string>
     <string name="delete_from_wake_on_lan_targets">"Delete \"%1$s\" from Wake-on-LAN targets?"</string>
+    <string name="wol_last_woken">"Last woken %1$s"</string>
     <string name="delete_profile">"Delete profile?"</string>
     <string name="delete_credential_profile_hosts_using_it">"Delete credential profile \"%1$s\"? Hosts using it will lose these credentials."</string>
     <string name="delete_key">"Delete key?"</string>
@@ -2279,6 +2283,7 @@
     <string name="mcp_tunnel_host_gone">"The host assistants reach OmniTerm through was deleted. Pick another."</string>
     <string name="mcp_tunnel_failed">"Could not open the port on %1$s: %2$s. Trying again shortly."</string>
     <string name="mcp_host_unreachable">"Could not reach %1$s."</string>
+    <string name="mcp_run_skipped_not_shared">"Not run: no longer shared with AI assistants."</string>
     <string name="mcp_server_instructions">"OmniTerm manages the user\'s servers from their phone. Call list_hosts for host ids. host_status reads OmniTerm\'s latest metrics and alerts without touching the host. run_script and run_command wait until the user approves the run on their phone, so tell the user to check their phone when you call them."</string>
     <string name="mcp_approval_channel">"AI assistant requests"</string>
     <string name="mcp_approval_title">"%1$s wants to run something"</string>
@@ -2425,6 +2430,13 @@
     <string name="pin_setup_error">"Enter a PIN of 4 to 8 digits."</string>
     <string name="pin_setup_confirm_label">"Confirm PIN"</string>
     <string name="pin_mismatch_error">"The PINs do not match."</string>
+    <string name="current_pin">"Current PIN"</string>
+    <string name="pin_storage_unreadable">"Stored PIN could not be read on this phone. App Lock stays on."</string>
+    <string name="reset_pin_with_screen_lock">"Reset PIN with screen lock"</string>
+    <string name="authenticate_to_reset_pin">"Authenticate to reset your PIN"</string>
+    <string name="pin_reset_no_screen_lock">"Set a screen lock in Android settings, then reopen OmniTerm to reset your PIN."</string>
+    <string name="device_credential_unavailable">"Screen lock is not available on this phone right now."</string>
+    <string name="authentication_failed">"Authentication did not complete. Try again."</string>
     <string name="alert_severity">"Severity"</string>
     <string name="alert_severity_critical">"CRITICAL"</string>
     <string name="alert_severity_warning">"WARNING"</string>

@@ -387,6 +387,14 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
         val shown = if (values.isEmpty()) cmd else ScriptParams.preview(cmd, values)
         val danger = fleetCommandDangerWarning(shown)
         val plural = if (targets.size == 1) "" else "s"
+        // A restricted script keeps hosts it has not probed yet (ScriptFilters), unchecked
+        // against its target: name them here, as offline picks are named, so the user sees
+        // the risk before confirming. Execution is unchanged: they were picked by hand.
+        val unprobed = if (mismatchedScript != null && !scriptTargetsAnyHost(mismatchedScript)) {
+            targets.filter { viewModel.knownOs(it).isBlank() }
+        } else {
+            emptyList()
+        }
         // A retry runs as its run did, whatever the switches say now.
         val sudo = retry?.sudo ?: viewModel.broadcastSudo
         val inTmux = retry?.inTmux ?: (viewModel.broadcastInTmux && !sudo)
@@ -457,7 +465,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             if (retry != null) {
                 viewModel.retryFailedBroadcastHosts(targets.map { it.id })
             } else {
-                viewModel.runFleetPush(targets.map { it.id })
+                viewModel.runFleetPush(targets.map { it.id }, targets.associate { it.id to HostDisplay.name(it) })
                 showPush = false
                 viewModel.clearFleetPushPick()
             }

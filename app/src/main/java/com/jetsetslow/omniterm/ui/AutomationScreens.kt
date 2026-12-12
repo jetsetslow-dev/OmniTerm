@@ -977,6 +977,7 @@ private fun TaskEditorRow(
 ) {
     var pickingModule by remember { mutableStateOf(false) }
     val nameRequiredText = stringResource(R.string.automation_name_required)
+    val duplicateNameText = stringResource(R.string.automation_duplicate_task_name)
     val commandRequiredText = stringResource(R.string.automation_task_command_required)
     val destRequiredText = stringResource(R.string.automation_task_dest_required)
     val contentRequiredText = stringResource(R.string.automation_task_content_required)
@@ -1420,6 +1421,7 @@ private fun TerraformConfigEditorDialog(
     val varSummaryText = listOfNotNull(
         duplicateVarText.takeIf { duplicateVarRows.any { it } },
         blankVarNameText.takeIf { blankNameVarRows.any { it } },
+        invalidVarNameText.takeIf { invalidVarNameRows.any { it } },
     ).joinToString(" ").takeIf { it.isNotBlank() }
     val hostChanged = initial?.id?.let { it > 0 } == true && controlHostId != null &&
         controlHostId != initial.controlHostId
@@ -1593,6 +1595,7 @@ private fun TerraformConfigEditorDialog(
                         variables.forEachIndexed { index, variable ->
                             val duplicate = duplicateVarRows[index]
                             val blankName = blankNameVarRows[index]
+                            val invalidName = invalidVarNameRows[index]
                             OmniCard(Modifier.fillMaxWidth()) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
@@ -1614,13 +1617,12 @@ private fun TerraformConfigEditorDialog(
                                     label = { Text(stringResource(R.string.automation_var_name)) },
                                     placeholder = { Text(stringResource(R.string.automation_var_name)) },
                                     singleLine = true,
-                                    isError = saveAttempted && (duplicate || blankName),
-                                    supportingText = if (saveAttempted && duplicate) {
-                                        ({ Text(duplicateVarText) })
-                                    } else if (saveAttempted && blankName) {
-                                        ({ Text(blankVarNameText) })
-                                    } else {
-                                        null
+                                    isError = saveAttempted && (duplicate || blankName || invalidName),
+                                    supportingText = when {
+                                        saveAttempted && duplicate -> ({ Text(duplicateVarText) })
+                                        saveAttempted && blankName -> ({ Text(blankVarNameText) })
+                                        saveAttempted && invalidName -> ({ Text(invalidVarNameText) })
+                                        else -> null
                                     },
                                     modifier = Modifier.fillMaxWidth().testTag("automation.terraform.var.$index.name"),
                                 )
