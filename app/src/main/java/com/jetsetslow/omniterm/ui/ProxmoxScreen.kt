@@ -119,10 +119,21 @@ private fun ProxmoxServerCard(
                     Text("${server.host}:${server.port} · ${server.tokenId}", fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 OmniActionButton(stringResource(R.string.proxmox_refresh), { viewModel.refreshProxmox(server) }, small = true, enabled = view?.loading != true, loading = view?.loading == true, modifier = Modifier.testTag("proxmox.refresh.${server.id}"))
-                Spacer(Modifier.width(6.dp))
-                OmniActionButton(stringResource(R.string.edit), onEdit, small = true, modifier = Modifier.testTag("proxmox.edit.${server.id}"))
-                Spacer(Modifier.width(6.dp))
-                OmniActionButton(stringResource(R.string.delete), onDelete, small = true, containerColor = OmniTheme.status.error, modifier = Modifier.testTag("proxmox.delete.${server.id}"))
+                AutomationCardOverflowMenu(
+                    testTag = "proxmox.actions.${server.id}",
+                    actions = listOf(
+                        AutomationCardAction(
+                            label = stringResource(R.string.edit),
+                            testTag = "proxmox.edit.${server.id}",
+                            onClick = onEdit,
+                        ),
+                        AutomationCardAction(
+                            label = stringResource(R.string.delete),
+                            testTag = "proxmox.delete.${server.id}",
+                            onClick = onDelete,
+                        ),
+                    ),
+                )
             }
             DeviceAlertsLine(viewModel, AlertSubjects.proxmox(server.id), "proxmox.alerts.${server.id}")
             val untrusted = view?.untrusted

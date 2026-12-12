@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -162,10 +161,21 @@ private fun SnmpDeviceCard(
                     )
                 }
                 OmniActionButton(stringResource(R.string.snmp_poll), onPoll, small = true, enabled = !polling, loading = polling, modifier = Modifier.testTag("snmp.poll.${device.id}"))
-                Spacer(Modifier.width(6.dp))
-                OmniActionButton(stringResource(R.string.edit), onEdit, small = true, modifier = Modifier.testTag("snmp.edit.${device.id}"))
-                Spacer(Modifier.width(6.dp))
-                OmniActionButton(stringResource(R.string.delete), onDelete, small = true, containerColor = OmniTheme.status.error, modifier = Modifier.testTag("snmp.delete.${device.id}"))
+                AutomationCardOverflowMenu(
+                    testTag = "snmp.actions.${device.id}",
+                    actions = listOf(
+                        AutomationCardAction(
+                            label = stringResource(R.string.edit),
+                            testTag = "snmp.edit.${device.id}",
+                            onClick = onEdit,
+                        ),
+                        AutomationCardAction(
+                            label = stringResource(R.string.delete),
+                            testTag = "snmp.delete.${device.id}",
+                            onClick = onDelete,
+                        ),
+                    ),
+                )
             }
             alerts()
             Spacer(Modifier.size(6.dp))

@@ -197,8 +197,13 @@ class E2eSnmpDevicesTest {
                 composeRule.onAllNodes(hasTestTag("snmp.alerts.${v2c.id}") and hasText(DeviceChecks.SNMP_INTERFACE_DOWN, substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
 
-            // Delete asks first, and takes its rules, incidents and their notifications with it.
-            composeRule.onNodeWithTag("snmp.delete.${v2c.id}").performScrollTo().performClick()
+            // Delete asks first (through the card's overflow menu), and takes its rules,
+            // incidents and their notifications with it.
+            composeRule.onNodeWithTag("snmp.actions.${v2c.id}").performScrollTo().performClick()
+            await("delete in the overflow menu", 10_000) {
+                composeRule.onAllNodes(hasTestTag("snmp.delete.${v2c.id}")).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("snmp.delete.${v2c.id}").performClick()
             composeRule.onNodeWithTag("snmp.delete.confirm").performClick()
             await("v2c device deleted", 10_000) { vm.snmpDevices.value.none { it.id == v2c.id } }
             assertTrue(mine().map { it.name } == listOf("$PREFIX v3"))

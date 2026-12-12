@@ -2041,11 +2041,21 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                 )
             }
 
-            // An offline host keeps its draft here, so the user can come back to it once it is up.
-            // Found in the collected list so the note and Deploy follow the host going offline and
-            // coming back; [AppViewModel.selectedServer] reads the list once and never updated them.
-            val host = servers.find { it.id == viewModel.selectedServerId }
-            val hostOnline = host != null && viewModel.isPickableHost(host)
+            Spacer(Modifier.height(32.dp))
+        }
+
+        // Deploy stays pinned below the scrolling form, so it is reachable from anywhere in the
+        // form instead of only at its end; the surrounding scaffold's imePadding keeps the footer
+        // above the keyboard, and so does this footer's own imePadding when hosted elsewhere.
+        // An offline host keeps its draft here, so the user can come back to it once it is up.
+        // Found in the collected list so the note and Deploy follow the host going offline and
+        // coming back; [AppViewModel.selectedServer] reads the list once and never updated them.
+        val host = servers.find { it.id == viewModel.selectedServerId }
+        val hostOnline = host != null && viewModel.isPickableHost(host)
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).imePadding(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             if (host != null && !hostOnline) {
                 Text(
                     stringResource(R.string.compose_host_offline_draft_kept, host.name),
@@ -2059,6 +2069,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                 containerColor = OmniTheme.status.warn,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !deploying && hostOnline,
+                loading = deploying,
                     onClick = {
                         if (viewModel.selectedServer == null) { result = false to "No host selected."; return@OmniActionButton }
                         if (!rawMode && validationIssues.isNotEmpty()) {
@@ -2101,7 +2112,6 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     }
                 },
             )
-            Spacer(Modifier.height(32.dp))
         }
     }
 
