@@ -48,12 +48,14 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,6 +77,8 @@ import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.jumpHostFields
+import com.jetsetslow.omniterm.data.missingCredentialMessage
 import com.jetsetslow.omniterm.data.SshConfigFile
 import com.jetsetslow.omniterm.data.SshConfigParser
 import kotlinx.coroutines.delay
@@ -2257,9 +2261,13 @@ fun ServersMainView(viewModel: AppViewModel) {
             showAddSheet = true
         }
     }
-    var editingServer by remember { mutableStateOf<ServerEntity?>(null) }
+    // The open edit/duplicate sheet is held by host id (saveable, so a rotation or process
+    // death reopens it) and resolved from the loaded hosts: an entity itself is not saveable.
+    var editingServerId by rememberSaveable { mutableStateOf<Int?>(null) }
     // Source host for a "Duplicate": opens the add-sheet pre-filled from it (see AddServerSheet).
-    var duplicatingFrom by remember { mutableStateOf<ServerEntity?>(null) }
+    var duplicatingFromId by rememberSaveable { mutableStateOf<Int?>(null) }
+    val editingServer = editingServerId?.let { id -> srvList.firstOrNull { it.id == id } }
+    val duplicatingFrom = duplicatingFromId?.let { id -> srvList.firstOrNull { it.id == id } }
     var selectedForActionSheet by remember { mutableStateOf<ServerEntity?>(null) }
     // A host's stored history, which needs no connection, so it opens for an offline host too.
     var historyFor by remember { mutableStateOf<ServerEntity?>(null) }
@@ -3019,11 +3027,11 @@ fun ServersMainView(viewModel: AppViewModel) {
         }
 
         editingServer?.let { s ->
-            AddServerSheet(viewModel = viewModel, serverToEdit = s) { editingServer = null }
+            AddServerSheet(viewModel = viewModel, serverToEdit = s) { editingServerId = null }
         }
 
         duplicatingFrom?.let { s ->
-            AddServerSheet(viewModel = viewModel, serverToEdit = null, prefillFrom = s) { duplicatingFrom = null }
+            AddServerSheet(viewModel = viewModel, serverToEdit = null, prefillFrom = s) { duplicatingFromId = null }
         }
 
         historyFor?.let { srv -> MetricHistoryDialog(viewModel, srv, getServerColor(srv)) { historyFor = null } }
@@ -3040,7 +3048,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         TextButton(
                             onClick = {
                                 selectedForActionSheet = null
-                                editingServer = srv
+                                editingServerId = srv.id
                             }
                         ) {
                             Icon(Icons.Filled.Edit, null)
@@ -3063,10 +3071,11 @@ fun ServersMainView(viewModel: AppViewModel) {
                         TextButton(
                             onClick = {
                                 selectedForActionSheet = null
-                                // Open a NEW-host draft pre-filled (incl. credentials) from this host.
-                                // Nothing is saved until the user confirms, so the copy is fully
-                                // independent and still passes the first-connect host-key trust gate.
-                                duplicatingFrom = srv
+                                // Open a NEW-host draft pre-filled (non-secret fields only; never
+                                // the source's passwords) from this host. Nothing is saved until
+                                // the user confirms, so the copy is fully independent and still
+                                // passes the first-connect host-key trust gate.
+                                duplicatingFromId = srv.id
                             }
                         ) {
                             Icon(Icons.Filled.ContentCopy, null)
@@ -3777,8 +3786,11 @@ fun AddServerSheet(
     val src = serverToEdit ?: prefillFrom
     val isDuplicate = serverToEdit == null && prefillFrom != null
 
-    // Form parameter captures
-    var name by remember {
+    // Form parameter captures. Non-secret fields are rememberSaveable, so a rotation or process
+    // death keeps the form instead of silently discarding it. Passwords below stay plain
+    // remember on purpose: saved instance state is persisted to disk, so a secret must never be
+    // put in it (the same reason testedOkSignature, which contains the secrets, is not saveable).
+    var name by rememberSaveable {
         mutableStateOf(
             when {
                 isDuplicate -> "${src?.name} copy"
@@ -3787,16 +3799,14 @@ fun AddServerSheet(
             },
         )
     }
-    // Non-secret fields only: host/port/username/tab survive process death and rotation.
-    // Passwords, keys and PINs below stay plain remember on purpose.
-    var host by remember { mutableStateOf(src?.host ?: prefillAddress?.host ?: "") }
-    var port by remember { mutableStateOf((src?.port ?: prefillAddress?.port ?: 22).toString()) }
-    var user by remember { mutableStateOf(src?.username ?: prefillAddress?.username ?: "") }
-    var group by remember { mutableStateOf(src?.groupName ?: "Default") }
-    var tags by remember { mutableStateOf(src?.tags.orEmpty()) }
-    var inFleet by remember { mutableStateOf(src?.inFleet ?: true) }
-    var autoRefresh by remember { mutableStateOf(src?.autoRefresh ?: true) }
-    var serverColor by remember { mutableStateOf(OmniColors.hostColorName(src?.serverColor ?: "Default")) }
+    var host by rememberSaveable { mutableStateOf(src?.host ?: prefillAddress?.host ?: "") }
+    var port by rememberSaveable { mutableStateOf((src?.port ?: prefillAddress?.port ?: 22).toString()) }
+    var user by rememberSaveable { mutableStateOf(src?.username ?: prefillAddress?.username ?: "") }
+    var group by rememberSaveable { mutableStateOf(src?.groupName ?: "Default") }
+    var tags by rememberSaveable { mutableStateOf(src?.tags.orEmpty()) }
+    var inFleet by rememberSaveable { mutableStateOf(src?.inFleet ?: true) }
+    var autoRefresh by rememberSaveable { mutableStateOf(src?.autoRefresh ?: true) }
+    var serverColor by rememberSaveable { mutableStateOf(OmniColors.hostColorName(src?.serverColor ?: "Default")) }
 
     // Existing group labels (so a typo can't silently fork a new label).
     val allServers by viewModel.servers.collectAsStateWithLifecycle()
@@ -3810,43 +3820,45 @@ fun AddServerSheet(
     }
 
     // Auth vars
-    var authType by remember { mutableStateOf(src?.authType ?: "password") } // password, key, profile
-    // Stored secrets are never loaded back into the form for an EDIT: an empty field means "keep the
-    // saved value" (or "remove it" when the matching forget* flag is set), keeping saved passwords out
-    // of the UI. For a DUPLICATE there is no saved row to fall back to, so the source's secrets ARE
-    // seeded here — that's the whole point of "reuse credentials" — and travel through addServer().
-    var password by remember { mutableStateOf(if (isDuplicate) prefillFrom.authPassword ?: "" else "") }
-    var forgetPassword by remember { mutableStateOf(false) }
-    var selectedKey by remember { mutableStateOf(src?.authKeyAlias ?: "") }
-    var selectedProfileId by remember { mutableStateOf<Int?>(src?.authProfileId) }
-    var saveProfile by remember { mutableStateOf(false) }
+    var authType by rememberSaveable { mutableStateOf(src?.authType ?: "password") } // password, key, profile
+    // Stored secrets are never loaded back into the form: an empty field on an EDIT means "keep the
+    // saved value" (or "remove it" when the matching forget* flag is set), keeping saved passwords
+    // out of the UI, and effectivePassword() falls back only to serverToEdit. A DUPLICATE therefore
+    // starts with blank secret fields (there is no row to fall back to) and the source's passwords
+    // are never loaded here, so its reveal toggle cannot expose them; the user retypes what the
+    // copy needs. Secrets stay plain remember: never saveable (see above).
+    var password by remember { mutableStateOf("") }
+    var forgetPassword by rememberSaveable { mutableStateOf(false) }
+    var selectedKey by rememberSaveable { mutableStateOf(src?.authKeyAlias ?: "") }
+    var selectedProfileId by rememberSaveable { mutableStateOf<Int?>(src?.authProfileId) }
+    var saveProfile by rememberSaveable { mutableStateOf(false) }
     val hasStoredPassword = !serverToEdit?.authPassword.isNullOrEmpty()
 
     // Advanced vars
-    var notes by remember { mutableStateOf(src?.notes ?: "") }
-    var keepAlive by remember { mutableStateOf(src?.keepAlive?.toString() ?: "30") }
-    var compression by remember { mutableStateOf(src?.sshCompression ?: false) }
-    var persistentSession by remember { mutableStateOf(src?.persistentSession ?: false) }
-    var agentForwarding by remember { mutableStateOf(src?.agentForwarding ?: false) }
-    var sudoPassword by remember { mutableStateOf(if (isDuplicate) prefillFrom.sudoPassword else "") }
-    var forgetSudoPassword by remember { mutableStateOf(false) }
+    var notes by rememberSaveable { mutableStateOf(src?.notes ?: "") }
+    var keepAlive by rememberSaveable { mutableStateOf(src?.keepAlive?.toString() ?: "30") }
+    var compression by rememberSaveable { mutableStateOf(src?.sshCompression ?: false) }
+    var persistentSession by rememberSaveable { mutableStateOf(src?.persistentSession ?: false) }
+    var agentForwarding by rememberSaveable { mutableStateOf(src?.agentForwarding ?: false) }
+    var sudoPassword by remember { mutableStateOf("") }
+    var forgetSudoPassword by rememberSaveable { mutableStateOf(false) }
     val hasStoredSudoPassword = !serverToEdit?.sudoPassword.isNullOrEmpty()
-    var proxyType by remember { mutableStateOf(src?.proxyType ?: "none") }
-    var proxyHost by remember { mutableStateOf(src?.proxyHost ?: "") }
-    var proxyPort by remember { mutableStateOf(src?.proxyPort?.takeIf { it > 0 }?.toString() ?: "") }
-    var proxyUser by remember { mutableStateOf(src?.proxyUser ?: "") }
-    var proxyPassword by remember { mutableStateOf(if (isDuplicate) prefillFrom.proxyPassword else "") }
-    var forgetProxyPassword by remember { mutableStateOf(false) }
+    var proxyType by rememberSaveable { mutableStateOf(src?.proxyType ?: "none") }
+    var proxyHost by rememberSaveable { mutableStateOf(src?.proxyHost ?: "") }
+    var proxyPort by rememberSaveable { mutableStateOf(src?.proxyPort?.takeIf { it > 0 }?.toString() ?: "") }
+    var proxyUser by rememberSaveable { mutableStateOf(src?.proxyUser ?: "") }
+    var proxyPassword by remember { mutableStateOf("") }
+    var forgetProxyPassword by rememberSaveable { mutableStateOf(false) }
     val hasStoredProxyPassword = !serverToEdit?.proxyPassword.isNullOrEmpty()
-    var proxyKeyAlias by remember { mutableStateOf(src?.proxyKeyAlias ?: "") }
+    var proxyKeyAlias by rememberSaveable { mutableStateOf(src?.proxyKeyAlias ?: "") }
     var showSavedProxyHostPicker by remember { mutableStateOf(false) }
     var proxyHostPickedId by remember { mutableStateOf<Int?>(null) }
     var showGenerateKeyForHost by remember { mutableStateOf(false) }
     var showGenerateJumpKey by remember { mutableStateOf(false) }
     var showCreateProfileForHost by remember { mutableStateOf(false) }
     var generatedForHost by remember { mutableStateOf<GeneratedKey?>(null) }
-    var tunnelId by remember { mutableStateOf(src?.tunnelId) }
-    var tunnelHost by remember { mutableStateOf(src?.tunnelHost ?: "") }
+    var tunnelId by rememberSaveable { mutableStateOf(src?.tunnelId) }
+    var tunnelHost by rememberSaveable { mutableStateOf(src?.tunnelHost ?: "") }
 
     var errorText by remember { mutableStateOf<String?>(null) }
     var savingServer by remember { mutableStateOf(false) }
@@ -3976,7 +3988,9 @@ fun AddServerSheet(
                     tags = HostTags.format(HostTags.parse(tags)),
                     serverColor = serverColor,
                     authType = authType,
-                    authPassword = effectivePassword(),
+                    // Only password sign-in stores the host's own password: switching to a
+                    // key or a profile clears whatever was typed or saved under password.
+                    authPassword = if (authType == "password") effectivePassword() else null,
                     authKeyAlias = selectedKey,
                     authProfileId = selectedProfileId,
                     notes = notes,
@@ -4051,8 +4065,12 @@ fun AddServerSheet(
 
     // After the connection check (passed, or deliberately skipped): warn about a reused address, then save.
     fun saveAfterVerification() {
+        // Warn only about the same address on the same port: another host sharing the address
+        // on a different port is a different endpoint, not a duplicate. (The identity-exact
+        // collision is still refused outright in trySave/saveUniqueServer.)
         val duplicate = allServers.firstOrNull {
-            it.id != (serverToEdit?.id ?: 0) && it.host.equals(host.trim(), ignoreCase = true)
+            it.id != (serverToEdit?.id ?: 0) && it.host.equals(host.trim(), ignoreCase = true) &&
+                it.port == port.trim().toIntOrNull()
         }
         if (serverToEdit == null && duplicate != null) confirmDuplicateHost = duplicate else saveServerDraft()
     }
@@ -4063,6 +4081,14 @@ fun AddServerSheet(
         problems.firstOrNull()?.let { problem ->
             errorText = null
             activeTab = problem.tab.ordinal
+            return
+        }
+        // The selected key/profile may have been deleted since this form (or the saved host)
+        // picked it: refuse the save naming it, on the Credentials tab. The ViewModel repeats
+        // this check against the database, so a deletion racing this form cannot slip through.
+        missingCredentialMessage(authType, selectedKey, selectedProfileId, savedKeys, savedProfiles)?.let { message ->
+            errorText = message
+            activeTab = HostEditorTab.Credentials.ordinal
             return
         }
         val candidate = ServerEntity(
@@ -4449,12 +4475,16 @@ fun AddServerSheet(
             onToggle = { id ->
                 proxyHostCandidates.find { it.id == id }?.let { candidate ->
                     proxyHostPickedId = id
-                    proxyHost = candidate.host
-                    proxyPort = candidate.port.toString()
-                    proxyUser = candidate.username
-                    proxyKeyAlias = candidate.authKeyAlias.orEmpty()
-                    // Never copy a stored password into the form. Also forget any previously
-                    // saved proxy password, so an edit does not keep it for a different jump host.
+                    // Resolve through the candidate's credential profile: a profile-auth jump
+                    // contributed a blank user and no key before. A password profile sets the
+                    // user only; its password is never copied into a form field.
+                    val fields = jumpHostFields(candidate, savedProfiles)
+                    proxyHost = fields.host
+                    proxyPort = fields.port.toString()
+                    proxyUser = fields.username
+                    proxyKeyAlias = fields.keyAlias
+                    // Also forget any previously saved proxy password, so an edit does not keep
+                    // it for a different jump host.
                     proxyPassword = ""
                     forgetProxyPassword = true
                 }

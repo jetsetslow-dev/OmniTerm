@@ -22,9 +22,18 @@ class AppRepository(private val db: AppDatabase) {
     }
 
     suspend fun saveUniqueServer(server: ServerEntity, update: Boolean = false): Long = db.withTransaction {
+        val servers = getAllServers()
+        // The editor's name label says "unique": enforce it here, inside the saving transaction
+        // (on adds and on renames alike), case-insensitively and excluding the host itself.
+        val nameClash = servers.firstOrNull {
+            it.id != server.id && it.name.trim().equals(server.name.trim(), ignoreCase = true)
+        }
+        require(nameClash == null) {
+            "A host named \"${nameClash?.name}\" already exists. Existing server unchanged."
+        }
         val profiles = getAllProfiles()
         val identity = serverIdentity(server, profiles)
-        val existing = if (identity == null) null else getAllServers().firstOrNull {
+        val existing = if (identity == null) null else servers.firstOrNull {
             it.id != server.id && serverIdentity(it, profiles) == identity
         }
         if (existing != null) {
@@ -568,7 +577,10 @@ class AppRepository(private val db: AppDatabase) {
     }
 
     private fun encryptServer(server: ServerEntity, existing: ServerEntity? = null): ServerEntity = server.copy(
-        authPassword = encryptPreserving(server.authPassword, existing?.authPassword),
+        // A host that does not sign in with its own password stores none: a key or profile host
+        // must not keep a stale password JSch could offer beside the key. A password host keeps
+        // the undecryptable-ciphertext preservation above.
+        authPassword = if (server.authType == "password") encryptPreserving(server.authPassword, existing?.authPassword) else null,
         sudoPassword = encryptPreserving(server.sudoPassword, existing?.sudoPassword) ?: "",
         proxyPassword = encryptPreserving(server.proxyPassword, existing?.proxyPassword) ?: "",
     )

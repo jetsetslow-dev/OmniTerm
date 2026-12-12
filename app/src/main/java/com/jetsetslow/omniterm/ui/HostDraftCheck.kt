@@ -31,16 +31,28 @@ internal fun hostDraftProblems(
     profileId: Int?,
     keyAlias: String,
     proxyType: String,
+    proxyHost: String,
     proxyPort: String,
 ): List<HostDraftProblem> = buildList {
     if (name.isBlank() || host.isBlank()) {
         add(HostDraftProblem(HostEditorTab.Connection, "Name and host are required.", stopsTest = host.isBlank()))
     }
+    if (host.isNotBlank() && host.trim().any { it.isWhitespace() }) {
+        add(HostDraftProblem(HostEditorTab.Connection, "Host must not contain whitespace.", stopsTest = true))
+    }
     portError(port)?.let { add(HostDraftProblem(HostEditorTab.Connection, "SSH port: $it", stopsTest = true)) }
     if (authType != "profile" && user.isBlank()) add(HostDraftProblem(HostEditorTab.Credentials, "SSH username is required."))
     if (authType == "profile" && profileId == null) add(HostDraftProblem(HostEditorTab.Credentials, "Select a credential profile."))
     if (authType == "key" && keyAlias.isBlank()) add(HostDraftProblem(HostEditorTab.Credentials, "Select a key."))
-    if (proxyType != "none" && proxyPort.isNotBlank()) {
+    if (proxyType != "none") {
+        // A named proxy with no host or port used to save and then dial directly, silently
+        // bypassing the proxy the user asked for (and Test Connection passed over the direct
+        // route). Require both, as Quick Connect does.
+        if (proxyHost.isBlank()) {
+            add(HostDraftProblem(HostEditorTab.Advanced, "Proxy host is required.", stopsTest = true))
+        } else if (proxyHost.trim().any { it.isWhitespace() }) {
+            add(HostDraftProblem(HostEditorTab.Advanced, "Proxy host must not contain whitespace.", stopsTest = true))
+        }
         portError(proxyPort)?.let { add(HostDraftProblem(HostEditorTab.Advanced, "Proxy port: $it", stopsTest = true)) }
     }
 }
@@ -48,5 +60,5 @@ internal fun hostDraftProblems(
 /** The port of a draft that [hostDraftProblems] passed. */
 internal fun checkedPort(text: String): Int = text.trim().toInt()
 
-/** A proxy port that [hostDraftProblems] passed: 0, the proxy type's default, when left blank. */
+/** A proxy port that [hostDraftProblems] passed, or 0 when no proxy is used. */
 internal fun checkedProxyPort(text: String): Int = text.trim().toIntOrNull() ?: 0

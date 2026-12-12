@@ -17,22 +17,76 @@ object HostCredentials {
         profile?.takeIf { srv.authType == "profile" && it.id == srv.authProfileId }?.username ?: srv.username
 
     suspend fun build(repository: AppRepository, srv: ServerEntity, posixShell: Boolean): SshCredentials {
+        // A proxy/jump host that is named but incomplete must fail here, visibly, instead of
+        // silently dialling the target directly (applyProxy/isJumpHostsQuietly skipped a blank
+        // proxy host or port). The form refuses to save such a host; this is the defence for
+        // rows saved before that check, imported, or restored from a backup.
+        if (srv.proxyType != "none") {
+            val proxyHost = srv.proxyHost.trim()
+            require(proxyHost.isNotEmpty() && proxyHost.none { it.isWhitespace() } && srv.proxyPort in 1..65535) {
+                "Proxy is incomplete for \"${srv.name}\": a ${srv.proxyType} proxy needs a proxy host " +
+                    "and a port 1-65535. Edit the host to complete its proxy settings."
+            }
+        }
         // Read keys and profiles from the database, never from a screen's flow: with no screen
         // collecting it, such a flow is still empty, and the private key was silently dropped,
         // which surfaced as "invalid credentials" for key and profile sign-in. Only the one key
         // (and profile) this host uses is read and decrypted, not every key on the phone.
         val profile = if (srv.authType == "profile") srv.authProfileId?.let { repository.getCredentialProfileById(it) } else null
-        val user = loginName(srv, profile)
-        var pass: String? = srv.authPassword
-        var key: SshKeyEntity? = null
-        when (srv.authType) {
-            "key" -> key = srv.authKeyAlias?.let { repository.getKeyByAlias(it) }
-            "profile" -> profile?.let { p ->
-                if (p.authType == "password") pass = p.password
-                else key = p.keyAlias?.let { repository.getKeyByAlias(it) }
+        // A host whose profile was deleted after it was saved would otherwise build blank
+        // credentials (its own, usually empty, username and no password or key) and fail with a
+        // generic sign-in error. Name the missing profile instead; deleting a profile stays
+        // allowed, so its hosts become explicitly broken-but-named, never silently.
+        if (srv.authType == "profile") {
+            requireNotNull(profile) {
+                if (srv.authProfileId != null) {
+                    "\"${srv.name}\" uses a credential profile (id ${srv.authProfileId}) that no longer exists. " +
+                        "Edit the host to choose another profile, or re-create the profile."
+                } else {
+                    "\"${srv.name}\" has no credential profile selected. Edit the host to choose one."
+                }
             }
         }
-        val proxyKey = srv.proxyKeyAlias?.let { repository.getKeyByAlias(it) }
+        val user = loginName(srv, profile)
+        // Only password sign-in carries a password of the host's own. A key host must never offer
+        // a stale typed-or-saved password alongside its key (JSch tries password auth too), and a
+        // profile host uses its profile's password only, never the host's own stored one.
+        var pass: String? = if (srv.authType == "password") srv.authPassword else null
+        var key: SshKeyEntity? = null
+        when (srv.authType) {
+            "key" -> {
+                // Same rule as the profile above: a deleted key must name itself here, not build
+                // key-less credentials that fail as a generic sign-in error.
+                val alias = requireNotNull(srv.authKeyAlias?.takeIf { it.isNotBlank() }) {
+                    "\"${srv.name}\" uses key sign-in but has no SSH key selected. Edit the host to choose a key."
+                }
+                key = requireNotNull(repository.getKeyByAlias(alias)) {
+                    "\"${srv.name}\" uses SSH key \"$alias\", which no longer exists. " +
+                        "Edit the host to choose another key, or import the key again."
+                }
+            }
+            "profile" -> profile?.let { p ->
+                if (p.authType == "password") pass = p.password
+                else {
+                    val alias = requireNotNull(p.keyAlias?.takeIf { it.isNotBlank() }) {
+                        "\"${srv.name}\" uses credential profile \"${p.profileName}\", which has no SSH key selected. " +
+                            "Edit the profile to choose a key."
+                    }
+                    key = requireNotNull(repository.getKeyByAlias(alias)) {
+                        "\"${srv.name}\" uses credential profile \"${p.profileName}\", whose SSH key \"$alias\" no longer exists. " +
+                            "Edit the profile to choose another key, or import the key again."
+                    }
+                }
+            }
+        }
+        val proxyKeyAlias = srv.proxyKeyAlias?.takeIf { it.isNotBlank() }
+        val proxyKey = proxyKeyAlias?.let { repository.getKeyByAlias(it) }
+        if (proxyKeyAlias != null) {
+            requireNotNull(proxyKey) {
+                "\"${srv.name}\" uses SSH key \"$proxyKeyAlias\" for its proxy/jump host, which no longer exists. " +
+                    "Edit the host to choose another key, or import the key again."
+            }
+        }
         // Through its tunnel, or directly on a Wi-Fi the tunnel is not needed on: decided here, for
         // every connection the app makes to the host.
         val tunnelNow = com.jetsetslow.omniterm.data.tunnel.HostRoute.tunnelNow(repository, srv.tunnelId)
@@ -55,4 +109,72 @@ object HostCredentials {
             tunnelHost = srv.tunnelHost.takeIf { tunnelNow != null }.orEmpty(),
         )
     }
+}
+
+/** Saved hosts that sign in with SSH key [keyAlias]: directly, through a credential profile that uses the key, or as a proxy/jump key. Deleting the key is allowed; the delete dialog warns with this count. */
+fun hostsUsingKeyCount(servers: List<ServerEntity>, profiles: List<CredentialProfileEntity>, keyAlias: String): Int {
+    val profileIds = profiles.filter { it.authType != "password" && it.keyAlias == keyAlias }.map { it.id }.toSet()
+    return servers.count { srv ->
+        (srv.authType == "key" && srv.authKeyAlias == keyAlias) ||
+            (srv.authType == "profile" && srv.authProfileId in profileIds) ||
+            srv.proxyKeyAlias == keyAlias
+    }
+}
+
+/** Saved hosts that sign in through credential profile [profileId]. Deleting the profile is allowed; the delete dialog warns with this count. */
+fun hostsUsingProfileCount(servers: List<ServerEntity>, profileId: Int): Int =
+    servers.count { it.authType == "profile" && it.authProfileId == profileId }
+
+/**
+ * Why sign-in chosen as [authType] with [keyAlias]/[profileId] cannot be saved against [keys]/
+ * [profiles], naming the credential that no longer exists, or null when it still does. Existence
+ * cannot be pure-checked in the form's draft check, so the host editor and the ViewModel's
+ * add/update entry points share this check on the rows they already have.
+ */
+fun missingCredentialMessage(
+    authType: String,
+    keyAlias: String?,
+    profileId: Int?,
+    keys: List<SshKeyEntity>,
+    profiles: List<CredentialProfileEntity>,
+): String? = when (authType) {
+    "key" -> {
+        val alias = keyAlias?.takeIf { it.isNotBlank() }
+        when {
+            alias == null -> "Select a key."
+            keys.none { it.alias == alias } ->
+                "The SSH key \"$alias\" no longer exists. Choose another key or import it again."
+            else -> null
+        }
+    }
+    "profile" -> when {
+        profileId == null -> "Select a credential profile."
+        profiles.none { it.id == profileId } ->
+            "The credential profile (id $profileId) no longer exists. Choose another profile or re-create it."
+        else -> null
+    }
+    else -> null
+}
+
+/** What a saved host contributes to another host's proxy/jump fields when it is picked as the jump host. */
+data class JumpHostFields(val host: String, val port: Int, val username: String, val keyAlias: String)
+
+/**
+ * [candidate]'s jump fields: its address and port, the user it signs in as (its credential
+ * profile's, when it uses one), and its key alias when it signs in with a key directly or through
+ * its profile. A password profile contributes its user only — never its password, which must not
+ * be copied into a form field — and a missing profile falls back to the candidate's own user.
+ */
+fun jumpHostFields(candidate: ServerEntity, profiles: List<CredentialProfileEntity>): JumpHostFields {
+    val profile = if (candidate.authType == "profile") {
+        profiles.firstOrNull { it.id == candidate.authProfileId }
+    } else {
+        null
+    }
+    val keyAlias = when {
+        candidate.authType == "key" -> candidate.authKeyAlias.orEmpty()
+        profile != null && profile.authType != "password" -> profile.keyAlias.orEmpty()
+        else -> ""
+    }
+    return JumpHostFields(candidate.host, candidate.port, profile?.username ?: candidate.username, keyAlias)
 }

@@ -650,9 +650,11 @@ internal data class BulkHostEdit(
             agentForwarding = agentForwarding ?: srv.agentForwarding,
         )
         if (credentialProfileId != null) {
-            edited = edited.copy(authType = "profile", authProfileId = credentialProfileId, authKeyAlias = null)
+            // The profile supplies its own credential: the host's stored password goes, so it
+            // is never offered beside the profile's.
+            edited = edited.copy(authType = "profile", authProfileId = credentialProfileId, authKeyAlias = null, authPassword = null)
         } else if (credentialKeyAlias != null) {
-            edited = edited.copy(authType = "key", authKeyAlias = credentialKeyAlias, authProfileId = null)
+            edited = edited.copy(authType = "key", authKeyAlias = credentialKeyAlias, authProfileId = null, authPassword = null)
         }
         if (tunnelTouched) {
             edited = edited.copy(tunnelId = tunnelId, tunnelHost = "")
@@ -6965,15 +6967,18 @@ class AppViewModel @JvmOverloads constructor(
                 onResult("Select a credential profile.")
                 return@launch
             }
+            // A key/profile deleted after the form (or a caller) picked it must refuse the save,
+            // naming what is missing, instead of storing a host that can never sign in.
+            missingCredentialMessage(authType, keyAlias, profileId, repository.getAllKeys(), repository.getAllProfiles())?.let { message ->
+                onResult(message)
+                return@launch
+            }
             if (repository.getAllServers().size >= hostLimit) {
                 onResult(hostLimitMessage())
                 return@launch
             }
-            val existing = repository.getServerByName(name)
-            if (existing != null) {
-                onResult("Server name must be unique.")
-                return@launch
-            }
+            // Name uniqueness is enforced inside saveUniqueServer's transaction below (case-
+            // insensitively, excluding the host itself), not by a racy name lookup here.
 
             val matchingServer = repository.findMatchingServer(ServerEntity(
                 name = name, host = host, port = port, username = username,
@@ -7002,7 +7007,7 @@ class AppViewModel @JvmOverloads constructor(
                 groupName = group?.takeIf { it.isNotBlank() } ?: "Default",
                 serverColor = serverColor,
                 authType = authType,
-                authPassword = password,
+                authPassword = if (authType == "password") password else null,
                 sudoPassword = sudoPassword,
                 authKeyAlias = keyAlias,
                 authProfileId = profileId,
@@ -9041,18 +9046,42 @@ class AppViewModel @JvmOverloads constructor(
             // The real configured SSH route is authoritative. A preliminary direct socket failure
             // can be false on filtered/multi-address networks and is invalid for proxy/jump hosts.
             var user = username
-            var pass: String? = password
+            // Only password sign-in offers the typed password: key sign-in must not offer it
+            // beside the key, and a profile supplies its own (or none, for a key profile).
+            var pass: String? = if (authType == "password") password else null
             val allKeys = repository.getAllKeys()
+            val allProfiles = if (authType == "profile") repository.getAllProfiles() else emptyList()
             var key: SshKeyEntity? = null
+            var profile: CredentialProfileEntity? = null
             when (authType) {
                 "key" -> key = allKeys.find { it.alias == keyAlias }
-                "profile" -> repository.getAllProfiles().find { it.id == profileId }?.let { p ->
+                "profile" -> allProfiles.find { it.id == profileId }?.let { p ->
+                    profile = p
                     user = p.username
                     if (p.authType == "password") pass = p.password
                     else key = allKeys.find { it.alias == p.keyAlias }
                 }
             }
             val proxyKey = proxyKeyAlias?.let { a -> allKeys.find { it.alias == a } }
+            // A deleted key/profile must fail this test naming itself, exactly as a real
+            // connection now does (HostCredentials.build), not as key-less credentials that
+            // fail with a generic sign-in error. The profile's own missing key included.
+            val missingMessage = missingCredentialMessage(authType, keyAlias, profileId, allKeys, allProfiles)
+                ?: profile?.takeIf { it.authType != "password" && key == null }?.let { p ->
+                    if (p.keyAlias.isNullOrBlank()) {
+                        "Credential profile \"${p.profileName}\" has no SSH key selected."
+                    } else {
+                        "Credential profile \"${p.profileName}\" uses SSH key \"${p.keyAlias}\", which no longer exists."
+                    }
+                }
+                ?: proxyKeyAlias?.takeIf { it.isNotBlank() && proxyKey == null }?.let { alias ->
+                    "The proxy/jump SSH key \"$alias\" no longer exists."
+                }
+            if (missingMessage != null) {
+                isTestingConnection = false
+                onResult(missingMessage)
+                return@launch
+            }
             // As a connection would go right now: directly on a Wi-Fi the tunnel is not needed on.
             val tunnelNow = HostRoute.tunnelNow(repository, tunnelId)
             val err = sshTransport.testConnection(
@@ -9318,8 +9347,29 @@ class AppViewModel @JvmOverloads constructor(
     /** True while the Terminal's Telnet sheet is open. */
     var telnetSheetOpen by mutableStateOf(false)
 
-    /** True while the Terminal's USB serial sheet is open. */
-    var serialSheetOpen by mutableStateOf(false)
+    /** Device whose USB permission answer is still awaited, and the token identifying that request. */
+    private var pendingSerialDeviceName: String? = null
+    private var pendingSerialPermissionToken: Any? = null
+
+    private var serialSheetOpenState by mutableStateOf(false)
+
+    /**
+     * True while the Terminal's USB serial sheet is open. Closing it — by Cancel, back, or a
+     * successful connect — cancels a permission request still waiting on Android's sheet, so a
+     * grant delivered afterwards cannot open a terminal the user has walked away from.
+     */
+    var serialSheetOpen: Boolean
+        get() = serialSheetOpenState
+        set(value) {
+            if (!value) cancelPendingSerialPermission()
+            serialSheetOpenState = value
+        }
+
+    private fun cancelPendingSerialPermission() {
+        pendingSerialDeviceName?.let { UsbPermissionReceiver.cancel(it) }
+        pendingSerialDeviceName = null
+        pendingSerialPermissionToken = null
+    }
 
     /** The serial settings last used, offered again next time. */
     var lastSerialSettings by mutableStateOf(SerialSettings())
@@ -9401,7 +9451,15 @@ class AppViewModel @JvmOverloads constructor(
         lastSerialSettings = settings
         safeScope.launch { repository.insertSetting(SERIAL_SETTINGS_KEY, formatSerialSettings(settings)) }
         if (!manager.hasPermission(adapter.device)) {
+            val token = Any()
+            pendingSerialDeviceName = adapter.device.deviceName
+            pendingSerialPermissionToken = token
             UsbPermissionReceiver.request(getApplication(), manager, adapter.device) { granted ->
+                // Dismissed, replaced or timed out while Android was asking: this request is no
+                // longer the pending one, so its answer (grant included) must open nothing.
+                if (pendingSerialPermissionToken !== token) return@request
+                pendingSerialDeviceName = null
+                pendingSerialPermissionToken = null
                 if (granted) {
                     connectSerial(adapter, settings, onValidationError)
                 } else {
@@ -10013,6 +10071,23 @@ class AppViewModel @JvmOverloads constructor(
         synchronized(session.emulator) {
             session.emulator.feed(
                 "\r\n\u001B[31m-- Input queue is full; excess pasted data was rejected. Wait for the connection to catch up and retry. --\u001B[0m\r\n".toByteArray()
+            )
+        }
+        TerminalSessionManager.publishTerminalSnapshot(session)
+    }
+
+    /**
+     * Input typed after control-mode init failed used to vanish with no sign: it was neither
+     * queued (init is over) nor sent. Re-post the init-failure red line — the same line
+     * [initControlModeSession] feeds when init fails — once per failure episode, so the first
+     * keystroke tells the user typing is disabled instead of swallowing it silently.
+     */
+    private fun warnControlInitFailedInput(session: ShellSession) {
+        if (session.controlInitFailureWarned) return
+        session.controlInitFailureWarned = true
+        synchronized(session.emulator) {
+            session.emulator.feed(
+                "\r\n\u001B[31m-- tmux control mode could not initialise. Input is disabled; reconnect or turn control mode off. --\u001B[0m\r\n".toByteArray()
             )
         }
         TerminalSessionManager.publishTerminalSnapshot(session)
@@ -11312,17 +11387,17 @@ class AppViewModel @JvmOverloads constructor(
                         overflowed = true
                     }
                 } else {
-                    pane = s.activePaneId
+                    val pane = s.activePaneId
+                    if (pane != null) {
+                        val batch = TmuxControlCommands.sendKeysHex(pane, bytes)
+                            .map { (it + "\n").toByteArray() }
+                        enqueueFailed = enqueueControlCommandBatch(s, batch) == null
+                    }
                 }
             }
+            if (initFailed) warnControlInitFailedInput(s)
             if (overflowed) warnTerminalInputOverflow(s, controlInit = true)
-            if (queuedDuringInit) return
-            val targetPane = pane ?: return
-            val batch = TmuxControlCommands.sendKeysHex(targetPane, bytes)
-                .map { (it + "\n").toByteArray() }
-            if (enqueueControlCommandBatch(s, batch) == null) {
-                warnTerminalInputOverflow(s)
-            }
+            if (enqueueFailed) warnTerminalInputOverflow(s)
             return
         }
         if (bytes.size <= TERMINAL_INPUT_CHUNK_BYTES) {

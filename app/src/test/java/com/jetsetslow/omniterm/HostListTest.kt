@@ -312,6 +312,20 @@ class HostListTest {
     }
 
     @Test
+    fun `bulk credential switch clears the host password, leaving credentials alone keeps it`() {
+        val srv = host(1, "alpha").copy(authType = "password", authPassword = "fixturepass123")
+
+        // Switching to a profile: the profile supplies its own credential, so the host's
+        // stored password must not survive to be offered beside it.
+        assertNull(BulkHostEdit(credentialProfileId = 7).applyTo(srv).authPassword)
+        // Switching to a key: no password is offered beside the key either.
+        assertNull(BulkHostEdit(credentialKeyAlias = "main-key").applyTo(srv).authPassword)
+        // No credential switch (the host stays on password sign-in): its password is kept.
+        assertEquals("fixturepass123", BulkHostEdit().applyTo(srv).authPassword)
+        assertEquals("fixturepass123", BulkHostEdit(groupName = "Lab").applyTo(srv).authPassword)
+    }
+
+    @Test
     fun `the ssh command names the port only when it is not 22`() {
         assertEquals("ssh admin@nas.lan", sshCommandFor(host(1, "nas"), "admin"))
         assertEquals("ssh -p 2222 root@nas.lan", sshCommandFor(host(1, "nas").copy(port = 2222), "root"))
