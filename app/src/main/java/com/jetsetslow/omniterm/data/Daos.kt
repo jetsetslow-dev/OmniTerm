@@ -585,6 +585,10 @@ interface PersistentSessionDao {
     @Query("UPDATE persistent_sessions SET serverName = :serverName WHERE serverId = :serverId")
     suspend fun renameServer(serverId: Int, serverName: String)
 
+    /** Re-keys one saved session after its tmux session was renamed on the host. */
+    @Query("UPDATE persistent_sessions SET tmuxName = :newName WHERE serverId = :serverId AND tmuxName = :oldName")
+    suspend fun rename(serverId: Int, oldName: String, newName: String)
+
     @Query("DELETE FROM persistent_sessions WHERE serverId NOT IN (:keepServerIds)")
     suspend fun deleteExceptServers(keepServerIds: List<Int>)
 }

@@ -4380,6 +4380,8 @@ class AppViewModel @JvmOverloads constructor(
     // Set when the user asks to connect to a host whose last probe found the SSH port unreachable.
     // The status can be stale, so we warn-and-confirm rather than hard-block; null = no prompt.
     var offlineConnectPromptServer by mutableStateOf<com.jetsetslow.omniterm.data.ServerEntity?>(null)
+    /** The validated custom tmux name an offline-gated connect was started with, if any. */
+    private var pendingCustomTmuxName: String? = null
     var pendingHostKeyApproval by mutableStateOf<com.jetsetslow.omniterm.data.ssh.HostKeyApprovalRequest?>(null)
 
     /** A host's sign-in questions (a one-time code) waiting for the user; [InteractiveAuthDialog] shows them. */
@@ -11043,7 +11045,7 @@ class AppViewModel @JvmOverloads constructor(
         _terminalConnectionState.value = TerminalConnectionState.Idle
     }
 
-    fun connectTerminal() {
+    fun connectTerminal(customTmuxName: String? = null) {
         val srv = selectedServer ?: return
         // Gate on the last reachability probe: if the SSH port was found unreachable, the host is
         // (very likely) offline. The probe can be stale, so warn-and-confirm instead of hard-blocking
@@ -11051,9 +11053,10 @@ class AppViewModel @JvmOverloads constructor(
         // host has actually been probed this run; an un-probed host falls through and connects.
         if (probedServerIds[srv.id] == true && srv.status == "offline" && !isTerminalConnecting) {
             offlineConnectPromptServer = srv
+            pendingCustomTmuxName = customTmuxName
             return
         }
-        connectTerminal(srv, forceDisablePersistence = false)
+        connectTerminal(srv, forceDisablePersistence = false, customTmuxName = customTmuxName)
     }
 
     /**
@@ -11063,10 +11066,17 @@ class AppViewModel @JvmOverloads constructor(
      * by default, so [selectedServerId] is set to the picked host first and the usual offline
      * gate in [connectTerminal] then applies to it.
      */
-    fun connectTerminalTo(serverId: Int) {
+    fun connectTerminalTo(serverId: Int, customTmuxName: String? = null) {
         if (servers.value.none { it.id == serverId }) return
+        // A typed name reaches the connect only validated (the picker checks availability first);
+        // an invalid one here is a programming error, and refusing is safer than sanitising it.
+        val validName = when (val v = customTmuxName?.let { RemoteCommands.validateTmuxSessionName(it) }) {
+            null -> null
+            is RemoteCommands.TmuxSessionNameValidation.Valid -> v.name
+            is RemoteCommands.TmuxSessionNameValidation.Invalid -> return
+        }
         selectedServerId = serverId
-        connectTerminal()
+        connectTerminal(validName)
     }
 
     /**
@@ -11096,10 +11106,15 @@ class AppViewModel @JvmOverloads constructor(
         // The gate now fires from the Hosts tab (the terminal hides offline hosts entirely), so a
         // confirmed force-connect has to bring the user to the terminal it just opened — but only
         // when this call actually started it (connectTerminal reports an in-flight connect).
-        if (connectTerminal(srv, forceDisablePersistence = false)) navigateTo(Screen.Shell)
+        val customName = pendingCustomTmuxName
+        pendingCustomTmuxName = null
+        if (connectTerminal(srv, forceDisablePersistence = false, customTmuxName = customName)) navigateTo(Screen.Shell)
     }
 
-    fun dismissOfflineConnectPrompt() { offlineConnectPromptServer = null }
+    fun dismissOfflineConnectPrompt() {
+        offlineConnectPromptServer = null
+        pendingCustomTmuxName = null
+    }
 
     /**
      * Launcher-shortcut / widget entry point. Resolves the host from the DB rather than the
@@ -11487,6 +11502,7 @@ class AppViewModel @JvmOverloads constructor(
         srv: ServerEntity,
         forceDisablePersistence: Boolean,
         initialCommand: String? = null,
+        customTmuxName: String? = null,
         onFinished: ((Boolean) -> Unit)? = null,
     ): Boolean {
         if (isTerminalConnecting) {
@@ -11551,6 +11567,32 @@ class AppViewModel @JvmOverloads constructor(
                         isTerminalConnecting = false
                         _terminalConnectionState.value = TerminalConnectionState.Idle
                         tmuxInstallPromptServer = srv
+                        pendingCustomTmuxName = customTmuxName
+                        return@launch
+                    }
+                }
+
+                // A typed session name is re-checked here, at create time: the picker checked it
+                // earlier, but another tmux client may have taken it since. Refusing beats letting
+                // `new-session` fail obscurely or attaching to the other client's session.
+                if (customTmuxName != null) {
+                    val refusal = when {
+                        !usePersistence ->
+                            "The tmux session name \"$customTmuxName\" was not used: this host does not keep resumable tmux sessions."
+                        else -> when (remoteTmuxSessionExists(creds, customTmuxName)) {
+                            true ->
+                                "A tmux session called \"$customTmuxName\" already exists on ${srv.name}. " +
+                                    "Attach to it instead, or pick another name; nothing was created."
+                            false -> null
+                            null ->
+                                "Could not verify that \"$customTmuxName\" is free on ${srv.name}, so no session was created under that name."
+                        }
+                    }
+                    if (refusal != null) {
+                        val failure = SshConnectionFailure.Unknown(refusal)
+                        terminalConnectionFailure = failure
+                        setConnectError(srv.id, refusal)
+                        _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                         return@launch
                     }
                 }
@@ -11561,7 +11603,9 @@ class AppViewModel @JvmOverloads constructor(
                 val shellSession = newShellSession(srv, creds, session, emulator, attemptGeneration)
                 shellSession.persistent = usePersistence
                 if (usePersistence) {
-                    shellSession.tmuxName = nextTmuxSessionName()
+                    // Blank (the usual case) keeps the auto-unique name byte-identical; a typed
+                    // name was validated and collision-checked above.
+                    shellSession.tmuxName = customTmuxName ?: nextTmuxSessionName()
                 }
 
                 // Persistent session: enter a tmux session unique to this shell so a reconnect
@@ -12863,6 +12907,136 @@ class AppViewModel @JvmOverloads constructor(
         resumePersistentSession(srv.id, name)
     }
 
+    /**
+     * Asks the host whether [rawName] may name a NEW session there: validated first (an invalid
+     * name never reaches the host), then checked against the sessions running on it. The create
+     * path checks again at connect time, since another client can take the name in between.
+     */
+    /** A typed-name availability check is running; the new-session picker shows it as busy. */
+    var tmuxNameCheckBusy by mutableStateOf(false)
+        private set
+
+    /** A host-side tmux rename is running; the rename dialog shows it as busy. */
+    var tmuxRenameBusy by mutableStateOf(false)
+        private set
+
+    fun checkTmuxNameAvailable(srv: ServerEntity, rawName: String, onResult: (TmuxNameAvailability) -> Unit) {
+        val valid = when (val v = RemoteCommands.validateTmuxSessionName(rawName)) {
+            is RemoteCommands.TmuxSessionNameValidation.Valid -> v.name
+            is RemoteCommands.TmuxSessionNameValidation.Invalid -> {
+                onResult(TmuxNameAvailability.Invalid(v.problem))
+                return
+            }
+        }
+        if (tmuxNameCheckBusy) return
+        tmuxNameCheckBusy = true
+        safeScope.launch {
+            val result = try {
+                val presence = withContext(Dispatchers.IO) {
+                    remoteTmuxSessionExists(buildCredentials(srv), valid)
+                }
+                when (presence) {
+                    true -> TmuxNameAvailability.Taken
+                    false -> TmuxNameAvailability.Available
+                    null -> TmuxNameAvailability.Unreachable(null)
+                }
+            } catch (e: CancellationException) {
+                tmuxNameCheckBusy = false
+                throw e
+            } catch (e: Exception) {
+                TmuxNameAvailability.Unreachable(e.message ?: e.javaClass.simpleName)
+            }
+            tmuxNameCheckBusy = false
+            onResult(result)
+        }
+    }
+
+    /**
+     * Renames the tmux session [oldName] on [srv] to [newName] (typed by the user) and, only once
+     * tmux confirms the new name exists, re-keys everything here that was keyed by the old one:
+     * the saved-session row, every live persistent shell for it, the retry slot, a pending-removal
+     * dialog's row and any in-flight disconnect kill. A name already taken on the host, an invalid
+     * name, or a rename tmux does not confirm (the session was killed elsewhere first, say) leaves
+     * local state exactly as it was. Works for adopted sessions too: it is only a host-side name.
+     */
+    fun renameTmuxSession(server: ServerEntity, oldName: String, newName: String, onResult: (TmuxRenameResult) -> Unit) {
+        val validNew = when (val v = RemoteCommands.validateTmuxSessionName(newName)) {
+            is RemoteCommands.TmuxSessionNameValidation.Valid -> v.name
+            is RemoteCommands.TmuxSessionNameValidation.Invalid -> {
+                onResult(TmuxRenameResult.Invalid(v.problem))
+                return
+            }
+        }
+        if (validNew == oldName) {
+            onResult(TmuxRenameResult.AlreadyNamed)
+            return
+        }
+        if (tmuxRenameBusy) {
+            onResult(TmuxRenameResult.NotConfirmed(null))
+            return
+        }
+        tmuxRenameBusy = true
+        safeScope.launch {
+            // A disconnect's in-flight kill for this session must land (or be joined past) before
+            // the rename asks about it, or the kill could end the session mid-rename: the same
+            // join a resume waits through.
+            joinInFlightTmuxKill(server.id, oldName)
+            val result: TmuxRenameResult = try {
+                val creds = buildCredentials(server)
+                // Collision first: never rename onto a name the host already uses.
+                val taken = withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, validNew) }
+                if (taken == true) {
+                    TmuxRenameResult.NameTaken
+                } else if (taken == null) {
+                    TmuxRenameResult.NotConfirmed(null)
+                } else {
+                    val reply = withContext(Dispatchers.IO) {
+                        sshTransport.exec(creds, RemoteCommands.tmuxRenameSessionCommand(oldName, validNew))
+                    }.trim()
+                    val confirmed = !reply.startsWith("SSH Error") && withContext(Dispatchers.IO) {
+                        remoteTmuxSessionExists(creds, validNew) == true
+                    }
+                    if (confirmed) {
+                        rekeyRenamedTmuxSession(server.id, oldName, validNew)
+                        TmuxRenameResult.Renamed
+                    } else {
+                        TmuxRenameResult.NotConfirmed(reply.takeIf { it.startsWith("SSH Error") })
+                    }
+                }
+            } catch (e: CancellationException) {
+                tmuxRenameBusy = false
+                throw e
+            } catch (e: Exception) {
+                TmuxRenameResult.NotConfirmed(e.message ?: e.javaClass.simpleName)
+            }
+            tmuxRenameBusy = false
+            onResult(result)
+            if (result == TmuxRenameResult.Renamed && tmuxAttachServer?.id == server.id) refreshAttachTmux()
+        }
+    }
+
+    /** Moves every local reference to ([serverId], [oldName]) onto [newName]; the host already renamed. */
+    private suspend fun rekeyRenamedTmuxSession(serverId: Int, oldName: String, newName: String) {
+        persistentSessionMutationMutex.withLock {
+            repository.renamePersistentSession(serverId, oldName, newName)
+            activeSessions.filter {
+                it.persistent && it.serverId == serverId && it.tmuxName == oldName
+            }.forEach { it.tmuxName = newName }
+            restorablePersistentSessions = repository.getPersistentSessions()
+            if (terminalTmuxRetry == HostTmuxSession(serverId, oldName)) {
+                terminalTmuxRetry = HostTmuxSession(serverId, newName)
+            }
+            savedSessionPendingRemoval?.takeIf {
+                it.serverId == serverId && it.tmuxName == oldName
+            }?.let { savedSessionPendingRemoval = it.copy(tmuxName = newName) }
+            synchronized(inFlightTmuxKills) {
+                inFlightTmuxKills.remove(HostTmuxSession(serverId, oldName))?.let { job ->
+                    inFlightTmuxKills[HostTmuxSession(serverId, newName)] = job
+                }
+            }
+        }
+    }
+
     private suspend fun remoteTmuxSessionExists(creds: SshCredentials, tmuxName: String): Boolean? {
         val out = sshTransport.exec(creds, RemoteCommands.tmuxHasSessionCommand(tmuxName)).trim()
         return parseRemoteTmuxSessionPresence(out)
@@ -13162,6 +13336,7 @@ class AppViewModel @JvmOverloads constructor(
 
     fun dismissTmuxInstallPrompt() {
         tmuxInstallPromptServer = null
+        pendingCustomTmuxName = null
         tmuxInstallOutput = null
         tmuxInstalling = false
         // Clearing the flags alone left the install running in the background — it could still
@@ -13212,8 +13387,9 @@ class AppViewModel @JvmOverloads constructor(
                 if (tmuxInstallPromptServer?.id != srv.id) return@launch
                 markTmuxVerified(srv.id)
                 tmuxInstallJob = null
+                val customName = pendingCustomTmuxName
                 dismissTmuxInstallPrompt()
-                connectTerminal(srv, forceDisablePersistence = false)
+                connectTerminal(srv, forceDisablePersistence = false, customTmuxName = customName)
             } else {
                 currentCoroutineContext().ensureActive()
                 if (tmuxInstallPromptServer?.id == srv.id) {

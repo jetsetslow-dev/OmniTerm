@@ -1255,13 +1255,82 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
                     Modifier.heightIn(max = 420.dp)
                         .verticalScrollWithIndicators(rememberScrollState()),
                 ) {
+                    OutlinedTextField(
+                        value = sessionName,
+                        onValueChange = {
+                            sessionName = it
+                            nameError = null
+                            attachOfferHostId = null
+                        },
+                        label = { Text(stringResource(R.string.new_session_name_optional)) },
+                        singleLine = true,
+                        enabled = !viewModel.tmuxNameCheckBusy,
+                        isError = nameError != null,
+                        supportingText = {
+                            Text(nameError ?: stringResource(R.string.new_session_name_blank_hint))
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("term.newSession.nameField"),
+                    )
+                    if (viewModel.tmuxNameCheckBusy) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                stringResource(R.string.tmux_name_checking, checkingHostName.orEmpty()),
+                                fontSize = 12.sp,
+                                color = chrome.mutedText,
+                            )
+                        }
+                    }
+                    hosts.firstOrNull { it.id == attachOfferHostId }?.let { offerHost ->
+                        TextButton(
+                            onClick = {
+                                onDismiss()
+                                viewModel.openAttachTmux(offerHost)
+                            },
+                            modifier = Modifier.testTag("term.newSession.attachExisting"),
+                        ) { Text(stringResource(R.string.attach_existing_tmux)) }
+                    }
                     hosts.forEach { srv ->
+                        val takenText = stringResource(R.string.tmux_name_taken, sessionName.trim(), srv.name)
+                        val checkFailedText = stringResource(R.string.tmux_name_check_failed, srv.name)
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = !viewModel.isTerminalConnecting) {
-                                    onDismiss()
-                                    viewModel.connectTerminalTo(srv.id)
+                                .clickable(enabled = !viewModel.isTerminalConnecting && !viewModel.tmuxNameCheckBusy) {
+                                    if (sessionName.isBlank()) {
+                                        onDismiss()
+                                        viewModel.connectTerminalTo(srv.id)
+                                    } else when (val v = RemoteCommands.validateTmuxSessionName(sessionName)) {
+                                        is RemoteCommands.TmuxSessionNameValidation.Invalid -> {
+                                            nameError = problemText(v.problem)
+                                            attachOfferHostId = null
+                                        }
+                                        is RemoteCommands.TmuxSessionNameValidation.Valid -> {
+                                            if (!srv.persistentSession) {
+                                                nameError = notPersistentText
+                                                attachOfferHostId = null
+                                            } else {
+                                                checkingHostName = srv.name
+                                                viewModel.checkTmuxNameAvailable(srv, v.name) { availability ->
+                                                    when (availability) {
+                                                        TmuxNameAvailability.Available -> {
+                                                            onDismiss()
+                                                            viewModel.connectTerminalTo(srv.id, v.name)
+                                                        }
+                                                        TmuxNameAvailability.Taken -> {
+                                                            nameError = takenText
+                                                            attachOfferHostId = srv.id
+                                                        }
+                                                        is TmuxNameAvailability.Invalid ->
+                                                            nameError = problemText(availability.problem)
+                                                        is TmuxNameAvailability.Unreachable ->
+                                                            nameError = checkFailedText
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 .testTag("term.newSession.host.${srv.id}")
                                 .padding(vertical = 6.dp),

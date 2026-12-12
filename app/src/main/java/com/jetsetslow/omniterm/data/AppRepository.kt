@@ -688,6 +688,8 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun deletePersistentSessionsForServer(serverId: Int) = db.persistentSessionDao().deleteForServer(serverId)
     suspend fun renamePersistentSessionsForServer(serverId: Int, serverName: String) =
         db.persistentSessionDao().renameServer(serverId, serverName)
+    suspend fun renamePersistentSession(serverId: Int, oldName: String, newName: String) =
+        db.persistentSessionDao().rename(serverId, oldName, newName)
 
     /** Ciphertext-keyed memo for [decryptServer] (see [ServerSecretDecryptCache]). */
     private val serverSecretCache = ServerSecretDecryptCache(decrypt = { SecretStore.decrypt(it) })

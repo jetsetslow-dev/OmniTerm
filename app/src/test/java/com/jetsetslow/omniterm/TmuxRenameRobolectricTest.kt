@@ -1,0 +1,286 @@
+package com.jetsetslow.omniterm
+
+import android.app.Application
+import androidx.lifecycle.ViewModelStore
+import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.RemoteCommands
+import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.ssh.SshCredentials
+import com.jetsetslow.omniterm.data.ssh.SshTransport
+import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.TerminalSessionManager
+import com.jetsetslow.omniterm.ui.TmuxNameAvailability
+import com.jetsetslow.omniterm.ui.TmuxRenameResult
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+
+/**
+ * Host-side tmux session naming: renaming a session the user picked (including one another tmux
+ * client created) and creating a new session under a typed name, against a fake transport whose
+ * "host" keeps a set of session names. A rename lands locally only when tmux confirms the new
+ * name; a refused name never reaches the host.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class TmuxRenameRobolectricTest {
+
+    @Test
+    fun renameSuccessRekeysTheSavedRowAndTheLiveSession() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        val result = rename(model, a, "main", "job1")
+        assertEquals(TmuxRenameResult.Renamed, result)
+
+        assertEquals("job1", live.tmuxName)
+        val saved = repository.getPersistentSessions().single()
+        assertEquals(a to "job1", saved.serverId to saved.tmuxName)
+        assertTrue("the model follows", model.isTmuxSessionOpen(a, "job1"))
+        assertFalse(model.isTmuxSessionOpen(a, "main"))
+        assertTrue(
+            "collision check ran before the rename: ${transport.execCommands}",
+            transport.execCommands.indexOf(RemoteCommands.tmuxHasSessionCommand("job1")) in
+                0 until transport.execCommands.indexOf(RemoteCommands.tmuxRenameSessionCommand("main", "job1")),
+        )
+    }
+
+    @Test
+    fun renameOntoAnExistingNameIsRefusedBeforeAnyRenameRuns() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        transport.execCommands.clear()
+        val result = rename(model, a, "main", "taken")
+        assertEquals(TmuxRenameResult.NameTaken, result)
+
+        assertFalse(
+            "no rename may reach the host: ${transport.execCommands}",
+            transport.execCommands.any { it.contains("rename-session") },
+        )
+        assertEquals("main", live.tmuxName)
+        assertEquals(listOf("main"), repository.getPersistentSessions().map { it.tmuxName })
+    }
+
+    @Test
+    fun aRenameTmuxDoesNotConfirmLeavesLocalStateUntouched() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        transport.renameBehavior = RenameTransport.Behavior.SshError
+        assertTrue(rename(model, a, "main", "job1") is TmuxRenameResult.NotConfirmed)
+        transport.renameBehavior = RenameTransport.Behavior.SilentNoOp
+        assertTrue(rename(model, a, "main", "job1") is TmuxRenameResult.NotConfirmed)
+
+        assertEquals("main", live.tmuxName)
+        assertEquals(listOf("main"), repository.getPersistentSessions().map { it.tmuxName })
+        assertTrue(model.isTmuxSessionOpen(a, "main"))
+    }
+
+    @Test
+    fun sameNameAndInvalidNamesNeverReachTheHost() = withHost { model, _, transport, a ->
+        assertEquals(TmuxRenameResult.AlreadyNamed, rename(model, a, "main", "main"))
+        assertEquals(
+            TmuxRenameResult.Invalid(RemoteCommands.TmuxSessionNameProblem.InvalidCharacter),
+            rename(model, a, "main", "a.b"),
+        )
+        assertEquals(
+            TmuxRenameResult.Invalid(RemoteCommands.TmuxSessionNameProblem.LeadingDash),
+            rename(model, a, "main", "-x"),
+        )
+        assertTrue("nothing ran: ${transport.execCommands}", transport.execCommands.isEmpty())
+        assertFalse(transport.shellOpened)
+    }
+
+    @Test
+    fun aNewSessionCanBeCreatedUnderATypedName() = withHost { model, repository, transport, a ->
+        onMain { model.connectTerminalTo(a, "work") }
+        waitWhileOnMain(main, 10_000) { model.activeSessions.none { it.tmuxName == "work" } }
+
+        val live = model.activeSessions.single { it.tmuxName == "work" }
+        assertTrue(live.persistent)
+        assertTrue(
+            "created under the typed name: ${transport.shell.writes}",
+            transport.shell.writes.any { it.contains("new-session -d -s work") },
+        )
+        awaitTrue { repository.getPersistentSessions().any { it.serverId == a && it.tmuxName == "work" } }
+    }
+
+    @Test
+    fun aBlankNameKeepsTheAutomaticUniqueName() = withHost { model, _, transport, a ->
+        onMain { model.connectTerminalTo(a) }
+        waitWhileOnMain(main, 10_000) { model.activeSessions.isEmpty() || model.isTerminalConnecting }
+
+        val live = model.activeSessions.single()
+        assertTrue("automatic name: ${live.tmuxName}", live.tmuxName.startsWith("omniterm-"))
+        assertTrue(RemoteCommands.isAttachableTmuxName(live.tmuxName))
+        assertFalse(transport.execCommands.any { it == RemoteCommands.tmuxHasSessionCommand(live.tmuxName) })
+    }
+
+    @Test
+    fun creatingUnderATakenNameIsRefusedAndCreatesNothing() = withHost { model, repository, transport, a ->
+        val availability = CompletableDeferred<TmuxNameAvailability>()
+        val srv = model.servers.value.single { it.id == a }
+        onMain { model.checkTmuxNameAvailable(srv, "taken") { availability.complete(it) } }
+        assertEquals(TmuxNameAvailability.Taken, withTimeout(10_000) { availability.await() })
+
+        onMain { model.connectTerminalTo(a, "taken") }
+        waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
+        assertFalse("no shell may open", transport.shellOpened)
+        assertTrue(model.activeSessions.none { it.tmuxName == "taken" })
+        assertTrue(repository.getPersistentSessions().none { it.tmuxName == "taken" })
+        val error = model.terminalConnectError.orEmpty()
+        assertTrue("the refusal is explained: $error", error.contains("already exists"))
+    }
+
+    private lateinit var main: ExecutorCoroutineDispatcher
+
+    private suspend fun onMain(block: () -> Unit) = withContext(main) { block() }
+
+    private suspend fun awaitTrue(condition: suspend () -> Boolean) = withTimeout(10_000) {
+        while (!condition()) delay(10)
+    }
+
+    /** Attaches the host's "main" session the way the dialog does; returns the live shell. */
+    private suspend fun attachMain(model: AppViewModel, a: Int) =
+        withContext(main) {
+            model.openAttachTmux(model.servers.value.single { it.id == a })
+            awaitListing(model)
+            val session = checkNotNull(model.tmuxAttachListing.sessions).single { it.name == "main" }
+            model.attachHostTmuxSession(session)
+            waitWhileOnMain(main, 10_000) { model.currentSession?.tmuxName != "main" || model.isTerminalConnecting }
+            checkNotNull(model.currentSession)
+        }
+
+    private suspend fun awaitListing(model: AppViewModel) {
+        waitWhileOnMain(main, 10_000) { model.tmuxAttachListing.loading }
+    }
+
+    private suspend fun rename(
+        model: AppViewModel,
+        serverId: Int,
+        oldName: String,
+        newName: String,
+    ): TmuxRenameResult {
+        val result = CompletableDeferred<TmuxRenameResult>()
+        val srv = model.servers.value.single { it.id == serverId }
+        onMain { model.renameTmuxSession(srv, oldName, newName) { result.complete(it) } }
+        return withTimeout(10_000) { result.await() }
+    }
+
+    private fun withHost(
+        block: suspend (AppViewModel, AppRepository, RenameTransport, Int) -> Unit,
+    ) = runBlocking {
+        // Real time: AppViewModel does its database work on Dispatchers.IO.
+        main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val transport = RenameTransport()
+        try {
+            TerminalSessionManager.clearAll()
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val db = AppDatabase.getDatabase(application)
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repository = AppRepository(db)
+            val a = repository.insertServer(
+                ServerEntity(name = "a", host = "a.invalid", username = "fixture", persistentSession = true),
+            ).toInt()
+            val model = withContext(main) { AppViewModel(application, transport) }
+            store.put("test", model)
+            waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == a } }
+            onMain { model.saveTmuxControlMode(false) }
+            block(model, repository, transport, a)
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /** A Linux host with tmux sessions "main" and "taken"; a rename may land, no-op, or error. */
+    private class RenameTransport : SshTransport {
+        enum class Behavior { Lands, SilentNoOp, SshError }
+
+        val sessionsOnHost = mutableSetOf("main", "taken")
+        @Volatile var renameBehavior = Behavior.Lands
+        val execCommands = CopyOnWriteArrayList<String>()
+        val shell = RecordingShell()
+        @Volatile var shellOpened = false
+
+        private val knownNames = listOf("main", "job1", "taken", "work")
+
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+            execCommands += command
+            return when {
+                command == RemoteCommands.OS_PROBE -> "Linux"
+                command == RemoteCommands.TMUX_CHECK -> "yes"
+                command == RemoteCommands.TMUX_LIST_SESSIONS ->
+                    sessionsOnHost.joinToString("\n") { "1700000000 0 1 $it" }
+                command == RemoteCommands.tmuxRenameSessionCommand("main", "job1") -> when (renameBehavior) {
+                    Behavior.Lands -> {
+                        sessionsOnHost.remove("main")
+                        sessionsOnHost += "job1"
+                        ""
+                    }
+                    Behavior.SilentNoOp -> ""
+                    Behavior.SshError -> "SSH Error: boom"
+                }
+                else -> knownNames
+                    .firstOrNull { command == RemoteCommands.tmuxHasSessionCommand(it) }
+                    ?.let { if (it in sessionsOnHost) "yes" else "no" }
+                    ?: ""
+            }
+        }
+
+        override suspend fun execStream(
+            creds: SshCredentials,
+            command: String,
+            stdin: String?,
+            onChunk: suspend (String) -> Unit,
+        ): String = ""
+
+        override suspend fun testConnection(creds: SshCredentials): String? = null
+
+        override suspend fun openShell(
+            creds: SshCredentials,
+            cols: Int,
+            rows: Int,
+            onPhaseChange: ((String) -> Unit)?,
+        ): TerminalSession {
+            shellOpened = true
+            return shell
+        }
+    }
+
+    private class RecordingShell : TerminalSession {
+        override val output = MutableSharedFlow<ByteArray>(replay = 1)
+        override val closed = MutableStateFlow(false)
+        override val exitStatus = MutableStateFlow<Int?>(null)
+        override val remoteExited = MutableStateFlow(false)
+        val writes = CopyOnWriteArrayList<String>()
+        override suspend fun write(bytes: ByteArray) {
+            writes.add(bytes.decodeToString())
+        }
+        override suspend fun resize(cols: Int, rows: Int) = Unit
+        override fun close() { closed.value = true }
+    }
+}
