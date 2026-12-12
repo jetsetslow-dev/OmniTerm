@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -52,7 +53,13 @@ fun AutomationToolView(viewModel: AppViewModel) {
     var revoking by remember { mutableStateOf<AutomationGrantEntity?>(null) }
 
     ToolScaffold(viewModel, "Automation", onAdd = { viewModel.openAutomationNewToken() }) {
-        ToolCardColumn {
+        // One lazy list (the grants are the long part): the switch, notice, header, each grant
+        // and the how-to card are its items.
+        OverflowLazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
             ToolSwitchCard(
                 title = stringResource(R.string.automation_switch),
                 help = stringResource(R.string.automation_switch_help),
@@ -62,8 +69,10 @@ fun AutomationToolView(viewModel: AppViewModel) {
             ) {
                 Text(stringResource(R.string.automation_rules), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            }
 
             viewModel.automationGrantScopeNotice?.let { notice ->
+                item {
                 OmniCard(modifier = Modifier.fillMaxWidth().testTag("automation.edit.notice")) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -77,18 +86,23 @@ fun AutomationToolView(viewModel: AppViewModel) {
                         }
                     }
                 }
+                }
             }
 
-            SettingsCardHeader(stringResource(R.string.automation_tokens), "", OmniTheme.status.info)
-            if (grants.isEmpty()) {
-                Text(
-                    stringResource(R.string.automation_no_tokens),
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("automation.empty"),
-                )
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsCardHeader(stringResource(R.string.automation_tokens), "", OmniTheme.status.info)
+                    if (grants.isEmpty()) {
+                        Text(
+                            stringResource(R.string.automation_no_tokens),
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("automation.empty"),
+                        )
+                    }
+                }
             }
-            grants.forEach { grant ->
+            uniqueItems(grants, key = { it.id }) { grant ->
                 GrantCard(
                     viewModel, grant, scripts, servers,
                     onRevoke = { revoking = grant },
@@ -96,6 +110,7 @@ fun AutomationToolView(viewModel: AppViewModel) {
                 )
             }
 
+            item {
             OmniCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.automation_how_title), fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -117,6 +132,7 @@ fun AutomationToolView(viewModel: AppViewModel) {
                         )
                     }
                 }
+            }
             }
         }
     }

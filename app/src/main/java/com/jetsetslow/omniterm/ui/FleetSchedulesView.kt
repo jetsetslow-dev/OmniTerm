@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.FleetScheduleEntity
+import com.jetsetslow.omniterm.data.commandDangerHits
 import com.jetsetslow.omniterm.data.HostTags
 import com.jetsetslow.omniterm.data.FleetScheduleTiming
 import com.jetsetslow.omniterm.data.QuickScriptEntity
@@ -59,7 +61,8 @@ import java.util.Locale
 internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEntity>) {
     val schedules by viewModel.fleetSchedules.collectAsStateWithLifecycle()
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
-    var deleting by remember { mutableStateOf<FleetScheduleEntity?>(null) }
+    // The delete confirm is VM-held (pendingFleetScheduleDelete): rotation rebuilds this
+    // view around it instead of losing it.
     // Each card's own Run now outcome, said on the card it belongs to (not one notice at
     // the list top). The notices are the ViewModel's (fleetScheduleRunNowNotices), so a
     // rotation cannot vanish one from its card.
@@ -103,21 +106,18 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
             onDismiss = { viewModel.closeFleetScheduleEditor(draft) },
         )
     }
-    deleting?.let { schedule ->
+    viewModel.pendingFleetScheduleDelete?.let { schedule ->
         AlertDialog(
-            onDismissRequest = { deleting = null },
+            onDismissRequest = { viewModel.cancelFleetScheduleDelete() },
             title = { Text(stringResource(R.string.fleet_schedule_delete_title)) },
             text = { Text(stringResource(R.string.fleet_schedule_delete_body, schedule.name)) },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        viewModel.deleteFleetSchedule(schedule.id)
-                        deleting = null
-                    },
+                    onClick = { viewModel.confirmFleetScheduleDelete() },
                     modifier = Modifier.testTag("fleet.schedule.delete.confirm"),
                 ) { Text(stringResource(R.string.delete), color = OmniTheme.status.error) }
             },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
+            dismissButton = { TextButton(onClick = { viewModel.cancelFleetScheduleDelete() }) { Text(stringResource(R.string.cancel)) } },
         )
     }
 }
@@ -244,7 +244,8 @@ private fun FleetScheduleEditor(
     var timeText by draft.timeTextState
     var dayOfWeek by draft.dayOfWeekState
     var notify by draft.notifyState
-    var pickingScript by remember { mutableStateOf(false) }
+    // The script picker is VM-held (fleetScheduleScriptPickerOpen): rotation with it open
+    // rebuilds this editor around it instead of dropping back to the form.
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     val dirty = draft.isDirty()
@@ -292,7 +293,7 @@ private fun FleetScheduleEditor(
                 )
 
                 Text(stringResource(R.string.fleet_schedule_script), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                OutlinedButton(onClick = { pickingScript = true }, modifier = Modifier.fillMaxWidth().testTag("fleet.schedule.script")) {
+                OutlinedButton(onClick = { viewModel.openFleetScheduleScriptPicker() }, modifier = Modifier.fillMaxWidth().testTag("fleet.schedule.script")) {
                     Text(script?.name ?: stringResource(R.string.fleet_schedule_pick_script), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 problem?.let { Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("fleet.schedule.problem")) }
@@ -370,7 +371,7 @@ private fun FleetScheduleEditor(
                                     fontSize = 12.sp,
                                 )
                             },
-                            modifier = Modifier.testTag("fleet.schedule.repeat.$choice"),
+                            modifier = Modifier.testTag("fleet.schedule.repeat.$choice").heightIn(min = 48.dp),
                         )
                     }
                 }
@@ -387,7 +388,7 @@ private fun FleetScheduleEditor(
                                         fontSize = 12.sp,
                                     )
                                 },
-                                modifier = Modifier.testTag("fleet.schedule.every.$minutes"),
+                                modifier = Modifier.testTag("fleet.schedule.every.$minutes").heightIn(min = 48.dp),
                             )
                         }
                     }
@@ -399,7 +400,7 @@ private fun FleetScheduleEditor(
                                     selected = dayOfWeek == day,
                                     onClick = { dayOfWeek = day },
                                     label = { Text(dayName(day, short = true), fontSize = 12.sp) },
-                                    modifier = Modifier.testTag("fleet.schedule.day.$day"),
+                                    modifier = Modifier.testTag("fleet.schedule.day.$day").heightIn(min = 48.dp),
                                 )
                             }
                         }
@@ -450,13 +451,16 @@ private fun FleetScheduleEditor(
             }
         },
     )
-    if (pickingScript) {
+    if (viewModel.fleetScheduleScriptPickerOpen) {
         SortedScriptPickerDialog(
             title = stringResource(R.string.automation_pick_script),
             scripts = scripts,
             emptyText = stringResource(R.string.no_scripts_saved_yet),
-            onPickScriptId = { scriptId = it },
-            onDismiss = { pickingScript = false },
+            onPickScriptId = {
+                scriptId = it
+                viewModel.closeFleetScheduleScriptPicker()
+            },
+            onDismiss = { viewModel.closeFleetScheduleScriptPicker() },
         )
     }
 }

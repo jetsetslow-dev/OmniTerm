@@ -1849,16 +1849,18 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
-    var showCreateScriptSheet by remember { mutableStateOf(false) }
+    var showCreateScriptSheet by rememberSaveable { mutableStateOf(false) }
     // VM-held so the global swipe gesture can page between Quick scripts / Fleet commands.
     val shownScriptTab = viewModel.activeScriptsTab
     val pages = rememberSubtabPages(shownScriptTab, 2) { viewModel.activeScriptsTab = it }
-    var createScriptTab by remember { mutableStateOf(0) }
-    // When non-null the add/edit dialog opens pre-filled to edit this existing script.
-    var editScript by remember { mutableStateOf<QuickScriptEntity?>(null) }
+    var createScriptTab by rememberSaveable { mutableStateOf(0) }
+    // When non-null the add/edit dialog opens pre-filled to edit this existing script. Saved
+    // by id and re-resolved from the VM's script list, so rotation keeps the editor open.
+    var editScriptId by rememberSaveable { mutableStateOf<Int?>(null) }
+    val editScript = editScriptId?.let { id -> scripts.firstOrNull { it.id == id } }
     // Text another app shared opens a new script with it as the command; it waits while another
     // editor is open, so a draft is never replaced.
-    var sharedCommand by remember { mutableStateOf("") }
+    var sharedCommand by rememberSaveable { mutableStateOf("") }
     SafeLaunchedEffect(viewModel.pendingScriptText, showCreateScriptSheet, editScript) {
         if (!showCreateScriptSheet && editScript == null) {
             viewModel.takePendingScriptText()?.let { text ->
@@ -2010,8 +2012,8 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                                 .fillMaxWidth()
                                                 .heightIn(min = 84.dp)
                                                 .combinedClickable(
-                                                    onClick = { editScript = s },
-                                                    onLongClick = { editScript = s }
+                                                    onClick = { editScriptId = s.id },
+                                                    onLongClick = { editScriptId = s.id }
                                                 )
                                         ) {
                                             Column(modifier = Modifier.padding(12.dp)) {
@@ -2025,7 +2027,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                                         modifier = Modifier.weight(1f)
                                                     )
                                                     IconButton(
-                                                        onClick = { editScript = s },
+                                                        onClick = { editScriptId = s.id },
                                                         modifier = Modifier.size(48.dp)
                                                     ) {
                                                         Icon(Icons.Filled.Edit, "Edit script", tint = OmniTheme.status.info, modifier = Modifier.size(16.dp))
@@ -2090,7 +2092,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
             defaultAvailableForQuick = !addingFleetCommand,
             defaultAvailableForFleet = addingFleetCommand,
             knownCategories = knownCategories,
-            onDismiss = { showCreateScriptSheet = false; editScript = null; sharedCommand = "" },
+            onDismiss = { showCreateScriptSheet = false; editScriptId = null; sharedCommand = "" },
             onSave = { draft ->
                 if (existing != null) {
                     viewModel.updateQuickScript(
@@ -2122,7 +2124,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                     )
                 }
                 showCreateScriptSheet = false
-                editScript = null
+                editScriptId = null
                 sharedCommand = ""
             }
         )

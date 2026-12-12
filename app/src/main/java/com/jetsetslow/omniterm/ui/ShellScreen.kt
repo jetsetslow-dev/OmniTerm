@@ -89,6 +89,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -767,7 +771,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                         }
                         Box {
                             IconButton(onClick = { showSessionMenu = true }) {
-                                Icon(Icons.Filled.MoreVert, contentDescription = "Session actions")
+                                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.session_actions))
                             }
                             OverflowDropdownMenu(
                                 expanded = showSessionMenu,
@@ -796,6 +800,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         modifier = Modifier.semantics { contentDescription = singleDesc },
                                     )
                                 }
+                                val openOptionsDesc = stringResource(R.string.open_terminal_options)
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.term_menu_options)) },
                                     enabled = actionSession != null,
@@ -1487,7 +1492,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showProxyHostPicker = false }) { Text(stringResource(R.string.cancel)) } },
+            confirmButton = { TextButton(onClick = { showProxyHostPicker = false }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text(stringResource(R.string.cancel)) } },
         )
     }
 
@@ -1633,7 +1638,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
 
                 if (proxyType != "none") {
                     if (proxyType == "ssh" && servers.isNotEmpty()) {
-                        TextButton(onClick = { showProxyHostPicker = true }) {
+                        TextButton(onClick = { showProxyHostPicker = true }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
                             Text(stringResource(R.string.use_a_saved_host), fontSize = 12.sp)
                         }
                     }
@@ -1734,7 +1739,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                 },
             ) { Text(stringResource(R.string.connect)) }
         },
-        dismissButton = { TextButton(onClick = { dismiss() }) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = { TextButton(onClick = { dismiss() }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
@@ -1856,6 +1861,9 @@ fun TerminalPaneFrame(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val chrome = shellChromePalette()
+    val paneCd = stringResource(R.string.terminal_pane_cd, paneIndex, label)
+    val paneStateCd = stringResource(if (isFocused) R.string.active_terminal_pane else R.string.inactive_terminal_pane)
+    val focusPaneCd = stringResource(R.string.focus_terminal_pane_cd, paneIndex)
     Box(
         modifier
             .clip(RoundedCornerShape(6.dp))
@@ -1866,10 +1874,10 @@ fun TerminalPaneFrame(
             )
             .background(chrome.paneBackground)
             .semantics(mergeDescendants = false) {
-                contentDescription = "Terminal pane $paneIndex: $label"
+                contentDescription = paneCd
                 selected = isFocused
-                stateDescription = if (isFocused) "Active terminal pane" else "Inactive terminal pane"
-                onClick(label = "Focus terminal pane $paneIndex") {
+                stateDescription = paneStateCd
+                onClick(label = focusPaneCd) {
                     onRequestFocus()
                     true
                 }
@@ -2009,6 +2017,7 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
             )
             // Solid chip, not a bare glyph: the close affordance must read on every terminal
             // palette and stay a comfortable tap target.
+            val disconnectCd = stringResource(R.string.disconnect_cd, label)
             Text(
                 "✕",
                 color = scheme.onErrorContainer,
@@ -2022,7 +2031,7 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
                     .heightIn(min = 28.dp)
                     .wrapContentHeight(Alignment.CenterVertically)
                     .padding(horizontal = 8.dp, vertical = 2.dp)
-                    .semantics { contentDescription = "Disconnect $label" },
+                    .semantics { contentDescription = disconnectCd },
             )
         }
     }
@@ -2047,6 +2056,7 @@ private fun MultiSshPanePicker(
     val resumableSessions = viewModel.resumableSavedSessions
     var expanded by remember { mutableStateOf(false) }
     val ageNowMs = rememberSessionAgeClock(expanded)
+    val chooseForPaneCd = stringResource(R.string.choose_session_host_for_pane_cd, paneIndex)
 
     Box(modifier) {
         if (compact) {
@@ -2061,7 +2071,7 @@ private fun MultiSshPanePicker(
                     .heightIn(min = 28.dp)
                     .wrapContentHeight(Alignment.CenterVertically)
                     .padding(horizontal = 6.dp, vertical = 3.dp)
-                    .semantics { contentDescription = "Choose a session or host for pane $paneIndex" },
+                    .semantics { contentDescription = chooseForPaneCd },
             )
         } else {
             OutlinedButton(onClick = { expanded = true }) {
@@ -2934,6 +2944,7 @@ private fun PaneTerminalContent(
                     find.clear()
                     return@SafeLaunchedEffect
                 }
+                find.beginSearch()
                 delay(150)
                 var searched = currentSession.terminalScreen
                 find.showResults(
@@ -2965,19 +2976,26 @@ private fun PaneTerminalContent(
                     // the trim (scrollback cleared/replaced) falls back to a full rescan.
                     val shrankBeyondTrim = trimmed < 0 || now.totalRows < previousTotal - trimmed
                     if (shrankBeyondTrim) {
+                        find.beginSearch()
                         find.refresh(
                             withContext(Dispatchers.Default) { viewModel.terminalMatchesFor(currentSession, findQuery) },
                             trimmed.coerceAtLeast(0),
                         )
                     } else {
-                        val fromRow = (previousTotal - trimmed - visibleRowCount - 2).coerceAtLeast(0)
+                        // Round-2 N9: back the split row up to its logical line's first row
+                        // BEFORE splitting kept/fresh — a window starting mid-wrap cannot
+                        // find a straddling match (kept excludes it, fresh starts too late),
+                        // and backing up can overlap the kept set, which the merge dedups.
+                        val requestedFromRow = (previousTotal - trimmed - visibleRowCount - 2).coerceAtLeast(0)
+                        val fromRow = viewModel.terminalLogicalLineStartRowFor(currentSession, requestedFromRow)
                         val kept = find.matches
                             .filter { it.row - trimmed >= 0 && it.endRow - trimmed < fromRow }
                             .map { it.copy(row = it.row - trimmed, endRow = it.endRow - trimmed) }
+                        find.beginSearch()
                         val fresh = withContext(Dispatchers.Default) {
                             viewModel.terminalMatchesFor(currentSession, findQuery, fromRow)
                         }
-                        find.refresh(kept + fresh, trimmed)
+                        find.refresh(mergeDeltaFindMatches(kept, fresh), trimmed)
                     }
                 }
             }
@@ -3358,7 +3376,9 @@ private fun PaneTerminalContent(
                                     val text = if (clip != null && clip.itemCount > 0) {
                                         clip.getItemAt(0).coerceToText(linkContext)?.toString()
                                     } else null
-                                    when (terminalClipboardPasteAction(text, viewModel.terminalReadOnly)) {
+                                    // Round-2 N12: this pane's own lock, not the focused pane's —
+                                    // the options menu belongs to the pane it was opened on.
+                                    when (terminalClipboardPasteAction(text, currentSession.inputLocked)) {
                                         TerminalClipboardPasteAction.EMPTY -> android.widget.Toast.makeText(
                                             linkContext,
                                             linkResources.getString(R.string.clipboard_has_no_text_to_paste),
@@ -3379,12 +3399,12 @@ private fun PaneTerminalContent(
                                         }
                                     }
                                 },
-                                enabled = !viewModel.terminalReadOnly && currentSession.pasteFeedback?.busy != true,
+                                enabled = !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(if (viewModel.terminalReadOnly) stringResource(R.string.paste_unavailable_in_read_only_mode) else stringResource(R.string.paste_from_clipboard))
+                                Text(if (currentSession.inputLocked) stringResource(R.string.paste_unavailable_in_read_only_mode) else stringResource(R.string.paste_from_clipboard))
                             }
                         }
                         @Composable
@@ -3856,6 +3876,7 @@ private fun TerminalFindBar(
             onPrev = onOlder,
             onNext = onNewer,
             onClose = onClose,
+            searching = find.searching,
             modifier = Modifier.padding(start = 8.dp),
             fieldModifier = Modifier.focusRequester(focus).testTag("terminalFind.query"),
             onSearch = onOlder,

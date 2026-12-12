@@ -703,6 +703,14 @@ interface AutomationUseDao {
     @Insert
     suspend fun insert(use: AutomationUseEntity): Long
 
+    /**
+     * Finishes the RUNNING use [id] (recorded when its run started): the final outcome lands
+     * on that same row, only while it still says running, so a stale finish cannot overwrite
+     * a newer use. Returns rows updated.
+     */
+    @Query("UPDATE automation_uses SET outcome = :outcome, detail = :detail, runKey = :runKey WHERE id = :id AND outcome = 'running'")
+    suspend fun finishRunningUse(id: Long, outcome: String, detail: String, runKey: String?): Int
+
     /** Keeps [grantId]'s newest [keep] uses. */
     @Query(
         "DELETE FROM automation_uses WHERE grantId = :grantId AND id NOT IN " +

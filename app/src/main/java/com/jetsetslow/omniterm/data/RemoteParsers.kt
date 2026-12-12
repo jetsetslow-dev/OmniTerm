@@ -1185,7 +1185,13 @@ object RemoteCommands {
                     "else echo 'unrar (or bsdtar) is not installed on the host' >&2; false; fi"
             else -> "echo 'Unsupported archive type' >&2; false"
         }
-        return "cd ${shellQuote(dir)} && mkdir -p $destQuoted && $extract 2>&1"
+        // Fail closed on a pre-planted symlink at the destination: `mkdir -p` accepts an
+        // existing symlink-to-directory and every extraction tool would then write THROUGH it,
+        // outside [dir]. A real pre-existing folder still extracts into (merge/overwrite), as
+        // before; answering with the refusal names the hazard instead of following it.
+        val destGuard = "if [ -L $destQuoted ]; then " +
+            "echo 'Extraction destination is a symbolic link — refusing to extract through it' >&2; exit 1; fi"
+        return "cd ${shellQuote(dir)} && $destGuard && mkdir -p $destQuoted && $extract 2>&1"
     }
 
     /** One entry of an archive listing ([archiveListCommand] output, parsed by [parseArchiveList]). */
@@ -1632,6 +1638,27 @@ object RemoteCommands {
         }
         return "if { $test; } 2>/dev/null; then echo OMNITERM_COMPOSE_OK; else echo OMNITERM_COMPOSE_MISSING; fi"
     }
+
+    /**
+     * Asks the host which profiles a stack's compose files declare (`compose config --profiles`,
+     * one per line), under the same flags every stack verb runs with. A service under `profiles:`
+     * starts — and is listed, logged and scaled — only when its profile is named, so every verb
+     * resolves the stack's profiles first and passes them through [dockerComposeAction].
+     */
+    fun composeProfiles(project: String, workingDir: String, configFiles: String, runtime: String = ""): String {
+        val flags = composeFlags(project, configFiles)
+        val c = "\$OT_COMPOSE $flags"
+        return "${composeResolve(runtime)} && cd ${shellQuote(workingDir)} && { $c config --profiles; } 2>&1"
+    }
+
+    /** [composeProfiles] output: one profile name per line, trimmed, distinct, bounded. */
+    fun parseComposeProfiles(output: String): List<String> =
+        output.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(64)
+            .toList()
 
     /**
      * `--profile <name>` for each distinct non-blank profile, quoted: profile names come from a

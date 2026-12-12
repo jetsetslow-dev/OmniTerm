@@ -800,8 +800,16 @@ internal fun SensitiveActionDialog(
     } else {
         AlertDialog(
             onDismissRequest = onCancel,
-            title = { Text(question) },
-            text = { Text(stringResource(noScreenLockText), fontSize = 14.sp) },
+            title = { Text(stringResource(title)) },
+            // The question is capped and scrolling here too, like the other branches: as a
+            // dialog title it was uncapped and pushed the buttons off a small screen.
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())) {
+                    Text(question, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text(stringResource(noScreenLockText), fontSize = 14.sp)
+                }
+            },
             confirmButton = {
                 TextButton(onClick = onAuthenticated, modifier = Modifier.testTag(confirmTag)) {
                     Text(stringResource(R.string.continue_label))
@@ -1402,8 +1410,9 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
     val navTerm = stringResource(R.string.nav_term)
     val navFiles = stringResource(R.string.nav_files)
     val navContainers = stringResource(R.string.nav_containers)
+    val navContainersFull = stringResource(R.string.nav_containers_full)
     val navTools = stringResource(R.string.nav_tools)
-    val navItems = remember(navServers, navFleet, navMonitor, navTerm, navFiles, navContainers, navTools) {
+    val navItems = remember(navServers, navFleet, navMonitor, navTerm, navFiles, navContainers, navContainersFull, navTools) {
         listOf(
             OmniNavItem(Screen.Servers, navServers, Icons.Filled.Dns),
             OmniNavItem(Screen.Fleet, navFleet, Icons.Filled.Hub),
@@ -1412,7 +1421,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
             // The screen is more than SFTP now (transfers, cross-endpoint bookmarks, SMB/FTP/
             // WebDAV shares) — "Files" names what it does; SFTP is its first subtab.
             OmniNavItem(Screen.SFTP, navFiles, Icons.Filled.FolderZip),
-            OmniNavItem(Screen.Infra, navContainers, Icons.Filled.Layers),
+            OmniNavItem(Screen.Infra, navContainers, Icons.Filled.Layers, navContainersFull),
             OmniNavItem(Screen.Tools, navTools, Icons.Filled.Build),
         )
     }

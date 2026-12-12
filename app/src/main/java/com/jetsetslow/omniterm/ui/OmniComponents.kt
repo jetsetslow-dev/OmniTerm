@@ -71,7 +71,10 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.tunnel.LiveRoute
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.jetsetslow.omniterm.ui.theme.OmniColors
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniStatusColors
@@ -288,7 +291,10 @@ fun HealthScoreText(score: Int, modifier: Modifier = Modifier) {
  * When the poller's last cycle started, as ticking "Updated N s ago" text (Direction A: the
  * host bar shows words instead of rings). [short] drops the "Updated" word for crowded bars
  * (toolbars, host bars). The tick is scoped to this leaf and runs at the display's own
- * 1-second cadence, so it never recomposes the host screen around it.
+ * 1-second cadence, so it never recomposes the host screen around it. The tick runs only
+ * while the lifecycle is STARTED: a stopped activity does not burn a wake-up every second
+ * for text nobody can see, and resuming re-reads the clock at once, so the foreground
+ * freshness is unchanged.
  *
  * When [intervalMs] is set, the configured refresh cadence rides along ("Updated 3 s ago ·
  * every 15 s", or "3s ago · 15s" when short), in the visible text and in the semantics
@@ -729,9 +735,9 @@ fun OmniAppBar(
                 Icon(
                     Icons.Filled.Notifications,
                     contentDescription = if (alertCount > 0) {
-                        "Open alerts popup, $alertCount active"
+                        stringResource(R.string.open_alerts_popup_active, alertCount)
                     } else {
-                        "Open alerts popup"
+                        stringResource(R.string.open_alerts_popup)
                     },
                     tint = if (alertCount > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -742,8 +748,17 @@ fun OmniAppBar(
 
 // ─── Bottom navigation ───────────────────────────────────────────────────────
 
-/** A destination in the bottom bar and the landscape rail. The selected one takes the theme's `primary`. */
-data class OmniNavItem(val key: Any, val label: String, val icon: ImageVector)
+/**
+ * A destination in the bottom bar and the landscape rail. The selected one takes the theme's
+ * `primary`. [label] is the short visible text; [contentDescription] is what a screen reader
+ * hears — the full destination name when the short label truncates it (Infra → Containers).
+ */
+data class OmniNavItem(
+    val key: Any,
+    val label: String,
+    val icon: ImageVector,
+    val contentDescription: String = label,
+)
 
 @Composable
 fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNavigate: (Any) -> Unit, modifier: Modifier = Modifier) {
@@ -1053,10 +1068,10 @@ fun HostPickerField(
 
     val summary = when {
         allHostsOption && 0 in selectedIds -> stringResource(R.string.all_hosts)
-        selectedIds.isEmpty() -> "Choose hosts…"
+        selectedIds.isEmpty() -> stringResource(R.string.choose_hosts_ellipsis)
         else -> {
             val names = servers.filter { it.id in selectedIds }.map { if (isSelectable(it)) it.name else "${it.name} (offline)" }
-            if (singleSelect) names.firstOrNull() ?: "Choose host…"
+            if (singleSelect) names.firstOrNull() ?: stringResource(R.string.choose_host_ellipsis)
             else "${names.size} selected: ${names.joinToString(", ")}"
         }
     }

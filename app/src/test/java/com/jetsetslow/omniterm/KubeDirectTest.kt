@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import com.google.common.truth.Truth.assertThat
 import com.jetsetslow.omniterm.data.Kube
 import com.jetsetslow.omniterm.data.KubeApi
+import com.jetsetslow.omniterm.data.KubeApiTooLarge
 import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.KubeConfigFile
 import com.jetsetslow.omniterm.data.KubeExecSession
@@ -382,6 +383,65 @@ class KubeDirectTest {
             ),
         ).isEqualTo("The shell in the pod exited with status 3")
         assertThat(KubeExecSession.exitReason("""{"status":"Failure","message":"container not found"}""")).isEqualTo("container not found")
+    }
+
+    @Test
+    fun paginationStopsWhenTheContinueTokenDoesNotAdvance() {
+        runBlocking {
+            val stuck: suspend (String?) -> Pair<List<Any?>, String?> = { token ->
+                listOf<Any?>("item") to (token ?: "page-2")
+            }
+            val thrown = assertThrows(KubeApiTooLarge::class.java) {
+                runBlocking { KubeApi.collectPages(fetchPage = stuck) }
+            }
+            assertThat(thrown.message).contains("did not advance")
+        }
+    }
+
+    @Test
+    fun paginationIsBoundedByPagesAndItems() {
+        runBlocking {
+        // More pages than the cap: each page advances, so only the page bound can stop it.
+        var page = 0
+        val manyPages: suspend (String?) -> Pair<List<Any?>, String?> = {
+            page++
+            listOf<Any?>("item-$page") to "page-$page"
+        }
+        assertThrows(KubeApiTooLarge::class.java) {
+            runBlocking { KubeApi.collectPages(maxPages = 3, maxItems = 1_000, fetchPage = manyPages) }
+        }
+        assertThat(page).isEqualTo(3)
+
+        // One huge page: the item bound stops it however few the pages.
+        val huge: suspend (String?) -> Pair<List<Any?>, String?> = { _ ->
+            (1..50).map { it as Any? } to null
+        }
+        assertThrows(KubeApiTooLarge::class.java) {
+            runBlocking { KubeApi.collectPages(maxPages = 20, maxItems = 10, fetchPage = huge) }
+        }
+        }
+    }
+
+    @Test
+    fun paginationCollectsEveryPageInOrder() = runBlocking {
+        val pages = mapOf<String?, Pair<List<Any?>, String?>>(
+            null to (listOf<Any?>("a", "b") to "p2"),
+            "p2" to (listOf<Any?>("c") to "p3"),
+            "p3" to (listOf<Any?>("d", "e") to null),
+        )
+        assertThat(KubeApi.collectPages { token -> pages.getValue(token) })
+            .containsExactly("a", "b", "c", "d", "e").inOrder()
+    }
+
+    @Test
+    fun aBodyLargerThanTheCapIsRefusedInsteadOfBuffered() {
+        val big = okio.Buffer().writeUtf8("x".repeat(2_000))
+        assertThrows(KubeApiTooLarge::class.java) { KubeApi.readLimited(big, 1_024) }
+        val small = okio.Buffer().writeUtf8("hello")
+        assertThat(KubeApi.readLimited(small, 1_024).toString(Charsets.UTF_8)).isEqualTo("hello")
+        // Exactly at the cap is still read whole.
+        val atCap = okio.Buffer().writeUtf8("y".repeat(1_024))
+        assertThat(KubeApi.readLimited(atCap, 1_024).size).isEqualTo(1_024)
     }
 
     private companion object {

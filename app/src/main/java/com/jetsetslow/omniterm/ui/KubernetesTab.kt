@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -367,7 +368,7 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
                             fontSize = 12.sp,
                         )
                     },
-                    modifier = Modifier.testTag("kube.view.${view.name}"),
+                    modifier = Modifier.testTag("kube.view.${view.name}").heightIn(min = 48.dp),
                 )
             }
             if (loading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -568,16 +569,24 @@ private fun PodShellButton(enabled: Boolean, containers: List<String>, onOpen: (
     }
 }
 
+/** A Scale dialog's target, with the host and cluster key it was opened under (see DeploymentList). */
+private data class KubeScaleTarget(val deployment: KubeDeployment, val serverId: Int, val kubeKey: String)
+
 @Composable
 private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: List<KubeDeployment>, now: Long) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     val streaming = viewModel.actionStreamRunning || viewModel.composeDeployRunning
-    var scaling by remember { mutableStateOf<KubeDeployment?>(null) }
-    scaling?.let { deployment ->
-        ScaleDialog(deployment, streaming = streaming, onDismiss = { scaling = null }) { replicas ->
+    // The Scale dialog binds its host and cluster key when it opens: recomposing under a
+    // switched host/cluster must not retarget it (kubeAction refuses if either changed).
+    var scaling by remember { mutableStateOf<KubeScaleTarget?>(null) }
+    scaling?.let { target ->
+        ScaleDialog(target.deployment, streaming = streaming, onDismiss = { scaling = null }) { replicas ->
             scaling = null
-            viewModel.kubeScale(serverId, deployment, replicas)
+            viewModel.kubeScale(
+                target.serverId, target.deployment, replicas,
+                expectedServerId = target.serverId, expectedKubeKey = target.kubeKey,
+            )
         }
     }
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -613,7 +622,11 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
                     }
                     KubeActions {
                         OmniActionButton(stringResource(R.string.logs), onClick = { viewModel.kubeDeploymentLogs(serverId, deployment) }, small = true, enabled = !streaming)
-                        OmniActionButton(stringResource(R.string.scale), onClick = { scaling = deployment }, containerColor = OmniTheme.status.ok, small = true, enabled = !streaming)
+                        OmniActionButton(
+                            stringResource(R.string.scale),
+                            onClick = { scaling = KubeScaleTarget(deployment, serverId, viewModel.kubeKey(serverId)) },
+                            containerColor = OmniTheme.status.ok, small = true, enabled = !streaming,
+                        )
                         OmniActionButton(
                             stringResource(R.string.restart),
                             onClick = {

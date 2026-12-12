@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
@@ -48,6 +49,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -336,7 +339,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     val activePreset = viewModel.broadcastPreset?.takeIf { it.command == viewModel.broadcastCommandText }
     // A command with {{placeholders}} asks for its values before the confirmation: the hosts it will
     // run on, and the picked hosts the script's target leaves out.
-    var paramsRequest by remember { mutableStateOf<BroadcastParamsRequest?>(null) }
+    // paramsRequest itself is VM-held (broadcastParamsRequest), as the push/history dialogs are.
 
     // The hosts a run goes to, as its confirmation lists them: each host, what a retry keeps, how a
     // rolling run takes them, and the picked hosts left out while offline. A retry ([retry], not
@@ -463,7 +466,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                 viewModel.retryFailedBroadcastHosts(targets.map { it.id })
             } else {
                 viewModel.runFleetPush(targets.map { it.id }, targets.associate { it.id to HostDisplay.name(it) })
-                showPush = false
+                viewModel.closeFleetPushDialog()
                 viewModel.clearFleetPushPick()
             }
         }
@@ -528,11 +531,11 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             ) {}
             return
         }
-        if (ScriptParams.hasParams(cmd)) paramsRequest = BroadcastParamsRequest(targets, mismatched, source)
+        if (ScriptParams.hasParams(cmd)) viewModel.beginBroadcastParams(BroadcastParamsRequest(targets, mismatched, source))
         else confirmBroadcast(cmd, targets, mismatched, emptyMap(), source = source)
     }
 
-    paramsRequest?.let { (targets, mismatched, source) ->
+    viewModel.broadcastParamsRequest?.let { (targets, mismatched, source) ->
         val cmd = viewModel.broadcastCommandText.trim()
         // An unprobed host could still be Windows, so its values must suit both shells.
         val shells = targets.flatMap { host ->
@@ -543,9 +546,9 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             title = activePreset?.name ?: stringResource(R.string.command),
             command = cmd,
             shells = shells,
-            onDismiss = { paramsRequest = null },
+            onDismiss = { viewModel.cancelBroadcastParams() },
             onSubmit = { values ->
-                paramsRequest = null
+                viewModel.cancelBroadcastParams()
                 confirmBroadcast(cmd, targets, mismatched, values, source = source)
             },
         )
@@ -642,7 +645,17 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
         )
         BroadcastTargetPicker(viewModel, srvList, groups, tags, offlinePicks)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("fleet.broadcast.tmux")
+                .toggleable(
+                    value = viewModel.broadcastInTmux && !viewModel.broadcastSudo,
+                    // A sudo password cannot be handed to a command in tmux, so the two do not combine.
+                    enabled = !viewModel.isBroadcastExecuting && !viewModel.broadcastSudo,
+                    role = Role.Switch,
+                    onValueChange = viewModel::updateBroadcastInTmux,
+                )
+                .padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -655,10 +668,9 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             }
             Switch(
                 checked = viewModel.broadcastInTmux && !viewModel.broadcastSudo,
-                onCheckedChange = viewModel::updateBroadcastInTmux,
-                // A sudo password cannot be handed to a command in tmux, so the two do not combine.
+                onCheckedChange = null,
                 enabled = !viewModel.isBroadcastExecuting && !viewModel.broadcastSudo,
-                modifier = Modifier.testTag("fleet.broadcast.tmux"),
+                modifier = Modifier.clearAndSetSemantics {},
             )
         }
         BroadcastSudoSwitch(viewModel, R.string.broadcast_sudo, R.string.broadcast_sudo_explained, "fleet.broadcast.sudo")
@@ -669,8 +681,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             // what the confirmation lists and what execution is asked for.
             onClick = {
                 dismissKeyboard()
-                pushSnapshot = viewModel.fleetRunHosts(viewModel.broadcastTargets, allHosts)
-                showPush = true
+                viewModel.openFleetPushDialog(viewModel.fleetRunHosts(viewModel.broadcastTargets, allHosts))
             },
             modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.push"),
         ) {
@@ -938,16 +949,28 @@ data class BroadcastParamsRequest(
  */
 @Composable
 private fun BroadcastSudoSwitch(viewModel: AppViewModel, @androidx.annotation.StringRes label: Int, @androidx.annotation.StringRes explained: Int, tag: String) {
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .testTag(tag)
+            .toggleable(
+                value = viewModel.broadcastSudo,
+                enabled = !viewModel.isBroadcastExecuting,
+                role = Role.Switch,
+                onValueChange = viewModel::updateBroadcastSudo,
+            )
+            .padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
             Text(stringResource(label), fontWeight = FontWeight.Bold)
             Text(stringResource(explained), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(
             checked = viewModel.broadcastSudo,
-            onCheckedChange = viewModel::updateBroadcastSudo,
+            onCheckedChange = null,
             enabled = !viewModel.isBroadcastExecuting,
-            modifier = Modifier.testTag(tag),
+            modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }
@@ -986,7 +1009,18 @@ private fun BroadcastRollingControls(viewModel: AppViewModel) {
             }
         }
         if (viewModel.broadcastBatchSize > 0) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .testTag("fleet.broadcast.stop_on_failure")
+                    .toggleable(
+                        value = viewModel.broadcastStopOnFailure,
+                        enabled = idle,
+                        role = Role.Switch,
+                        onValueChange = viewModel::updateBroadcastStopOnFailure,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.broadcast_stop_on_failure), fontSize = 13.sp)
                     Text(
@@ -1001,9 +1035,9 @@ private fun BroadcastRollingControls(viewModel: AppViewModel) {
                 }
                 Switch(
                     checked = viewModel.broadcastStopOnFailure,
-                    onCheckedChange = viewModel::updateBroadcastStopOnFailure,
+                    onCheckedChange = null,
                     enabled = idle,
-                    modifier = Modifier.testTag("fleet.broadcast.stop_on_failure"),
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             }
             if (viewModel.broadcastStopOnFailure) {
@@ -1043,7 +1077,7 @@ private fun BroadcastTargetPicker(
     tags: List<String>,
     offlinePicks: List<ServerEntity>,
 ) {
-    var showSaved by remember { mutableStateOf(false) }
+    var showSaved by rememberSaveable { mutableStateOf(false) }
     FleetTargetPicker(
         targets = viewModel.broadcastTargets,
         onTargetsChange = { updated ->
@@ -1968,8 +2002,8 @@ internal fun FleetRunHistoryDialog(
     onOpened: () -> Unit = viewModel::consumeOpenFleetRun,
 ) {
     val runs by viewModel.fleetRunHistory.collectAsStateWithLifecycle()
-    var openRunId by remember { mutableStateOf<Int?>(null) }
-    var confirmClear by remember { mutableStateOf(false) }
+    // The open run and the clear confirm are VM-held (fleetHistoryOpenRunId/
+    // pendingFleetHistoryClear): rotation rebuilds this dialog around them.
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
     SafeLaunchedEffect(Unit) { viewModel.endStaleLiveRuns() }
     val wanted = openRunKey
@@ -1977,7 +2011,7 @@ internal fun FleetRunHistoryDialog(
         if (wanted == null || runs.isEmpty()) return@SafeLaunchedEffect
         val match = runs.firstOrNull { it.run.runKey == wanted }
         if (match != null) {
-            openRunId = match.run.id
+            viewModel.openFleetHistoryRun(match.run.id)
         } else {
             // A run saved a moment ago can reach this list just after it opens. Each new list
             // restarts this wait, so the run opens when it arrives; it ends at the limit, and the
@@ -1986,13 +2020,19 @@ internal fun FleetRunHistoryDialog(
         }
         onOpened()
     }
-    val open = openRunId?.let { id -> runs.firstOrNull { it.run.id == id } }
+    // Leaving the history clears the VM-held open run, so the next open starts at the list
+    // (the details' Back button returns to it via openFleetHistoryRun(null) instead).
+    val dismissHistory = {
+        viewModel.openFleetHistoryRun(null)
+        onDismiss()
+    }
+    val open = viewModel.fleetHistoryOpenRunId?.let { id -> runs.firstOrNull { it.run.id == id } }
     if (open != null) {
-        FleetRunDetailsDialog(viewModel, open, allHosts, onBack = { openRunId = null }, onDone = onDismiss, onRetry = onRetry)
+        FleetRunDetailsDialog(viewModel, open, allHosts, onBack = { viewModel.openFleetHistoryRun(null) }, onDone = dismissHistory, onRetry = onRetry)
         return
     }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismissHistory,
         title = { Text(stringResource(R.string.fleet_history_title)) },
         text = {
             val groups = FLEET_RUN_GROUPS.filter { group -> runs.any { fleetRunGroup(it.run.source) == group } }
@@ -2040,7 +2080,7 @@ internal fun FleetRunHistoryDialog(
                         OmniCard(
                             modifier = Modifier.fillMaxWidth().testTag("fleet.history.run.${summary.run.id}"),
 
-                            onClick = { openRunId = summary.run.id },
+                            onClick = { viewModel.openFleetHistoryRun(summary.run.id) },
                         ) {
                             Text(
                                 summary.run.pushedFile?.let { viewModel.fleetPushHeading(it, summary.run.command) }
@@ -2057,30 +2097,27 @@ internal fun FleetRunHistoryDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
+        confirmButton = { TextButton(onClick = dismissHistory) { Text(stringResource(R.string.close)) } },
         dismissButton = {
             if (runs.isNotEmpty()) {
-                TextButton(onClick = { confirmClear = true }, modifier = Modifier.testTag("fleet.history.clear")) {
+                TextButton(onClick = { viewModel.beginFleetHistoryClear() }, modifier = Modifier.testTag("fleet.history.clear")) {
                     Text(stringResource(R.string.fleet_history_clear), color = OmniTheme.status.error)
                 }
             }
         },
     )
-    if (confirmClear) {
+    if (viewModel.pendingFleetHistoryClear) {
         AlertDialog(
-            onDismissRequest = { confirmClear = false },
+            onDismissRequest = { viewModel.cancelFleetHistoryClear() },
             title = { Text(stringResource(R.string.fleet_history_clear_title)) },
             text = { Text(stringResource(R.string.fleet_history_clear_message)) },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        viewModel.clearFleetRunHistory()
-                        confirmClear = false
-                    },
+                    onClick = { viewModel.confirmFleetHistoryClear() },
                     modifier = Modifier.testTag("fleet.history.clear.confirm"),
                 ) { Text(stringResource(R.string.clear), color = OmniTheme.status.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.cancel)) } },
+            dismissButton = { TextButton(onClick = { viewModel.cancelFleetHistoryClear() }) { Text(stringResource(R.string.cancel)) } },
         )
     }
 }
@@ -2109,7 +2146,7 @@ private fun FleetRunDetailsDialog(
     val retryProblem = if (viewModel.isOnBroadcastCards(run.runKey)) null else FleetRetry.problem(run)
     val canRetry = onRetry != null && !running && !viewModel.isBroadcastExecuting && retryProblem == null
     var filter by remember(run.id) { mutableStateOf(FleetOutputFilter()) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    // The delete confirm is VM-held (pendingFleetRunDeleteId, keyed by this run's id).
     AlertDialog(
         onDismissRequest = onBack,
         title = { Text(run.scriptName ?: stringResource(R.string.fleet_history_run_title)) },
@@ -2236,29 +2273,26 @@ private fun FleetRunDetailsDialog(
         dismissButton = {
             Row {
                 // A run still going would only save itself again; it can go once it ends.
-                TextButton(onClick = { confirmDelete = true }, enabled = !running, modifier = Modifier.testTag("fleet.history.delete")) {
+                TextButton(onClick = { viewModel.beginFleetRunDelete(run.id) }, enabled = !running, modifier = Modifier.testTag("fleet.history.delete")) {
                     Text(stringResource(R.string.delete), color = if (running) Color.Unspecified else OmniTheme.status.error)
                 }
                 TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
             }
         },
     )
-    if (confirmDelete) {
+    if (viewModel.pendingFleetRunDeleteId == run.id) {
         AlertDialog(
-            onDismissRequest = { confirmDelete = false },
+            onDismissRequest = { viewModel.cancelFleetRunDelete() },
             title = { Text(stringResource(R.string.fleet_history_delete_title)) },
             text = { Text(stringResource(R.string.fleet_history_delete_message)) },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        viewModel.deleteFleetRun(run.id)
-                        confirmDelete = false
-                        onBack()
-                    },
+                    // Deletes and returns to the list (confirmFleetRunDelete clears the open run).
+                    onClick = { viewModel.confirmFleetRunDelete() },
                     modifier = Modifier.testTag("fleet.history.delete.confirm"),
                 ) { Text(stringResource(R.string.delete), color = OmniTheme.status.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) } },
+            dismissButton = { TextButton(onClick = { viewModel.cancelFleetRunDelete() }) { Text(stringResource(R.string.cancel)) } },
         )
     }
 }

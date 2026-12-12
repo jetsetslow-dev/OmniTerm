@@ -347,6 +347,17 @@ internal fun terraformVarReferences(mainTf: String): Set<String> =
 
 // ── Ansible playbooks ──
 
+/** The Add button heading both automation lists (playbooks and Terraform configs). */
+@Composable
+private fun AutomationAddRow(testTag: String, @androidx.annotation.StringRes labelRes: Int, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Button(onClick = onClick, modifier = Modifier.testTag(testTag)) {
+            Icon(Icons.Filled.Add, contentDescription = null)
+            Text(stringResource(labelRes))
+        }
+    }
+}
+
 @Composable
 fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
     val allPlaybooks by viewModel.ansiblePlaybooks.collectAsStateWithLifecycle()
@@ -401,7 +412,7 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                                 )
                             }
                             TextButton(
-                                onClick = { confirmingRun = playbook to false },
+                                onClick = { viewModel.beginAnsibleRunConfirm(playbook, false) },
                                 enabled = !viewModel.automationBusy,
                                 modifier = Modifier.testTag("automation.playbook.run.${playbook.id}"),
                             ) { Text(stringResource(R.string.automation_run)) }
@@ -412,11 +423,12 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                                         label = stringResource(R.string.automation_check_mode),
                                         testTag = "automation.playbook.check.${playbook.id}",
                                         enabled = !viewModel.automationBusy,
-                                        onClick = { confirmingRun = playbook to true },
+                                        onClick = { viewModel.beginAnsibleRunConfirm(playbook, true) },
                                     ),
                                     AutomationCardAction(
                                         label = stringResource(R.string.edit),
                                         testTag = "automation.playbook.edit.${playbook.id}",
+                                        enabled = viewModel.runningAnsiblePlaybookId != playbook.id,
                                         onClick = { viewModel.openAnsiblePlaybookEditor(playbook) },
                                     ),
                                     AutomationCardAction(
@@ -432,7 +444,6 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                 }
             }
         }
-    }
 
     viewModel.ansiblePlaybookEditorDrafts.current?.let { draft ->
         AnsiblePlaybookEditorDialog(
@@ -442,13 +453,14 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
             onDismiss = { viewModel.closeAnsiblePlaybookEditor(draft) },
         )
     }
-    confirmingRun?.let { (playbook, checkMode) ->
+    viewModel.pendingAnsibleRunConfirm?.let { pending ->
+        val playbook = pending.playbook
         val control = hosts.firstOrNull { it.id == playbook.controlHostId }
         val targetCount = fleetHosts(servers).count {
             automationTargetMatchesGroup(playbook.targetGroup, it.groupName)
         }
         AlertDialog(
-            onDismissRequest = { confirmingRun = null },
+            onDismissRequest = { viewModel.cancelAnsibleRunConfirm() },
             title = { Text(playbook.name) },
             text = {
                 Text(
@@ -463,17 +475,16 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
             confirmButton = {
                 TextButton(
                     onClick = {
-                        confirmingRun = null
-                        // View-model scope, not this screen's: the run (and dialog) must
-                        // survive leaving this section or rotating the device.
-                        viewModel.runAnsiblePlaybookNow(playbook.id, checkMode)
+                        // View-model scope, not this screen's: the confirm (and the run's
+                        // dialog) must survive leaving this section or rotating the device.
+                        viewModel.confirmAnsibleRunConfirm()
                     },
                     enabled = targetCount > 0,
                     modifier = Modifier.testTag("automation.playbook.run.confirm"),
                 ) { Text(stringResource(R.string.automation_run)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmingRun = null }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { viewModel.cancelAnsibleRunConfirm() }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }
@@ -1303,11 +1314,12 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                                         label = stringResource(R.string.automation_apply),
                                         testTag = "automation.terraform.apply.${config.id}",
                                         enabled = !viewModel.automationBusy,
-                                        onClick = { confirmingApply = config },
+                                        onClick = { viewModel.beginTerraformApplyConfirm(config) },
                                     ),
                                     AutomationCardAction(
                                         label = stringResource(R.string.edit),
                                         testTag = "automation.terraform.edit.${config.id}",
+                                        enabled = viewModel.runningTerraformConfigId != config.id,
                                         onClick = { viewModel.openTerraformConfigEditor(config) },
                                     ),
                                     AutomationCardAction(
@@ -1323,7 +1335,6 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                 }
             }
         }
-    }
 
     viewModel.terraformConfigEditorDrafts.current?.let { draft ->
         TerraformConfigEditorDialog(
@@ -1333,10 +1344,10 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
             onDismiss = { viewModel.closeTerraformConfigEditor(draft) },
         )
     }
-    confirmingApply?.let { config ->
+    viewModel.pendingTerraformApplyConfirm?.let { config ->
         val control = hosts.firstOrNull { it.id == config.controlHostId }
         AlertDialog(
-            onDismissRequest = { confirmingApply = null },
+            onDismissRequest = { viewModel.cancelTerraformApplyConfirm() },
             title = { Text(config.name) },
             text = {
                 Text(
@@ -1346,15 +1357,12 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
             },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        confirmingApply = null
-                        viewModel.applyTerraformNow(config.id)
-                    },
+                    onClick = { viewModel.confirmTerraformApplyConfirm() },
                     modifier = Modifier.testTag("automation.terraform.apply.confirm"),
                 ) { Text(stringResource(R.string.automation_apply)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmingApply = null }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { viewModel.cancelTerraformApplyConfirm() }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }

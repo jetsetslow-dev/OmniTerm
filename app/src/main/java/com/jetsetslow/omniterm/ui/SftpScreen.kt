@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.data.*
 import com.jetsetslow.omniterm.data.shares.MAX_ENTRY_NAME_BYTES
+import com.jetsetslow.omniterm.data.shares.decodeWebDavPathForDisplay
 import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import kotlinx.coroutines.delay
@@ -671,10 +672,13 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
         }
     }
 
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var renameTarget by remember { mutableStateOf<SftpFile?>(null) }
-    var renameInput by remember { mutableStateOf("") }
-    var menuForName by remember { mutableStateOf<String?>(null) }
+    var showCreateFolderDialog by rememberSaveable { mutableStateOf(false) }
+    // The rename target is saved by name and re-resolved from the VM's listing, so the
+    // dialog and its draft survive rotation (the listing is VM-held across it).
+    var renameTargetName by rememberSaveable { mutableStateOf<String?>(null) }
+    val renameTarget = renameTargetName?.let { name -> viewModel.shareEntries.firstOrNull { it.name == name } }
+    var renameInput by rememberSaveable { mutableStateOf("") }
+    var menuForName by rememberSaveable { mutableStateOf<String?>(null) }
     val copyToClipboard = rememberClipboardCopy()
     val selectionMode = viewModel.shareSelectionMode
     val selectedShareFiles = viewModel.shareEntries.filter { it.name in viewModel.shareSelected && !it.isDirectory }
@@ -1079,7 +1083,16 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                     Spacer(Modifier.width(12.dp))
                                     Column {
                                         Text(
-                                            hit.path.removePrefix(if (currentDir == "/") "/" else "$currentDir/"),
+                                            // Hits carry operation (encoded-segment) paths for
+                                            // navigation; a WebDAV label shows the decoded names
+                                            // (other protocols' names are used as-is).
+                                            if (share.protocol.equals("WEBDAV", ignoreCase = true)) {
+                                                decodeWebDavPathForDisplay(
+                                                    hit.path.removePrefix(if (currentDir == "/") "/" else "$currentDir/"),
+                                                )
+                                            } else {
+                                                hit.path.removePrefix(if (currentDir == "/") "/" else "$currentDir/")
+                                            },
                                             fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 13.sp,
                                         )
                                         Text(
@@ -1249,7 +1262,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                         onClick = {
                                             menuForName = null
                                             renameInput = file.name
-                                            renameTarget = file
+                                            renameTargetName = file.name
                                         },
                                     )
                                     DropdownMenuItem(
@@ -1289,7 +1302,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
         val newName = renameInput.trim()
         val nameError = entryNameError(renameInput)
         AlertDialog(
-            onDismissRequest = { renameTarget = null },
+            onDismissRequest = { renameTargetName = null },
             title = { Text(stringResource(R.string.rename_2, target.name)) },
             text = {
                 OutlinedTextField(
@@ -1306,7 +1319,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 Button(
                     enabled = isValidEntryName(renameInput) && newName != target.name,
                     onClick = {
-                        renameTarget = null
+                        renameTargetName = null
                         // Renaming onto an existing name replaces that entry on every protocol
                         // here (WebDAV MOVE sends Overwrite: T, SFTP/SMB/FTP rename over) — warn
                         // before clobbering, exactly as the SFTP pane does. The check is against
@@ -1322,7 +1335,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                     },
                 ) { Text(stringResource(R.string.rename)) }
             },
-            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text(stringResource(R.string.cancel)) } },
+            dismissButton = { TextButton(onClick = { renameTargetName = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
 }
@@ -1839,14 +1852,14 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     val largeBatchFileThreshold = viewModel.sftpLargeBatchFileThreshold
     val largeBatchBytesThreshold = viewModel.sftpLargeBatchBytesThreshold
 
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var showNewFileDialog by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by rememberSaveable { mutableStateOf(false) }
+    var showNewFileDialog by rememberSaveable { mutableStateOf(false) }
     var showSudoConfirmDialog by remember { mutableStateOf(false) }
     val copyToClipboard = rememberClipboardCopy()
 
     // Editable path bar: tap the path to type a destination and jump straight there.
-    var editingPath by remember { mutableStateOf(false) }
-    var pathInput by remember { mutableStateOf("") }
+    var editingPath by rememberSaveable { mutableStateOf(false) }
+    var pathInput by rememberSaveable { mutableStateOf("") }
 
     // Scroll the file list back to the top on every directory change. Without an explicit state,
     // Compose reuses the prior scroll offset because common entry names (bin, etc, var…) collide
@@ -1854,8 +1867,10 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     val fileListState = androidx.compose.foundation.lazy.rememberLazyListState()
     SafeLaunchedEffect(viewModel.sftpPath) { fileListState.scrollToItem(0) }
 
-    var showRenameDialog by remember { mutableStateOf<SftpFile?>(null) }
-    var renameInput by remember { mutableStateOf("") }
+    // Saved by name and re-resolved from the VM's listing, as in the shares pane above.
+    var renameTargetName by rememberSaveable { mutableStateOf<String?>(null) }
+    val showRenameDialog = renameTargetName?.let { name -> viewModel.sftpEntries.firstOrNull { it.name == name } }
+    var renameInput by rememberSaveable { mutableStateOf("") }
 
     var selectedFileForOption by remember { mutableStateOf<SftpFile?>(null) }
     var pendingLargeDownloadConfirm by rememberSaveable { mutableStateOf(false) }
@@ -2804,7 +2819,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             onClick = {
                                 selectedFileForOption = null
                                 renameInput = file.name
-                                showRenameDialog = file
+                                renameTargetName = file.name
                             }
                         ) {
                             Icon(Icons.Filled.DriveFileRenameOutline, null)
@@ -2942,7 +2957,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         showRenameDialog?.let { renameFile ->
             val renameNameError = entryNameError(renameInput)
             AlertDialog(
-                onDismissRequest = { showRenameDialog = null },
+                onDismissRequest = { renameTargetName = null },
                 title = { Text(stringResource(R.string.rename_file)) },
                 text = {
                     OutlinedTextField(
@@ -2960,7 +2975,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         onClick = {
                             if (renameInput.isNotBlank()) {
                                 val newName = renameInput.trim()
-                                showRenameDialog = null
+                                renameTargetName = null
                                 // Renaming onto an existing name replaces that entry (`mv` semantics
                                 // in sudo mode) — warn before clobbering.
                                 val clobbers = newName != renameFile.name &&
@@ -2978,7 +2993,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showRenameDialog = null }) { Text(stringResource(R.string.cancel)) }
+                    TextButton(onClick = { renameTargetName = null }) { Text(stringResource(R.string.cancel)) }
                 }
             )
         }
@@ -3745,17 +3760,6 @@ private fun BookmarkEditDialog(
     )
 }
 
-/** Converts a glob (`*`/`?`) to a case-insensitive Regex; every other character is literal. */
-private fun globToRegex(glob: String): Regex {
-    val sb = StringBuilder()
-    for (c in glob) when (c) {
-        '*' -> sb.append(".*")
-        '?' -> sb.append('.')
-        else -> sb.append(Regex.escape(c.toString()))
-    }
-    return Regex(sb.toString(), RegexOption.IGNORE_CASE)
-}
-
 /** Resolves a content URI's display name (the filename an upload will use), or null if unknown. */
 /** The name the device file [uri] takes on the host (see [UploadName]), or null when it reports none usable. */
 internal fun deviceUploadName(context: android.content.Context, uri: android.net.Uri): String? =
@@ -3920,7 +3924,7 @@ internal fun entryNameError(name: String): String? {
 /** Asks for the name of a new folder or file here; [onCreate] gets it, never blank and never an invalid entry name (see [isValidEntryName]). */
 @Composable
 private fun NewNameDialog(@StringRes title: Int, @StringRes label: Int, onDismiss: () -> Unit, onCreate: (String) -> Unit) {
-    var name by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     SafeLaunchedEffect(Unit) { focus.requestFocus() }
     val valid = isValidEntryName(name)

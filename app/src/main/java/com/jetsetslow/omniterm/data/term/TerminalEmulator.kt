@@ -1,5 +1,7 @@
 package com.jetsetslow.omniterm.data.term
 
+import com.jetsetslow.omniterm.data.shares.decodeBase64Strict
+
 /**
  * A compact VT100 / xterm-subset terminal emulator.
  *

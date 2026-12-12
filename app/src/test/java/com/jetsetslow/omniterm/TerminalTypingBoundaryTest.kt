@@ -57,7 +57,7 @@ class TerminalTypingBoundaryTest {
     @Test fun fullBufferCopyCapturesOffMainButVisibleScreenStaysSynchronous() {
         val model = root.walkTopDown().first { it.name == "AppViewModel.kt" }.readText()
         val suspendEntry = model.substringAfter("suspend fun terminalBufferTextFullAsync")
-            .substringBefore("\n    fun terminalBufferTextFor(")
+            .substringBefore("\n    fun terminalBufferCaptureFor(")
         assertTrue(
             "full-buffer capture must run on Dispatchers.Default",
             suspendEntry.contains("withContext(Dispatchers.Default)") &&

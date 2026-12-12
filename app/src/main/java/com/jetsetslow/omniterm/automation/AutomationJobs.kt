@@ -19,8 +19,10 @@ import com.jetsetslow.omniterm.data.ssh.JschSshTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -218,24 +220,53 @@ abstract class RunJobService : JobService() {
     }
 }
 
+/**
+ * Runs [run] and delivers its result however it ends. A cancellation (Android stopping the
+ * job) still delivers its stopped result — under [NonCancellable], so the delivery itself
+ * cannot be cut short by the cancellation it answers — and is then rethrown, so the cancelled
+ * job reads as cancelled instead of as a normal finish.
+ */
+internal suspend fun runAutomationAndDeliver(
+    run: suspend () -> Automation.RunResult,
+    stopped: () -> Automation.RunResult,
+    failed: (Exception) -> Automation.RunResult,
+    shutdown: () -> Unit,
+    deliver: suspend (Automation.RunResult) -> Unit,
+) {
+    var cancelled: CancellationException? = null
+    val result = try {
+        run()
+    } catch (e: CancellationException) {
+        cancelled = e
+        stopped()
+    } catch (e: Exception) {
+        failed(e)
+    } finally {
+        shutdown()
+    }
+    withContext(NonCancellable) { deliver(result) }
+    cancelled?.let { throw it }
+}
+
 /** Runs one [AutomationRequest] and sends its result, however the run ends. */
 class AutomationJobService : RunJobService() {
     override fun workFor(params: JobParameters): (suspend () -> Unit)? {
         val request = AutomationRequest.from(params.extras) ?: return null
         return {
             val transport = JschSshTransport()
-            val result = try {
-                AutomationRunner(applicationContext, AutomationJobs.repository(applicationContext), transport)
-                    .run(request.grantId, request.tokenHash, request.snapshotScriptId, request.snapshotServerIds)
-            } catch (e: CancellationException) {
-                Automation.RunResult(emptyList(), getString(R.string.automation_stopped))
-            } catch (e: Exception) {
-                Log.w("OmniTermAutomation", "The run failed", e)
-                Automation.RunResult(emptyList(), e.message ?: e.javaClass.simpleName)
-            } finally {
-                transport.shutdown()
-            }
-            AutomationReplies.deliver(applicationContext, request, result)
+            runAutomationAndDeliver(
+                run = {
+                    AutomationRunner(applicationContext, AutomationJobs.repository(applicationContext), transport)
+                        .run(request.grantId, request.tokenHash, request.snapshotScriptId, request.snapshotServerIds)
+                },
+                stopped = { Automation.RunResult(emptyList(), getString(R.string.automation_stopped)) },
+                failed = { e ->
+                    Log.w("OmniTermAutomation", "The run failed", e)
+                    Automation.RunResult(emptyList(), e.message ?: e.javaClass.simpleName)
+                },
+                shutdown = { transport.shutdown() },
+                deliver = { result -> AutomationReplies.deliver(applicationContext, request, result) },
+            )
         }
     }
 }
