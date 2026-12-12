@@ -742,6 +742,11 @@ class TerminalEmulator(
                 'l' -> setDecModes(params, false)
                 'J' -> eraseInDisplay(p(0)) // DECSED: nothing here is protected, so as ED
                 'K' -> eraseInLine(p(0))    // DECSEL: as EL
+                // Kitty keyboard query (`CSI ? flags u`): answer with our current flags. None are
+                // ever pushed, so the flags are 0 — the answer still matters, because clients
+                // (Claude Code, Codex) wait on it before deciding how to send keys, and an
+                // unanswered query reads as a terminal that never replies.
+                'u' -> reply("\u001B[?0u")
             }
             return
         }
@@ -926,6 +931,7 @@ class TerminalEmulator(
         cursorVisible = true
         autoWrap = true; insertMode = false; originMode = false
         applicationCursorKeys = false
+        bracketedPasteMode = false
         mouseNormalTracking = false; mouseButtonEventTracking = false; mouseAnyEventTracking = false
         mouseSgrEncoding = false; alternateScrollMode = false
         scrollTop = 0; scrollBottom = rows - 1
@@ -1659,4 +1665,45 @@ object MouseWheelSequences {
         repeat(count) { seq.forEach { out.add(it) } }
         return out.toByteArray()
     }
+}
+
+/**
+ * Encodes mouse button press/release and drag-motion events as a remote app expects them, from
+ * the tracking modes [TerminalEmulator] tracks (?1000/?1002/?1003) and the ?1006 encoding flag.
+ * Pure protocol encoding only — the caller decides which gestures become mouse events.
+ *
+ * Button codes: left = 0. SGR (?1006): press `ESC[<0;col;rowM`, release the same with a final
+ * `m`, motion `ESC[<32;col;rowM` (the 32 motion bit over the held button). X10 fallback:
+ * `ESC[M` + button/col/row bytes offset by 32; release is button 3, motion is 32.
+ */
+object MouseButtonSequences {
+
+    /** [button] is the SGR/X10 button code (0 = left). [motion] sets the motion bit (32). */
+    fun encode(button: Int, pressed: Boolean, motion: Boolean, col: Int, row: Int, sgrEncoding: Boolean): ByteArray {
+        val x = col.coerceAtLeast(1)
+        val y = row.coerceAtLeast(1)
+        return if (sgrEncoding) {
+            val code = when {
+                motion -> button + 32
+                pressed -> button
+                else -> button // release: same code, final 'm' below
+            }
+            "\u001B[<$code;$x;${y}${if (!pressed && !motion) "m" else "M"}".toByteArray(Charsets.US_ASCII)
+        } else {
+            val cb = when {
+                motion -> button + 32
+                pressed -> button
+                else -> 3 // X10 release is button 3 regardless of which button went up
+            }
+            byteArrayOf(
+                0x1B, '['.code.toByte(), 'M'.code.toByte(),
+                (cb + 32).toByte(), (x.coerceAtMost(223) + 32).toByte(), (y.coerceAtMost(223) + 32).toByte(),
+            )
+        }
+    }
+
+    /** A tap as a press immediately followed by its release (a click). */
+    fun encodeClick(button: Int, col: Int, row: Int, sgrEncoding: Boolean): ByteArray =
+        encode(button, pressed = true, motion = false, col, row, sgrEncoding) +
+            encode(button, pressed = false, motion = false, col, row, sgrEncoding)
 }

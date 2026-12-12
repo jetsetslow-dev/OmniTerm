@@ -101,16 +101,28 @@ fun rememberClipboardCopy(): (String) -> Unit {
     }
 }
 
-/** [rememberClipboardCopy] followed by the "Copied to clipboard" toast. */
+/**
+ * Copies [String] and shows the "Copied to clipboard" toast only after the clipboard write has
+ * actually completed (it is a suspend call). The old fire-and-forget version toasted first and
+ * asked later, so a failed copy still announced success.
+ */
 @Composable
 fun rememberCopyWithConfirmation(): (String) -> Unit {
-    val copy = rememberClipboardCopy()
+    val clipboard = LocalClipboard.current
+    val scope = rememberSafeCoroutineScope("OmniComponents")
     val context = LocalContext.current
     val resources = LocalResources.current
-    return remember(copy, context, resources) {
+    return remember(clipboard, scope, context, resources) {
         { text ->
-            copy(text)
-            android.widget.Toast.makeText(context, resources.getString(R.string.copied_to_clipboard), android.widget.Toast.LENGTH_SHORT).show()
+            scope.launch {
+                try {
+                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("OmniTerm", text)))
+                    android.widget.Toast.makeText(context, resources.getString(R.string.copied_to_clipboard), android.widget.Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    android.widget.Toast.makeText(context, "Copy failed: ${e.message ?: "clipboard unavailable"}", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 }

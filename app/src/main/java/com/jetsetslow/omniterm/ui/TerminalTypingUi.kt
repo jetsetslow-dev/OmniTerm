@@ -5,7 +5,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -22,14 +25,23 @@ internal fun TerminalTypingBanner(viewModel: AppViewModel, session: ShellSession
     val selected = viewModel.activeSessions.filter { it.id in typing.selectedIds }
     val receiving = selected.count { typing.exclusion(it) == null }
     val leftOut = typing.exclusion(session)
+    val label = pluralStringResource(R.plurals.typing_to_terminals, receiving, receiving) +
+        if (session.id !in typing.selectedIds) " · " + stringResource(R.string.typing_not_selected)
+        else if (leftOut != null) " · " + stringResource(R.string.typing_left_out, leftOut) else ""
     Surface(color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
         modifier = Modifier.fillMaxWidth().testTag("terminal.typing.banner.${session.id}")
-            .clickable { viewModel.showTerminalTypingPicker = true }) {
+            // A real button for assistive tech (role + the same words as its label), at least
+            // the 48.dp touch floor — it used to be a ~28.dp clickable strip TalkBack read as
+            // unlabelled text.
+            .semantics {
+                role = Role.Button
+                contentDescription = label
+            }
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable(role = Role.Button) { viewModel.showTerminalTypingPicker = true }) {
         Text(
-            pluralStringResource(R.plurals.typing_to_terminals, receiving, receiving) +
-                if (session.id !in typing.selectedIds) " · " + stringResource(R.string.typing_not_selected)
-                else if (leftOut != null) " · " + stringResource(R.string.typing_left_out, leftOut) else "",
+            label,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelLarge,
         )

@@ -112,12 +112,37 @@ object TerminalSessionManager {
         else startKeepAliveService() // Update remaining notifications
     }
 
+    /**
+     * The terminate path a notification Disconnect must take, registered by the ViewModel while
+     * it lives: the manager's own [cleanupSession] only closes the local socket, which for a
+     * persistent (tmux) session leaves the remote session running and resumable — the opposite
+     * of what the button promises. The ViewModel's disconnect kills the remote tmux session and
+     * forgets the recovery entry. Null (no ViewModel, e.g. after process death) falls back to
+     * the local cleanup, the only thing left that can be done honestly.
+     */
+    @Volatile
+    var notificationDisconnectHandler: ((String) -> Unit)? = null
+
+    /** Same contract as [notificationDisconnectHandler], for Disconnect-all. */
+    @Volatile
+    var notificationDisconnectAllHandler: (() -> Unit)? = null
+
     fun disconnectFromNotification(sessionId: String) {
         val session = activeSessions.find { it.id == sessionId } ?: return
-        cleanupSession(session)
+        val handler = notificationDisconnectHandler
+        if (handler != null) {
+            handler(sessionId)
+        } else {
+            cleanupSession(session)
+        }
     }
 
     fun disconnectAllFromNotification() {
+        val handler = notificationDisconnectAllHandler
+        if (handler != null) {
+            handler()
+            return
+        }
         clearAll()
         updateKeepaliveCount()
         stopKeepAliveService()

@@ -1,5 +1,7 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.term.TermRow
+import com.jetsetslow.omniterm.data.term.TermSpan
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.TerminalFindState
 import com.jetsetslow.omniterm.ui.TerminalMatch
@@ -45,6 +47,30 @@ class TerminalSearchTest {
         assertEquals(8 until 10, match.colsOn(0, cols = 10))
         assertEquals(0 until 2, match.colsOn(1, cols = 10))
         assertNull(match.colsOn(2, cols = 10))
+    }
+
+    @Test
+    fun legacySpansWithoutGlyphsStillPlaceMatchesByCodePoint() {
+        // A span built without cached glyphs: one cell per code point, as before the rewrite.
+        val rows = listOf(TermRow(listOf(TermSpan("ab日本cd", fg = 0, bg = 0, bold = false, inverse = false))))
+        assertEquals(listOf(m(0, 4, 6)), findInTerminal(rows, "cd"))
+        assertEquals(listOf(m(0, 2, 4)), findInTerminal(rows, "日本"))
+        assertEquals(listOf(m(1, 0, 1)), findInTerminal(rows, "A", firstRow = 1))
+    }
+
+    @Test
+    fun fiftyThousandRowsSearchInBoundedTime() {
+        val emulator = TerminalEmulator(80, 24, scrollbackLimit = 60_000)
+        val payload = buildString {
+            repeat(50_000) { append("row $it has a needle-here marker\r\n") }
+        }
+        emulator.feed(payload.toByteArray())
+        val rows = emulator.snapshot().rows
+        val started = System.nanoTime()
+        val found = findInTerminal(rows, "needle-here")
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(50_000, found.size)
+        assertTrue("50k-row search took ${elapsedMs}ms", elapsedMs < 20_000)
     }
 
     @Test

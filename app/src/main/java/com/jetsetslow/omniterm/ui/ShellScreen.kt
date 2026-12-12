@@ -2221,15 +2221,18 @@ private fun PaneTerminalContent(
     val linkResources = LocalResources.current
     val linkToolbarColor = MaterialTheme.colorScheme.surface.toArgb()
     val measurer = rememberTextMeasurer()
-    var showCopyOptions by remember { mutableStateOf(false) }
-    var copyDialogTitle by remember { mutableStateOf<String?>(null) }
-    var copyDialogText by remember { mutableStateOf("") }
-    var copyCaptureBusy by remember { mutableStateOf(false) }
+    // Copy-dialog state lives on the session (see ShellSession.copyOptionsOpen): rotation must
+    // not vanish a dialog/copy the user is in the middle of.
     val copyScope = rememberSafeCoroutineScope("ShellScreen")
+    // At pane level, not inside the copy dialog: the clipboard write runs in this scope, and
+    // dismissing the dialog must not cancel it before it lands.
+    val copyWithConfirmation = rememberCopyWithConfirmation()
+    // Identity holder for the copy view's last rendered text (see the AndroidView update below).
+    val renderedCopyHolder = remember { object { var lastText: String? = null } }
 
     @Composable
     fun CopyCaptureBusyIndicator() {
-        if (copyCaptureBusy) {
+        if (currentSession.copyCaptureBusy) {
             CircularProgressIndicator(Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
         }
@@ -2238,21 +2241,36 @@ private fun PaneTerminalContent(
     // Full-buffer capture snapshots and joins the whole scrollback, so it runs off Main (the
     // ViewModel suspend entry switches dispatchers) and only publishes the dialog state on
     // return. A capture the user dismissed their way out of is dropped, not shown late.
-    fun captureFullBufferText(title: String, fromOptions: Boolean, titleBefore: String?) {
-        if (copyCaptureBusy) return
-        copyCaptureBusy = true
+    fun captureFullBufferText(fromOptions: Boolean, kindBefore: CopyDialogKind?) {
+        if (currentSession.copyCaptureBusy) return
+        currentSession.copyCaptureBusy = true
+        currentSession.copyCaptureError = null
         copyScope.launch {
             try {
                 val text = viewModel.terminalBufferTextFullAsync(currentSession)
-                val stillWanted = if (fromOptions) showCopyOptions else copyDialogTitle == titleBefore
+                val stillWanted = if (fromOptions) currentSession.copyOptionsOpen else currentSession.copyDialogKind == kindBefore
                 if (stillWanted) {
-                    copyDialogTitle = title
-                    copyDialogText = text
-                    showCopyOptions = false
+                    currentSession.copyDialogKind = CopyDialogKind.Full
+                    currentSession.copyDialogText = text
+                    currentSession.copyOptionsOpen = false
                 }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                // A failed capture used to vanish into the scope's handler with the button
+                // simply stopping its spinner; say so where the capture was asked for.
+                currentSession.copyCaptureError =
+                    "Could not read the full buffer: ${e.message ?: "unknown error"}"
             } finally {
-                copyCaptureBusy = false
+                currentSession.copyCaptureBusy = false
             }
+        }
+    }
+
+    /** The capture failure, where a capture can be asked for; empty when there is none. */
+    @Composable
+    fun CopyCaptureErrorText() {
+        currentSession.copyCaptureError?.let { message ->
+            Text(message, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
         }
     }
     var hidePasteFeedback by remember(currentSession.pasteFeedback) { mutableStateOf(false) }
@@ -2263,7 +2281,7 @@ private fun PaneTerminalContent(
 
     SafeLaunchedEffect(currentSession.terminalOptionsRequestGeneration) {
         if (currentSession.terminalOptionsRequestGeneration > 0L) {
-            showCopyOptions = true
+            currentSession.copyOptionsOpen = true
             currentSession.terminalOptionsRequestGeneration = 0L
         }
     }
@@ -2481,9 +2499,15 @@ private fun PaneTerminalContent(
                 // (?1007) own the gesture outright: drags and hardware-wheel deltas become mouse
                 // sequences at the gesture's real cell (from the Initial-pass position tracker),
                 // one tick per row dragged, instead of local scrolling or router Page keys.
-                val remoteOwnsGesture = !viewModel.terminalReadOnly &&
+                // Pane-local lock (N13): this pane's gestures answer to this pane's lock, not
+                // whichever pane happens to hold keyboard focus.
+                val remoteOwnsGesture = !currentSession.inputLocked &&
                     viewModel.terminalScrollForwardsToRemoteFor(currentSession)
-                if (remoteOwnsGesture) {
+                if (remoteOwnsGesture && viewModel.terminalMouseButtonTrackingFor(currentSession)) {
+                    // ?1002/?1003: drags are button-motion events, sent by the Initial-pass
+                    // tracker — converting them to wheel ticks here would double-report.
+                    deltaPx
+                } else if (remoteOwnsGesture) {
                     mouseWheelRemainderPx += deltaPx
                     val ticks = (mouseWheelRemainderPx / cellHeight.coerceAtLeast(1f)).toInt()
                     if (ticks != 0) {
@@ -2570,14 +2594,44 @@ private fun PaneTerminalContent(
                     .semantics {
                         contentDescription = terminalContentDescription
                     }
-                    .pointerInput(currentSession.id) {
-                        // Passive Initial-pass tracker: records the pointer's current position
-                        // before the scrollable consumes the event in the Main pass, so wheel
-                        // sequences can report the gesture's real cell coordinates.
+                    .pointerInput(currentSession.id, cellWidth, cellHeight) {
+                        // Initial-pass tracker: records the pointer's current position before
+                        // the scrollable consumes the event in the Main pass, so wheel sequences
+                        // can report the gesture's real cell coordinates — and forwards mouse
+                        // press/release (+ drag motion under ?1002/?1003) to an app that tracks
+                        // the mouse, at the gesture's cell. Routing (reporting modes, pane
+                        // lock) is the ViewModel's decision; local taps are untouched here.
                         awaitPointerEventScope {
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
-                                event.changes.firstOrNull()?.let { lastPointerPosition = it.position }
+                                val change = event.changes.firstOrNull() ?: continue
+                                lastPointerPosition = change.position
+                                if (currentSession.inputLocked) {
+                                    mouseButtonDown = false
+                                    continue
+                                }
+                                val col = ((change.position.x / cellWidth).toInt() + 1)
+                                    .coerceIn(1, latestCols.coerceAtLeast(1))
+                                val row = (((change.position.y + viewport.scrollOffsetPx) / cellHeight).toInt() + 1)
+                                    .coerceIn(1, latestVisibleRows.coerceAtLeast(1))
+                                when {
+                                    change.pressed && !change.previousPressed -> {
+                                        if (viewModel.terminalMouseButtonFor(currentSession, pressed = true, col, row)) {
+                                            mouseButtonDown = true
+                                        }
+                                    }
+                                    change.pressed && change.previousPressed -> {
+                                        if (mouseButtonDown) {
+                                            viewModel.terminalMouseMotionFor(currentSession, pressed = true, col, row)
+                                        }
+                                    }
+                                    !change.pressed && change.previousPressed -> {
+                                        if (mouseButtonDown) {
+                                            viewModel.terminalMouseButtonFor(currentSession, pressed = false, col, row)
+                                            mouseButtonDown = false
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2615,7 +2669,7 @@ private fun PaneTerminalContent(
                                             linkContext, linkResources.getString(R.string.no_app_on_this_device_can), android.widget.Toast.LENGTH_SHORT
                                         ).show()
                                     }
-                                } else if (isFocused && !viewModel.terminalReadOnly) {
+                                } else if (isFocused && !currentSession.inputLocked) {
                                     focusRequester.requestFocus()
                                     keyboard?.show()
                                 } else {
@@ -2626,10 +2680,13 @@ private fun PaneTerminalContent(
                             },
                             onLongPress = {
                                 if (!isFocused) onRequestFocus()
+                                // A mouse-tracking app owns the long press too (its press is
+                                // already down); the copy dialog is for local panes.
+                                if (viewModel.terminalMouseReportsFor(currentSession)) return@detectTapGestures
                                 val liveSnapshot = currentSession.terminalScreen
                                 val start = viewport.firstVisibleRow.coerceIn(0, liveSnapshot.totalRows)
-                                copyDialogTitle = "Visible screen"
-                                copyDialogText = viewModel.terminalBufferTextFor(
+                                currentSession.copyDialogKind = CopyDialogKind.Visible
+                                currentSession.copyDialogText = viewModel.terminalBufferTextFor(
                                     currentSession,
                                     full = false,
                                     firstRow = start,
@@ -2860,7 +2917,9 @@ private fun PaneTerminalContent(
         // Invisible input sink: captures soft-keyboard text + hardware special keys. Only the
         // focused pane mounts it — in split view the unfocused pane is display + gesture only, so
         // there's a single keyboard target and no ambiguity about which remote receives typing.
-        if (isFocused && !viewModel.terminalReadOnly) {
+        // The gate is this pane's own lock: the focused pane is this pane, and its lock is the
+        // read-only state (a locked source fans out nowhere — receivers are filtered per pane).
+        if (isFocused && !currentSession.inputLocked) {
         val inputFieldState = remember(sessionId) { mutableStateOf(TextFieldValue("")) }
         var inputField by inputFieldState
         // Every edit is diffed against what the field's own buffer held, not against inputField: keys
@@ -2934,8 +2993,21 @@ private fun PaneTerminalContent(
                         ) end++
                         val inserted = newText.substring(p, end)
                         if (inserted.isNotEmpty()) viewModel.typeText(inserted)
+                        inputField = TextFieldValue("")
+                    } else if (newText != prevText) {
+                        // A mid-line deletion (swipe revision, autocorrect) while a modifier is
+                        // armed: the old code dropped it on the floor — the field cleared and no
+                        // BACKSPACEs ever reached the shell. Route it as a plain line diff,
+                        // which does not touch the armed chord, and keep the field mirroring
+                        // the remote line the diff produced.
+                        diffToRemote(prevText, newText, viewModel)
+                        inputField = TextFieldValue(
+                            text = newText,
+                            selection = androidx.compose.ui.text.TextRange(newText.length),
+                        )
+                    } else {
+                        inputField = TextFieldValue("")
                     }
-                    inputField = TextFieldValue("")
                     return@BasicTextField
                 }
                 // Enter committed as text (rare for soft keyboards): submit the line up to it.
@@ -3071,16 +3143,16 @@ private fun PaneTerminalContent(
         )
         } // end if (isFocused) — hidden input sink
 
-        if (showCopyOptions) {
+        if (currentSession.copyOptionsOpen) {
             val wideLayout = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
-            fun openSelectableText(title: String, text: String) {
-                copyDialogTitle = title
-                copyDialogText = text
-                showCopyOptions = false
+            fun openSelectableText(kind: CopyDialogKind, text: String) {
+                currentSession.copyDialogKind = kind
+                currentSession.copyDialogText = text
+                currentSession.copyOptionsOpen = false
             }
 
             Dialog(
-                onDismissRequest = { showCopyOptions = false },
+                onDismissRequest = { currentSession.copyOptionsOpen = false },
                 properties = DialogProperties(usePlatformDefaultWidth = false),
             ) {
                 Box(
@@ -3092,7 +3164,8 @@ private fun PaneTerminalContent(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) { showCopyOptions = false }
+                            onClickLabel = stringResource(R.string.dismiss),
+                        ) { currentSession.copyOptionsOpen = false }
                         .padding(horizontal = 18.dp, vertical = if (wideLayout) 8.dp else 18.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -3132,11 +3205,11 @@ private fun PaneTerminalContent(
                                             android.widget.Toast.LENGTH_SHORT,
                                         ).show()
                                         TerminalClipboardPasteAction.CONFIRM -> {
-                                            showCopyOptions = false
+                                            currentSession.copyOptionsOpen = false
                                             viewModel.pendingTerminalPaste = PendingTerminalPaste(text.orEmpty(), pasteTarget)
                                         }
                                         TerminalClipboardPasteAction.SEND -> {
-                                            showCopyOptions = false
+                                            currentSession.copyOptionsOpen = false
                                             viewModel.pasteText(text.orEmpty(), pasteTarget)
                                         }
                                     }
@@ -3168,7 +3241,7 @@ private fun PaneTerminalContent(
                                 // flipping it acts immediately. Unlike the copy actions, these stay on the
                                 // menu after toggling so the user can adjust both without re-opening it.
                                 OutlinedButton(onClick = {
-                                    showCopyOptions = false
+                                    currentSession.copyOptionsOpen = false
                                     viewModel.showTerminalTypingPicker = true
                                 }, modifier = Modifier.fillMaxWidth().testTag("terminal.typing.options")) {
                                     Text(stringResource(R.string.type_to_terminals))
@@ -3197,7 +3270,7 @@ private fun PaneTerminalContent(
                             Button(
                                 onClick = {
                                     val start = viewport.firstVisibleRow.coerceIn(0, snapshot.totalRows)
-                                    openSelectableText("Visible screen", viewModel.terminalBufferTextFor(currentSession, full = false, firstRow = start, rowCount = visibleRowCount))
+                                    openSelectableText(CopyDialogKind.Visible, viewModel.terminalBufferTextFor(currentSession, full = false, firstRow = start, rowCount = visibleRowCount))
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -3218,7 +3291,7 @@ private fun PaneTerminalContent(
                         fun RowScope.ClosingActions() {
                             OutlinedButton(
                                 onClick = {
-                                    showCopyOptions = false
+                                    currentSession.copyOptionsOpen = false
                                     confirm.ask(
                                         confirm.str(R.string.clear_scrollback_2),
                                         confirm.str(R.string.clear_the_current_terminal_scrollback_buffer),
@@ -3232,7 +3305,7 @@ private fun PaneTerminalContent(
                                 Text(stringResource(R.string.clear_scrollback))
                             }
                             TextButton(
-                                onClick = { showCopyOptions = false },
+                                onClick = { currentSession.copyOptionsOpen = false },
                             ) {
                                 Text(stringResource(R.string.cancel))
                             }
@@ -3241,7 +3314,7 @@ private fun PaneTerminalContent(
                         fun FindAction() {
                             OutlinedButton(
                                 onClick = {
-                                    showCopyOptions = false
+                                    currentSession.copyOptionsOpen = false
                                     currentSession.findQuery = currentSession.findQuery ?: ""
                                 },
                                 modifier = Modifier.fillMaxWidth(),
@@ -3379,11 +3452,16 @@ private fun PaneTerminalContent(
             )
         }
 
-        copyDialogTitle?.let { title ->
-            val copyWithConfirmation = rememberCopyWithConfirmation()
+        currentSession.copyDialogKind?.let { kind ->
+            val title = stringResource(
+                when (kind) {
+                    CopyDialogKind.Visible -> R.string.visible_screen
+                    CopyDialogKind.Full -> R.string.full_buffer
+                },
+            )
             fun dismiss() {
-                copyDialogTitle = null
-                copyDialogText = ""
+                currentSession.copyDialogKind = null
+                currentSession.copyDialogText = ""
                 if (!viewModel.terminalReadOnly) {
                     focusRequester.requestFocus()
                     keyboard?.show()
@@ -3412,24 +3490,42 @@ private fun PaneTerminalContent(
                         val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
                         OutlinedButton(
                             onClick = {
-                                if (copyDialogTitle != "Full buffer") {
+                                if (currentSession.copyDialogKind != CopyDialogKind.Full) {
                                     // Full buffer captures off Main; the dialog keeps showing the
                                     // visible screen (button busy) until the capture lands.
-                                    captureFullBufferText("Full buffer", fromOptions = false, titleBefore = copyDialogTitle)
+                                    captureFullBufferText(fromOptions = false, kindBefore = currentSession.copyDialogKind)
                                 } else {
-                                    copyDialogTitle = "Visible screen"
-                                    copyDialogText = viewModel.terminalBufferTextFor(
+                                    currentSession.copyDialogKind = CopyDialogKind.Visible
+                                    currentSession.copyDialogText = viewModel.terminalBufferTextFor(
                                         currentSession, full = false,
                                         firstRow = viewport.firstVisibleRow,
                                         rowCount = visibleRowCount,
                                     )
                                 }
                             },
-                            enabled = !copyCaptureBusy,
+                            enabled = !currentSession.copyCaptureBusy,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             CopyCaptureBusyIndicator()
-                            Text(if (title == "Full buffer") stringResource(R.string.show_visible_screen) else stringResource(R.string.show_full_buffer))
+                            Text(if (kind == CopyDialogKind.Full) stringResource(R.string.show_visible_screen) else stringResource(R.string.show_full_buffer))
+                        }
+                        CopyCaptureErrorText()
+                        // Only the rendering is capped: Copy all below writes the full text to
+                        // the clipboard directly, however long it is.
+                        val fullCopyText = currentSession.copyDialogText
+                        val renderedCopyText = remember(fullCopyText) {
+                            if (fullCopyText.length > COPY_RENDER_CAP_CHARS) {
+                                fullCopyText.substring(0, COPY_RENDER_CAP_CHARS)
+                            } else {
+                                fullCopyText
+                            }
+                        }
+                        if (fullCopyText.length > COPY_RENDER_CAP_CHARS) {
+                            Text(
+                                "Showing the first $COPY_RENDER_CAP_CHARS of ${fullCopyText.length} characters here; Copy all copies the full buffer.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         // Must be a theme surface, not a fixed dark token: with the light or
                         // high-contrast-light app theme, onSurface is near-black and a fixed
@@ -3471,8 +3567,11 @@ private fun PaneTerminalContent(
                                 val tv = scroll.getChildAt(0) as android.widget.TextView
                                 tv.setTextColor(textColor)
                                 tv.setBackgroundColor(backgroundColor)
-                                val nextText = copyDialogText.ifBlank { "No terminal text in this range." }
-                                if (tv.text.toString() != nextText) {
+                                val nextText = renderedCopyText.ifBlank { "No terminal text in this range." }
+                                // Identity, not toString(): comparing the full rendered text on
+                                // every recomposition built a second copy of the whole buffer.
+                                if (renderedCopyHolder.lastText !== nextText) {
+                                    renderedCopyHolder.lastText = nextText
                                     tv.text = nextText
                                     scroll.scrollTo(0, 0)
                                 }
@@ -4109,12 +4208,32 @@ private fun ModifierKeyCap(
     viewModel: AppViewModel,
 ) {
     val state = viewModel.keyModifierState(keyModifier)
-    val tapTracker = remember(keyModifier) { ModifierDoubleTapTracker() }
+    // Keyed by session as well as modifier: the key bar serves whichever pane is focused, and a
+    // tracker shared across panes let a tap on one terminal pair with a tap on another.
+    val sessionId = viewModel.focusedTerminalSession?.id
+    val tapTracker = remember(sessionId, keyModifier) { ModifierDoubleTapTracker() }
+    // TalkBack has no double-tap gesture for this cap, so its semantics carry an explicit
+    // latch action that drives the same tracker pair a physical double-tap would.
+    val latchNow: () -> Unit = {
+        val now = SystemClock.uptimeMillis()
+        fun apply(action: ModifierTapAction) {
+            when (action) {
+                ModifierTapAction.SingleTap -> viewModel.tapKeyModifier(keyModifier)
+                is ModifierTapAction.DoubleTap -> viewModel.setKeyModifierState(keyModifier, action.targetState)
+            }
+        }
+        val first = tapTracker.onTap(now, viewModel.keyModifierState(keyModifier))
+        apply(first)
+        if (first == ModifierTapAction.SingleTap) {
+            apply(tapTracker.onTap(now, viewModel.keyModifierState(keyModifier)))
+        }
+    }
     KeyCap(
         label,
         modifier,
         active = state != StickyModifierState.OFF,
         latched = state == StickyModifierState.LATCHED,
+        onAccessibilityLatch = latchNow,
     ) {
         when (val action = tapTracker.onTap(
             SystemClock.uptimeMillis(),
@@ -4133,6 +4252,8 @@ private fun KeyCap(
     active: Boolean = false,
     latched: Boolean = false,
     repeatable: Boolean = false,
+    /** TalkBack latch action for sticky-modifier caps; null on ordinary caps. */
+    onAccessibilityLatch: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val chrome = shellChromePalette()
@@ -4196,11 +4317,24 @@ private fun KeyCap(
                 } else {
                     // Plain clickable on purpose, modifier caps included: their double-tap
                     // detection is manual (ModifierDoubleTapTracker in ModifierKeyCap), so no
-                    // gesture here withholds a tap for double-click disambiguation.
-                    Modifier.clickable {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        currentOnClick()
-                    }
+                    // gesture here withholds a tap for double-click disambiguation. Role.Button
+                    // plus the latch custom action give TalkBack the same two operations touch
+                    // has (tap, and latch) without a double-tap gesture.
+                    Modifier
+                        .semantics {
+                            if (onAccessibilityLatch != null) {
+                                customActions = listOf(
+                                    CustomAccessibilityAction("Latch/Hold") {
+                                        onAccessibilityLatch()
+                                        true
+                                    },
+                                )
+                            }
+                        }
+                        .clickable(role = Role.Button) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnClick()
+                        }
                 }
             ),
         contentAlignment = Alignment.Center,

@@ -233,7 +233,7 @@ class TerminalTypingInputRobolectricTest {
         model.answerInteractiveAuth(listOf("fixture-answer"))
         assertEquals(listOf("fixture-answer"), question.reply.getCompleted())
         var sudoAnswered = false
-        val sudo = AppViewModel.PendingSudoAction("first") { sudoAnswered = true }
+        val sudo = AppViewModel.PendingSudoAction("first", { sudoAnswered = true })
         model.javaClass.getDeclaredMethod("setPendingSudoAction", AppViewModel.PendingSudoAction::class.java)
             .apply { isAccessible = true }.invoke(model, sudo)
         model.confirmPendingSudoAction()

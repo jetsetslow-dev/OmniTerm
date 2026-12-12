@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.term.MouseButtonSequences
 import com.jetsetslow.omniterm.data.term.MouseWheelSequences
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import org.junit.Assert.assertEquals
@@ -677,5 +678,63 @@ class TerminalEmulatorTest {
             MouseWheelSequences.encodeAlternateScroll(false, 1, applicationCursorKeys = true).decodeToString(),
         )
         assertEquals(0, MouseWheelSequences.encodeAlternateScroll(true, 0, false).size)
+    }
+
+    /** Kitty keyboard query (`CSI ? 0 u`): answered with our flags (none pushed, so 0). */
+    @Test
+    fun kittyKeyboardQueryIsAnsweredWithZeroFlags() {
+        val e = TerminalEmulator(80, 24)
+        e.feedStr("ab${esc}[?0u")
+        assertEquals("${esc}[?0u", e.takeReplies()?.decodeToString())
+        assertEquals("ab", rowText(e, 0).trimEnd())
+    }
+
+    /** DECSTR (soft reset) returns bracketed paste to off, like the other tracked modes. */
+    @Test
+    fun softResetClearsBracketedPasteMode() {
+        val e = TerminalEmulator(80, 24)
+        e.feedStr("${esc}[?2004h")
+        assertTrue(e.bracketedPasteMode)
+        e.feedStr("${esc}[!p")
+        assertFalse(e.bracketedPasteMode)
+    }
+
+    /** SGR mouse buttons: press ends M, release ends m, motion carries the 32 bit. */
+    @Test
+    fun mouseButtonSequencesEncodeSgrPressReleaseAndMotion() {
+        assertEquals(
+            "${esc}[<0;5;3M",
+            MouseButtonSequences.encode(button = 0, pressed = true, motion = false, col = 5, row = 3, sgrEncoding = true).decodeToString(),
+        )
+        assertEquals(
+            "${esc}[<0;5;3m",
+            MouseButtonSequences.encode(button = 0, pressed = false, motion = false, col = 5, row = 3, sgrEncoding = true).decodeToString(),
+        )
+        assertEquals(
+            "${esc}[<32;5;3M",
+            MouseButtonSequences.encode(button = 0, pressed = true, motion = true, col = 5, row = 3, sgrEncoding = true).decodeToString(),
+        )
+        assertEquals(
+            "${esc}[<0;5;3M${esc}[<0;5;3m",
+            MouseButtonSequences.encodeClick(button = 0, col = 5, row = 3, sgrEncoding = true).decodeToString(),
+        )
+    }
+
+    /** X10 fallback: press is button+32, release is button 3, motion is 32+button, all +32. */
+    @Test
+    fun mouseButtonSequencesFallBackToX10WithoutSgr() {
+        fun bytesOf(b: ByteArray) = b.map { it.toInt() and 0xFF }
+        assertEquals(
+            listOf(0x1B, '['.code, 'M'.code, 0 + 32, 5 + 32, 3 + 32),
+            bytesOf(MouseButtonSequences.encode(0, pressed = true, motion = false, 5, 3, sgrEncoding = false)),
+        )
+        assertEquals(
+            listOf(0x1B, '['.code, 'M'.code, 3 + 32, 5 + 32, 3 + 32),
+            bytesOf(MouseButtonSequences.encode(0, pressed = false, motion = false, 5, 3, sgrEncoding = false)),
+        )
+        assertEquals(
+            listOf(0x1B, '['.code, 'M'.code, 32 + 32, 5 + 32, 3 + 32),
+            bytesOf(MouseButtonSequences.encode(0, pressed = true, motion = true, 5, 3, sgrEncoding = false)),
+        )
     }
 }

@@ -187,6 +187,43 @@ private const val PANE_ALT_CACHE_MS = 2_500L
  */
 internal const val PANE_ALT_GESTURE_CACHE_MS = 500L
 
+/** Where a PageUp/PageDown press on a regular tmux shell goes: the local viewport or the app. */
+internal enum class LocalPageDecision { LOCAL, REMOTE }
+
+/**
+ * The PageUp/PageDown trap decision for a regular tmux shell. With a fresh cached answer (or an
+ * answer that arrived within the await window) a TUI-owned pane gets the key remotely and a
+ * shell pane pages locally. With neither — no fresh cache and the await timed out — the press
+ * pages locally: that is the safe default, because sending ESC[5~ into a shell pane enters
+ * tmux copy-mode (the trap), while paging locally on a real alt screen clamps to a no-op.
+ */
+internal fun decideLocalPage(cacheFresh: Boolean, paneActive: Boolean, answerKnown: Boolean): LocalPageDecision =
+    if ((cacheFresh || answerKnown) && paneActive) LocalPageDecision.REMOTE else LocalPageDecision.LOCAL
+
+/** What one pointer gesture becomes in a pane: a mouse event for the app, or local behaviour. */
+enum class MouseGestureRoute { LOCAL, PRESS_RELEASE, MOTION }
+
+/**
+ * Routes a pointer gesture by the pane's mouse-reporting modes (?1000 normal, ?1002
+ * button-event, ?1003 any-event). Press/release reports under any reporting mode; motion
+ * reports under ?1003 always and under ?1002 only while a button is held. Alternate-scroll
+ * alone (?1007) never turns taps into mouse events — the pane keeps local tap behaviour.
+ * [motion] distinguishes a move from a press/release tap.
+ */
+internal fun mouseGestureRoute(
+    normalTracking: Boolean,
+    buttonEventTracking: Boolean,
+    anyEventTracking: Boolean,
+    motion: Boolean,
+    pressed: Boolean,
+): MouseGestureRoute = when {
+    motion && anyEventTracking -> MouseGestureRoute.MOTION
+    motion && buttonEventTracking && pressed -> MouseGestureRoute.MOTION
+    motion -> MouseGestureRoute.LOCAL
+    normalTracking || buttonEventTracking || anyEventTracking -> MouseGestureRoute.PRESS_RELEASE
+    else -> MouseGestureRoute.LOCAL
+}
+
 /** Cap per host for Fleet Broadcast output; long-running commands keep the latest tail only. */
 internal const val BROADCAST_OUTPUT_MAX_CHARS = 120_000
 
@@ -751,10 +788,19 @@ internal const val TERMINAL_AUTH_FAILED =
  * hammering the host [RECONNECT_MAX_ATTEMPTS] times. Network failures are not matched here and
  * keep their usual retries.
  */
+/**
+ * The transport's ways of saying the host refused the sign-in itself. One list for every matcher
+ * (the reconnect stop, the connection-failure classifier, telemetry): a wording added in one
+ * place must not be missing in another, or the same refusal reads as "unknown" in one surface
+ * and "authentication failed" in another.
+ */
+internal val SSH_AUTH_FAILURE_NEEDLES = listOf(
+    "auth fail", "auth cancel", "userauth fail", "permission denied", "authentication failed",
+)
+
 internal fun isTerminalAuthFailure(message: String?): Boolean {
     val msg = message.orEmpty().removePrefix("SSH Error:").trim()
-    return listOf("auth fail", "auth cancel", "userauth fail", "permission denied")
-        .any { msg.contains(it, ignoreCase = true) }
+    return SSH_AUTH_FAILURE_NEEDLES.any { msg.contains(it, ignoreCase = true) }
 }
 
 /**
@@ -973,7 +1019,7 @@ internal fun classifySshConnectionFailure(raw: String): SshConnectionFailure {
     return when {
         // First: a tunnel's reason can itself say "timed out" or "refused", about the tunnel.
         TunnelManager.isTunnelDown(msg) -> SshConnectionFailure.TunnelDown(msg)
-        has("Auth fail", "auth cancel", "USERAUTH fail") -> SshConnectionFailure.Authentication
+        SSH_AUTH_FAILURE_NEEDLES.any { msg.contains(it, ignoreCase = true) } -> SshConnectionFailure.Authentication
         has("Connection refused") -> SshConnectionFailure.Refused
         has("timed out", "timeout", "socket is not established", "connection timed") -> SshConnectionFailure.Timeout
         has("UnknownHost", "Name or service not known", "nodename nor servname", "No address associated") ->
@@ -1775,6 +1821,10 @@ class AppViewModel @JvmOverloads constructor(
      * builds and tests still crash on it. CrashGuardSourceTest keeps every launch on this scope.
      */
     private val safeScope = viewModelScope + CrashGuard.handler("AppViewModel", tellUser = true)
+
+    /** Stable identities so onCleared only unregisters this instance's notification handlers. */
+    private val notificationDisconnectHandler: (String) -> Unit = { sessionId -> disconnectSession(sessionId) }
+    private val notificationDisconnectAllHandler: () -> Unit = { closeAllSessions() }
     private val freePlayStoreLimit = 1
 
     // NAVIGATION SYSTEM with full backstack history
@@ -1981,7 +2031,10 @@ class AppViewModel @JvmOverloads constructor(
         private set
 
     // BACK END DATA PLUMBING
-    val servers = repository.serversFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    // Eagerly, not WhileSubscribed: background paths (shortcuts, notifications, non-UI callers)
+    // read this value with no screen collecting it, and a stopped upstream froze the list at its
+    // last emission — a deleted host stayed visible and per-host state keyed off stale rows.
+    val servers = repository.serversFlow.stateIn(safeScope, SharingStarted.Eagerly, emptyList())
 
     /** Whether any server is configured, for gates that must not subscribe the scaffold to list churn. */
     val hasConfiguredServers = servers.map { it.isNotEmpty() }.distinctUntilChanged()
@@ -4198,6 +4251,11 @@ class AppViewModel @JvmOverloads constructor(
         // A new Activity/ViewModel must never revive an interactive broadcast from kept-alive shells.
         TerminalSessionManager.terminalTyping.stop()
         TerminalSessionManager.init(application)
+        // Notification Disconnect goes through this ViewModel's terminate path (remote tmux
+        // kill for persistent sessions), not the manager's socket-only cleanup; unregistered
+        // in onCleared so a dead ViewModel is never retained by the singleton.
+        TerminalSessionManager.notificationDisconnectHandler = notificationDisconnectHandler
+        TerminalSessionManager.notificationDisconnectAllHandler = notificationDisconnectAllHandler
         SshHostKeyTrust.init(application)
         SshHostKeyTrust.registerApprovalHandler(hostKeyApprovalOwner) { req ->
             if (!acceptsHostKeyApprovals) {
@@ -4276,6 +4334,10 @@ class AppViewModel @JvmOverloads constructor(
         // Stop accepting first, then clear only this instance's registration. A handler already
         // copied by a racing JSch thread observes the flag and rejects instead of retaining this VM.
         acceptsHostKeyApprovals = false
+        if (TerminalSessionManager.notificationDisconnectHandler === notificationDisconnectHandler) {
+            TerminalSessionManager.notificationDisconnectHandler = null
+            TerminalSessionManager.notificationDisconnectAllHandler = null
+        }
         SshHostKeyTrust.clearApprovalHandler(hostKeyApprovalOwner)
         pendingHostKeyApproval?.deferred?.complete(false)
         pendingHostKeyApproval = null
@@ -7198,7 +7260,7 @@ class AppViewModel @JvmOverloads constructor(
             }
             // A key/profile deleted after the form (or a caller) picked it must refuse the save,
             // naming what is missing, instead of storing a host that can never sign in.
-            missingCredentialMessage(authType, keyAlias, profileId, repository.getAllKeys(), repository.getAllProfiles())?.let { message ->
+            missingCredentialMessage(authType, keyAlias, profileId, repository.getAllKeys(), repository.getAllProfiles(), proxyKeyAlias)?.let { message ->
                 onResult(message)
                 return@launch
             }
@@ -7336,6 +7398,19 @@ class AppViewModel @JvmOverloads constructor(
                     proxyUser = jump?.user?.ifBlank { user }.orEmpty(),
                     proxyKeyAlias = jump?.let { keyFor(it.identityFile) ?: keyAlias },
                 )
+                // The shared draft check, as the editor runs it: an ssh_config entry whose
+                // host/proxy/jump fields cannot ever connect (blank or whitespace host, a port
+                // outside 1-65535 — the jump port used to save unchecked) is skipped by alias
+                // and reported, never saved as a host that can only fail later.
+                val problem = hostDraftProblems(
+                    draft.name, draft.host, draft.port.toString(), draft.username,
+                    draft.authType, draft.authProfileId, draft.authKeyAlias.orEmpty(),
+                    draft.proxyType, draft.proxyHost, draft.proxyPort.toString(),
+                ).firstOrNull()
+                if (problem != null) {
+                    notAdded += "${host.alias}: ${problem.message}"
+                    continue
+                }
                 val existing = repository.findMatchingServer(draft)
                 if (existing != null) {
                     notAdded += "${host.alias}: already saved as \"${existing.name}\"."
@@ -7391,7 +7466,7 @@ class AppViewModel @JvmOverloads constructor(
             // reference, and the error tells the user what to pick instead.
             missingCredentialMessage(
                 server.authType, server.authKeyAlias, server.authProfileId,
-                repository.getAllKeys(), repository.getAllProfiles(),
+                repository.getAllKeys(), repository.getAllProfiles(), server.proxyKeyAlias,
             )?.let { message ->
                 onResult(message)
                 return@launch
@@ -7423,6 +7498,9 @@ class AppViewModel @JvmOverloads constructor(
                 if (!moved && creds != null && session.creds != null) session.creds = creds
             }
             if (moved) {
+                // The tmux-verified cache belongs to the old machine; the new address must be
+                // probed again before persistence is trusted there.
+                tmuxVerifiedAtMsByServerId.remove(server.id)
                 // Health, metrics and sparklines describe the old address. Measure the new one.
                 forgetTelemetryFor(server.id)
                 invalidateCurrentHealth(server.id, "Host address changed. Waiting for current metrics.")
@@ -7436,6 +7514,8 @@ class AppViewModel @JvmOverloads constructor(
             }
             val rerouted = previous != null && (previous.tunnelId != server.tunnelId || previous.tunnelHost != server.tunnelHost)
             if (rerouted) {
+                // A new route can reach a different machine than the one tmux was verified on.
+                tmuxVerifiedAtMsByServerId.remove(server.id)
                 // Its shared session was dropped above; the next one says which way it went.
                 LiveRoutes.drop(LiveRoutes.host(server.id), LiveRoutes.COMMANDS)
                 // Nothing may keep using the previous route: a host whose tunnel was just selected
@@ -7946,11 +8026,22 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Repoint every server and key-profile that referenced [oldAlias] at [newAlias]. */
+    /**
+     * Repoint every server and key-profile that referenced [oldAlias] at [newAlias]: the host's
+     * own sign-in key, its proxy/jump-host key, and key profiles. Runs inside the caller's
+     * transaction, so the cascade is all-or-nothing with the key row itself.
+     */
     private suspend fun cascadeKeyAliasRename(oldAlias: String, newAlias: String) {
         repository.getAllServers()
-            .filter { it.authKeyAlias == oldAlias }
-            .forEach { repository.updateServer(it.copy(authKeyAlias = newAlias)) }
+            .filter { it.authKeyAlias == oldAlias || it.proxyKeyAlias == oldAlias }
+            .forEach {
+                repository.updateServer(
+                    it.copy(
+                        authKeyAlias = if (it.authKeyAlias == oldAlias) newAlias else it.authKeyAlias,
+                        proxyKeyAlias = if (it.proxyKeyAlias == oldAlias) newAlias else it.proxyKeyAlias,
+                    ),
+                )
+            }
         repository.getAllProfiles()
             .filter { it.keyAlias == oldAlias }
             .forEach { repository.insertProfile(it.copy(keyAlias = newAlias)) }
@@ -9100,6 +9191,20 @@ class AppViewModel @JvmOverloads constructor(
     /** Hosts a bulk edit left unchanged (a duplicate identity), named for the dialog that reports them. */
     var bulkEditSkippedNames by mutableStateOf<List<String>>(emptyList())
 
+    /** True while a bulk edit run is applying; the dialog shows progress and offers Cancel. */
+    var bulkEditRunning by mutableStateOf(false)
+
+    /** Hosts the running bulk edit has finished (saved or skipped), for its progress denominator. */
+    var bulkEditDone by mutableStateOf(0)
+
+    /** How many hosts the running bulk edit has to get through (its progress denominator). */
+    var bulkEditTotal by mutableStateOf(0)
+
+    /** Why a second Apply was refused while a run is in flight, shown inside the dialog. */
+    var bulkEditRefusedMessage by mutableStateOf<String?>(null)
+
+    private var bulkEditJob: Job? = null
+
     /** Bulk connection test outcomes so far, in the order the hosts were tested. */
     var bulkTestResults by mutableStateOf<List<BulkTestResult>>(emptyList())
 
@@ -9203,57 +9308,123 @@ class AppViewModel @JvmOverloads constructor(
         updateTimeoutMs: Long = 60_000L,
         launchUpdate: (ServerEntity, (String?) -> Unit, () -> Unit) -> Job =
             { server, onResult, onSavedCommit -> updateServerJob(server, onResult, onSavedCommit) },
+        onFinished: (() -> Unit)? = null,
     ) {
+        // Guard on the job, not only the flag (mirrors testSelectedHosts): two Apply runs at
+        // once would interleave saves and reports. A refused second Apply says why, in the
+        // dialog that stays open, instead of silently doing nothing.
+        if (bulkEditRunning || bulkEditJob?.isCompleted == false) {
+            bulkEditRefusedMessage = "A bulk edit is already being applied. Wait for it to finish or cancel it."
+            return
+        }
         val targets = servers.value.filter { it.id in selectedServerIdsForBulk }
         if (targets.isEmpty()) return
-        safeScope.launch {
+        bulkEditRefusedMessage = null
+        bulkEditSkippedNames = emptyList()
+        bulkEditDone = 0
+        bulkEditTotal = targets.size
+        bulkEditRunning = true
+        bulkEditJob = safeScope.launch {
             val skipped = mutableListOf<String>()
-            for (srv in targets) {
-                val candidate = edit.applyTo(srv)
-                val completion = CompletableDeferred<String?>()
-                val saveCommitted = AtomicBoolean(false)
-                val updateJob = launchUpdate(
-                    candidate,
-                    { error -> completion.complete(error) },
-                    { saveCommitted.set(true) },
-                )
-                val error = try {
-                    withTimeout(updateTimeoutMs) { completion.await() }
-                } catch (timeout: TimeoutCancellationException) {
-                    if (!isActive) {
-                        // The bulk run itself was cancelled, not timed out: stop the save too and
-                        // propagate, rather than classifying from a half-read repository.
-                        withContext(NonCancellable) { updateJob.cancelAndJoin() }
-                        throw timeout
+            var processed = 0
+            try {
+                for (srv in targets) {
+                    currentCoroutineContext().ensureActive()
+                    // Re-read the row immediately before applying: the selection snapshot is
+                    // from when Apply was tapped, and a manual edit in between must not be
+                    // overwritten by stale fields carried in that snapshot.
+                    val fresh = repository.getServerById(srv.id)
+                    if (fresh == null) {
+                        skipped += srv.name
+                        processed++
+                        bulkEditDone = processed
+                        continue
                     }
-                    // A timeout around the callback alone would abandon a save still running in
-                    // its own launch, free to land after this host is reported skipped. Cancel
-                    // the job and wait for it to stop, then classify from what is actually
-                    // saved: committed before the cancellation took effect counts as saved,
-                    // anything else is skipped — and no write can land afterwards either way.
-                    updateJob.cancelAndJoin()
-                    val persisted = repository.getServerById(srv.id)
-                    if (saveCommitted.get() || bulkEditSaveLanded(persisted, candidate, srv)) {
-                        null
+                    val candidate = edit.applyTo(fresh)
+                    val completion = CompletableDeferred<String?>()
+                    val saveCommitted = AtomicBoolean(false)
+                    val updateJob = launchUpdate(
+                        candidate,
+                        { error -> completion.complete(error) },
+                        { saveCommitted.set(true) },
+                    )
+                    val error = try {
+                        withTimeout(updateTimeoutMs) { completion.await() }
+                    } catch (timeout: TimeoutCancellationException) {
+                        if (!isActive) {
+                            // The bulk run itself was cancelled, not timed out: stop the save too and
+                            // propagate, rather than classifying from a half-read repository.
+                            joinBounded(updateJob)
+                            throw timeout
+                        }
+                        // A timeout around the callback alone would abandon a save still running in
+                        // its own launch, free to land after this host is reported skipped. Cancel
+                        // the job and wait (bounded) for it to stop, then classify from what is
+                        // actually saved: committed before the cancellation took effect counts as
+                        // saved, anything else is skipped. The JOIN is bounded, not the
+                        // classification: a save stuck past the bound may still land afterwards,
+                        // and the committed flag remains the honest record of whether it had.
+                        updateJob.cancel()
+                        joinBounded(updateJob)
+                        val persisted = repository.getServerById(fresh.id)
+                        if (saveCommitted.get() || bulkEditSaveLanded(persisted, candidate, fresh)) {
+                            null
+                        } else {
+                            "The edit timed out."
+                        }
+                    } catch (cancelled: CancellationException) {
+                        joinBounded(updateJob)
+                        throw cancelled
+                    }
+                    if (error != null) {
+                        skipped += fresh.name
                     } else {
-                        "The edit timed out."
+                        val wantedAutoRefresh = edit.autoRefresh
+                        if (wantedAutoRefresh != null && wantedAutoRefresh != fresh.autoRefresh) {
+                            setAutoRefresh(fresh.id, wantedAutoRefresh)
+                        }
                     }
-                } catch (cancelled: CancellationException) {
-                    withContext(NonCancellable) { updateJob.cancelAndJoin() }
-                    throw cancelled
+                    processed++
+                    bulkEditDone = processed
                 }
-                if (error != null) {
-                    skipped += srv.name
-                } else {
-                    val wantedAutoRefresh = edit.autoRefresh
-                    if (wantedAutoRefresh != null && wantedAutoRefresh != srv.autoRefresh) {
-                        setAutoRefresh(srv.id, wantedAutoRefresh)
-                    }
+                bulkEditSkippedNames = skipped
+                if (skipped.isEmpty()) clearBulkSelect()
+            } catch (e: CancellationException) {
+                // Cancelled from the dialog (or the ViewModel went away): hosts not yet reached
+                // are reported skipped — never silently dropped from the outcome.
+                bulkEditSkippedNames = skipped + targets.drop(processed).map { it.name }
+                throw e
+            } finally {
+                val owner = currentCoroutineContext()[Job]
+                if (bulkEditJob === owner) {
+                    bulkEditRunning = false
+                    bulkEditJob = null
                 }
             }
-            bulkEditSkippedNames = skipped
-            if (skipped.isEmpty()) clearBulkSelect()
+            onFinished?.invoke()
         }
+    }
+
+    /**
+     * Bounds the wait for a cancelled save to stop (5 s): an unbounded join would hang the run
+     * (and its dialog) on a wedged write forever.
+     */
+    private suspend fun joinBounded(job: Job) {
+        try {
+            withTimeoutOrNull(5_000L) { job.join() }
+        } catch (_: CancellationException) {
+            // The caller itself was cancelled: stop waiting rather than unwind further here;
+            // the caller's own cancellation handling reports the outcome.
+        }
+    }
+
+    /**
+     * Cancels a bulk edit still applying. The run's own catch reports every unreached host as
+     * skipped; the job reference stays until the loop unwinds (its finally clears it), so a
+     * new Apply cannot start while a cancellation-ignoring save is still landing.
+     */
+    fun cancelBulkEdit() {
+        bulkEditJob?.cancel()
     }
 
     /**
@@ -9454,18 +9625,11 @@ class AppViewModel @JvmOverloads constructor(
             val proxyKey = proxyKeyAlias?.let { a -> allKeys.find { it.alias == a } }
             // A deleted key/profile must fail this test naming itself, exactly as a real
             // connection now does (HostCredentials.build), not as key-less credentials that
-            // fail with a generic sign-in error. The profile's own missing key included.
-            val missingMessage = missingCredentialMessage(authType, keyAlias, profileId, allKeys, allProfiles)
-                ?: profile?.takeIf { it.authType != "password" && key == null }?.let { p ->
-                    if (p.keyAlias.isNullOrBlank()) {
-                        "Credential profile \"${p.profileName}\" has no SSH key selected."
-                    } else {
-                        "Credential profile \"${p.profileName}\" uses SSH key \"${p.keyAlias}\", which no longer exists."
-                    }
-                }
-                ?: proxyKeyAlias?.takeIf { it.isNotBlank() && proxyKey == null }?.let { alias ->
-                    "The proxy/jump SSH key \"$alias\" no longer exists."
-                }
+            // fail with a generic sign-in error. The profile's own missing key and the
+            // proxy/jump key are the same shared check the saves run.
+            val missingMessage = missingCredentialMessage(
+                authType, keyAlias, profileId, allKeys, allProfiles, proxyKeyAlias,
+            )
             if (missingMessage != null) {
                 isTestingConnection = false
                 onResult(missingMessage)
@@ -10380,8 +10544,22 @@ class AppViewModel @JvmOverloads constructor(
         synchronized(shellSession.pendingControlInput) { shellSession.controlReady = false }
     }
 
-    private fun flushPendingControlInput(shellSession: ShellSession, pane: String) {
+    /**
+     * Flushes queued input to [pane] and marks input ready, atomically under the pending lock.
+     * When [expectedRevision] is given and the pane changed since it was taken, nothing is
+     * enqueued or marked ready and false is returned: the caller re-resolves the new pane and
+     * flushes there. Rechecking inside the lock closes the window where the flush set ready
+     * for the old pane and input typed next reached it after the switch.
+     */
+    /** Flush without a revision expectation (init before any pane switch was observed). */
+    private fun flushPendingControlInput(shellSession: ShellSession, pane: String): Boolean =
+        flushPendingControlInput(shellSession, pane, expectedRevision = null)
+
+    private fun flushPendingControlInput(shellSession: ShellSession, pane: String, expectedRevision: Long?): Boolean {
         synchronized(shellSession.pendingControlInput) {
+            if (expectedRevision != null && shellSession.controlPaneChangeRevision.get() != expectedRevision) {
+                return false
+            }
             val wireBatch = ArrayList<ByteArray>()
             for (pending in shellSession.pendingControlInput) {
                 for (command in TmuxControlCommands.sendKeysHex(pane, pending)) {
@@ -10417,12 +10595,12 @@ class AppViewModel @JvmOverloads constructor(
                     ensureActive()
                     check(shellSession.session === expectedTransport && shellSession.activePaneId == out)
                     if (shellSession.controlPaneChangeRevision.get() != revision) continue
-                    flushPendingControlInput(shellSession, out)
-                    if (shellSession.controlPaneChangeRevision.get() == revision) {
+                    if (flushPendingControlInput(shellSession, out, revision)) {
                         shellSession.scrollbackDirty = true
                         break
                     }
-                    markControlInputNotReady(shellSession)
+                    // The pane changed again during the flush attempt (rechecked under the
+                    // lock): loop and resolve the newest pane instead of marking ready here.
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -10478,6 +10656,22 @@ class AppViewModel @JvmOverloads constructor(
      * [initControlModeSession] feeds when init fails — once per failure episode, so the first
      * keystroke tells the user typing is disabled instead of swallowing it silently.
      */
+    /**
+     * Input typed while control mode was marked ready but had no active pane used to vanish
+     * silently. It is queued for the next flush now; post one red line per episode so the user
+     * knows typing is being held, not lost.
+     */
+    private fun warnControlNoPaneInput(session: ShellSession) {
+        if (session.controlNoPaneWarned) return
+        session.controlNoPaneWarned = true
+        synchronized(session.emulator) {
+            session.emulator.feed(
+                "\r\n\u001B[31m-- tmux control mode has no active pane yet; typing is held and will be sent when the pane is resolved. --\u001B[0m\r\n".toByteArray()
+            )
+        }
+        TerminalSessionManager.publishTerminalSnapshot(session)
+    }
+
     private fun warnControlInitFailedInput(session: ShellSession) {
         if (session.controlInitFailureWarned) return
         session.controlInitFailureWarned = true
@@ -10533,8 +10727,8 @@ class AppViewModel @JvmOverloads constructor(
                 repaintControlPane(shellSession, creds, pane, expectedTransport)
                 ensureActive()
                 check(shellSession.session === expectedTransport && shellSession.activePaneId == pane)
-                flushPendingControlInput(shellSession, pane)
-                if (shellSession.controlPaneChangeRevision.get() != paneRevisionAtStart) {
+                val flushed = flushPendingControlInput(shellSession, pane, paneRevisionAtStart)
+                if (!flushed || shellSession.controlPaneChangeRevision.get() != paneRevisionAtStart) {
                     refreshControlActivePane(shellSession)
                 }
                 // Rebuild authoritative history even if resize output already added local rows;
@@ -10617,13 +10811,12 @@ class AppViewModel @JvmOverloads constructor(
         }
 
     fun resumePersistentSession(serverId: Int, tmuxName: String) {
-        // A disconnect may still have a remote kill in flight for this exact session: the user is
-        // resuming it, so suppress that kill before anything else. The kill job also re-checks
-        // for a live session before forgetting, in case its remote command already completed.
-        cancelInFlightTmuxKill(serverId, tmuxName)
         terminalTmuxRetry = HostTmuxSession(serverId, tmuxName)
         val existingSession = activeSessions.find { it.persistent && it.serverId == serverId && it.tmuxName == tmuxName }
         if (existingSession != null) {
+            // The resume starts here (the session is being shown), so a disconnect's in-flight
+            // remote kill for it is cancelled now — and only now: see the connecting guard below.
+            cancelInFlightTmuxKill(serverId, tmuxName)
             if (isMultiSsh) {
                 assignMultiSshPane(multiSshFocusedPane, existingSession.id)
                 validateExistingTmuxSession(existingSession)
@@ -10665,6 +10858,11 @@ class AppViewModel @JvmOverloads constructor(
             try {
                 val creds = buildCredentials(srv)
                 sshTransport.signIn(creds, interactiveAuthFor(srv.name))?.let { throw IllegalStateException(it) }
+                // A disconnect may still have a remote kill in flight for this exact session.
+                // Join it (bounded) BEFORE the presence check: its exec is blocking I/O that
+                // cancellation cannot recall, so proceeding on cancel alone let the kill land
+                // after a "present" answer and destroy the session being resumed.
+                joinInFlightTmuxKill(serverId, tmuxName)
                 val presenceReply = sshTransport.exec(creds, RemoteCommands.tmuxHasSessionCommand(tmuxName)).trim()
                 if (presenceReply.startsWith("SSH Error")) throw IllegalStateException(presenceReply)
                 when (parseRemoteTmuxSessionPresence(presenceReply)) {
@@ -11043,6 +11241,27 @@ class AppViewModel @JvmOverloads constructor(
             inFlightTmuxKills.remove(HostTmuxSession(serverId, tmuxName))
         }
         job?.cancel()
+    }
+
+    /**
+     * Cancels the in-flight remote kill for this session and waits — bounded — for it to finish
+     * before the caller proceeds. Cancelling the coroutine alone is not enough: the kill's exec
+     * is blocking I/O that cannot be recalled once sent, so a resume that only cancels and then
+     * runs its presence check can still be destroyed by the kill landing a moment later. The
+     * wait is bounded because the exec itself is (its transport timeout); on expiry the caller
+     * proceeds and the kill job's own live-session re-check still guards the recovery entry.
+     */
+    private suspend fun joinInFlightTmuxKill(serverId: Int, tmuxName: String, timeoutMs: Long = 15_000L) {
+        val job = synchronized(inFlightTmuxKills) {
+            inFlightTmuxKills.remove(HostTmuxSession(serverId, tmuxName))
+        } ?: return
+        job.cancel()
+        try {
+            withTimeoutOrNull(timeoutMs) { job.join() }
+        } catch (e: CancellationException) {
+            // The resume itself was superseded: stop waiting, but don't hide the cancellation.
+            throw e
+        }
     }
 
     private suspend fun rememberRestorablePersistentSession(shellSession: ShellSession) {
@@ -11569,8 +11788,10 @@ class AppViewModel @JvmOverloads constructor(
                     withContext(Dispatchers.Main) { tmuxInstallOutput = (tmuxInstallOutput ?: "") + chunk }
                 }
             }
-            tmuxInstalling = false
+            // The installing spinner covers the verification exec too: clearing it between the
+            // install finishing and the check answering showed "done" for a still-running check.
             val ok = result.getOrNull()?.let { sshTransport.exec(creds, RemoteCommands.TMUX_CHECK).trim().endsWith("yes") } == true
+            tmuxInstalling = false
             if (ok) {
                 markTmuxVerified(srv.id)
                 dismissTmuxInstallPrompt()
@@ -11679,10 +11900,19 @@ class AppViewModel @JvmOverloads constructor(
         return joinRowsRespectingWraps(termRows)
     }
 
-    /** Every occurrence of [query] in [session]'s scrollback and screen, as they are drawn. */
-    fun terminalMatchesFor(session: ShellSession, query: String): List<TerminalMatch> {
-        val rows = synchronized(session.emulator) { session.emulator.snapshot().rows }
-        return findInTerminal(rows, query)
+    /**
+     * Every occurrence of [query] in [session]'s rows from [fromRow] (absolute, snapshot
+     * coordinates), as they are drawn. The range bounds both the emulator work (a ranged
+     * snapshot under the emulator lock, not a copy of the whole scrollback) and the search, so
+     * a delta rescan after new output only pays for the rows that could have changed.
+     */
+    fun terminalMatchesFor(session: ShellSession, query: String, fromRow: Int = 0): List<TerminalMatch> {
+        val range = synchronized(session.emulator) {
+            val total = session.emulator.rowCount()
+            val start = fromRow.coerceIn(0, total)
+            start to session.emulator.snapshotRange(start, total - start).rows
+        }
+        return findInTerminal(range.second, query, firstRow = range.first)
     }
 
     fun clearTerminalScrollback() = clearTerminalScrollbackFor(currentSession)
@@ -11796,10 +12026,24 @@ class AppViewModel @JvmOverloads constructor(
                         val batch = TmuxControlCommands.sendKeysHex(pane, bytes)
                             .map { (it + "\n").toByteArray() }
                         enqueueFailed = enqueueControlCommandBatch(s, batch) == null
+                    } else {
+                        // Ready but pane unknown: bytes used to vanish here with no sign.
+                        // Queue them for the next flush (bounded, like init queueing), flip
+                        // back to not-ready so the next pane resolution owns the flush, and
+                        // tell the user once instead of swallowing the keystrokes.
+                        readyWithoutPane = true
+                        s.controlReady = false
+                        if (s.pendingControlInputBytes + bytes.size <= CONTROL_PENDING_INPUT_MAX_BYTES) {
+                            s.pendingControlInput.add(bytes)
+                            s.pendingControlInputBytes += bytes.size
+                        } else {
+                            overflowed = true
+                        }
                     }
                 }
             }
             if (initFailed) warnControlInitFailedInput(s)
+            if (readyWithoutPane) warnControlNoPaneInput(s)
             if (overflowed) warnTerminalInputOverflow(s, controlInit = true)
             if (enqueueFailed) warnTerminalInputOverflow(s)
             return
@@ -12091,6 +12335,55 @@ class AppViewModel @JvmOverloads constructor(
         return true
     }
 
+    /** Snapshot of [session]'s mouse modes, or null when it cannot receive mouse events. */
+    private fun mouseModesFor(session: ShellSession?): Triple<Boolean, Boolean, Boolean>? {
+        val s = session ?: return null
+        if (!s.isConnected || s.inputLocked) return null
+        return synchronized(s.emulator) {
+            Triple(s.emulator.mouseNormalTracking, s.emulator.mouseButtonEventTracking, s.emulator.mouseAnyEventTracking)
+        }
+    }
+
+    /** True when [session]'s app tracks buttons (?1002/?1003): drags are motion, not wheel. */
+    fun terminalMouseButtonTrackingFor(session: ShellSession?): Boolean {
+        val s = session ?: return false
+        return synchronized(s.emulator) { s.emulator.mouseButtonEventTracking || s.emulator.mouseAnyEventTracking }
+    }
+
+    /** True when [session]'s app tracks the mouse at all (?1000/?1002/?1003) and can receive events. */
+    fun terminalMouseReportsFor(session: ShellSession?): Boolean {
+        val modes = mouseModesFor(session) ?: return false
+        return modes.first || modes.second || modes.third
+    }
+
+    /** Whether a press/release tap or a motion on [session] routes to the app (see [mouseGestureRoute]). */
+    fun terminalMouseRouteFor(session: ShellSession?, motion: Boolean, pressed: Boolean): MouseGestureRoute {
+        val modes = mouseModesFor(session) ?: return MouseGestureRoute.LOCAL
+        return mouseGestureRoute(modes.first, modes.second, modes.third, motion, pressed)
+    }
+
+    /**
+     * Forwards one mouse button press ([pressed]) or release at 1-based ([col], [row]) to
+     * [session]'s app when it tracks the mouse. Returns true when bytes were sent — the caller
+     * then treats the gesture as the app's, not as a local tap.
+     */
+    fun terminalMouseButtonFor(session: ShellSession?, pressed: Boolean, col: Int, row: Int, button: Int = 0): Boolean {
+        val s = session ?: return false
+        if (terminalMouseRouteFor(s, motion = false, pressed = pressed) != MouseGestureRoute.PRESS_RELEASE) return false
+        val sgr = synchronized(s.emulator) { s.emulator.mouseSgrEncoding }
+        sendBytesTo(s, MouseButtonSequences.encode(button, pressed, motion = false, col, row, sgr))
+        return true
+    }
+
+    /** Forwards pointer motion at ([col], [row]) when the app's tracking mode reports it. */
+    fun terminalMouseMotionFor(session: ShellSession?, pressed: Boolean, col: Int, row: Int, button: Int = 0): Boolean {
+        val s = session ?: return false
+        if (terminalMouseRouteFor(s, motion = true, pressed = pressed) != MouseGestureRoute.MOTION) return false
+        val sgr = synchronized(s.emulator) { s.emulator.mouseSgrEncoding }
+        sendBytesTo(s, MouseButtonSequences.encode(button, pressed = true, motion = true, col, row, sgr))
+        return true
+    }
+
     /**
      * True when a full-screen TUI owns [session]'s pane — the touch-scroll routing signal (see
      * [TuiScrollRouter]). Control mode and raw PTY sessions read the emulator's own alternate
@@ -12185,14 +12478,43 @@ class AppViewModel @JvmOverloads constructor(
      * copy-mode — the "jump button appears and lags behind" trap). Only regular attach is trapped:
      * control mode and raw PTYs read the emulator's alt screen authoritatively, and there (plus
      * alt-screen TUIs, plus a pane already in tmux copy-mode where PgDn should page/exit it)
-     * the keys keep going to the app. When the cached alt answer is stale the trap pages locally
-     * optimistically — on a real alt screen the local buffer has no extra rows, so the page
-     * clamps to a no-op — and refreshes the cache for the next press. Returns true when consumed.
+     * the keys keep going to the app. When the cached alt answer is stale the press is awaited
+     * briefly (120 ms, like the gesture router) and routed by the answer instead of being eaten
+     * on a guess; a timeout pages locally. Returns true when consumed.
      */
     private fun tryLocalPageForTmuxShell(session: ShellSession, key: TermKey): Boolean {
         if (key != TermKey.PAGE_UP && key != TermKey.PAGE_DOWN) return false
         if (!session.persistent || session.controlMode || session.tmuxScrolledBack) return false
-        if (paneTuiOwnsForInput(session)) return false
+        val cacheFresh = System.currentTimeMillis() - session.paneAltCheckedAtMs < PANE_ALT_GESTURE_CACHE_MS
+        if (cacheFresh) {
+            // Fresh answer: TUI-owned panes keep the key (false), shell panes page locally.
+            if (session.paneAltActive) return false
+            pageLocallyForTmuxShell(session, key)
+            return true
+        }
+        // Stale cache: await a fresh answer briefly (the gesture router's 120 ms slop) instead
+        // of eating this press on a guess. The press is consumed now and decided inside the
+        // launch: an answer in time routes it correctly; a timeout pages locally (safe default,
+        // see decideLocalPage) and refreshes the cache for the next press.
+        safeScope.launch {
+            val active = withTimeoutOrNull(120L) {
+                isPaneTuiActiveFor(session, maxAgeMs = PANE_ALT_GESTURE_CACHE_MS)
+            }
+            when (decideLocalPage(cacheFresh = false, paneActive = active == true, answerKnown = active != null)) {
+                LocalPageDecision.REMOTE -> {
+                    // The press reaches the app that owns the pane, months after the tap.
+                    terminalSendPageKeysFor(session, up = key == TermKey.PAGE_UP, count = 1)
+                    session.keyModifiers = session.keyModifiers.consumeChord()
+                    reattachTailForUserInput(session)
+                }
+                LocalPageDecision.LOCAL -> pageLocallyForTmuxShell(session, key)
+            }
+        }
+        return true
+    }
+
+    /** Pages [session]'s local viewport one screen for the trap above. */
+    private fun pageLocallyForTmuxShell(session: ShellSession, key: TermKey) {
         val view = session.viewport.get()
         val pageRows = view.rowCount.coerceAtLeast(1)
         val total = synchronized(session.emulator) { session.emulator.rowCount() }
@@ -20703,8 +21025,12 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // ── AI ASSISTANTS (MCP) ──
-    /** The MCP server's settings, live from the settings table. */
-    val mcpConfig: StateFlow<McpConfig> = repository.settingsFlow
+    /**
+     * The MCP server's settings, live from the settings table — through [allSettings], whose
+     * collector overlays pending [saveSetting] writes, so an MCP toggle shows at once and a
+     * stale emission cannot flicker it back while its write is landing.
+     */
+    val mcpConfig: StateFlow<McpConfig> = allSettings
         .map { rows -> McpConfig.from(rows.associate { it.key to it.value }) }
         .stateIn(safeScope, SharingStarted.Eagerly, McpConfig())
     val mcpState: StateFlow<McpServerState> = McpService.state
@@ -21430,13 +21756,33 @@ class AppViewModel @JvmOverloads constructor(
 
     fun deleteKey(key: SshKeyEntity) {
         safeScope.launch {
+            // Evict pooled sessions signed in with this key (directly, via a profile, or as a
+            // jump key) while it still exists to build their credentials: after the delete they
+            // would keep authenticating with a key the user just removed.
+            evictPooledSessionsForHosts { srv, profilesById ->
+                srv.authKeyAlias == key.alias || srv.proxyKeyAlias == key.alias ||
+                    profilesById[srv.authProfileId]?.keyAlias == key.alias
+            }
             repository.deleteKey(key)
         }
     }
 
     fun deleteProfile(profile: CredentialProfileEntity) {
         safeScope.launch {
+            evictPooledSessionsForHosts { srv, _ -> srv.authProfileId == profile.id }
             repository.deleteProfile(profile)
+        }
+    }
+
+    /** Builds credentials for every host matching [affected] and evicts their pooled sessions. */
+    private suspend fun evictPooledSessionsForHosts(affected: (ServerEntity, Map<Int, CredentialProfileEntity>) -> Boolean) {
+        val servers = repository.getAllServers()
+        val profilesById = repository.getAllProfiles().associateBy { it.id }
+        servers.filter { affected(it, profilesById) }.forEach { srv ->
+            runCatching { buildCredentials(srv) }.getOrNull()?.let { creds ->
+                sshTransport.forgetCredentials(creds)
+                JschSftp.forgetCredentials(creds)
+            }
         }
     }
 

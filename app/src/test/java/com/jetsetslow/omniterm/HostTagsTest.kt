@@ -31,6 +31,28 @@ class HostTagsTest {
     }
 
     @Test
+    fun truncationIsReportedBeforeSaving() {
+        assertFalse(HostTags.wouldTruncate("prod, db"))
+        assertFalse(HostTags.wouldTruncate(""))
+        assertFalse(HostTags.wouldTruncate((1..HostTags.MAX_TAGS).joinToString(",") { "t$it" }))
+        assertTrue(HostTags.wouldTruncate((1..HostTags.MAX_TAGS + 1).joinToString(",") { "t$it" }))
+        assertTrue(HostTags.wouldTruncate("x".repeat(HostTags.MAX_LENGTH + 1)))
+        assertFalse(HostTags.wouldTruncate("x".repeat(HostTags.MAX_LENGTH)))
+    }
+
+    @Test
+    fun caseFoldingDoesNotDependOnTheDefaultLocale() {
+        val previous = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"))
+            // In Turkish, "I".lowercase() is dotless ı and would not dedupe against "i".
+            assertEquals(listOf("I"), HostTags.parse("I, i"))
+        } finally {
+            java.util.Locale.setDefault(previous)
+        }
+    }
+
+    @Test
     fun everyTagOnTheHostsIsListedOnceInOrder() {
         assertEquals(listOf("db", "Prod", "web"), HostTags.all(listOf(host(1, "Prod, web"), host(2, "prod, db"), host(3, ""))))
         assertTrue(HostTags.has(host(1, "Prod, web"), "PROD"))

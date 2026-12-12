@@ -26,11 +26,20 @@ import java.util.concurrent.atomic.AtomicLong
  */
 internal class SshSessionPool(
     private val connectTimeoutMs: Int,
+    private val idleTtlMs: Long = SESSION_POOL_IDLE_TTL_MS,
 ) {
     /** [signedInByUser]: the user answered the host's sign-in questions, which no later connection can repeat. */
     private class Entry(val session: Session, val generation: Long, val signedInByUser: Boolean = false) {
         val leases = AtomicInteger(0)
         val retired = AtomicBoolean(false)
+        /** When this session was last leased (or released); the idle sweep expires from here. */
+        @Volatile var lastUsedMs: Long = System.currentTimeMillis()
+    }
+
+    /** One per-key connect mutex plus its live reference count, so idle keys' locks can go. */
+    private class LockEntry {
+        val mutex = Mutex()
+        val refs = AtomicInteger(0)
     }
 
     /**
@@ -49,7 +58,7 @@ internal class SshSessionPool(
     }
 
     private val sessions = ConcurrentHashMap<String, Entry>()
-    private val locks = ConcurrentHashMap<String, Mutex>()
+    private val locks = ConcurrentHashMap<String, LockEntry>()
     private val lifecycleGeneration = AtomicLong(0)
 
     /**
@@ -82,11 +91,19 @@ internal class SshSessionPool(
      * A new one asks [interactiveAuth] the host's sign-in questions; null for background work.
      */
     suspend fun acquire(creds: SshCredentials, interactiveAuth: InteractiveAuth? = null): Lease {
+        sweepIdle()
         val k = key(creds)
         val expectedGeneration = lifecycleGeneration.get()
         // Per-key lock so two concurrent callers for the same host don't both open a session.
-        val lock = locks.getOrPut(k) { Mutex() }
-        return lock.withLock {
+        // The reference is counted under the locks monitor (increment here, decrement when the
+        // caller leaves the mutex), so the map entry can be dropped once nobody holds or waits
+        // on it and no session is cached for the key — otherwise it grew one entry per host
+        // ever contacted, for the process's life.
+        val lockEntry = synchronized(locks) {
+            locks.getOrPut(k) { LockEntry() }.also { it.refs.incrementAndGet() }
+        }
+        try {
+            return lockEntry.mutex.withLock {
             var reused = true
             val entry = sessions[k]?.takeIf {
                 it.generation == expectedGeneration && !it.retired.get() && it.session.isConnected
@@ -119,6 +136,7 @@ internal class SshSessionPool(
             // closeAll races after the increment it sees an outstanding lease and defers the
             // disconnect until this caller finishes.
             entry.leases.incrementAndGet()
+            entry.lastUsedMs = System.currentTimeMillis()
             if (entry.retired.get() || lifecycleGeneration.get() != expectedGeneration || !entry.session.isConnected) {
                 sessions.remove(k, entry)
                 retire(entry)
@@ -126,6 +144,36 @@ internal class SshSessionPool(
                 error("SSH session pool was reset while acquiring a session")
             }
             Lease(entry.session, reused) { release(entry) }
+            }
+        } finally {
+            synchronized(locks) {
+                if (lockEntry.refs.decrementAndGet() == 0 && !sessions.containsKey(k)) {
+                    locks.remove(k, lockEntry)
+                }
+            }
+        }
+    }
+
+    /**
+     * Evicts sessions idle for over [idleTtlMs] with no lease outstanding (disconnecting them),
+     * and drops per-key locks no caller references and no session backs. Runs on every acquire:
+     * cheap when nothing is idle, and it bounds the pool to hosts actually in use instead of
+     * every host ever contacted. [nowMs] is a parameter so tests drive expiry deterministically.
+     */
+    internal fun sweepIdle(nowMs: Long = System.currentTimeMillis()) {
+        sessions.entries.forEach { (key, entry) ->
+            if (entry.leases.get() == 0 && !entry.retired.get() &&
+                sessionPoolIdleExpired(entry.lastUsedMs, nowMs, idleTtlMs) &&
+                sessions.remove(key, entry)
+            ) {
+                retire(entry)
+            }
+        }
+        synchronized(locks) {
+            val stale = locks.keys.filter { key ->
+                locks[key]?.refs?.get() == 0 && !sessions.containsKey(key)
+            }
+            stale.forEach { locks.remove(it) }
         }
     }
 
@@ -202,6 +250,7 @@ internal class SshSessionPool(
     }
 
     private fun release(entry: Entry) {
+        entry.lastUsedMs = System.currentTimeMillis()
         val remaining = entry.leases.decrementAndGet()
         check(remaining >= 0) { "SSH session lease released more than once" }
         if (remaining == 0 && entry.retired.get()) runCatching { entry.session.disconnect() }
@@ -215,6 +264,13 @@ internal class SshSessionPool(
 
 /** How long background work leaves a host alone after it asked a question only the user can answer. */
 private const val NEEDS_USER_RETRY_MS = 10 * 60_000L
+
+/** How long a pooled session may sit without a lease before the acquire-time sweep evicts it. */
+internal const val SESSION_POOL_IDLE_TTL_MS = 5 * 60_000L
+
+/** Whether a session last used at [lastUsedMs] has been idle past [idleTtlMs] at [nowMs]. */
+internal fun sessionPoolIdleExpired(lastUsedMs: Long, nowMs: Long, idleTtlMs: Long): Boolean =
+    nowMs - lastUsedMs >= idleTtlMs
 
 internal fun entryPredatesReset(entryGeneration: Long, resetGeneration: Long): Boolean =
     entryGeneration < resetGeneration

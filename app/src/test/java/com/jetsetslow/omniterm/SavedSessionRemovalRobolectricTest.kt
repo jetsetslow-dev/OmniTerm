@@ -332,6 +332,91 @@ class SavedSessionRemovalRobolectricTest {
     }
 
     @Test
+    fun aSecondBulkEditApplyIsRefusedWhileOneIsRunning() = withSavedSession { model, repository, _, id ->
+        val gate = CompletableDeferred<Unit>()
+        val fakeScope = CoroutineScope(Dispatchers.IO)
+        onMain {
+            model.isMultiSelectMode = true
+            model.selectedServerIdsForBulk.add(id)
+            model.applyBulkEditToSelected(
+                BulkHostEdit(groupName = "Work"),
+                updateTimeoutMs = 30_000,
+                launchUpdate = { candidate, onResult, onSavedCommit ->
+                    fakeScope.launch {
+                        gate.await()
+                        repository.updateServer(candidate)
+                        onSavedCommit()
+                        onResult(null)
+                    }
+                },
+            )
+        }
+        awaitTrue { model.bulkEditRunning && model.bulkEditTotal == 1 }
+        onMain {
+            model.applyBulkEditToSelected(
+                BulkHostEdit(groupName = "Other"),
+                launchUpdate = { _, _, _ -> fakeScope.launch { } },
+            )
+        }
+        assertTrue(
+            "second Apply must be refused with a message: ${model.bulkEditRefusedMessage}",
+            model.bulkEditRefusedMessage != null,
+        )
+        gate.complete(Unit)
+        awaitTrue {
+            val saved = repository.getServerById(id)
+            saved != null && saved.groupName == "Work" && !model.bulkEditRunning &&
+                model.selectedServerIdsForBulk.isEmpty()
+        }
+        assertTrue(model.bulkEditSkippedNames.isEmpty())
+    }
+
+    @Test
+    fun bulkEditDoesNotRevertAHandEditMadeWhileItWasApplying() = withSavedSession(
+        before = { repository ->
+            repository.insertServer(ServerEntity(
+                name = "Second fixture", host = "second.invalid", username = "fixture",
+            ))
+        },
+    ) { model, repository, _, id ->
+        awaitTrue { model.servers.value.size == 2 }
+        val second = repository.getAllServers().single { it.name == "Second fixture" }.id
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        val fakeScope = CoroutineScope(Dispatchers.IO)
+        onMain {
+            model.isMultiSelectMode = true
+            model.selectedServerIdsForBulk.addAll(listOf(id, second))
+            model.applyBulkEditToSelected(
+                BulkHostEdit(groupName = "Work"),
+                updateTimeoutMs = 30_000,
+                launchUpdate = { candidate, onResult, onSavedCommit ->
+                    fakeScope.launch {
+                        if (candidate.id == id) {
+                            entered.complete(Unit)
+                            gate.await()
+                        }
+                        repository.updateServer(candidate)
+                        onSavedCommit()
+                        onResult(null)
+                    }
+                },
+            )
+        }
+        withTimeout(5_000) { entered.await() }
+        // A manual edit to the second host lands while the first is still applying. The bulk
+        // edit re-reads each row before applying, so this edit's other fields survive.
+        val manual = checkNotNull(repository.getServerById(second)).copy(notes = "hand edit", groupName = "Manual")
+        repository.updateServer(manual)
+        gate.complete(Unit)
+        awaitTrue {
+            val saved = repository.getServerById(second)
+            saved != null && saved.groupName == "Work" && saved.notes == "hand edit"
+        }
+        assertTrue(model.bulkEditSkippedNames.isEmpty())
+    }
+
+    @Test
     fun aDismissedBulkTestCannotRestartWhileItsBlockedConnectIsStillAlive() = withSavedSession(
         before = { repository ->
             repository.insertServer(ServerEntity(

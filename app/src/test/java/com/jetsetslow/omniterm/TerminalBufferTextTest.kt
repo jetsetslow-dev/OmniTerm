@@ -244,14 +244,15 @@ class TerminalBufferTextTest {
     }
 
     @Test
-    fun contentDescriptionMatchesJoinThenTakeLast() {
+    fun contentDescriptionIsStableShapeLabelNotBufferText() {
         val e = TerminalEmulator(20, 5)
         repeat(300) { e.feed("line-$it abcdefghij\r\n".toByteArray()) }
         val rows = e.snapshot().rows
-        val joined = rows.joinToString("\n") { row -> row.spans.joinToString("") { it.text } }
-        assertEquals("Terminal output: " + joined.takeLast(2_000), terminalContentDescriptionText(rows))
-        assertEquals("Terminal output: " + joined.takeLast(25), terminalContentDescriptionText(rows, 25))
-        assertEquals("Terminal output: " + joined.takeLast(1), terminalContentDescriptionText(rows, 1))
-        assertEquals("Terminal output: ", terminalContentDescriptionText(emptyList()))
+        // Stable and short: the shape only, never buffer text that churns on every output tick.
+        assertEquals(
+            "Terminal output: ${rows.size} rows, 20 columns",
+            terminalContentDescriptionText(rows, cols = 20, prefix = "Terminal output: "),
+        )
+        assertEquals("Terminal output:", terminalContentDescriptionText(emptyList(), cols = 20, prefix = "Terminal output: "))
     }
 }

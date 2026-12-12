@@ -105,6 +105,9 @@ internal fun CoroutineScope.launchTerminalResizeConsumer(
     }
 }
 
+/** Which range the copy dialog is showing (in place of comparing translated title strings). */
+enum class CopyDialogKind { Visible, Full }
+
 /** What a terminal session runs over, as its header names it. */
 enum class TerminalTransport(val label: String) { Ssh("SSH"), Telnet("Telnet"), Serial("USB serial"), Kubernetes("Kubernetes") }
 
@@ -169,6 +172,17 @@ class ShellSession(
     var terminalOptionsRequestGeneration by mutableStateOf(0L)
     /** The find bar's text while it is open on this terminal; null while it is closed. */
     var findQuery by mutableStateOf<String?>(null)
+    /**
+     * Copy-dialog state, held here rather than in the pane's composition so rotation (or the
+     * Activity being recreated) does not vanish a dialog the user has open — the session object
+     * outlives the composition in TerminalSessionManager. Null kind = dialog closed.
+     */
+    var copyOptionsOpen by mutableStateOf(false)
+    var copyDialogKind by mutableStateOf<CopyDialogKind?>(null)
+    var copyDialogText by mutableStateOf("")
+    var copyCaptureBusy by mutableStateOf(false)
+    /** Why the last full-buffer capture failed, shown where the capture was asked for. */
+    var copyCaptureError by mutableStateOf<String?>(null)
     /** What [findQuery] found here, and which match is current. */
     val find = TerminalFindState()
     /**
@@ -210,6 +224,8 @@ class ShellSession(
     var controlInputOverflowWarned: Boolean = false
     /** The init-failure red line was re-posted for typed input in this failure episode. */
     var controlInitFailureWarned: Boolean = false
+    /** The ready-but-no-pane red line was posted for typed input in this episode. */
+    var controlNoPaneWarned: Boolean = false
     /** Initialisation is session-owned so reconnect/close can cancel an obsolete generation. */
     var controlInitJob: Job? = null
     var controlPaneRefreshJob: Job? = null

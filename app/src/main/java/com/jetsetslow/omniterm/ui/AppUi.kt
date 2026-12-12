@@ -2767,11 +2767,25 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
+                                            val healthScore = viewModel.currentHealthScore(server)
                                             Box(
-                                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).clickable { scoreDialogServer = server },
+                                                // One labelled button for assistive tech: the
+                                                // score as its label (the child's own description
+                                                // is cleared so it does not announce twice) and
+                                                // the details dialog as its click action.
+                                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                    .semantics(mergeDescendants = true) {
+                                                        role = Role.Button
+                                                        contentDescription = if (healthScore < 0) {
+                                                            "Health unavailable. Waiting for verified metrics."
+                                                        } else {
+                                                            "Health score: $healthScore out of 100"
+                                                        }
+                                                    }
+                                                    .clickable(role = Role.Button, onClickLabel = "Show health details") { scoreDialogServer = server },
                                                 contentAlignment = Alignment.Center,
                                             ) {
-                                                HealthScoreText(score = viewModel.currentHealthScore(server))
+                                                HealthScoreText(score = healthScore, modifier = Modifier.clearAndSetSemantics {})
                                             }
                                         }
                                         if (server.status == "online") {
@@ -3346,7 +3360,10 @@ fun ServersMainView(viewModel: AppViewModel) {
                 persistentChoice != null || compressionChoice != null || agentForwardingChoice != null ||
                 notesText.isNotBlank()
             AlertDialog(
-                onDismissRequest = { showBulkEditDialog = false },
+                onDismissRequest = {
+                    if (viewModel.bulkEditRunning) viewModel.cancelBulkEdit()
+                    showBulkEditDialog = false
+                },
                 title = { Text(stringResource(R.string.bulk_edit_title)) },
                 text = {
                     Column(
@@ -3354,6 +3371,21 @@ fun ServersMainView(viewModel: AppViewModel) {
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(stringResource(R.string.servers_selected, viewModel.selectedServerIdsForBulk.size))
+                        if (viewModel.bulkEditRunning) {
+                            // The dialog stays open while the edit applies: progress is visible
+                            // and Cancel (below) stops the run instead of abandoning it.
+                            val fraction = if (viewModel.bulkEditTotal > 0) {
+                                viewModel.bulkEditDone.toFloat() / viewModel.bulkEditTotal
+                            } else 0f
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                modifier = Modifier.fillMaxWidth().testTag("bulk.editProgress"),
+                            )
+                            Text("Applying bulk edit… ${viewModel.bulkEditDone}/${viewModel.bulkEditTotal}")
+                        }
+                        viewModel.bulkEditRefusedMessage?.let { refused ->
+                            Text(refused, color = OmniTheme.status.error, fontSize = 12.sp)
+                        }
                         OutlinedTextField(
                             value = groupText,
                             onValueChange = { groupText = it },
@@ -3514,7 +3546,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                 },
                 confirmButton = {
                     Button(
-                        enabled = editDirty && viewModel.selectedServerIdsForBulk.isNotEmpty(),
+                        enabled = editDirty && viewModel.selectedServerIdsForBulk.isNotEmpty() && !viewModel.bulkEditRunning,
                         onClick = {
                             viewModel.applyBulkEditToSelected(
                                 BulkHostEdit(
@@ -3533,14 +3565,22 @@ fun ServersMainView(viewModel: AppViewModel) {
                                     compression = compressionChoice,
                                     agentForwarding = agentForwardingChoice,
                                 ),
+                                onFinished = { showBulkEditDialog = false },
                             )
-                            showBulkEditDialog = false
+                            // The dialog stays open with progress while the run applies; it
+                            // closes from onFinished (all saved or some skipped — the skipped
+                            // report dialog follows), or from Cancel below.
                         },
                         modifier = Modifier.testTag("bulk.apply"),
                     ) { Text(stringResource(R.string.bulk_edit_apply, viewModel.selectedServerIdsForBulk.size)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showBulkEditDialog = false }) { Text(stringResource(R.string.cancel)) }
+                    TextButton(
+                        onClick = {
+                            if (viewModel.bulkEditRunning) viewModel.cancelBulkEdit()
+                            showBulkEditDialog = false
+                        },
+                    ) { Text(stringResource(R.string.cancel)) }
                 },
             )
         }
