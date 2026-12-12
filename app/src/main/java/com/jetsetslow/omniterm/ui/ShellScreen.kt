@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -28,18 +29,25 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SettingsEthernet
+import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ViewColumn
+import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -606,9 +614,15 @@ fun ShellScreen(viewModel: AppViewModel) {
                     // Second row: the action chips previously sat inline and squeezed the
                     // name/user@host/latency text into ellipsis on narrow screens.
                     secondRowContent = {
-                        // Direction A: one session bar — the picker stays visible and every
-                        // session action lives in the ⋮ menu, with the content descriptions the
-                        // old header chips carried (tests drive those descriptions).
+                        // Direction A: one session bar — the picker stays visible. Quick
+                        // actions are the single home for Disconnect, Leave/Background,
+                        // Split, Read-only and Reconnect (owner, 2026-12-12, no
+                        // duplication), carrying the exact content descriptions the old
+                        // menu items had (tests drive those descriptions). The ⋮ menu
+                        // keeps only Terminal options, Keep screen on and Alerts (plus
+                        // Return to single terminal in split view). The quick row scrolls
+                        // horizontally rather than squeezing the host line, which is a
+                        // separate row in ServerSelectorBar and unaffected.
                         // In split view every session action must target the *focused pane's*
                         // session — currentSession can be the other pane (or a background session),
                         // and Disconnect/Background/Reconnect acting on it silently hit the wrong terminal.
@@ -622,7 +636,92 @@ fun ShellScreen(viewModel: AppViewModel) {
                         val keepScreenOnDescription = stringResource(
                             if (viewModel.isKeepScreenOnEnabled) R.string.disable_keep_screen_on else R.string.enable_keep_screen_on,
                         )
-                        TerminalOpenPicker(viewModel, actionSession, modifier = Modifier.weight(1f))
+                        TerminalOpenPicker(viewModel, actionSession, modifier = Modifier.widthIn(min = 56.dp, max = 120.dp))
+                        Row(
+                            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            // Disconnect is ALWAYS available whenever a session exists — including
+                            // mid-reconnect (it cancels any in-flight reconnect and tears the
+                            // session down).
+                            IconButton(
+                                onClick = { actionSession?.let { viewModel.requestDisconnectSession(it.id) } },
+                                modifier = Modifier.testTag("term.disconnect.quick"),
+                                enabled = actionSession != null,
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ExitToApp,
+                                    contentDescription = "Disconnect current session",
+                                    tint = OmniTheme.status.error,
+                                )
+                            }
+                            IconButton(
+                                onClick = { actionSession?.let { confirm.askLeaveOrBackgroundSession(viewModel, it) } },
+                                modifier = Modifier.testTag("term.quick.leave"),
+                                enabled = actionSession != null && (persistent || connected),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Archive,
+                                    contentDescription = if (persistent) "Leave current tmux session resumable" else "Send current session to background",
+                                )
+                            }
+                            if (viewModel.isMultiSsh) {
+                                IconButton(
+                                    onClick = {
+                                        viewModel.multiSshLayout =
+                                            if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) MultiSshLayout.Stacked
+                                            else MultiSshLayout.SideBySide
+                                    },
+                                    modifier = Modifier.testTag("term.quick.split"),
+                                ) {
+                                    Icon(
+                                        if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) Icons.Filled.ViewColumn else Icons.Filled.ViewModule,
+                                        contentDescription = if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) "Stack split panes" else "Show split panes side by side",
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = { viewModel.enterMultiSsh() },
+                                    modifier = Modifier.testTag("term.quick.split"),
+                                    enabled = !viewModel.isTerminalConnecting,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Splitscreen,
+                                        contentDescription = "Open split terminal",
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    val newReadOnly = !viewModel.terminalReadOnly
+                                    viewModel.updateTerminalReadOnly(newReadOnly)
+                                    if (newReadOnly) {
+                                        keyboard?.hide()
+                                        focusManager.clearFocus(force = true)
+                                    }
+                                },
+                                modifier = Modifier.testTag("term.quick.readonly"),
+                            ) {
+                                Icon(
+                                    if (viewModel.terminalReadOnly) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                                    contentDescription = if (viewModel.terminalReadOnly) "Disable read-only terminal mode" else "Enable read-only terminal mode",
+                                )
+                            }
+                            // A dropped session that isn't already retrying gets a manual reconnect
+                            // here, so a stuck/exhausted auto-reconnect can be re-kicked without
+                            // leaving the terminal view.
+                            if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null) {
+                                IconButton(
+                                    onClick = { viewModel.retrySession(actionSession.id) },
+                                    modifier = Modifier.testTag("term.quick.reconnect"),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Refresh,
+                                        contentDescription = "Reconnect current session",
+                                    )
+                                }
+                            }
+                        }
                         Box {
                             IconButton(onClick = { showSessionMenu = true }) {
                                 Icon(Icons.Filled.MoreVert, contentDescription = "Session actions")
@@ -643,33 +742,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                 } else {
                                     0
                                 }
-                                // Disconnect is ALWAYS available whenever a session exists — including
-                                // mid-reconnect (it cancels any in-flight reconnect and tears the
-                                // session down) — but lives behind the menu as the destructive item.
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(if (persistent) R.string.term_menu_leave_resumable else R.string.term_menu_send_background)) },
-                                    enabled = actionSession != null && (persistent || connected),
-                                    onClick = {
-                                        dismiss()
-                                        actionSession?.let { confirm.askLeaveOrBackgroundSession(viewModel, it) }
-                                    },
-                                    modifier = Modifier.semantics {
-                                        contentDescription = if (persistent) "Leave current tmux session resumable" else "Send current session to background"
-                                    },
-                                )
                                 if (viewModel.isMultiSsh) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) R.string.term_menu_stack_panes else R.string.term_menu_side_by_side)) },
-                                        onClick = {
-                                            dismiss()
-                                            viewModel.multiSshLayout =
-                                                if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) MultiSshLayout.Stacked
-                                                else MultiSshLayout.SideBySide
-                                        },
-                                        modifier = Modifier.semantics {
-                                            contentDescription = if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) "Stack split panes" else "Show split panes side by side"
-                                        },
-                                    )
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.term_menu_single)) },
                                         onClick = {
@@ -678,33 +751,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         },
                                         modifier = Modifier.semantics { contentDescription = "Return to single terminal" },
                                     )
-                                } else {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.term_menu_split)) },
-                                        enabled = !viewModel.isTerminalConnecting,
-                                        onClick = {
-                                            dismiss()
-                                            viewModel.enterMultiSsh()
-                                        },
-                                        modifier = Modifier.semantics { contentDescription = "Open split terminal" },
-                                    )
                                 }
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(if (viewModel.terminalReadOnly) R.string.term_menu_allow_input else R.string.term_menu_readonly_view)) },
-                                    onClick = {
-                                        dismiss()
-                                        val newReadOnly = !viewModel.terminalReadOnly
-                                        viewModel.updateTerminalReadOnly(newReadOnly)
-                                        if (newReadOnly) {
-                                            keyboard?.hide()
-                                            focusManager.clearFocus(force = true)
-                                        }
-                                    },
-                                    modifier = Modifier.semantics {
-                                        // The description names the action, matching the visible text.
-                                        contentDescription = if (viewModel.terminalReadOnly) "Disable read-only terminal mode" else "Enable read-only terminal mode"
-                                    },
-                                )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.term_menu_options)) },
                                     enabled = actionSession != null,
@@ -714,19 +761,6 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     },
                                     modifier = Modifier.semantics { contentDescription = "Open terminal options" },
                                 )
-                                // A dropped session that isn't already retrying gets a manual reconnect
-                                // here, so a stuck/exhausted auto-reconnect can be re-kicked without
-                                // leaving the terminal view.
-                                if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.reconnect)) },
-                                        onClick = {
-                                            dismiss()
-                                            viewModel.retrySession(actionSession.id)
-                                        },
-                                        modifier = Modifier.semantics { contentDescription = "Reconnect current session" },
-                                    )
-                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(if (viewModel.isKeepScreenOnEnabled) R.string.term_menu_keep_on else R.string.term_menu_keep_off)) },
                                     onClick = {
@@ -746,15 +780,6 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     modifier = Modifier.semantics {
                                         contentDescription = if (visibleAlertCount > 0) "Open alerts popup, $visibleAlertCount active" else "Open alerts popup"
                                     },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.disconnect), color = OmniTheme.status.error) },
-                                    enabled = actionSession != null,
-                                    onClick = {
-                                        dismiss()
-                                        actionSession?.let { viewModel.requestDisconnectSession(it.id) }
-                                    },
-                                    modifier = Modifier.semantics { contentDescription = "Disconnect current session" },
                                 )
                             }
                         }
