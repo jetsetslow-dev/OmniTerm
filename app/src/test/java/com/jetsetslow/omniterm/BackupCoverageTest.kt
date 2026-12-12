@@ -157,7 +157,7 @@ class BackupCoverageTest {
         val sources = code.walkTopDown().filter { it.extension == "kt" }.map { it.readText() }.toList()
         val constants = sources.flatMap { Regex("""const val (\w+)\s*=\s*"([\w.]+)"""").findAll(it).map { m -> m.groupValues[1] to m.groupValues[2] } }
             .groupBy({ it.first }, { it.second })
-        val uses = Regex("""(?:insertSetting|getSetting|saveSetting)\(\s*([\w."]+)\s*[,)]|\bit\.key == ([\w."]+)""")
+        val uses = Regex("""(?:insertSetting|getSetting|saveSetting|persistSettingNow)\(\s*([\w."]+)\s*[,)]|\bit\.key == ([\w."]+)""")
         return sources.flatMap { text ->
             uses.findAll(text).mapNotNull { m ->
                 val arg = m.groupValues[1].ifEmpty { m.groupValues[2] }

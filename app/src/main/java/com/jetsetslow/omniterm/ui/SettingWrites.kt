@@ -18,6 +18,21 @@ import com.jetsetslow.omniterm.data.AppSettingEntity
 internal class SettingWrites {
     private val pending = LinkedHashMap<String, String>()
 
+    /**
+     * Bumped when the pending writes are discarded wholesale (a backup restore, whose values must
+     * win): a write launched before the bump checks it before it touches the database, so a value
+     * queued before the restore cannot land after it and overwrite the restored one.
+     */
+    private var discardEpoch = 0
+
+    fun discardEpoch(): Int = discardEpoch
+
+    /** Forget every pending value and invalidate writes launched so far. Restore-only. */
+    fun discardPending() {
+        pending.clear()
+        discardEpoch++
+    }
+
     /** [key] is being saved as [value]; until it is back, lists read before keep showing [value]. */
     fun saving(key: String, value: String) {
         pending[key] = value

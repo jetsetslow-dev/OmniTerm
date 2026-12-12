@@ -85,21 +85,32 @@ object CrashLog {
         if (incoming.isEmpty()) return@synchronized 0
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val existing = read(prefs)
+        val toAdd = mergeable(existing, incoming)
+        if (toAdd.isEmpty()) return@synchronized 0
+        // Keep the whole list newest-first for display; existing entries are all retained.
+        val combined = (existing + toAdd).sortedByDescending { it.timeMs }
+        write(prefs, combined)
+        toAdd.size
+    }
+
+    /**
+     * How many of [incoming] [merge] would add to a history holding [existing]: the count a caller
+     * deferring the merge until after its database commit reports, computed from the snapshot it
+     * took before that commit. Pure, so the preview and the merge itself cannot drift apart.
+     */
+    fun mergeableCount(existing: List<Entry>, incoming: List<Entry>): Int = mergeable(existing, incoming).size
+
+    private fun mergeable(existing: List<Entry>, incoming: List<Entry>): List<Entry> {
         val existingTimes = existing.mapTo(HashSet()) { it.timeMs }
         val freeSlots = (MAX_ENTRIES - existing.size).coerceAtLeast(0)
-        if (freeSlots == 0) return@synchronized 0
-        val toAdd = incoming
+        if (freeSlots == 0) return emptyList()
+        return incoming
             .filter { it.timeMs !in existingTimes && it.report.isNotBlank() }
             .sortedByDescending { it.timeMs }
             .take(freeSlots)
             // Redacted at this storage boundary too: a restored backup's reports are not trusted
             // to have been sanitized when they were written elsewhere.
             .map { it.copy(report = redactSensitive(it.report)) }
-        if (toAdd.isEmpty()) return@synchronized 0
-        // Keep the whole list newest-first for display; existing entries are all retained.
-        val combined = (existing + toAdd).sortedByDescending { it.timeMs }
-        write(prefs, combined)
-        toAdd.size
     }
 
     /** Replace the crash-history snapshot when compensating a failed backup restore. */

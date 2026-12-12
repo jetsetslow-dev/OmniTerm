@@ -1390,6 +1390,28 @@ data class BackupHostOption(
     val port: Int,
 )
 
+/** One export's database reads, taken inside a single transaction so the sections cannot tear. */
+private data class BackupExportSnapshot(
+    val servers: List<ServerEntity>,
+    val keys: List<SshKeyEntity>,
+    val profiles: List<CredentialProfileEntity>,
+    val scripts: List<QuickScriptEntity>,
+    val rules: List<AlertRuleEntity>,
+    val alertHistories: List<AlertHistoryEntity>,
+    val wolTargets: List<WolTargetEntity>,
+    val networkShares: List<NetworkShareEntity>,
+    val portForwards: List<PortForwardEntity>,
+    val activeAlerts: List<ActiveAlertEntity>,
+    val settings: List<AppSettingEntity>,
+    val telnetHosts: List<TelnetHostEntity>,
+    val kubeClusters: List<KubeClusterEntity>,
+    val snmpDevices: List<SnmpDeviceEntity>,
+    val proxmoxServers: List<ProxmoxServerEntity>,
+    val tunnels: List<TunnelEntity>,
+    val history: BackupHistoryRows,
+    val fleetTargetSets: List<FleetTargetSetEntity>,
+)
+
 fun BackupSelection.hasSensitiveData(): Boolean =
     servers || sshKeys || credentialProfiles || scripts || alertRules || activeAlerts ||
         // Crash traces can carry hostnames, file paths, and command fragments — treat as sensitive
@@ -1847,6 +1869,9 @@ class AppViewModel @JvmOverloads constructor(
     private var settingsRowsSeen = false
     /** Settings saved here and not yet back from the database ([saveSetting]); the collector reads through it. */
     private val settingWrites = SettingWrites()
+
+    /** [saveSetting]'s in-flight writes by key, so a restore can drain them before it commits. Main thread only, like [settingWrites]. */
+    private val settingWriteJobs = mutableMapOf<String, Job>()
 
     /**
      * Clock for the background lock timer: [android.os.SystemClock.elapsedRealtime] (CLOCK_BOOTTIME),
@@ -2513,6 +2538,13 @@ class AppViewModel @JvmOverloads constructor(
      * Lock order where restore also takes alertStateMutex: this mutex first (see restore).
      */
     private val backupRestoreMutex = Mutex()
+
+    /**
+     * Test seam: awaited inside an export's read transaction, after its first read. A test holds it
+     * there while a host is deleted underneath, and watches the export still emit one consistent
+     * snapshot rather than sections from either side of the delete.
+     */
+    internal var backupExportSnapshotGate: suspend () -> Unit = {}
     private var shareJob: Job? = null
     private var networkShareAvailabilityJob: Job? = null
     private var networkShareAvailabilityRunning = false
@@ -14488,16 +14520,42 @@ class AppViewModel @JvmOverloads constructor(
      * while the write lands, whatever a list of settings read before then holds ([SettingWrites]).
      */
     private fun saveSetting(key: String, value: String) {
+        val epoch = settingWrites.discardEpoch()
+        val job = safeScope.launch { persistSettingNow(key, value, epoch) }
+        settingWriteJobs[key] = job
+    }
+
+    /**
+     * [saveSetting]'s write, awaited: registers the overlay value, writes it (unless a restore
+     * discarded pending writes after [epoch] was taken — its values win), and releases the
+     * overlay. The PIN throttle persists through here so a failure count is durable before the
+     * verify that recorded it returns: a kill in between cannot lose the count.
+     */
+    private suspend fun persistSettingNow(key: String, value: String, epoch: Int = settingWrites.discardEpoch()) {
         settingWrites.saving(key, value)
-        safeScope.launch {
-            var failed = true
-            try {
+        var failed = true
+        try {
+            if (settingWrites.discardEpoch() == epoch) {
                 repository.insertSetting(key, value)
                 failed = false
-            } finally {
-                settingWrites.ended(key, value, allSettings.value, failed)
             }
+        } finally {
+            settingWrites.ended(key, value, allSettings.value, failed)
         }
+    }
+
+    /**
+     * Cancels every setting write still in flight and waits for it to end, then forgets the overlay
+     * values: [saveSetting] writes landing after a restore would overwrite the restored settings
+     * (in the database and, through [SettingWrites], on screen), so a restore drains them first.
+     * Runs in the restore's own coroutine, on main, before any of its reads.
+     */
+    private suspend fun drainPendingSettingWrites() {
+        settingWrites.discardPending()
+        val pending = settingWriteJobs.values.toList()
+        settingWriteJobs.clear()
+        pending.forEach { it.cancel() }
+        pending.forEach { it.join() }
     }
 
     /** [sshCommandFor] with the user a credential profile signs in as, for the ⋮ menu's copy. */
@@ -22364,7 +22422,13 @@ class AppViewModel @JvmOverloads constructor(
                 destination = "backup",
             )
             var operationSucceeded = false
+            // The App Lock settings a successful restore turned on, applied to this screen after
+            // the commit below (the settings collector would learn of them only asynchronously).
+            var restoredLockSettings: Map<String, String> = emptyMap()
             try {
+                // Setting writes queued before the restore must not land after it and overwrite the
+                // restored values: drain them (and their screen overlay) before anything is read.
+                drainPendingSettingWrites()
                 val result = withContext(Dispatchers.IO) {
                     backupRestoreMutex.withLock {
                     try {
@@ -22373,6 +22437,15 @@ class AppViewModel @JvmOverloads constructor(
                         validateBackupRoot(root)
                         val knownHostsBefore = SshHostKeyTrust.exportEntries()
                         val crashLogsBefore = CrashLog.all(getApplication())
+                        // The two stores outside the database, applied only after the commit below:
+                        // writing them inside the transaction meant a process death before the commit
+                        // left their files applied with the database rolled back (orphan pins for
+                        // hosts that were never restored). Deferred, that window loses the pins and
+                        // asks again — fail-closed — and a failure to apply them is reported as a
+                        // partial restore with the database as the truth. The snapshots above are
+                        // taken before the transaction, for the compensation a failed apply attempts.
+                        var pendingKnownHosts: Map<String, String> = emptyMap()
+                        var pendingCrashLogs: List<CrashLog.Entry> = emptyList()
                         try {
                         // Lock order: backupRestoreMutex (outer, above) before alertStateMutex
                         // (here) — the only place both are taken, and no alertStateMutex
@@ -22435,15 +22508,26 @@ class AppViewModel @JvmOverloads constructor(
                                 val o = arr.getJSONObject(i)
                                 if (!serverSelected(o, i)) continue
                                 val nm = o.getString("name")
-                                val existingNamedServer = repository.getAllServers().firstOrNull { sameServerEndpoint(it, o) }
-                                    ?: repository.getServerByName(nm)
-                                if (existingNamedServer != null) {
-                                    require(sameServerEndpoint(existingNamedServer, o)) {
-                                        "Host name '$nm' already belongs to a different endpoint; rename one host before restoring."
-                                    }
+                                val allServersNow = repository.getAllServers()
+                                val sameEndpoint = allServersNow.firstOrNull { sameServerEndpoint(it, o) }
+                                if (sameEndpoint != null) {
                                     allowedKeyAliases.add(o.optString("authKeyAlias"))
                                     allowedKeyAliases.add(o.optString("proxyKeyAlias"))
                                     allowedProfileOldIds.add(o.optInt("authProfileId", 0))
+                                    continue
+                                }
+                                // Host names are unique case-insensitively, trimmed (the editor's
+                                // rule, saveUniqueServer): a backup host whose name is taken here by
+                                // a different endpoint is skipped by the restore loop below, so it
+                                // claims no slot and drags in no key or profile here either.
+                                if (allServersNow.any { it.name.trim().equals(nm.trim(), ignoreCase = true) }) continue
+                                // An incomplete proxy is likewise skipped below, never inserted.
+                                if (com.jetsetslow.omniterm.data.HostCredentials.proxyProblem(
+                                        o.optString("proxyType", "none"),
+                                        o.optString("proxyHost", ""),
+                                        o.optInt("proxyPort", 0),
+                                    ) != null
+                                ) {
                                     continue
                                 }
                                 if (availableHostSlots > 0) {
@@ -22470,9 +22554,12 @@ class AppViewModel @JvmOverloads constructor(
                         }
                         allowedKeyAliases.remove("")
 
-                        val existingKeys = repository.getAllKeys().map { it.alias }.toMutableSet()
+                        val existingKeysByAlias = repository.getAllKeys().associateBy { it.alias }.toMutableMap()
                         val existingProfiles = repository.getAllProfiles().associateBy { it.profileName }.toMutableMap()
-                        var availableCredSlots = (credentialProfileLimit - existingProfiles.size - existingKeys.size).coerceAtLeast(0)
+                        var availableCredSlots = (credentialProfileLimit - existingProfiles.size - existingKeysByAlias.size).coerceAtLeast(0)
+                        // An alias the backup brings with different key material than the one saved
+                        // here is skipped and named; an identical key is a silent skip.
+                        val skippedExistingKeys = mutableListOf<String>()
 
                         val keyArr = root.optJSONArray("sshKeys") ?: org.json.JSONArray()
                         var importedKeys = 0
@@ -22488,31 +22575,45 @@ class AppViewModel @JvmOverloads constructor(
                                 if (alias.isNotBlank()) skippedUnreferencedKeyNames.add(alias)
                                 continue
                             }
-                            if (alias in existingKeys) continue
+                            val keyType = o.optString("keyType", "RSA")
+                            val privateKey = o.optString("privateKey")
+                            val publicKey = o.optString("publicKey")
+                            // Only a certificate that still parses and fits the key comes back.
+                            val certificate = runCatching {
+                                SshKeyMaterial.checkedCertificate(
+                                    o.optString("certificate"),
+                                    SshKeyMaterial.publicBlob(privateKey, publicKey),
+                                )
+                            }.getOrDefault("")
+                            val existingKey = existingKeysByAlias[alias]
+                            if (existingKey != null) {
+                                if (existingKey.keyType != keyType || existingKey.privateKey != privateKey ||
+                                    existingKey.publicKey != publicKey || existingKey.certificate != certificate
+                                ) {
+                                    skippedExistingKeys.add(
+                                        "Skipped key \"$alias\": a key with this alias but different material " +
+                                            "is already saved here, and is unchanged.",
+                                    )
+                                }
+                                continue
+                            }
                             if (availableCredSlots <= 0) {
                                 skippedKeysByLimit++
                                 continue
                             }
-                            repository.insertKey(
-                                SshKeyEntity(
-                                    alias = alias,
-                                    keyType = o.optString("keyType", "RSA"),
-                                    privateKey = o.optString("privateKey"),
-                                    publicKey = o.optString("publicKey"),
-                                    fingerprint = o.optString("fingerprint").ifBlank {
-                                        SshWire.publicBlob(o.optString("publicKey"))?.let(SshWire::fingerprint)
-                                            ?: keyMaterialFingerprint(o.optString("privateKey"))
-                                    },
-                                    // Only a certificate that still parses and fits the key comes back.
-                                    certificate = runCatching {
-                                        SshKeyMaterial.checkedCertificate(
-                                            o.optString("certificate"),
-                                            SshKeyMaterial.publicBlob(o.optString("privateKey"), o.optString("publicKey")),
-                                        )
-                                    }.getOrDefault(""),
-                                )
+                            val insertedKey = SshKeyEntity(
+                                alias = alias,
+                                keyType = keyType,
+                                privateKey = privateKey,
+                                publicKey = publicKey,
+                                fingerprint = o.optString("fingerprint").ifBlank {
+                                    SshWire.publicBlob(publicKey)?.let(SshWire::fingerprint)
+                                        ?: keyMaterialFingerprint(privateKey)
+                                },
+                                certificate = certificate,
                             )
-                            existingKeys.add(alias)
+                            repository.insertKey(insertedKey)
+                            existingKeysByAlias[alias] = insertedKey
                             importedKeys++
                             availableCredSlots--
                         }
@@ -22625,13 +22726,40 @@ class AppViewModel @JvmOverloads constructor(
                                 )
                                 continue
                             }
+                            // Host names are unique case-insensitively, trimmed — the editor's rule
+                            // (saveUniqueServer), which a bare insertServer here bypassed, letting a
+                            // case-variant duplicate slip in. Such a host is skipped and named, and
+                            // its records do not remap (there is no restored row to point them at).
+                            val nameClash = allServersNow.firstOrNull {
+                                it.name.trim().equals(nm.trim(), ignoreCase = true)
+                            }
+                            if (nameClash != null) {
+                                skippedExistingServers.add(
+                                    "Skipped \"$nm\": a host named \"${nameClash.name}\" already exists here " +
+                                        "with a different endpoint, and is unchanged.",
+                                )
+                                continue
+                            }
                             if (!closedSelection.servers) continue
+                            // An incomplete proxy would only fail at connect time; skip and name the
+                            // host here instead of inserting a row that can never dial as configured.
+                            val proxyProblem = com.jetsetslow.omniterm.data.HostCredentials.proxyProblem(
+                                o.optString("proxyType", "none"),
+                                o.optString("proxyHost", ""),
+                                o.optInt("proxyPort", 0),
+                            )
+                            if (proxyProblem != null) {
+                                skippedExistingServers.add(
+                                    "Skipped \"$nm\": its proxy is incomplete ($proxyProblem), so it was not restored.",
+                                )
+                                continue
+                            }
                             if (availableHostSlots <= 0) {
                                 skippedServersByLimit++
                                 continue
                             }
                             val oldProfileId = if (o.has("authProfileId") && !o.isNull("authProfileId")) o.optInt("authProfileId") else 0
-                            val newId = repository.insertServer(
+                            val newId = repository.saveUniqueServer(
                                 ServerEntity(
                                     name = nm, host = o.getString("host"), port = o.optInt("port", 22),
                                     username = o.optString("username"), groupName = o.optString("groupName", "Default"),
@@ -22683,7 +22811,8 @@ class AppViewModel @JvmOverloads constructor(
                         // Pinned host keys travel with the servers (schema 3+). Only import keys for
                         // hosts actually restored (or already present) so a limited restore doesn't
                         // leave orphaned trust entries for skipped hosts. Existing pins still win, so a
-                        // backup can never overwrite a key this device already verified.
+                        // backup can never overwrite a key this device already verified. The import
+                        // itself is deferred past the commit (pendingKnownHosts, above).
                         var skippedHostKeysByLimit = 0
                         if (closedSelection.servers) {
                             root.optJSONObject("knownHosts")?.let { kh ->
@@ -22691,14 +22820,16 @@ class AppViewModel @JvmOverloads constructor(
                                 kh.keys().forEach { k -> entries[k] = kh.optString(k) }
                                 val kept = SshHostKeyTrust.filterEntriesForHosts(entries, restoredHosts)
                                 skippedHostKeysByLimit = entries.size - kept.size
-                                SshHostKeyTrust.importEntries(kept)
+                                pendingKnownHosts = kept
                             }
                         }
 
-                        // Quick scripts (dedup by category + name).
-                        val existingScripts = repository.getAllScripts()
-                            .map { it.category to it.name }
-                            .toMutableSet()
+                        // Quick scripts (dedup by category + name). The same name with a different
+                        // command is skipped and named below; an identical script is a silent skip.
+                        val existingScriptsByKey = repository.getAllScripts()
+                            .associateBy { it.category to it.name }
+                            .toMutableMap()
+                        val skippedExistingScripts = mutableListOf<String>()
                         val scriptArr = root.optJSONArray("quickScripts") ?: org.json.JSONArray()
                         var importedScripts = 0
                         for (i in 0 until if (closedSelection.scripts) scriptArr.length() else 0) {
@@ -22706,21 +22837,30 @@ class AppViewModel @JvmOverloads constructor(
                             val name = o.optString("name")
                             val category = o.optString("category", "General").ifBlank { "General" }
                             val scriptKey = category to name
-                            if (name.isBlank() || scriptKey in existingScripts) continue
-                            repository.insertScript(
-                                QuickScriptEntity(
-                                    emoji = o.optString("emoji", "LIN"), name = name, command = o.optString("command"),
-                                    color = o.optString("color", "cyan"), longRunning = o.optBoolean("longRunning", false),
-                                    category = category, sortOrder = o.optInt("sortOrder", 0),
-                                    availableForQuick = o.optBoolean("availableForQuick", category != "Fleet"),
-                                    availableForFleet = o.optBoolean("availableForFleet", category == "Fleet"),
-                                    targetOs = o.optString("targetOs", "Any").ifBlank { "Any" },
-                                    targetSystem = o.optString("targetSystem", "Any").ifBlank { "Any" },
-                                    notes = o.optString("notes", ""),
-                                    presetKey = o.optString("presetKey", "").ifBlank { null },
-                                )
+                            if (name.isBlank()) continue
+                            val existingScript = existingScriptsByKey[scriptKey]
+                            if (existingScript != null) {
+                                if (existingScript.command != o.optString("command")) {
+                                    skippedExistingScripts.add(
+                                        "Skipped script \"$name\": a script with this name but a different " +
+                                            "command is already saved here, and is unchanged.",
+                                    )
+                                }
+                                continue
+                            }
+                            val insertedScript = QuickScriptEntity(
+                                emoji = o.optString("emoji", "LIN"), name = name, command = o.optString("command"),
+                                color = o.optString("color", "cyan"), longRunning = o.optBoolean("longRunning", false),
+                                category = category, sortOrder = o.optInt("sortOrder", 0),
+                                availableForQuick = o.optBoolean("availableForQuick", category != "Fleet"),
+                                availableForFleet = o.optBoolean("availableForFleet", category == "Fleet"),
+                                targetOs = o.optString("targetOs", "Any").ifBlank { "Any" },
+                                targetSystem = o.optString("targetSystem", "Any").ifBlank { "Any" },
+                                notes = o.optString("notes", ""),
+                                presetKey = o.optString("presetKey", "").ifBlank { null },
                             )
-                            existingScripts.add(scriptKey)
+                            repository.insertScript(insertedScript)
+                            existingScriptsByKey[scriptKey] = insertedScript
                             importedScripts++
                         }
 
@@ -22850,25 +22990,40 @@ class AppViewModel @JvmOverloads constructor(
                             0
                         }
 
-                        // Wake-on-LAN targets (dedup by MAC).
-                        val existingWol = repository.getAllWolTargets().map { it.macAddress.lowercase() }.toMutableSet()
+                        // Wake-on-LAN targets (dedup by MAC). The same MAC with a different SecureOn
+                        // password is skipped and named below; the same password is a silent skip.
+                        val existingWolByMac = repository.getAllWolTargets()
+                            .associateBy { it.macAddress.lowercase() }
+                            .toMutableMap()
+                        val skippedExistingWol = mutableListOf<String>()
                         val wolArr = root.optJSONArray("wolTargets") ?: org.json.JSONArray()
                         var importedWol = 0
                         for (i in 0 until if (closedSelection.wolTargets) wolArr.length() else 0) {
                             val o = wolArr.getJSONObject(i)
                             val mac = o.optString("macAddress")
-                            if (mac.isBlank() || mac.lowercase() in existingWol) continue
-                            repository.insertWolTarget(
-                                WolTargetEntity(
-                                    name = o.optString("name", "Target"), macAddress = mac,
-                                    broadcastIp = o.optString("broadcastIp", "192.168.1.255"),
-                                    ipAddress = o.optString("ipAddress", ""),
-                                    port = o.optInt("port", 9), notes = o.optString("notes", ""),
-                                    lastWokenTime = o.optLong("lastWokenTime", 0L),
-                                    secureOnPassword = WakeOnLan.normalizeSecureOn(o.optString("secureOnPassword")),
-                                )
+                            if (mac.isBlank()) continue
+                            val secureOn = WakeOnLan.normalizeSecureOn(o.optString("secureOnPassword"))
+                            val existingWol = existingWolByMac[mac.lowercase()]
+                            if (existingWol != null) {
+                                if (WakeOnLan.normalizeSecureOn(existingWol.secureOnPassword) != secureOn) {
+                                    skippedExistingWol.add(
+                                        "Skipped WoL \"${o.optString("name", "Target")}\": a target with this " +
+                                            "MAC but a different SecureOn password is already saved here " +
+                                            "(\"${existingWol.name}\"), and is unchanged.",
+                                    )
+                                }
+                                continue
+                            }
+                            val insertedWol = WolTargetEntity(
+                                name = o.optString("name", "Target"), macAddress = mac,
+                                broadcastIp = o.optString("broadcastIp", "192.168.1.255"),
+                                ipAddress = o.optString("ipAddress", ""),
+                                port = o.optInt("port", 9), notes = o.optString("notes", ""),
+                                lastWokenTime = o.optLong("lastWokenTime", 0L),
+                                secureOnPassword = secureOn,
                             )
-                            existingWol.add(mac.lowercase())
+                            repository.insertWolTarget(insertedWol)
+                            existingWolByMac[mac.lowercase()] = insertedWol
                             importedWol++
                         }
 
@@ -23044,6 +23199,8 @@ class AppViewModel @JvmOverloads constructor(
                         val restoredLock = if (closedSelection.settings) BackupAccess.appLockToRestore(settingsObj) else emptyMap()
                         restoredLock.forEach { (key, value) -> repository.insertSetting(key, value) }
                         importedSettings += restoredLock.size
+                        // Handed to the code after the commit, which engages the lock at once.
+                        restoredLockSettings = restoredLock
 
                         // Backups strip pristine default alert rules, so a restored alert_presets=true
                         // needs its preset rows recreated or the toggle shows ON with no rules behind it.
@@ -23051,8 +23208,10 @@ class AppViewModel @JvmOverloads constructor(
                             seedMissingDefaultAlertRules()
                         }
 
-                        // Crash logs (opt-in). Merge into the on-device history newest-first; deduped by
-                        // timestamp so re-importing the same backup doesn't pile up duplicates.
+                        // Crash logs (opt-in). Merged into the on-device history newest-first after
+                        // the commit (pendingCrashLogs, above); deduped by timestamp so re-importing
+                        // the same backup doesn't pile up duplicates. The count is previewed from
+                        // the pre-restore snapshot, which is what the deferred merge starts from.
                         val crashArr = root.optJSONArray("crashLogs") ?: org.json.JSONArray()
                         var importedCrashLogs = 0
                         if (closedSelection.crashLogs) {
@@ -23060,7 +23219,8 @@ class AppViewModel @JvmOverloads constructor(
                                 val o = crashArr.optJSONObject(i) ?: return@mapNotNull null
                                 CrashLog.Entry(o.optLong("t"), o.optString("r"))
                             }
-                            importedCrashLogs = CrashLog.merge(getApplication(), restored)
+                            pendingCrashLogs = restored
+                            importedCrashLogs = CrashLog.mergeableCount(crashLogsBefore, restored)
                         }
 
                         // History and device state. Sessions, stacks and monitoring follow their
@@ -23157,6 +23317,27 @@ class AppViewModel @JvmOverloads constructor(
                                 add("${skippedUnreferencedProfileNames.size} profile(s) not used by any restored host or share (${skippedUnreferencedProfileNames.joinToString(", ")})")
                             }
                         }.joinToString(", ").let { if (it.isEmpty()) "" else " Skipped $it. They were not restored." }
+                        // Tokens this phone already had (kept, with their scope), tokens the backup
+                        // carried that could not be pointed at a restored script or host, and the
+                        // assistant hosts with no counterpart here: named, never silently dropped.
+                        val automationReportSuffix = buildList {
+                            if (dedupedGrantLabels.isNotEmpty()) {
+                                add(
+                                    "${dedupedGrantLabels.size} automation token(s) already on this phone " +
+                                        "were kept as they are (${dedupedGrantLabels.joinToString(", ")})",
+                                )
+                            }
+                            if (droppedGrantDescriptions.isNotEmpty()) {
+                                add("Automation token(s) not restored: ${droppedGrantDescriptions.joinToString(", ")}")
+                            }
+                            if (assistantUnmappedHosts > 0) {
+                                add(
+                                    "The AI assistant's token refers to $assistantUnmappedHosts host(s) " +
+                                        "that were not restored, so they were left out",
+                                )
+                            }
+                        }.joinToString(". ").let { if (it.isEmpty()) "" else " $it." }
+                        val skippedDivergentLines = skippedExistingKeys + skippedExistingScripts + skippedExistingWol
                         Pair(
                             true,
                             "Restored $imported server(s), $importedKeys key(s), $importedProfiles profile(s), " +
@@ -23174,21 +23355,57 @@ class AppViewModel @JvmOverloads constructor(
                                 (if (assistantRestored) "the AI assistant's settings, " else "") +
                                 "$importedNetworkShares share(s), $importedPortForwards tunnel(s), $importedSettings setting(s), $importedCrashLogs crash log(s)." +
                                 when {
-                                    importedGrants > 0 && assistantRestored -> " Automation and the AI assistant are off until you turn them on in Tools."
-                                    importedGrants > 0 -> " Automation is off until you turn it on in Tools."
+                                    automationForcedOff && assistantRestored -> " Automation and the AI assistant are off until you turn them on in Tools."
+                                    automationForcedOff -> " Automation is off until you turn it on in Tools."
                                     assistantRestored -> " The AI assistant is off until you turn it on in Tools."
                                     else -> ""
                                 } +
                                 (if (restoredLock.isNotEmpty()) " App Lock now asks for the backup's PIN." else "") +
                                 skippedSuffix +
                                 skippedUnreferencedSuffix +
-                                skippedExistingServers.joinToString(separator = "\n", prefix = if (skippedExistingServers.isEmpty()) "" else "\n"),
+                                automationReportSuffix +
+                                skippedExistingServers.joinToString(separator = "\n", prefix = if (skippedExistingServers.isEmpty()) "" else "\n") +
+                                skippedDivergentLines.joinToString(separator = "\n", prefix = if (skippedDivergentLines.isEmpty()) "" else "\n"),
                         )
+                        }
+                        // The transaction has committed: now, and only now, the two stores outside
+                        // it. A failure here leaves the database (the truth) restored and is
+                        // reported as a partial restore, after a best-effort compensation of that
+                        // store back to its pre-restore snapshot (losing pins asks again, safely).
+                        val deferredStoreFailures = mutableListOf<String>()
+                        if (pendingKnownHosts.isNotEmpty()) {
+                            try {
+                                SshHostKeyTrust.importEntries(pendingKnownHosts)
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                deferredStoreFailures += "pinned host keys"
+                                runCatching { SshHostKeyTrust.replaceEntries(knownHostsBefore) }
+                            }
+                        }
+                        if (pendingCrashLogs.isNotEmpty()) {
+                            try {
+                                CrashLog.merge(getApplication(), pendingCrashLogs)
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                deferredStoreFailures += "crash logs"
+                                runCatching { CrashLog.replace(getApplication(), crashLogsBefore) }
+                            }
+                        }
+                        if (deferredStoreFailures.isEmpty()) {
+                            txnResult
+                        } else {
+                            Pair(
+                                txnResult.first,
+                                txnResult.second +
+                                    " The saved data was restored, but ${deferredStoreFailures.joinToString(" and ")} " +
+                                    "could not be saved on this phone, so they are missing here.",
+                            )
                         }
                         } // alertStateMutex
                         } catch (e: Throwable) {
-                            // Room rolls its database transaction back. Compensate the two external
-                            // stores touched by restore so a reported failure never leaves partial data.
+                            // Room rolls its database transaction back. The external stores are
+                            // applied only after the commit, so they still hold their pre-restore
+                            // snapshots; re-assert them so a reported failure keeps neither store.
                             SshHostKeyTrust.replaceEntries(knownHostsBefore)
                             CrashLog.replace(getApplication(), crashLogsBefore)
                             throw e
@@ -23213,6 +23430,18 @@ class AppViewModel @JvmOverloads constructor(
                 // A restore that brought the assistant's settings left it off; stop a server still running.
                 if (result.first && withContext(Dispatchers.IO) { repository.getSetting(McpSettings.ENABLED) } != "true") {
                     McpService.stop(getApplication())
+                }
+                // A restored App Lock engages now, not at the next cold start: the settings
+                // collector would learn the PIN and enable only asynchronously, and it never locks
+                // a screen it already evaluated as unlocked. Set the state lockApp() decides on,
+                // then lock through it (closing the grace window, as every relock does).
+                if (result.first && restoredLockSettings.isNotEmpty()) {
+                    savedPin = restoredLockSettings["app_pin"]
+                    isAppLockEnabled = restoredLockSettings["app_lock_enabled"] == "true"
+                    restoredLockSettings["app_lock_grace_ms"]?.toLongOrNull()?.let {
+                        appLockBackgroundTimeoutMs = normalizeAppLockBackgroundTimeout(it)
+                    }
+                    lockApp()
                 }
                 operationSucceeded = result.first
                 onResult(result.first, result.second)

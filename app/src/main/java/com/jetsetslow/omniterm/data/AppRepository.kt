@@ -6,6 +6,33 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
+/** What a grant restore added, and the labels of the tokens this phone already had (kept as they were). */
+data class AutomationGrantRestoreResult(val added: Int, val dedupedLabels: List<String>)
+
+/**
+ * Decode a stored bookmark list ("sftp_bookmarks_<id>" / "share_bookmarks_<id>" setting). New
+ * values are a JSON string array ([encodeBookmarkPaths]), so a path may itself contain "|||" —
+ * the historical separator — without splitting into phantom bookmarks. A legacy value (paths
+ * joined with "|||") still loads: anything that is not a parseable JSON array is read the old
+ * way. Blank entries are dropped either way, as the legacy reader always did.
+ */
+internal fun decodeBookmarkPaths(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    val trimmed = raw.trim()
+    if (trimmed.startsWith("[")) {
+        val decoded = runCatching {
+            val array = org.json.JSONArray(trimmed)
+            (0 until array.length()).mapNotNull { array.optString(it).takeIf { path -> path.isNotBlank() } }
+        }.getOrNull()
+        if (decoded != null) return decoded
+    }
+    return raw.split("|||").filter { it.isNotBlank() }
+}
+
+/** Encode [paths] for storage as a JSON string array — see [decodeBookmarkPaths]. */
+internal fun encodeBookmarkPaths(paths: List<String>): String =
+    org.json.JSONArray(paths.filter { it.isNotBlank() }).toString()
+
 class AppRepository(private val db: AppDatabase) {
     suspend fun <T> inTransaction(block: suspend () -> T): T = db.withTransaction(block)
 
@@ -361,22 +388,25 @@ class AppRepository(private val db: AppDatabase) {
     /**
      * Adds the grants whose token this phone does not know yet, and each grant's uses this phone
      * has not logged (a token it knows keeps its own notification choice). Returns how many grants
-     * were added.
+     * were added, and the labels of the ones this phone already had, whose stored scope is kept.
      */
     suspend fun restoreAutomationGrants(
         grants: List<Pair<AutomationGrantEntity, List<AutomationUseEntity>>>,
         keepUses: Int = Automation.KEEP_USES,
-    ): Int = db.withTransaction {
+    ): AutomationGrantRestoreResult = db.withTransaction {
         val dao = db.automationGrantDao()
         val uses = db.automationUseDao()
         var added = 0
+        val dedupedLabels = mutableListOf<String>()
         for ((grant, used) in grants) {
-            val id = dao.byTokenHash(grant.tokenHash)?.id ?: dao.insert(grant.copy(id = 0)).toInt().also { added++ }
+            val existingId = dao.byTokenHash(grant.tokenHash)?.id
+            val id = existingId ?: dao.insert(grant.copy(id = 0)).toInt().also { added++ }
+            if (existingId != null) dedupedLabels += grant.label.ifBlank { "unnamed token" }
             val logged = uses.usesOf(id).mapTo(mutableSetOf()) { it.copy(id = 0) }
             used.map { it.copy(id = 0, grantId = id) }.filter(logged::add).forEach { uses.insert(it) }
             uses.prune(id, keepUses)
         }
-        added
+        AutomationGrantRestoreResult(added, dedupedLabels)
     }
 
     // Fleet run history
