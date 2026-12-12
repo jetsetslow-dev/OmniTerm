@@ -2403,7 +2403,7 @@
     <string name="nav_monitor">"Monitor"</string>
     <string name="nav_term">"Term"</string>
     <string name="nav_files">"Files"</string>
-    <string name="nav_containers">"Infrastructure"</string>
+    <string name="nav_containers">"Infra"</string>
     <string name="nav_tools">"Tools"</string>
     <string name="fleet_run_on_hosts_count">"Run on %1$d hosts"</string>
     <string name="fleet_stop_broadcast">"Stop broadcast"</string>
