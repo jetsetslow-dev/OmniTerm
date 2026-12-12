@@ -103,15 +103,23 @@ class TerminalEndHealthRobolectricTest {
             val model = withContext(main) { AppViewModel(application, transport) }
             store.put("test", model)
             waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
-            // Every host starts unknown on launch; score this one only once that has happened.
+            // Every host starts unknown on launch; drain that reset before connecting.
             awaitHealth(repo, id, HEALTH_SCORE_UNKNOWN)
-            repo.updateHealthScore(id, 87)
             withContext(main) {
                 model.selectedServerId = id
                 model.connectTerminal()
             }
             withTimeout(10_000) { transport.shell.reading.await() }
             val session = checkNotNull(withContext(main) { model.currentSession })
+            // Score the host only now that it is connected (PR #205 CI flake): scoring before
+            // connect left the whole connect+teardown window exposed to the launch reset (or
+            // a reset queued behind it under load) landing after the score and overwriting it
+            // with UNKNOWN before the assertions below — while closing a terminal itself
+            // writes no health at all (metricsErrorsById stays null, as asserted below).
+            // Awaiting the write landing keeps the contract under test exact: the score is
+            // in place before the close/exit/drop being exercised.
+            repo.updateHealthScore(id, 87)
+            awaitHealth(repo, id, 87)
 
             when (end) {
                 End.Drop -> transport.shell.drop()

@@ -13173,6 +13173,11 @@ class AppViewModel @JvmOverloads constructor(
                         shellSession.session = newSession
                         shellSession.creds = creds
                         shellSession.noteConnectedEndpoint(creds)
+                        // Drag state belongs to the old channel (CI fix, PR #205): reset it
+                        // atomically with adoption, BEFORE isConnected is published below —
+                        // resetting only in wireSessionIo left a window where observers of
+                        // isConnected==true could still see the old channel's held button.
+                        shellSession.resetMouseState()
                         // A reconnect may go another way than the first connection (another network).
                         shellSession.routeTunnelId = creds.tunnelId
                         adopted = true
@@ -14670,27 +14675,51 @@ class AppViewModel @JvmOverloads constructor(
             synchronized(inFlightTmuxKills) { inFlightTmuxKills.remove(killKey) }?.cancel()
             val killJob = TerminalSessionManager.scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    val confirmedGone = if (creds != null) {
-                        withContext(Dispatchers.IO) {
-                            val kill = sshTransport.exec(creds, RemoteCommands.tmuxKillCommand(tmuxName))
-                            !kill.startsWith("SSH Error:") &&
-                                remoteTmuxSessionExists(creds, tmuxName) == false
+                    // Send is cancellable: a resume that supersedes this kill (it untracks
+                    // the job before cancelling — see cancelInFlightTmuxKill /
+                    // joinInFlightTmuxKill) must be able to stop it before it lands, and the
+                    // live-session re-check below protects a session it brought back. But a
+                    // teardown cancelling this job blindly (still tracked) must not lose the
+                    // bookkeeping either: the kill command may already be on its way, and
+                    // dropping the forget/report left the recovery entry in place with the
+                    // remote session gone and no explanation (PR #205 CI). So on CE from the
+                    // send, fall through to NonCancellable verify+bookkeep only when this
+                    // job is still the tracked kill; untracked (resumed/superseded) rethrows.
+                    var execInterrupted = false
+                    val killSent = try {
+                        if (creds != null) {
+                            withContext(Dispatchers.IO) {
+                                val kill = sshTransport.exec(creds, RemoteCommands.tmuxKillCommand(tmuxName))
+                                !kill.startsWith("SSH Error:")
+                            }
+                        } else false
+                    } catch (e: CancellationException) {
+                        val selfJob = currentCoroutineContext()[Job]
+                        val stillTracked = synchronized(inFlightTmuxKills) {
+                            inFlightTmuxKills[killKey] === selfJob
                         }
-                    } else false
-                    // A resume may have brought this session back while the kill was in flight
-                    // (cancellation cannot recall a remote command already sent). Never forget
-                    // the recovery entry — or report the disconnect unconfirmed — under a live
-                    // session for the same server + tmux name.
-                    if (!hasLivePersistentSession(serverId, tmuxName)) {
-                        if (confirmedGone) {
-                            forgetPersistentSession(serverId, tmuxName)
-                        } else {
-                            val message = "Disconnected locally, but the remote tmux session could not be " +
-                                "confirmed stopped. It remains available for recovery."
-                            if (viewModelCleared) {
-                                TerminalSessionManager.recordPendingTmuxKillNotice(serverId, message)
+                        if (!stillTracked) throw e
+                        execInterrupted = true
+                        false
+                    }
+                    withContext(NonCancellable) {
+                        val confirmedGone = (killSent || execInterrupted) && creds != null &&
+                            withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, tmuxName) } == false
+                        // A resume may have brought this session back while the kill was in flight
+                        // (cancellation cannot recall a remote command already sent). Never forget
+                        // the recovery entry — or report the disconnect unconfirmed — under a live
+                        // session for the same server + tmux name.
+                        if (!hasLivePersistentSession(serverId, tmuxName)) {
+                            if (confirmedGone) {
+                                forgetPersistentSession(serverId, tmuxName)
                             } else {
-                                withContext(Dispatchers.Main) { setConnectError(serverId, message) }
+                                val message = "Disconnected locally, but the remote tmux session could not be " +
+                                    "confirmed stopped. It remains available for recovery."
+                                if (viewModelCleared) {
+                                    TerminalSessionManager.recordPendingTmuxKillNotice(serverId, message)
+                                } else {
+                                    withContext(Dispatchers.Main) { setConnectError(serverId, message) }
+                                }
                             }
                         }
                     }

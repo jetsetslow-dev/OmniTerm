@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import android.os.Looper
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
@@ -21,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
@@ -124,11 +126,18 @@ class Round2TerminalRobolectricTest {
         ) { model, repo, id, main, store ->
             resumeAndStartKill(model, transport, id, main)
             try {
-                // Clearing the ViewModel cancels its scope — the kill must not die with it.
-                withContext(main) { store.clear() }
-                transport.killRelease.complete(Unit)
-                awaitTrue(10_000) { repo.getPersistentSessions().none { it.serverId == id && it.tmuxName == KILL_NAME } }
-                assertTrue("kill never landed: ${transport.events}", transport.events.contains("kill-end"))
+                // Sanctioned teardown (RealMainPollingPolicyTest): clear through the helper in
+                // async, release the kill gate once the VM scope is actually cancelled, then
+                // await both the landed kill and the teardown. The kill's verify+bookkeep runs
+                // NonCancellable in production, so the helper's teardown joins cannot lose it.
+                coroutineScope {
+                    val clearing = async { clearViewModelsAndAwaitTerminalJobs(store, main) }
+                    waitWhileOnMain(main, 10_000) { model.viewModelScope.coroutineContext[Job]?.isActive == true }
+                    transport.killRelease.complete(Unit)
+                    awaitTrue(10_000) { repo.getPersistentSessions().none { it.serverId == id && it.tmuxName == KILL_NAME } }
+                    assertTrue("kill never landed: ${transport.events}", transport.events.contains("kill-end"))
+                    clearing.await()
+                }
             } finally {
                 transport.killRelease.complete(Unit)
             }
@@ -146,11 +155,16 @@ class Round2TerminalRobolectricTest {
             resumeAndStartKill(model, transport, id, main)
             val secondStore = ViewModelStore()
             try {
-                withContext(main) { store.clear() }
-                transport.killRelease.complete(Unit)
-                // The kill completes unconfirmed while no ViewModel lives; give it a moment,
-                // then a recreated ViewModel must surface it on the connect-error path.
-                delay(500)
+                // Same sanctioned async-clear pattern as the landed-kill test: clear via the
+                // helper, release the gate once the VM scope is cancelled, await teardown —
+                // by then the unconfirmed kill has recorded its notice (NonCancellable
+                // bookkeep), and a recreated ViewModel surfaces it on the connect-error path.
+                coroutineScope {
+                    val clearing = async { clearViewModelsAndAwaitTerminalJobs(store, main) }
+                    waitWhileOnMain(main, 10_000) { model.viewModelScope.coroutineContext[Job]?.isActive == true }
+                    transport.killRelease.complete(Unit)
+                    clearing.await()
+                }
                 val application = ApplicationProvider.getApplicationContext<Application>()
                 val recreated = withContext(main) { AppViewModel(application, transport) }
                 secondStore.put("test", recreated)
@@ -278,6 +292,9 @@ class Round2TerminalRobolectricTest {
             val (secondCreds, secondShell) = withTimeout(15_000) { transport.shells.receive() }
             assertEquals("mouse.invalid", secondCreds.host)
             awaitTrue(10_000) { session.isConnected && !session.reconnecting }
+            // Await the reset itself on Main (not just isConnected): production now resets
+            // atomically at adoption, before isConnected is published (PR #205 CI flake).
+            waitWhileOnMain(main, 10_000) { session.mouseButtonDown }
             assertFalse("drag state reset on reconnect adoption", session.mouseButtonDown)
             assertTrue("no motion bytes on the new channel before a new press", secondShell.writes.isEmpty())
         }
