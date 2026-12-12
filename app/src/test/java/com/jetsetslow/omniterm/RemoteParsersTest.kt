@@ -1,5 +1,7 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.RemoteCommands.TmuxSessionNameProblem
+import com.jetsetslow.omniterm.data.RemoteCommands.TmuxSessionNameValidation
 import com.jetsetslow.omniterm.data.RemoteParsers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -449,6 +451,38 @@ class RemoteParsersTest {
         listOf("", "-x", "two words", "a;b", "it's", "x\$y").forEach { assertFalse(it, c.isAttachableTmuxName(it)) }
     }
 
+    /**
+     * A typed name is refused, never silently rewritten: tmuxSafeName would strip `.`/`:`/spaces
+     * out of it, so those (and anything else it would alter) must be reported, not renamed to.
+     */
+    @Test
+    fun typedTmuxNamesAreValidatedNotSanitised() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        fun valid(name: String) = TmuxSessionNameValidation.Valid(name)
+        fun invalid(p: TmuxSessionNameProblem) = TmuxSessionNameValidation.Invalid(p)
+        assertEquals(valid("work"), c.validateTmuxSessionName("work"))
+        assertEquals(valid("my-work_2"), c.validateTmuxSessionName("my-work_2"))
+        assertEquals(valid("work"), c.validateTmuxSessionName("  work  "))
+        assertEquals(valid("0"), c.validateTmuxSessionName("0"))
+        assertEquals(invalid(TmuxSessionNameProblem.Blank), c.validateTmuxSessionName(""))
+        assertEquals(invalid(TmuxSessionNameProblem.Blank), c.validateTmuxSessionName("   "))
+        assertEquals(invalid(TmuxSessionNameProblem.LeadingDash), c.validateTmuxSessionName("-x"))
+        listOf("a.b", "a:b", "a/b", "a\\b", "a b", "a\tb", "a\u0007b", "a;b", "x\$y", "it's").forEach {
+            assertEquals("name: $it", invalid(TmuxSessionNameProblem.InvalidCharacter), c.validateTmuxSessionName(it))
+        }
+    }
+
+    @Test
+    fun tmuxRenameCommandTargetsExactlyTheOldSession() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        assertEquals(
+            c.TMUX_PATH + "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- main && tmux rename-session -t main job1",
+            c.tmuxRenameSessionCommand("main", "job1"),
+        )
+        // Both names go through the same sanitiser as every other tmux command.
+        assertTrue(c.tmuxRenameSessionCommand("a;b", "c d").contains("grep -qxF -- ab && tmux rename-session -t ab cd"))
+    }
+
     @Test
     fun tmuxSessionsAreListedOldestFirstWithNamesThatMayHaveSpaces() {
         val p = com.jetsetslow.omniterm.data.RemoteParsers
@@ -475,6 +509,7 @@ class RemoteParsersTest {
             c.tmuxActivePaneQuery("x"), c.tmuxCursorQuery("x"), c.tmuxAlternateOnQuery("x"),
             c.tmuxPaneCursorQuery("%1"), c.tmuxCaptureScreenCommand("x"), c.tmuxCaptureScreenIfNoTuiCommand("x"),
             c.tmuxCapturePaneScreenCommand("%1"), c.tmuxHasSessionCommand("x"), c.tmuxKillCommand("x"),
+            c.tmuxRenameSessionCommand("x", "y"),
             c.tmuxClearHistoryCommand("x"), c.tmuxCaptureHistoryCommand("x", 5_000), c.tmuxExitCopyModeCommand("x"),
         )
         commands.forEach { assertTrue("no Homebrew PATH in: $it", it.startsWith(c.TMUX_PATH)) }
@@ -681,5 +716,68 @@ class RemoteParsersTest {
         assertTrue(c.dockerPruneImages().contains("docker image prune -a -f"))
         assertTrue(c.dockerPruneVolumes().contains("docker volume prune -a -f"))
         assertTrue(c.dockerPruneNetworks().contains("docker network prune -f"))
+    }
+
+    @Test
+    fun framedTmuxShowBufferRoundTripsPayloadAndRefusesUnframed() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        fun framed(payload: String) = "${c.TMUX_BUFFER_BEGIN_MARKER}\n$payload\n${c.TMUX_BUFFER_END_MARKER}\n"
+        // Ordinary payload, including its own leading/trailing newlines, survives byte-exact.
+        assertEquals("hello\n", RemoteParsers.parseTmuxShowBuffer(framed("hello\n")))
+        assertEquals("\nhello", RemoteParsers.parseTmuxShowBuffer(framed("\nhello")))
+        assertEquals("", RemoteParsers.parseTmuxShowBuffer(framed("")))
+        // A payload containing the end marker text is not cut short (last marker wins).
+        assertEquals("a${c.TMUX_BUFFER_END_MARKER}b", RemoteParsers.parseTmuxShowBuffer(framed("a${c.TMUX_BUFFER_END_MARKER}b")))
+        // Unframed output — a failure, or a reply truncated from the front — is refused, not empty.
+        assertEquals(null, RemoteParsers.parseTmuxShowBuffer(""))
+        assertEquals(null, RemoteParsers.parseTmuxShowBuffer("SSH Error: command failed (1): no buffer"))
+        assertEquals(null, RemoteParsers.parseTmuxShowBuffer("payload\n${c.TMUX_BUFFER_END_MARKER}\n"))
+        // The command caps at one byte past the caller's limit and targets no pane (show-buffer
+        // has no -t); the session name is still the exact-session gate.
+        val show = c.tmuxShowBufferCommand("omniterm-1")
+        assertTrue(show, show.contains("tmux show-buffer"))
+        assertTrue(show, show.contains("head -c 900001"))
+        assertFalse(show, show.contains("show-buffer -t"))
+        assertTrue(show, show.contains("omniterm-1"))
+    }
+
+    @Test
+    fun framedHostClipboardDistinguishesNoToolFromEmptyClipboard() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        fun framed(payload: String) = "${c.HOST_CLIPBOARD_BEGIN_MARKER}\n$payload\n${c.HOST_CLIPBOARD_END_MARKER}\n"
+        val none = "${c.HOST_CLIPBOARD_BEGIN_MARKER}\n${c.HOST_CLIPBOARD_NONE_MARKER}\n"
+        assertEquals(RemoteParsers.HostClipboardRead(true, "clip text"), RemoteParsers.parseHostClipboard(framed("clip text")))
+        // A working tool with an empty clipboard is available-but-empty, a valid honest result.
+        assertEquals(RemoteParsers.HostClipboardRead(true, ""), RemoteParsers.parseHostClipboard(framed("")))
+        // Every tool missing/failing is unavailable — never confused with empty above.
+        assertEquals(RemoteParsers.HostClipboardRead(false, ""), RemoteParsers.parseHostClipboard(none))
+        assertEquals(RemoteParsers.HostClipboardRead(false, ""), RemoteParsers.parseHostClipboard(""))
+        // Fallback order in the one chain: wl-paste, xclip, xsel, pbpaste; capped output.
+        val chain = c.hostClipboardReadCommand()
+        val order = listOf("wl-paste --no-newline", "xclip -selection clipboard -o", "xsel --clipboard --output", "pbpaste")
+        val positions = order.map { chain.indexOf(it) }
+        assertTrue(chain, positions.all { it >= 0 } && positions.zipWithNext().all { (a, b) -> a < b })
+        assertTrue(chain, chain.contains("head -c 900001"))
+        assertTrue(chain, chain.contains(c.HOST_CLIPBOARD_NONE_MARKER))
+    }
+
+    @Test
+    fun tmuxBufferWriteCommandsKeepTextOutOfTheCommandString() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        // Stdin form: the command is only the loader (gated on the exact session); the text is
+        // the exec channel's stdin, supplied by the caller, so it cannot appear here.
+        val stdin = c.tmuxSetBufferCommand("omniterm-1")
+        assertTrue(stdin, stdin.contains("tmux load-buffer -"))
+        assertTrue(stdin, stdin.contains("omniterm-1"))
+        assertTrue(c.tmuxSetBufferCommand().endsWith("tmux load-buffer -"))
+        // Base64 fallback: only the encoded text rides in the command, quoted, through base64 -d.
+        val b64 = java.util.Base64.getEncoder().encodeToString("héllo\n".toByteArray(Charsets.UTF_8))
+        val fallback = c.tmuxSetBufferFromBase64Command(b64, "omniterm-1")
+        assertTrue(fallback, fallback.contains("printf %s '$b64' | base64 -d | tmux load-buffer -"))
+        assertFalse(fallback, fallback.contains("héllo"))
+        // Paste targets the session's active pane; no error swallowing (a user action).
+        val paste = c.tmuxPasteBufferCommand("omniterm-1")
+        assertTrue(paste, paste.contains("tmux paste-buffer -p -t omniterm-1:"))
+        assertFalse(paste, paste.contains("|| true"))
     }
 }

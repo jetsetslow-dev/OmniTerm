@@ -2,9 +2,14 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.HostTool
 import com.jetsetslow.omniterm.data.RemoteCommands
+import com.jetsetslow.omniterm.data.RemoteParsers
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 /**
  * Every generated remote command must be valid POSIX `sh`.
@@ -67,6 +72,13 @@ class RemoteCommandShellSyntaxTest {
             "tmuxCaptureHistoryCommand" to RemoteCommands.tmuxCaptureHistoryCommand("omniterm-1", 5_000),
             "tmuxInstallCommand" to RemoteCommands.tmuxInstallCommand(),
             "tmuxKillCommand" to RemoteCommands.tmuxKillCommand("0"),
+            "tmuxRenameSessionCommand" to RemoteCommands.tmuxRenameSessionCommand("main", "job1"),
+            "tmuxShowBufferCommand" to RemoteCommands.tmuxShowBufferCommand("omniterm-1"),
+            "tmuxPasteBufferCommand" to RemoteCommands.tmuxPasteBufferCommand("omniterm-1"),
+            "tmuxSetBufferCommand" to RemoteCommands.tmuxSetBufferCommand(),
+            "tmuxSetBufferCommand(name)" to RemoteCommands.tmuxSetBufferCommand("omniterm-1"),
+            "tmuxSetBufferFromBase64Command" to RemoteCommands.tmuxSetBufferFromBase64Command("aMOpbGxvCg==", "omniterm-1"),
+            "hostClipboardReadCommand" to RemoteCommands.hostClipboardReadCommand(),
             "tmuxAttachCommand(adopted)" to RemoteCommands.tmuxAttachCommand("main", adopted = true),
             "TMUX_LIST_SESSIONS" to RemoteCommands.TMUX_LIST_SESSIONS,
             "staleAnsibleRunDirs(space in path)" to RemoteCommands.staleAnsibleRunDirs("/home/o'clock/.omniterm-ansible"),
@@ -138,6 +150,88 @@ class RemoteCommandShellSyntaxTest {
                 }
             }
             check(script.contains("set -- sudo \"\$SUDO\" -p '' \"\$@\"")) { "${tool.name}'s `pm` does not elevate:\n$script" }
+        }
+    }
+
+    /**
+     * The host-clipboard chain executed, not just parsed: stub tools on PATH prove the first
+     * success wins (a failing `wl-paste` falls through to `xclip`), an empty success is an
+     * available empty clipboard, and every tool failing frames the none marker — never empty.
+     */
+    @Test
+    fun hostClipboardChainFallsThroughToTheFirstWorkingTool() {
+        val sh = TestShell.sh ?: return assumeTrue("POSIX sh is required", false)
+        assumeTrue("head is required to run the chain", TestShell.find("head") != null)
+        val dir = Files.createTempDirectory("omniterm-clip-stubs").toFile()
+        try {
+            fun stub(name: String, body: String) {
+                val file = File(dir, name)
+                file.writeText("#!/bin/sh\n$body\n")
+                check(file.setExecutable(true)) { "could not make stub $name executable" }
+            }
+            val env = mapOf("PATH" to "${dir.absolutePath}:/usr/bin:/bin:/usr/local/bin")
+            fun runChain(): RemoteParsers.HostClipboardRead {
+                val result = TestShell.run(RemoteCommands.hostClipboardReadCommand(), env = env, shell = sh)
+                assertEquals(result.output, 0, result.exit)
+                return RemoteParsers.parseHostClipboard(result.output)
+            }
+
+            // wl-paste fails (no Wayland), xclip answers: xclip's text wins, xsel/pbpaste unused.
+            stub("wl-paste", "exit 1")
+            stub("xclip", "printf %s from-xclip")
+            stub("xsel", "printf %s wrong-xsel; exit 1")
+            stub("pbpaste", "printf %s wrong-pbpaste")
+            assertEquals(RemoteParsers.HostClipboardRead(true, "from-xclip"), runChain())
+
+            // wl-paste answers empty: a valid empty clipboard, and later tools are not consulted.
+            stub("wl-paste", "exit 0")
+            assertEquals(RemoteParsers.HostClipboardRead(true, ""), runChain())
+
+            // Every tool fails: unavailable, told apart from the empty clipboard above.
+            stub("wl-paste", "exit 1")
+            stub("xclip", "exit 1")
+            stub("xsel", "exit 1")
+            stub("pbpaste", "exit 1")
+            assertEquals(RemoteParsers.HostClipboardRead(false, ""), runChain())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Both set-buffer forms executed against a throwaway tmux server (`TMUX_TMPDIR`): the stdin
+     * form the ViewModel uses, and the base64 fallback. Skipped where tmux is not installed.
+     */
+    @Test
+    fun tmuxSetBufferFormsLoadTheBuffer() {
+        val sh = TestShell.sh ?: return assumeTrue("POSIX sh is required", false)
+        val tmux = TestShell.find("tmux") ?: return assumeTrue("tmux is required", false)
+        assumeTrue(tmux.canExecute())
+        val dir = Files.createTempDirectory("omniterm-tmux").toFile()
+        val env = mapOf("TMUX_TMPDIR" to dir.absolutePath)
+        try {
+            fun run(script: String, stdin: String = ""): TestShell.Result =
+                TestShell.run(script, stdin = stdin, env = env, shell = sh)
+
+            assertEquals(0, run("tmux new-session -d -s clipprobe").exit)
+            val text = "héllo tmux\nsecond line"
+            assertEquals(0, run(RemoteCommands.tmuxSetBufferCommand("clipprobe"), stdin = text).exit)
+            var shown = run(RemoteCommands.tmuxShowBufferCommand("clipprobe"))
+            assertEquals(text, RemoteParsers.parseTmuxShowBuffer(shown.output))
+
+            val b64 = java.util.Base64.getEncoder().encodeToString("via base64".toByteArray(Charsets.UTF_8))
+            assertEquals(0, run(RemoteCommands.tmuxSetBufferFromBase64Command(b64, "clipprobe")).exit)
+            shown = run(RemoteCommands.tmuxShowBufferCommand("clipprobe"))
+            assertEquals("via base64", RemoteParsers.parseTmuxShowBuffer(shown.output))
+
+            // Paste-buffer inserts the buffer into the pane (server-side, no text transit).
+            assertEquals(0, run(RemoteCommands.tmuxPasteBufferCommand("clipprobe")).exit)
+            val screen = run("tmux capture-pane -p -t clipprobe:").output
+            assertTrue(screen, screen.contains("via base64"))
+            assertFalse(run("tmux capture-pane -p -t clipprobe:").output.contains("héllo"))
+        } finally {
+            runCatching { TestShell.run("tmux kill-server", env = env, shell = sh) }
+            dir.deleteRecursively()
         }
     }
 }

@@ -3365,17 +3365,21 @@ private fun PaneTerminalContent(
                         shape = RoundedCornerShape(8.dp),
                         tonalElevation = 6.dp,
                     ) {
+                        /** The phone clipboard's text, read here because the UI layer owns it. */
+                        fun phoneClipboardText(): String? {
+                            val clipboard = linkContext.getSystemService(android.content.ClipboardManager::class.java)
+                            val clip = clipboard?.primaryClip
+                            return if (clip != null && clip.itemCount > 0) {
+                                clip.getItemAt(0).coerceToText(linkContext)?.toString()
+                            } else null
+                        }
                         @Composable
                         fun PasteAction() {
                             Text(stringResource(R.string.terminal_input), fontWeight = FontWeight.Bold, fontSize = 18.sp)
                             Button(
                                 onClick = {
                                     val pasteTarget = viewModel.captureTerminalPasteTarget(currentSession)
-                                    val clipboard = linkContext.getSystemService(android.content.ClipboardManager::class.java)
-                                    val clip = clipboard?.primaryClip
-                                    val text = if (clip != null && clip.itemCount > 0) {
-                                        clip.getItemAt(0).coerceToText(linkContext)?.toString()
-                                    } else null
+                                    val text = phoneClipboardText()
                                     // Round-2 N12: this pane's own lock, not the focused pane's —
                                     // the options menu belongs to the pane it was opened on.
                                     when (terminalClipboardPasteAction(text, currentSession.inputLocked)) {
@@ -3405,6 +3409,96 @@ private fun PaneTerminalContent(
                                 Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(if (currentSession.inputLocked) stringResource(R.string.paste_unavailable_in_read_only_mode) else stringResource(R.string.paste_from_clipboard))
+                            }
+                        }
+                        /**
+                         * Host-side clipboard actions, beside the phone-clipboard paste above. The
+                         * dialog stays open while one runs (busy disables the rows and the failure
+                         * shows inline); success closes it — copy through the awaited copy helper,
+                         * paste through the guarded paste path or host-side `paste-buffer`.
+                         */
+                        @Composable
+                        fun RemoteClipboardActions() {
+                            val busy = currentSession.remoteClipboardBusy
+                            val persistent = currentSession.persistent
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.copyRemoteClipboardToPhone(currentSession) { text ->
+                                        currentSession.copyOptionsOpen = false
+                                        copyWithConfirmation(text)
+                                    }
+                                },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("terminal.clipboard.copyHost"),
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(if (persistent) R.string.copy_tmux_buffer else R.string.copy_host_clipboard))
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.pasteRemoteClipboardIntoSession(currentSession) {
+                                        currentSession.copyOptionsOpen = false
+                                        if (persistent) {
+                                            android.widget.Toast.makeText(
+                                                linkContext,
+                                                linkResources.getString(R.string.tmux_buffer_pasted),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                enabled = !busy && !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("terminal.clipboard.pasteHost"),
+                            ) {
+                                Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    when {
+                                        currentSession.inputLocked -> stringResource(R.string.paste_unavailable_in_read_only_mode)
+                                        persistent -> stringResource(R.string.paste_tmux_buffer)
+                                        else -> stringResource(R.string.paste_host_clipboard)
+                                    },
+                                )
+                            }
+                            if (persistent) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val text = phoneClipboardText()
+                                        if (text.isNullOrEmpty()) {
+                                            android.widget.Toast.makeText(
+                                                linkContext,
+                                                linkResources.getString(R.string.clipboard_has_no_text_to_paste),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else {
+                                            viewModel.sendPhoneClipboardToTmuxBuffer(currentSession, text) {
+                                                currentSession.copyOptionsOpen = false
+                                                android.widget.Toast.makeText(
+                                                    linkContext,
+                                                    linkResources.getString(R.string.clipboard_sent_to_tmux_buffer),
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                    },
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("terminal.clipboard.sendToTmux"),
+                                ) {
+                                    Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.send_clipboard_to_tmux_buffer))
+                                }
+                            }
+                            if (busy) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.remote_clipboard_working), fontSize = 12.sp)
+                                }
+                            }
+                            currentSession.remoteClipboardError?.let { message ->
+                                Text(message, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                             }
                         }
                         @Composable
@@ -3530,6 +3624,7 @@ private fun PaneTerminalContent(
                                 ) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         PasteAction()
+                                        RemoteClipboardActions()
                                         SessionOptions()
                                     }
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3542,6 +3637,7 @@ private fun PaneTerminalContent(
                                 }
                             } else {
                                 PasteAction()
+                                RemoteClipboardActions()
                                 SessionOptions()
                                 HorizontalDivider()
                                 FindAction()

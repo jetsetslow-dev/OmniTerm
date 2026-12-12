@@ -13599,6 +13599,185 @@ class AppViewModel @JvmOverloads constructor(
         sendNormalizedPaste(text, target)
     }
 
+    /** A remote-clipboard action failed with a message the user can act on; never a bare error. */
+    private class RemoteClipboardFailure(message: String) : Exception(message)
+
+    /**
+     * Runs one tmux-buffer / host-clipboard action under [ShellSession.remoteClipboardBusy]:
+     * a second action on the same session is refused while one is in flight, failures land in
+     * [ShellSession.remoteClipboardError] where the terminal options asked for them, and
+     * cancellation is rethrown (the busy flag is still cleared, non-cancellable).
+     */
+    private fun launchRemoteClipboardAction(
+        session: ShellSession,
+        failurePrefix: String,
+        work: suspend () -> Unit,
+    ) {
+        if (session.remoteClipboardBusy) return
+        session.remoteClipboardBusy = true
+        session.remoteClipboardError = null
+        session.remoteClipboardJob = safeScope.launch {
+            try {
+                work()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RemoteClipboardFailure) {
+                session.remoteClipboardError = e.message
+            } catch (e: Exception) {
+                session.remoteClipboardError = "$failurePrefix: ${e.message ?: "unknown error"}"
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    session.remoteClipboardBusy = false
+                    val owner = currentCoroutineContext()[Job]
+                    if (session.remoteClipboardJob === owner) session.remoteClipboardJob = null
+                }
+            }
+        }
+    }
+
+    /**
+     * The host-side clipboard text for [session]: the tmux default buffer in a persistent
+     * session, else the host's own clipboard tools. Framing is verified by the parsers (a reply
+     * the transport truncated from the front is refused, not copied short), and the result must
+     * fit [TERMINAL_FULL_CAPTURE_MAX_BYTES]; over that is a named failure, never a partial copy.
+     */
+    private suspend fun fetchRemoteClipboard(creds: SshCredentials, session: ShellSession): String {
+        val raw = withContext(Dispatchers.IO) {
+            if (session.persistent) {
+                sshTransport.exec(creds, RemoteCommands.tmuxShowBufferCommand(session.tmuxName))
+            } else {
+                sshTransport.exec(creds, RemoteCommands.hostClipboardReadCommand())
+            }
+        }
+        val text = if (session.persistent) {
+            RemoteParsers.parseTmuxShowBuffer(raw) ?: throw RemoteClipboardFailure(
+                "Could not read the tmux buffer: " +
+                    sshCommandOutput(raw).trim().ifBlank {
+                        "the host sent no framed buffer (tmux missing, or the reply was truncated)"
+                    },
+            )
+        } else {
+            val read = RemoteParsers.parseHostClipboard(raw)
+            if (!read.available) throw RemoteClipboardFailure(
+                "No host clipboard tool answered on this host. Install wl-paste, xclip or xsel " +
+                    "there, or copy from a tmux session instead.",
+            )
+            read.text
+        }
+        val bytes = text.toByteArray(Charsets.UTF_8).size
+        if (bytes > TERMINAL_FULL_CAPTURE_MAX_BYTES) throw RemoteClipboardFailure(
+            "That clipboard text is $bytes bytes, over the $TERMINAL_FULL_CAPTURE_MAX_BYTES-byte " +
+                "limit. Copy a smaller selection on the host and try again.",
+        )
+        return text
+    }
+
+    /**
+     * Copies the remote clipboard (the tmux buffer, or the host's own clipboard tools) to the
+     * phone. The verified text is handed to [onReady] — the UI layer's awaited copy helper — only
+     * after a successful fetch within the size limit; nothing is written to the phone clipboard
+     * on any failure path. An empty buffer/clipboard is reported as empty, not copied.
+     */
+    fun copyRemoteClipboardToPhone(session: ShellSession, onReady: (String) -> Unit) {
+        val creds = session.creds ?: run {
+            session.remoteClipboardError = "This session has no signed-in SSH connection to read from."
+            return
+        }
+        launchRemoteClipboardAction(session, "Could not copy the host clipboard") {
+            val text = fetchRemoteClipboard(creds, session)
+            if (text.isEmpty()) throw RemoteClipboardFailure(
+                if (session.persistent) {
+                    "The tmux buffer is empty. Copy something on the host first."
+                } else {
+                    "The host clipboard is empty. Copy something on the host first."
+                },
+            )
+            onReady(text)
+        }
+    }
+
+    /**
+     * Pastes the remote clipboard into [session] itself. A tmux session pastes server-side with
+     * `paste-buffer` (no text transits the phone) and is refused while the pane is read-only,
+     * exactly like typed input. A plain session fetches the host clipboard text and sends it
+     * through the same guarded paste path as the phone clipboard ([pasteText] with a captured
+     * target: read-only/lock rejection, receiver checks and the multi-line confirmation all
+     * apply unchanged) — there is no second paste path here.
+     */
+    fun pasteRemoteClipboardIntoSession(session: ShellSession, onDone: () -> Unit = {}) {
+        if (session.inputLocked) {
+            session.remoteClipboardError = "Disable read-only mode before pasting."
+            return
+        }
+        val creds = session.creds ?: run {
+            session.remoteClipboardError = "This session has no signed-in SSH connection to read from."
+            return
+        }
+        launchRemoteClipboardAction(session, "Could not paste the host clipboard") {
+            if (session.persistent) {
+                // Re-checked at the exec: the lock may have engaged while another action ran.
+                if (session.inputLocked) throw RemoteClipboardFailure("Disable read-only mode before pasting.")
+                val out = withContext(Dispatchers.IO) {
+                    sshTransport.exec(creds, RemoteCommands.tmuxPasteBufferCommand(session.tmuxName))
+                }
+                val exit = sshCommandExit(out)
+                if (exit != 0) throw RemoteClipboardFailure(
+                    "Could not paste the tmux buffer: " +
+                        sshCommandOutput(out).trim().ifBlank { "tmux paste-buffer exited $exit" },
+                )
+                onDone()
+            } else {
+                val text = fetchRemoteClipboard(creds, session)
+                if (text.isEmpty()) throw RemoteClipboardFailure(
+                    "The host clipboard is empty. Nothing was pasted.",
+                )
+                if (session.inputLocked) throw RemoteClipboardFailure("Disable read-only mode before pasting.")
+                pasteText(text, captureTerminalPasteTarget(session))
+                onDone()
+            }
+        }
+    }
+
+    /**
+     * Sends phone clipboard [text] (read by the UI layer, which owns the phone clipboard) to the
+     * tmux default buffer, so a later host-side paste inserts it. Tmux sessions only — the caller
+     * hides the action elsewhere. The text travels as the exec channel's stdin (see
+     * [RemoteCommands.tmuxSetBufferCommand]); over the size limit it is refused before any exec.
+     * Setting the buffer types nothing into the pane, so read-only mode does not gate it.
+     */
+    fun sendPhoneClipboardToTmuxBuffer(session: ShellSession, text: String, onDone: () -> Unit = {}) {
+        if (!session.persistent) {
+            session.remoteClipboardError = "Sending to a tmux buffer is only available in tmux sessions."
+            return
+        }
+        if (text.isEmpty()) {
+            session.remoteClipboardError = "Clipboard has no text to send."
+            return
+        }
+        val bytes = text.toByteArray(Charsets.UTF_8).size
+        if (bytes > TERMINAL_FULL_CAPTURE_MAX_BYTES) {
+            session.remoteClipboardError =
+                "That clipboard text is $bytes bytes, over the $TERMINAL_FULL_CAPTURE_MAX_BYTES-byte " +
+                    "limit. Copy a smaller selection on the phone and try again."
+            return
+        }
+        val creds = session.creds ?: run {
+            session.remoteClipboardError = "This session has no signed-in SSH connection to write to."
+            return
+        }
+        launchRemoteClipboardAction(session, "Could not send the clipboard to the tmux buffer") {
+            val out = withContext(Dispatchers.IO) {
+                sshTransport.exec(creds, RemoteCommands.tmuxSetBufferCommand(session.tmuxName), stdin = text)
+            }
+            val exit = sshCommandExit(out)
+            if (exit != 0) throw RemoteClipboardFailure(
+                "Could not set the tmux buffer: " +
+                    sshCommandOutput(out).trim().ifBlank { "tmux load-buffer exited $exit" },
+            )
+            onDone()
+        }
+    }
+
     private fun sendConfirmedPasteTo(bytes: ByteArray, target: TerminalPasteTarget, characters: Int) {
         val owner = target.shell
         fun reject(message: String) { owner.pasteFeedback = TerminalPasteFeedback(message) }

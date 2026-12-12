@@ -314,6 +314,35 @@ object RemoteCommands {
     fun isAttachableTmuxName(name: String): Boolean =
         name.isNotEmpty() && name.first() != '-' && name.all { it.isTmuxNameChar() }
 
+    /** Why a typed tmux session name was refused; see [validateTmuxSessionName]. */
+    enum class TmuxSessionNameProblem { Blank, LeadingDash, InvalidCharacter }
+
+    /** The outcome of [validateTmuxSessionName]: the trimmed name, or why it was refused. */
+    sealed interface TmuxSessionNameValidation {
+        data class Valid(val name: String) : TmuxSessionNameValidation
+        data class Invalid(val problem: TmuxSessionNameProblem) : TmuxSessionNameValidation
+    }
+
+    /**
+     * Validates a name the user TYPED for a new or renamed session. Unlike [tmuxSafeName], which
+     * silently rewrites the names the app itself generates, a typed name is never sanitised: it is
+     * valid only when, trimmed, it is non-blank, does not start with `-` (tmux would read it as an
+     * option), and consists solely of characters [tmuxSafeName] passes through unchanged — letters,
+     * digits, `-` and `_`. That refuses every tmux target separator and shell hazard (`.`, `:`,
+     * `/`, `\`, whitespace, control characters) besides, since a name carrying `.` or `:` breaks
+     * session:window.pane addressing and any other character would be altered by [tmuxSafeName].
+     */
+    fun validateTmuxSessionName(raw: String): TmuxSessionNameValidation {
+        val name = raw.trim()
+        return when {
+            name.isEmpty() -> TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.Blank)
+            name.first() == '-' -> TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.LeadingDash)
+            name.any { !it.isTmuxNameChar() } ->
+                TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.InvalidCharacter)
+            else -> TmuxSessionNameValidation.Valid(name)
+        }
+    }
+
     /**
      * Succeeds only when a session is called exactly [safe]. `-t name` also accepts a session whose
      * name merely starts with it, so once a session called "0" has ended, `has-session -t 0` finds
@@ -456,6 +485,18 @@ object RemoteCommands {
         return TMUX_PATH + tmuxExactSession(safe) + " && tmux kill-session -t $safe 2>/dev/null"
     }
 
+    /**
+     * Renames the session called exactly [oldName] to [newName]. The exact-name guard comes first,
+     * as in [tmuxKillCommand], so a session that merely starts with [oldName] is never renamed by
+     * mistake; when it is absent (killed elsewhere) the chain stops and nothing is renamed.
+     * Callers confirm the rename landed by asking for [newName] afterwards ([tmuxHasSessionCommand]).
+     */
+    fun tmuxRenameSessionCommand(oldName: String, newName: String): String {
+        val oldSafe = tmuxSafeName(oldName)
+        val newSafe = tmuxSafeName(newName)
+        return TMUX_PATH + tmuxExactSession(oldSafe) + " && tmux rename-session -t $oldSafe $newSafe"
+    }
+
     /** Printed by [broadcastTmuxStart] when the host has no tmux. */
     const val BROADCAST_NO_TMUX = "__OMNITERM_NO_TMUX__"
     private const val BROADCAST_STARTED = "__OMNITERM_STARTED__"
@@ -557,6 +598,106 @@ object RemoteCommands {
         val safe = tmuxPane(tmuxSafeName(name))
         return TMUX_PATH + "tmux send-keys -X -t $safe cancel 2>/dev/null || true"
     }
+
+    // ── tmux buffer / host clipboard ──────────────────────────────────────────────────────────
+    // The buffer is server-global (the most recently added automatically named buffer), so
+    // show-buffer and load-buffer take no pane target — `tmux show-buffer -t` is not a flag
+    // (verified on tmux 3.6). The session name only gates the read/write on that exact session
+    // still existing, like [tmuxKillCommand]; paste-buffer does take the pane target below.
+    // Reads are framed with begin/end markers and capped one byte past the caller's 900_000-byte
+    // clipboard limit (so an over-limit read is told apart from one that fit exactly), because the
+    // exec transport itself caps its output too: a truncated reply loses the begin marker, and the
+    // parser then refuses it instead of handing truncated text to the phone clipboard as success.
+
+    /** Starts [tmuxShowBufferCommand]'s framed payload. */
+    const val TMUX_BUFFER_BEGIN_MARKER = "__OMNITERM_TMUX_BUFFER_BEGIN__"
+    /** Ends [tmuxShowBufferCommand]'s framed payload. */
+    const val TMUX_BUFFER_END_MARKER = "__OMNITERM_TMUX_BUFFER_END__"
+    /** Starts [hostClipboardReadCommand]'s framed payload. */
+    const val HOST_CLIPBOARD_BEGIN_MARKER = "__OMNITERM_HOST_CLIPBOARD_BEGIN__"
+    /** Ends [hostClipboardReadCommand]'s framed payload. */
+    const val HOST_CLIPBOARD_END_MARKER = "__OMNITERM_HOST_CLIPBOARD_END__"
+    /** Printed instead of a payload when no host clipboard tool answered. */
+    const val HOST_CLIPBOARD_NONE_MARKER = "__OMNITERM_HOST_CLIPBOARD_NONE__"
+
+    /** Bytes a remote clipboard read may return: the caller's 900_000-byte limit plus one. */
+    const val REMOTE_CLIPBOARD_READ_CAP_BYTES = 900_001
+
+    /**
+     * The default tmux buffer of session [name], framed by [TMUX_BUFFER_BEGIN_MARKER] /
+     * [TMUX_BUFFER_END_MARKER] and capped at [REMOTE_CLIPBOARD_READ_CAP_BYTES]. A missing session
+     * or buffer frames an empty payload, which the caller treats as "empty", never as a copy.
+     */
+    fun tmuxShowBufferCommand(name: String): String {
+        val safe = tmuxSafeName(name)
+        return TMUX_PATH +
+            "printf '%s\\n' '$TMUX_BUFFER_BEGIN_MARKER'; " +
+            tmuxExactSession(safe) +
+            " && tmux show-buffer 2>/dev/null | head -c $REMOTE_CLIPBOARD_READ_CAP_BYTES; " +
+            "printf '\\n%s\\n' '$TMUX_BUFFER_END_MARKER'"
+    }
+
+    /**
+     * Paste the default tmux buffer into [name]'s active pane. Linefeeds become carriage returns
+     * (tmux's default separator) and `-p` brackets the paste when the pane application asked for
+     * bracketed paste, mirroring the phone-clipboard paste path. Deliberately not `|| true` and
+     * stderr is kept: this is a user action, so "no buffer" must reach the caller as a failure.
+     */
+    fun tmuxPasteBufferCommand(name: String): String =
+        TMUX_PATH + "tmux paste-buffer -p -t ${tmuxPane(tmuxSafeName(name))}"
+
+    /**
+     * Set the default tmux buffer from stdin: the caller passes the text as the exec channel's
+     * stdin (the `stdin` argument of the SSH transport's exec), never inside this command string.
+     *
+     * Stdin is the transport of choice because the SSH exec transport already supports it and
+     * uses it for secrets: `SshTransport.exec` documents stdin as never appearing in the command
+     * string, and JSch sets it on the exec channel in both the pooled and jump-host paths
+     * (`JschSshTransport.execOnce` / `execOnceJumped`). That keeps up to 900_000 bytes of
+     * clipboard text out of argv, shell audit logs and the `posixScript` octal escaping, and
+     * needs no `base64` binary on the host. [tmuxSetBufferFromBase64Command] remains as the
+     * fallback for a transport without stdin. With no [name] the buffer is set unconditionally
+     * (buffers are server-global); with one, only while that exact session exists.
+     */
+    fun tmuxSetBufferCommand(name: String? = null): String {
+        val gate = name?.let { tmuxExactSession(tmuxSafeName(it)) + " && " }.orEmpty()
+        return TMUX_PATH + gate + "tmux load-buffer -"
+    }
+
+    /**
+     * Fallback for [tmuxSetBufferCommand] on a transport without stdin: [base64] (built by the
+     * caller from the text's UTF-8 bytes) is decoded straight into `tmux load-buffer -`, so the
+     * text itself never appears in the command string. See [tmuxSetBufferCommand] for why the
+     * stdin form is preferred where the transport offers it.
+     */
+    fun tmuxSetBufferFromBase64Command(base64: String, name: String? = null): String {
+        val gate = name?.let { tmuxExactSession(tmuxSafeName(it)) + " && " }.orEmpty()
+        return TMUX_PATH + gate + "printf %s ${shellQuote(base64)} | base64 -d | tmux load-buffer -"
+    }
+
+    /**
+     * The host's own clipboard (not tmux's), framed like [tmuxShowBufferCommand]. Tools are
+     * tried in order — `wl-paste --no-newline` (Wayland), `xclip -selection clipboard -o` (X11),
+     * `xsel --clipboard --output` (X11), `pbpaste` (macOS) — and the first success wins; each
+     * tool writes a temp file whose exit status decides, because a pipeline's status is `head`'s
+     * and would hide a failing tool behind a successful cap. The winner's file is capped at
+     * [REMOTE_CLIPBOARD_READ_CAP_BYTES]. An empty clipboard from a working tool frames an empty
+     * payload (a valid, reportable result); only when every tool is missing or fails is
+     * [HOST_CLIPBOARD_NONE_MARKER] printed instead, so "no tool" never reads as "empty".
+     */
+    fun hostClipboardReadCommand(): String =
+        "PATH=\"\$PATH:$EXTRA_PATH\"; export PATH; " +
+            "F=\$(mktemp 2>/dev/null) || F=\$(mktemp \"\${TMPDIR:-/tmp}/omniterm-clip.XXXXXX\" 2>/dev/null) || " +
+            "F=\"\${TMPDIR:-/tmp}/omniterm-clip-\$\$\"; ok=0; " +
+            "if command -v wl-paste >/dev/null 2>&1 && wl-paste --no-newline > \"\$F\" 2>/dev/null; then ok=1; " +
+            "elif command -v xclip >/dev/null 2>&1 && xclip -selection clipboard -o > \"\$F\" 2>/dev/null; then ok=1; " +
+            "elif command -v xsel >/dev/null 2>&1 && xsel --clipboard --output > \"\$F\" 2>/dev/null; then ok=1; " +
+            "elif command -v pbpaste >/dev/null 2>&1 && pbpaste > \"\$F\" 2>/dev/null; then ok=1; fi; " +
+            "printf '%s\\n' '$HOST_CLIPBOARD_BEGIN_MARKER'; " +
+            "if [ \"\$ok\" = 1 ]; then head -c $REMOTE_CLIPBOARD_READ_CAP_BYTES \"\$F\"; " +
+            "printf '\\n%s\\n' '$HOST_CLIPBOARD_END_MARKER'; " +
+            "else printf '%s\\n' '$HOST_CLIPBOARD_NONE_MARKER'; fi; " +
+            "rm -f \"\$F\""
 
     /** See [HostShell.PM_UPDATE_SECONDS]. */
     const val PM_UPDATE_SECONDS = HostShell.PM_UPDATE_SECONDS
@@ -2306,6 +2447,50 @@ object RemoteParsers {
         if (marker < 0) return null
         val after = marker + RemoteCommands.SUDO_OUTPUT_MARKER.length
         return output.substring(after).removePrefix("\n")
+    }
+
+    /**
+     * The payload framed by [begin] / [end] in [output], or null when either marker is missing.
+     * The framing adds exactly one newline after [begin] and one before [end]; both are removed,
+     * so a payload that itself starts or ends with newlines survives byte-exact. The end marker is
+     * matched at its last occurrence, so a payload containing the marker text is not cut short. A
+     * missing begin marker (the exec transport truncated the reply from the front) is a refusal,
+     * not an empty payload: truncated clipboard text must never pass as a successful copy.
+     */
+    private fun framedClipboardPayload(output: String, begin: String, end: String): String? {
+        val beginAt = output.indexOf(begin)
+        if (beginAt < 0) return null
+        val payloadStart = beginAt + begin.length
+        val endAt = output.lastIndexOf(end)
+        if (endAt < payloadStart) return null
+        var payload = output.substring(payloadStart, endAt)
+        if (payload.startsWith("\n")) payload = payload.removePrefix("\n")
+        if (payload.endsWith("\n")) payload = payload.dropLast(1)
+        return payload
+    }
+
+    /**
+     * [RemoteCommands.tmuxShowBufferCommand]'s output: the tmux buffer's text (empty when the
+     * session or buffer is missing), or null when the framing never arrived intact.
+     */
+    fun parseTmuxShowBuffer(output: String): String? =
+        framedClipboardPayload(output, RemoteCommands.TMUX_BUFFER_BEGIN_MARKER, RemoteCommands.TMUX_BUFFER_END_MARKER)
+
+    /** What a host-clipboard read found: whether a tool answered, and its text when one did. */
+    data class HostClipboardRead(val available: Boolean, val text: String)
+
+    /**
+     * [RemoteCommands.hostClipboardReadCommand]'s output. [HostClipboardRead.available] is false
+     * when no tool answered (the none marker, or framing lost outright) — deliberately distinct
+     * from an available-but-empty clipboard, which is a valid result to report as empty.
+     */
+    fun parseHostClipboard(output: String): HostClipboardRead {
+        val payload = framedClipboardPayload(
+            output,
+            RemoteCommands.HOST_CLIPBOARD_BEGIN_MARKER,
+            RemoteCommands.HOST_CLIPBOARD_END_MARKER,
+        )
+        return if (payload != null) HostClipboardRead(true, payload) else HostClipboardRead(false, "")
     }
 
     fun parseJournal(output: String): List<SimLog> =

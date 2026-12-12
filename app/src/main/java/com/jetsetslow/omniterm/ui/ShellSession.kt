@@ -185,6 +185,12 @@ class ShellSession(
     var copyCaptureJob: Job? = null
     /** Why the last full-buffer capture failed, shown where the capture was asked for. */
     var copyCaptureError by mutableStateOf<String?>(null)
+    /** A tmux-buffer / host-clipboard fetch or send is in flight for this session. */
+    var remoteClipboardBusy by mutableStateOf(false)
+    /** The in-flight remote-clipboard job, session-scoped like [copyCaptureJob]. */
+    var remoteClipboardJob: Job? = null
+    /** Why the last tmux-buffer / host-clipboard action failed, shown in the terminal options. */
+    var remoteClipboardError by mutableStateOf<String?>(null)
     /** What [findQuery] found here, and which match is current. */
     val find = TerminalFindState()
     /**
@@ -378,9 +384,11 @@ class ShellSession(
     var persistent: Boolean = false
     /**
      * Unique tmux session name for THIS shell, so multiple persistent sessions to the same host each
-     * re-attach their own session rather than colliding on one shared name.
+     * re-attach their own session rather than colliding on one shared name. Observable, like
+     * [serverName]: the header and picker read it during composition, so a host-side rename must
+     * repaint them rather than leaving a stale label until the next output.
      */
-    var tmuxName: String = generateTmuxSessionName()
+    var tmuxName: String by mutableStateOf(generateTmuxSessionName())
     /**
      * The tmux session was already running on the host and the user attached to it by its own
      * name; its options are left alone (see [com.jetsetslow.omniterm.data.PersistentSessionEntity.adopted]).
