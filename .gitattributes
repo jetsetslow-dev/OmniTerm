@@ -5,3 +5,5 @@
 *.kts text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+# The CRLF corpus fixture must keep its CRLF endings in the blob, or it stops testing CRLF.
+app/src/test/resources/compose-corpus/crlf-and-flow.yml -text

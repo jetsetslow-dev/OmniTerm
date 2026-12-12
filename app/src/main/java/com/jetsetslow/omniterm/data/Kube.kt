@@ -100,6 +100,12 @@ data class KubeSnapshot(
     val services: List<KubeService> = emptyList(),
     val nodes: List<KubeNode> = emptyList(),
     val errors: Map<KubeView, String> = emptyMap(),
+    /**
+     * The views whose lists were actually fetched for this snapshot's context and namespace.
+     * Lists load lazily per view, so an unloaded view's list is empty because it has not been
+     * asked for yet — never because the cluster is empty. Empty until the first load lands.
+     */
+    val loadedViews: Set<KubeView> = emptySet(),
 )
 
 /**

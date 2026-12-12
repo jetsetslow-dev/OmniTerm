@@ -715,6 +715,7 @@ fun parseDockerComposeYaml(
     var dependsOnEntryIndent = -1     // indent of that map's entry names
     var spanKey = ""                  // body key whose block value is still open
     var spanIsText = false            // that block is a `|`/`>` text block, not YAML structure
+    var contentSeen = false           // a live line has been read (a leading `---` opens document one)
     var extendsFromFile = false       // the open `extends:` names a service in another file
     var envEntryIndent = -1           // indent of a map-form environment's entries
     var dependsOnEntry = ""           // the map-form depends_on entry whose lines are being read
@@ -760,6 +761,19 @@ fun parseDockerComposeYaml(
         val content = effective.trim()
         if (content.isEmpty()) continue
         val indent = indentOf(effective)
+
+        // A `---` line at column 0 after content has begun opens a SECOND document. Both would
+        // merge into this one model (each `services:` reopening the section), so the file is
+        // flagged for validation instead of silently flattened. A leading `---` merely opens the
+        // first document. Only a column-0 separator counts: block-scalar text is indented.
+        if (!isCommented) {
+            if (indent == 0 && (content == "---" || content.startsWith("--- "))) {
+                if (contentSeen) draft.hasMultipleDocuments = true
+                contentSeen = true
+                continue
+            }
+            contentSeen = true
+        }
 
         // top-level key (indent 0). `name: x` is the Compose project name; `services:` opens the
         // service map; `volumes:`/`networks:` open their respective top-level sections; any other
@@ -888,6 +902,24 @@ fun parseDockerComposeYaml(
         }
 
         if (!inServices) continue
+
+        // A service written in flow style (`web: {image: ...}`) has no block header to parse, so
+        // it used to vanish from the visual editor without a word. Record it by name instead:
+        // validation reports it, and its lines stay untouched in the file like any other line the
+        // editor does not own. Only the service column counts — a flow mapping deeper in (a
+        // depends_on condition, a build block) belongs to the service above it.
+        if (!isCommented) {
+            val flowName = FLOW_SERVICE_HEADER.find(content)?.groupValues?.get(1)
+            val atServiceColumn = indent == serviceIndent || (serviceIndent == -1 && indent in 1..4)
+            if (flowName != null && atServiceColumn && isValidComposeName(flowName) &&
+                flowName !in SERVICE_CONFIG_KEYS && !flowName.startsWith("x-")
+            ) {
+                finish()
+                if (flowName !in draft.flowStyleServices) draft.flowStyleServices += flowName
+                if (serviceIndent == -1) serviceIndent = indent
+                continue
+            }
+        }
 
         // service header (first indented key level under services:)
         val blockKey = blockKeyOf(content)
@@ -1049,7 +1081,7 @@ fun parseDockerComposeYaml(
             // A hand-commented block may sit a column off its siblings, so it gets one column of slack.
             val atBody = if (svc.isCommentedOut) kotlin.math.abs(indent - svc.bodyIndent) <= 1 else indent == svc.bodyIndent
             if (!atBody) {
-                if (key == "<<") ALIAS_ONLY.find(value)?.let { svc.aliasRefs += it.groupValues[1] }
+                if (key == "<<") ALIAS_ANY.findAll(value).forEach { svc.aliasRefs += it.groupValues[1] }
                 when {
                     spanKey == "extends" && key == "service" && !extendsFromFile ->
                         svc.serviceRefs += ComposeServiceRef(value, idx, "extends")
@@ -1091,7 +1123,7 @@ fun parseDockerComposeYaml(
                     // `<<: *base` merges another mapping in, so image/ports/… can come from there.
                     "<<" -> {
                         svc.inheritsImage = true
-                        ALIAS_ONLY.find(value)?.let { svc.aliasRefs += it.groupValues[1] }
+                        ALIAS_ANY.findAll(value).forEach { svc.aliasRefs += it.groupValues[1] }
                     }
                     "build" -> svc.inheritsImage = true
                     // `extends: web` and `extends: {service: web}` name a service in this file,
@@ -2077,6 +2109,12 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                             return@OmniActionButton
                         }
                         val yaml = yamlToDeploy()
+                        // The exact text being deployed names its profiles (visual draft or raw
+                        // edits alike): a profiled service starts only when Compose is told so.
+                        val deployProfiles = parseDockerComposeYaml(yaml, draft.projectName).services
+                            .filterNot { it.isCommentedOut }
+                            .flatMap { it.profiles }
+                            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                         val fileName = draft.fileName.ifBlank { "docker-compose.yml" }
                         val project = if (isExisting) draft.projectName else draft.stackName.ifBlank { draft.projectName.ifBlank { "stack" } }
                     // Always operate on the EXACT absolute compose-file path. For an existing stack
@@ -2105,6 +2143,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                                 runtime = draft.runtime,
                                 expectedServerId = draftServerId,
                                 removeOrphans = dropsServices,
+                                profiles = deployProfiles,
                             ) { ok, out ->
                             deploying = false
                             result = ok to out

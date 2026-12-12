@@ -1,0 +1,19 @@
+# Two YAML documents in one file. The visual editor merges them into a single model, which would
+# silently corrupt edits across the document boundary, so it must say so and leave the file to
+# Raw YAML (byte-for-byte no-edit round-trip still holds).
+name: firstdoc
+
+services:
+  web:
+    image: nginx:1.27
+    ports:
+      - "8080:80"
+---
+name: seconddoc
+
+services:
+  worker:
+    image: busybox:1.36
+
+volumes:
+  data:

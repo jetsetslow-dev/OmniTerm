@@ -1214,8 +1214,8 @@ object RemoteCommands {
             project, "", "com.docker.compose.service", "printf '%s\\n' \"\$services\" | grep -qxF -- \"\$v\"",
         )
 
-    fun dockerComposeAction(project: String, workingDir: String, configFiles: String, action: String, service: String? = null, replicas: Int? = null, removeOrphans: Boolean = false, runtime: String = ""): String {
-        val flags = composeFlags(project, configFiles)
+    fun dockerComposeAction(project: String, workingDir: String, configFiles: String, action: String, service: String? = null, replicas: Int? = null, removeOrphans: Boolean = false, runtime: String = "", profiles: List<String> = emptyList()): String {
+        val flags = composeFlags(project, configFiles, profiles)
         val orphansFlag = if (removeOrphans) " --remove-orphans" else ""
         val resolver = composeResolve(runtime)
         val c = "\$OT_COMPOSE $flags"
@@ -1321,6 +1321,7 @@ object RemoteCommands {
         configFiles: String = "",
         runtime: String = "",
         removeOrphans: Boolean = false,
+        profiles: List<String> = emptyList(),
     ): String {
         // Expand a leading ~ at runtime on the remote host; shell won't expand it inside single quotes.
         fun expandPath(p: String) = if (p.startsWith("~/")) "\$HOME/${shellQuote(p.removePrefix("~/"))}" else shellQuote(p)
@@ -1329,9 +1330,12 @@ object RemoteCommands {
             workingDir.isNotBlank() -> "${workingDir.trimEnd('/')}/$p"
             else -> p
         }
+        // A service under `profiles:` starts only when its profile is named, however the file got
+        // here; without the flags `up` silently skips it while the deploy still reports success.
+        val profileFlags = composeProfileFlags(profiles)
         fun flagsWithReplacement(replacement: String): String {
             val rawFiles = configFiles.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-            if (rawFiles.isEmpty()) return "-f $replacement -p ${shellQuote(project)}"
+            if (rawFiles.isEmpty()) return "-f $replacement -p ${shellQuote(project)}$profileFlags"
             var matched = false
             val flags = rawFiles.joinToString(" ") { raw ->
                 val resolved = resolveConfigPath(raw)
@@ -1427,13 +1431,22 @@ object RemoteCommands {
         return "if { $test; } 2>/dev/null; then echo OMNITERM_COMPOSE_OK; else echo OMNITERM_COMPOSE_MISSING; fi"
     }
 
-    private fun composeFlags(project: String, configFiles: String): String {
+    /**
+     * `--profile <name>` for each distinct non-blank profile, quoted: profile names come from a
+     * compose file, so they are data, never shell. Empty when the stack declares no profiles —
+     * the command is then byte-identical to one built without them.
+     */
+    private fun composeProfileFlags(profiles: List<String>): String =
+        profiles.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            .joinToString("") { " --profile ${shellQuote(it)}" }
+
+    private fun composeFlags(project: String, configFiles: String, profiles: List<String> = emptyList()): String {
         val configFlags = configFiles
             .split(',')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString(" ") { "-f ${shellQuote(it)}" }
-        return listOf(configFlags, "-p ${shellQuote(project)}")
+        return listOf(configFlags, "-p ${shellQuote(project)}", composeProfileFlags(profiles).trim())
             .filter { it.isNotBlank() }
             .joinToString(" ")
     }

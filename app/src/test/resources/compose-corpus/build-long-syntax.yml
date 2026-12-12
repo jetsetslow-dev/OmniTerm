@@ -1,0 +1,22 @@
+# Long-syntax `build:` — context, dockerfile, map-form args and an ssh agent — produces the image,
+# so no `image:` line is needed; a scalar `build:` path does the same in one line.
+name: built
+
+services:
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile.api
+      args:
+        TAG: v1
+        DEBUG: "1"
+      ssh:
+        default: /home/u/.ssh/id_ed25519
+    ports:
+      - "9000:9000"
+    environment:
+      - MODE=prod
+
+  worker:
+    build: ./worker
+    command: ./run.sh

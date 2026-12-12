@@ -71,6 +71,9 @@ class ComposeCommandTest {
             }
             val path = "${dir.absolutePath}/stack dir/compose.yml"
             val yaml = "services:\n  web:\n    image: \"nginx:1.27\" # it's ünïcode \$HOME `x` \\ %s\n"
+            // A live file already there, so the deploy backs it up — and must remove that
+            // backup again once the deploy succeeds, not leave stale configs behind.
+            File(path).apply { parentFile.mkdirs(); writeText("services:\n  old:\n    image: old\n") }
             val output = TestShell.run(
                 RemoteCommands.composeDeploy(path, "probe", runtime = "docker"),
                 stdin = yaml,
@@ -110,6 +113,64 @@ class ComposeCommandTest {
         val moveIdx = cmd.indexOf("mv \"\$tmp\" '$path'")
         assertTrue(stageIdx in 0 until validateIdx)
         assertTrue(validateIdx in 0 until moveIdx)
+    }
+
+    @Test
+    fun deploy_passes_every_profile_to_validation_and_up() {
+        // A profiled service starts only when its profile is named; without the flags the deploy
+        // used to report success while Compose silently skipped it.
+        val cmd = RemoteCommands.composeDeploy(
+            "/srv/app/docker-compose.yml", "app", profiles = listOf("debug", "tools", "debug", " "),
+        )
+        assertTrue(cmd, cmd.contains("-f \"\$tmp\" -p 'app' --profile 'debug' --profile 'tools' config > /dev/null"))
+        assertTrue(cmd, cmd.contains("-f '/srv/app/docker-compose.yml' -p 'app' --profile 'debug' --profile 'tools' up -d"))
+        // Duplicates and blanks collapse to one flag per profile: staged config, then both
+        // branches of the podman-aware `up` carry the same single `--profile 'debug'`.
+        assertEquals("duplicates and blanks collapse", 3, cmd.split("--profile 'debug'").size - 1)
+        assertValidShell(cmd)
+
+        val multifile = RemoteCommands.composeDeploy(
+            composeFilePath = "/srv/app/compose.override.yml",
+            project = "app",
+            workingDir = "/srv/app",
+            configFiles = "compose.yml,compose.override.yml",
+            profiles = listOf("debug"),
+        )
+        assertTrue(multifile, multifile.contains("-f '/srv/app/compose.yml' -f \"\$tmp\" -p 'app' --profile 'debug' config > /dev/null"))
+        assertTrue(multifile, multifile.contains("-f '/srv/app/compose.override.yml' -p 'app' --profile 'debug' up -d"))
+        assertValidShell(multifile)
+    }
+
+    @Test
+    fun deploy_without_profiles_is_unchanged() {
+        val cmd = RemoteCommands.composeDeploy("/srv/app/docker-compose.yml", "app")
+        assertTrue(cmd, !cmd.contains("--profile"))
+        val action = RemoteCommands.dockerComposeAction("app", "/srv/app", "compose.yml", "up")
+        assertTrue(action, !action.contains("--profile"))
+    }
+
+    @Test
+    fun stack_actions_pass_profiles_to_every_lifecycle_verb() {
+        for (action in listOf("up", "pull", "build", "down", "logs", "ps", "update")) {
+            val cmd = RemoteCommands.dockerComposeAction(
+                "proj", "/srv/proj", "compose.yml", action, profiles = listOf("debug", "tools"),
+            )
+            assertTrue("$action carries the profiles", cmd.contains("--profile 'debug' --profile 'tools'"))
+            assertValidShell(cmd)
+        }
+        // Update reaches pull, build, up and ps through the same flags.
+        val update = RemoteCommands.dockerComposeAction(
+            "proj", "/srv/proj", "compose.yml", "update", profiles = listOf("debug"),
+        )
+        for (verb in listOf("pull", "build --pull", "up -d", "ps")) {
+            assertTrue("update $verb carries the profile", update.contains("--profile 'debug' $verb"))
+        }
+        // A profile named like a shell metacharacter stays one quoted argument.
+        val hostile = RemoteCommands.dockerComposeAction(
+            "proj", "/srv/proj", "compose.yml", "build", profiles = listOf("x'; rm -rf / #"),
+        )
+        assertTrue(hostile, hostile.contains(RemoteCommands.shellQuote("x'; rm -rf / #")))
+        assertValidShell(hostile)
     }
 
     @Test

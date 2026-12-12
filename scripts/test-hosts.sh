@@ -204,6 +204,7 @@ fixture_file() {
     nebula_config) echo "$DIR/.nebula/phone.json" ;;           # `nebula`: the phone's Nebula identity
     access_config) echo "$DIR/.cloudflare-access/phone.json" ;; # `cloudflare-access`: the service token
     access_ca) echo "$DIR/.cloudflare-access/ca.crt" ;;         # and the contract fake's CA
+    kube_lab_key) echo "${OMNITERM_OS_LAB:-$HOME/omniterm-os-lab}/lab_ed25519" ;; # `os-lab`: the k3s VM's key
     *) return 1 ;;
   esac
 }

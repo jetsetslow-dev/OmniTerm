@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm.ui
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,9 +35,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -102,6 +103,9 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     var open by remember { mutableStateOf(false) }
+    // Plain remember, deliberately: the parsed contexts carry client keys and tokens, which must
+    // not be written into saved-instance-state. After process death the file is picked again; the
+    // dialog's own picks and addresses below ARE saveable (context names and server URLs only).
     var importing by remember { mutableStateOf<List<KubeContextConfig>?>(null) }
     var importError by remember { mutableStateOf<String?>(null) }
     val pickKubeconfig = rememberTextFilePicker { text ->
@@ -193,8 +197,21 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
  */
 @Composable
 private fun KubeImportDialog(contexts: List<KubeContextConfig>, onDismiss: () -> Unit, onSave: (List<KubeContextConfig>) -> Unit) {
-    var chosen by remember { mutableStateOf(contexts.filter { it.unsupported == null }.map { it.name }.toSet()) }
-    var addresses by remember { mutableStateOf(contexts.associate { it.name to it.server }) }
+    // Saveable so rotating (or process death) with the dialog open keeps the picks and the edited
+    // addresses: both are plain strings. The contexts themselves stay out of saved state (above).
+    var chosen by rememberSaveable(
+        contexts,
+        saver = listSaver(save = { it.value.toList() }, restore = { mutableStateOf(it.toSet()) }),
+    ) { mutableStateOf(contexts.filter { it.unsupported == null }.map { it.name }.toSet()) }
+    var addresses by rememberSaveable(
+        contexts,
+        saver = listSaver<MutableState<Map<String, String>>, String>(
+            save = { state -> state.value.entries.flatMap { listOf(it.key, it.value) } },
+            restore = { saved ->
+                mutableStateOf(saved.chunked(2).filter { it.size == 2 }.associate { it[0] to it[1] })
+            },
+        ),
+    ) { mutableStateOf(contexts.associate { it.name to it.server }) }
     fun validAddress(name: String) = addresses[name].orEmpty().trim().let { it.startsWith("https://") && it.length > "https://".length }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -335,7 +352,18 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
                 FilterChip(
                     selected = scope.view == view,
                     onClick = { viewModel.setKubeView(serverId, view) },
-                    label = { Text(stringResource(R.string.kube_view_count, stringResource(view.label), count), fontSize = 12.sp) },
+                    // A view nobody has opened yet has no count to show — its empty list means
+                    // "not fetched", not "nothing there", so the chip carries no number until then.
+                    label = {
+                        Text(
+                            if (view in snapshot.loadedViews) {
+                                stringResource(R.string.kube_view_count, stringResource(view.label), count)
+                            } else {
+                                stringResource(view.label)
+                            },
+                            fontSize = 12.sp,
+                        )
+                    },
                     modifier = Modifier.testTag("kube.view.${view.name}"),
                 )
             }
@@ -353,6 +381,10 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
         Box(Modifier.fillMaxWidth().weight(1f)) {
             if (viewError != null) {
                 KubeErrorPanel(viewModel, serverId, viewError)
+            } else if (scope.view !in snapshot.loadedViews) {
+                // This view's list is still on its way (or about to be asked for): say so here
+                // instead of showing the empty not-yet-fetched list as an empty cluster.
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             } else {
                 when (scope.view) {
                     KubeView.Pods -> PodList(viewModel, serverId, snapshot.pods.filter { matches(it.name, it.namespace) }, now)

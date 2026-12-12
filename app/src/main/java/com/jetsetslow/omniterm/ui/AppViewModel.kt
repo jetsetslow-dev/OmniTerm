@@ -12363,21 +12363,59 @@ class AppViewModel @JvmOverloads constructor(
         return KubeApi(cluster).also { kubeApis[cluster.id] = cluster to it }
     }
 
-    /** Loads the cluster [srv]'s tab shows: its contexts, namespaces and every list at once. */
     /** Whether [srv]'s cluster/host Kubernetes load is running now (the reload button's spinner). */
     fun isKubernetesLoading(srv: ServerEntity): Boolean = kubeLoading[kubeKey(srv.id)] == true
 
-    fun loadKubernetes(srv: ServerEntity? = selectedServer) {
+    /**
+     * Loads what the tab shows now: kubectl's setup, the namespaces and the ACTIVE view's list.
+     * Other views load lazily when opened ([setKubeView]) — through a host's kubectl each list is
+     * its own SSH exec, so fetching all four (plus nodes on every namespace switch) made opening
+     * the tab wait on five round trips it mostly never looked at. The infra screen's explicit
+     * reload button passes [refreshAll], the one caller that asked for every list at once.
+     */
+    fun loadKubernetes(srv: ServerEntity? = selectedServer, refreshAll: Boolean = false) {
         srv ?: return
-        val cluster = kubeCluster(srv.id)
         // A saved cluster since removed leaves the tab on the host's own kubectl.
-        if (cluster == null && kubeSources.remove(srv.id) != null) return loadKubernetes(srv)
+        if (kubeCluster(srv.id) == null && kubeSources.remove(srv.id) != null) return loadKubernetes(srv, refreshAll)
+        loadKubernetesInternal(
+            srv = srv,
+            views = if (refreshAll) KubeView.entries.toSet() else setOf(kubeScope(srv.id).view),
+            withNamespaces = true,
+            withSetup = true,
+            previous = kubeSnapshots[kubeKey(srv.id)],
+        )
+    }
+
+    /** Resolves [serverId]'s host and loads for its key; a no-op when that host is gone. */
+    private fun loadKubernetesFor(
+        serverId: Int,
+        views: Set<KubeView>,
+        withNamespaces: Boolean,
+        withSetup: Boolean,
+        previous: (String) -> KubeSnapshot?,
+    ) {
+        val srv = servers.value.firstOrNull { it.id == serverId } ?: return
+        loadKubernetesInternal(srv, views, withNamespaces, withSetup, previous(kubeKey(serverId)))
+    }
+
+    private fun loadKubernetesInternal(
+        srv: ServerEntity,
+        views: Set<KubeView>,
+        withNamespaces: Boolean,
+        withSetup: Boolean,
+        previous: KubeSnapshot?,
+    ) {
+        val cluster = kubeCluster(srv.id)
         val key = kubeKey(srv.id)
         kubeJobs[key]?.cancel()
         kubeJobs[key] = safeScope.launch {
             kubeLoading[key] = true
             try {
-                val snapshot = if (cluster != null) loadKubeDirect(key, cluster) else loadKubeViaHost(key, srv)
+                val snapshot = if (cluster != null) {
+                    loadKubeDirect(key, cluster, views, withNamespaces, previous)
+                } else {
+                    loadKubeViaHost(key, srv, views, withNamespaces, withSetup, previous)
+                }
                 if (snapshot != null) {
                     kubeErrors.remove(key)
                     kubeSnapshots[key] = snapshot
@@ -12396,50 +12434,99 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Null when the cluster cannot be reached at all; [kubeErrors] then says why. */
-    private suspend fun loadKubeViaHost(key: String, srv: ServerEntity): KubeSnapshot? {
+    /**
+     * Null when the cluster cannot be reached at all; [kubeErrors] then says why. Fetches only
+     * [views] (plus setup/namespaces when asked) and merges them into [previous], whose other
+     * lists — nodes above all, which no namespace switch touches — are kept as the per-key cache.
+     */
+    private suspend fun loadKubeViaHost(
+        key: String,
+        srv: ServerEntity,
+        views: Set<KubeView>,
+        withNamespaces: Boolean,
+        withSetup: Boolean,
+        previous: KubeSnapshot?,
+    ): KubeSnapshot? {
         if (!requireUnixShell(srv, "Kubernetes") { kubeErrors[key] = it; kubeSnapshots.remove(key) }) return null
-        val setupOut = executeSshCommand(srv, Kube.SETUP)
-        val setup = Kube.parseSetup(setupOut)
-        if (setupOut.startsWith("SSH Error") || setup == null) {
-            kubeErrors[key] = Kube.errorText(setupOut).ifBlank { "kubectl printed nothing about its configuration." }
-            kubeSnapshots.remove(key)
-            return null
-        }
         var scope = kubeScopes[key] ?: KubeScope()
-        // A context since removed from the config falls back to the current one.
-        if (scope.context != null && scope.context !in setup.contexts) {
-            scope = scope.copy(context = null, namespace = "")
-            kubeScopes[key] = scope
+        // Setup is one exec of its own: reuse the cached one for view/namespace switches, refresh
+        // it when asked (first load, a context switch, a retry) or when there is none to reuse.
+        val fetchSetup = withSetup || previous == null
+        val setup: KubeSetup
+        if (fetchSetup) {
+            val setupOut = executeSshCommand(srv, Kube.SETUP)
+            val parsed = Kube.parseSetup(setupOut)
+            if (setupOut.startsWith("SSH Error") || parsed == null) {
+                kubeErrors[key] = Kube.errorText(setupOut).ifBlank { "kubectl printed nothing about its configuration." }
+                kubeSnapshots.remove(key)
+                return null
+            }
+            setup = parsed
+            // A context since removed from the config falls back to the current one.
+            if (scope.context != null && scope.context !in setup.contexts) {
+                scope = scope.copy(context = null, namespace = "")
+                kubeScopes[key] = scope
+            }
+        } else {
+            setup = previous.setup
         }
         val context = scope.context
         return coroutineScope {
-            val namespacesAsync = async { executeSshCommand(srv, Kube.namespaces(context)) }
-            val listsAsync = KubeView.entries.associateWith { view ->
-                async { executeSshCommand(srv, Kube.list(view, context, scope.namespace)) }
+            val namespace = scope.namespace
+            val namespacesAsync = if (withNamespaces || previous == null) {
+                async { executeSshCommand(srv, Kube.namespaces(context)) }
+            } else {
+                null
+            }
+            val listsAsync = views.associateWith { view ->
+                async { executeSshCommand(srv, Kube.list(view, context, namespace)) }
             }
             val outputs = listsAsync.mapValues { it.value.await() }
-            val namespacesOut = namespacesAsync.await()
-            val errors = outputs.filterValues { it.startsWith("SSH Error") }.mapValues { Kube.errorText(it.value) }
-            fun output(view: KubeView) = outputs.getValue(view).takeUnless { view in errors }.orEmpty()
+            val namespacesOut = namespacesAsync?.await()
+            val fetchedErrors = outputs.filterValues { it.startsWith("SSH Error") }
+                .mapValues { Kube.errorText(it.value) }
+            fun output(view: KubeView) = outputs.getValue(view).takeUnless { view in fetchedErrors }.orEmpty()
+            val errors = (previous?.errors.orEmpty() - views) + fetchedErrors
             KubeSnapshot(
                 setup = setup,
                 context = context,
-                namespaces = if (namespacesOut.startsWith("SSH Error")) {
-                    fallbackNamespaces(setup.defaultNamespace, scope.namespace)
-                } else {
-                    Kube.parseNamespaces(namespacesOut)
+                namespaces = when {
+                    namespacesOut == null -> previous?.namespaces.orEmpty()
+                    namespacesOut.startsWith("SSH Error") ->
+                        fallbackNamespaces(setup.defaultNamespace, namespace)
+                    else -> Kube.parseNamespaces(namespacesOut)
                 },
-                pods = Kube.parsePods(output(KubeView.Pods)),
-                deployments = Kube.parseDeployments(output(KubeView.Deployments)),
-                services = Kube.parseServices(output(KubeView.Services)),
-                nodes = Kube.parseNodes(output(KubeView.Nodes)),
+                pods = if (KubeView.Pods in views) Kube.parsePods(output(KubeView.Pods)) else previous?.pods.orEmpty(),
+                deployments = if (KubeView.Deployments in views) {
+                    Kube.parseDeployments(output(KubeView.Deployments))
+                } else {
+                    previous?.deployments.orEmpty()
+                },
+                services = if (KubeView.Services in views) {
+                    Kube.parseServices(output(KubeView.Services))
+                } else {
+                    previous?.services.orEmpty()
+                },
+                nodes = if (KubeView.Nodes in views) {
+                    Kube.parseNodes(output(KubeView.Nodes))
+                } else {
+                    previous?.nodes.orEmpty()
+                },
                 errors = errors,
+                loadedViews = (previous?.loadedViews.orEmpty() - views) +
+                    views.filter { it !in fetchedErrors },
             )
         }
     }
 
-    private suspend fun loadKubeDirect(key: String, cluster: KubeClusterEntity): KubeSnapshot = coroutineScope {
+    /** The direct counterpart of [loadKubeViaHost]: only [views] are asked of the API server. */
+    private suspend fun loadKubeDirect(
+        key: String,
+        cluster: KubeClusterEntity,
+        views: Set<KubeView>,
+        withNamespaces: Boolean,
+        previous: KubeSnapshot?,
+    ): KubeSnapshot = coroutineScope {
         val api = kubeApi(cluster)
         val namespace = (kubeScopes[key] ?: KubeScope()).namespace
         suspend fun <T> attempt(block: suspend () -> T): Result<T> = try {
@@ -12449,27 +12536,36 @@ class AppViewModel @JvmOverloads constructor(
         } catch (e: Exception) {
             Result.failure(e)
         }
-        val namespacesAsync = async { attempt { api.namespaces() } }
-        val podsAsync = async { attempt { api.pods(namespace) } }
-        val deploymentsAsync = async { attempt { api.deployments(namespace) } }
-        val servicesAsync = async { attempt { api.services(namespace) } }
-        val nodesAsync = async { attempt { api.nodes() } }
-        val results = mapOf(
-            KubeView.Pods to podsAsync.await(),
-            KubeView.Deployments to deploymentsAsync.await(),
-            KubeView.Services to servicesAsync.await(),
-            KubeView.Nodes to nodesAsync.await(),
-        )
+        val namespacesAsync = if (withNamespaces || previous == null) {
+            async { attempt { api.namespaces() } }
+        } else {
+            null
+        }
+        val podsAsync = if (KubeView.Pods in views) async { attempt { api.pods(namespace) } } else null
+        val deploymentsAsync =
+            if (KubeView.Deployments in views) async { attempt { api.deployments(namespace) } } else null
+        val servicesAsync =
+            if (KubeView.Services in views) async { attempt { api.services(namespace) } } else null
+        val nodesAsync = if (KubeView.Nodes in views) async { attempt { api.nodes() } } else null
+        val fetchedErrors = listOfNotNull(
+            podsAsync?.await()?.exceptionOrNull()?.let { KubeView.Pods to it },
+            deploymentsAsync?.await()?.exceptionOrNull()?.let { KubeView.Deployments to it },
+            servicesAsync?.await()?.exceptionOrNull()?.let { KubeView.Services to it },
+            nodesAsync?.await()?.exceptionOrNull()?.let { KubeView.Nodes to it },
+        ).toMap().mapValues { kubeFailure(it.value) }
         val defaultNamespace = cluster.namespace.ifBlank { null }
         KubeSnapshot(
             setup = KubeSetup(kubectl = "", kubeconfig = null, contexts = emptyList(), currentContext = null, defaultNamespace = defaultNamespace),
             context = null,
-            namespaces = namespacesAsync.await().getOrElse { fallbackNamespaces(defaultNamespace, namespace) },
-            pods = podsAsync.await().getOrDefault(emptyList()),
-            deployments = deploymentsAsync.await().getOrDefault(emptyList()),
-            services = servicesAsync.await().getOrDefault(emptyList()),
-            nodes = nodesAsync.await().getOrDefault(emptyList()),
-            errors = results.mapNotNull { (view, result) -> result.exceptionOrNull()?.let { view to kubeFailure(it) } }.toMap(),
+            namespaces = namespacesAsync?.await()?.getOrElse { fallbackNamespaces(defaultNamespace, namespace) }
+                ?: previous?.namespaces.orEmpty(),
+            pods = podsAsync?.await()?.getOrDefault(emptyList()) ?: previous?.pods.orEmpty(),
+            deployments = deploymentsAsync?.await()?.getOrDefault(emptyList()) ?: previous?.deployments.orEmpty(),
+            services = servicesAsync?.await()?.getOrDefault(emptyList()) ?: previous?.services.orEmpty(),
+            nodes = nodesAsync?.await()?.getOrDefault(emptyList()) ?: previous?.nodes.orEmpty(),
+            errors = (previous?.errors.orEmpty() - views) + fetchedErrors,
+            loadedViews = (previous?.loadedViews.orEmpty() - views) +
+                views.filter { it !in fetchedErrors },
         )
     }
 
@@ -12493,17 +12589,52 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun setKubeContext(serverId: Int, context: String?) {
-        kubeScopes[kubeKey(serverId)] = kubeScope(serverId).copy(context = context, namespace = "")
-        loadKubernetes(servers.value.firstOrNull { it.id == serverId })
+        val key = kubeKey(serverId)
+        val scope = kubeScope(serverId)
+        kubeScopes[key] = scope.copy(context = context, namespace = "")
+        // Every list belongs to the old context, nodes included: drop them all from the cache the
+        // merge starts from, then fetch setup, namespaces and the active view afresh. Nodes load
+        // again only when their view is opened (or immediately, when it already is the active one).
+        loadKubernetesFor(serverId, setOf(scope.view), withNamespaces = true, withSetup = true) { k ->
+            kubeSnapshots[k]?.copy(
+                namespaces = emptyList(), pods = emptyList(), deployments = emptyList(),
+                services = emptyList(), nodes = emptyList(), errors = emptyMap(), loadedViews = emptySet(),
+            )
+        }
     }
 
     fun setKubeNamespace(serverId: Int, namespace: String) {
-        kubeScopes[kubeKey(serverId)] = kubeScope(serverId).copy(namespace = namespace)
-        loadKubernetes(servers.value.firstOrNull { it.id == serverId })
+        val key = kubeKey(serverId)
+        val scope = kubeScope(serverId)
+        kubeScopes[key] = scope.copy(namespace = namespace)
+        // Namespaced lists belong to the old namespace; nodes do not, so they stay cached and are
+        // not refetched. Only the active view (unless it is Nodes) and the namespace list reload.
+        loadKubernetesFor(
+            serverId,
+            if (scope.view == KubeView.Nodes) emptySet() else setOf(scope.view),
+            withNamespaces = true,
+            withSetup = false,
+        ) { k ->
+            kubeSnapshots[k]?.copy(
+                pods = emptyList(), deployments = emptyList(), services = emptyList(),
+                errors = kubeSnapshots[k]?.errors.orEmpty().filterKeys { it == KubeView.Nodes },
+                loadedViews = kubeSnapshots[k]?.loadedViews.orEmpty().intersect(setOf(KubeView.Nodes)),
+            )
+        }
     }
 
     fun setKubeView(serverId: Int, view: KubeView) {
-        kubeScopes[kubeKey(serverId)] = kubeScope(serverId).copy(view = view)
+        val key = kubeKey(serverId)
+        kubeScopes[key] = kubeScope(serverId).copy(view = view)
+        val snapshot = kubeSnapshots[key]
+        if (snapshot == null) {
+            // Nothing loaded yet (the tab's first load was cancelled or lost): load as opening.
+            loadKubernetes(servers.value.firstOrNull { it.id == serverId })
+        } else if (view !in snapshot.loadedViews && view !in snapshot.errors) {
+            // First visit to this view since the last context/namespace change: fetch only it.
+            // A view that errored stays put — its error panel's retry refetches it.
+            loadKubernetesFor(serverId, setOf(view), withNamespaces = false, withSetup = false) { snapshot }
+        }
     }
 
     /**

@@ -510,6 +510,13 @@ fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 60
 
+[suite.kubernetes-via-host]
+run = "E2eKubernetesViaHostTest"
+args = ["omniterm_e2e_kube_via_host=yes", "kube_lab_key", "host=10.0.2.2", "port=2225", "user=omnik8s"]
+fixtures = []
+lab_host = true
+seconds = 180
+
 [suite.markdown-preview]
 run = "E2eMarkdownPreviewTest"
 args = ["omniterm_e2e_markdown_preview=yes", "host", "port", "user", "pass", "omniterm_e2e_sftp_home"]
@@ -724,7 +731,7 @@ suites = ["app-surfaces", "crash-smoke", "foreground-service-proof", "kotlin-con
 suites = ["compose-builder-ui-stress", "compose-builder-back-navigation", "compose-builder-state-sync", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan", "automation-editors"]
 
 [area.kubernetes]
-suites = ["kubernetes-cluster", "crash-smoke"]
+suites = ["kubernetes-cluster", "kubernetes-via-host", "crash-smoke"]
 
 [area.backup]
 suites = ["backup-cancellation-feedback", "backup-checks", "backup-selection-feedback", "crash-smoke"]

@@ -429,7 +429,7 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
     confirmingRun?.let { (playbook, checkMode) ->
         val control = hosts.firstOrNull { it.id == playbook.controlHostId }
         val targetCount = fleetHosts(servers).count {
-            playbook.targetGroup.isBlank() || it.groupName == playbook.targetGroup
+            automationTargetMatchesGroup(playbook.targetGroup, it.groupName)
         }
         AlertDialog(
             onDismissRequest = { confirmingRun = null },
@@ -514,7 +514,7 @@ private fun AnsiblePlaybookEditorDialog(
     // unless they already have problems; a task added here starts expanded (see Add task below).
     val expandedTasks = remember(initial) {
         mutableStateListOf<Boolean>().apply {
-            addAll(parsed?.form?.tasks.orEmpty().map { ansibleTaskProblems(it).isNotEmpty() })
+            addAll(ansibleTasksProblems(parsed?.form?.tasks.orEmpty()).map { it.isNotEmpty() })
         }
     }
     val moduleConfirm = rememberConfirm()
@@ -544,7 +544,7 @@ private fun AnsiblePlaybookEditorDialog(
     val becomeUserRequiredText = stringResource(R.string.automation_become_user_required)
     val noTasksText = stringResource(R.string.automation_no_tasks)
     val saveFailedText = stringResource(R.string.automation_save_failed)
-    val allTaskProblems = tasks.map { ansibleTaskProblems(it) }
+    val allTaskProblems = ansibleTasksProblems(tasks.toList())
     // Problems per tab (0 Setup, 1 Tasks), marked only once a save was attempted, as in slice 3.
     val setupProblemCount = (if (name.isBlank()) 1 else 0) +
         (if (controlHostId == null) 1 else 0) +
@@ -638,7 +638,7 @@ private fun AnsiblePlaybookEditorDialog(
                                     tasks.addAll(reparsed.form.tasks)
                                     expandedTasks.clear()
                                     expandedTasks.addAll(
-                                        reparsed.form.tasks.map { ansibleTaskProblems(it).isNotEmpty() },
+                                        ansibleTasksProblems(reparsed.form.tasks).map { it.isNotEmpty() },
                                     )
                                     parseNote = false
                                     rawMode = false
@@ -908,8 +908,15 @@ private fun AutomationNamedStateFields(
     }
 }
 
+/**
+ * Whether a host belongs to a playbook's target group, the same rule the runner applies: a blank
+ * group — or the literal "all" a saved playbook may still carry — targets every host.
+ */
+internal fun automationTargetMatchesGroup(targetGroup: String, groupName: String?): Boolean =
+    targetGroup.isBlank() || targetGroup == "all" || groupName == targetGroup
+
 /** One field of a visual task that cannot be saved as it stands. */
-private enum class TaskProblem { NAME, COMMAND, DEST, CONTENT, FIRST, STATE }
+internal enum class TaskProblem { NAME, DUPLICATE_NAME, COMMAND, DEST, CONTENT, FIRST, STATE }
 
 /**
  * Every reason one visual task cannot be saved, in field order: the single source the
@@ -932,6 +939,22 @@ private fun ansibleTaskProblems(task: AnsibleTask): List<TaskProblem> = buildLis
             if (task.pkg.isBlank()) add(TaskProblem.FIRST)
             if (task.state.lowercase() !in PACKAGE_STATES) add(TaskProblem.STATE)
         }
+    }
+}
+
+/**
+ * [ansibleTaskProblems] for a whole playbook, in task order: a later task reusing an earlier
+ * task's (trimmed) name also gets [TaskProblem.DUPLICATE_NAME] on its name field, so the dialog's
+ * problem count — the sum of these lists — counts it. Blank names are not duplicates of each
+ * other; each already carries its own NAME problem.
+ */
+internal fun ansibleTasksProblems(tasks: List<AnsibleTask>): List<List<TaskProblem>> {
+    val seen = mutableSetOf<String>()
+    return tasks.map { task ->
+        val problems = ansibleTaskProblems(task).toMutableList()
+        val trimmed = task.name.trim()
+        if (trimmed.isNotEmpty() && !seen.add(trimmed)) problems.add(0, TaskProblem.DUPLICATE_NAME)
+        problems
     }
 }
 
@@ -1088,8 +1111,12 @@ private fun TaskEditorRow(
                 onValueChange = { onChange(task.copyName(it)) },
                 label = { Text(stringResource(R.string.automation_task_name)) },
                 singleLine = true,
-                isError = shown(TaskProblem.NAME),
-                supportingText = if (shown(TaskProblem.NAME)) ({ Text(nameRequiredText) }) else null,
+                isError = shown(TaskProblem.NAME) || shown(TaskProblem.DUPLICATE_NAME),
+                supportingText = when {
+                    shown(TaskProblem.NAME) -> ({ Text(nameRequiredText) })
+                    shown(TaskProblem.DUPLICATE_NAME) -> ({ Text(duplicateNameText) })
+                    else -> null
+                },
                 modifier = Modifier.fillMaxWidth().testTag("$testTagPrefix.name"),
             )
             when (task) {
@@ -1172,6 +1199,11 @@ private fun AnsibleTask.copyName(name: String): AnsibleTask = when (this) {
 }
 
 // ── Terraform configs ──
+
+/** Terraform's own variable-name rule: an identifier, nothing else (hence `var.<name>` parses). */
+private val TERRAFORM_VAR_NAME = Regex("""^[A-Za-z_][A-Za-z0-9_]*$""")
+
+internal fun isValidTerraformVarName(name: String): Boolean = TERRAFORM_VAR_NAME.matches(name)
 
 @Composable
 fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
@@ -1363,13 +1395,19 @@ private fun TerraformConfigEditorDialog(
     val saveFailedText = stringResource(R.string.automation_save_failed)
     val duplicateVarText = stringResource(R.string.automation_duplicate_variables)
     val blankVarNameText = stringResource(R.string.automation_var_name_required)
+    val invalidVarNameText = stringResource(R.string.automation_var_name_invalid)
     val trimmedVarNames = variables.map { it.name.trim() }
     val varNameCounts = trimmedVarNames.filter { it.isNotEmpty() }.groupingBy { it }.eachCount()
     val duplicateVarRows = trimmedVarNames.map { it.isNotEmpty() && (varNameCounts[it] ?: 0) > 1 }
     val blankNameVarRows = variables.mapIndexed { index, variable ->
         trimmedVarNames[index].isEmpty() && variable.defaultValue.isNotBlank()
     }
-    val varProblemRows = duplicateVarRows.indices.count { duplicateVarRows[it] || blankNameVarRows[it] }
+    // A blank name is only a problem with a default (handled above); a name Terraform's own
+    // identifier rule rejects is a problem whatever it carries.
+    val invalidVarNameRows = trimmedVarNames.map { it.isNotEmpty() && !isValidTerraformVarName(it) }
+    val varProblemRows = duplicateVarRows.indices.count {
+        duplicateVarRows[it] || blankNameVarRows[it] || invalidVarNameRows[it]
+    }
     val levelProblems = buildList<String> {
         if (name.isBlank()) add(nameRequiredText)
         if (controlHostId == null) add(controlRequiredText)
