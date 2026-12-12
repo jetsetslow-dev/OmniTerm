@@ -2331,9 +2331,20 @@ class AppViewModel @JvmOverloads constructor(
     val volumeSelection = HostSelection()
     val expandedStacks = HostSelection()
 
-    var activeInfraTab by mutableStateOf(0)
+    private var _activeInfraTab by mutableStateOf(INFRA_TAB_STACKS)
 
-    /** Infrastructure section (InfraScreen consts): Ansible, Containers or Terraform. */
+    /**
+     * Containers subtab (InfraScreen consts). Not persisted — in-memory Compose state with
+     * no settings/DataStore backing — so there is no stored value to migrate. Kubernetes
+     * used to be the last Containers page; any stale in-memory index at or past
+     * [INFRA_TAB_COUNT] (or below 0) now falls back to Stacks instead of pointing past
+     * the 5-page Containers pager.
+     */
+    var activeInfraTab: Int
+        get() = _activeInfraTab
+        set(value) { _activeInfraTab = if (value in 0 until INFRA_TAB_COUNT) value else INFRA_TAB_STACKS }
+
+    /** Infrastructure section (InfraScreen consts): Ansible, Containers, Kubernetes or Terraform. */
     var infraSection by mutableStateOf(INFRA_SECTION_CONTAINERS)
     // Network Tools subtab (see NetworkTab). Held in the VM (not local screen state) so the global
     // horizontal swipe gesture can page between them.

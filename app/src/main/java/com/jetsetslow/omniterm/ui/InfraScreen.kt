@@ -33,15 +33,16 @@ import com.jetsetslow.omniterm.R
 // opening a stack jumps to the builder, and Back out of the builder returns to the stack list.
 internal const val INFRA_TAB_STACKS = 0
 internal const val INFRA_TAB_BUILDER = 1
-internal const val INFRA_TAB_KUBERNETES = 5
-internal const val INFRA_TAB_COUNT = 6
+internal const val INFRA_TAB_COUNT = 5
 
-// Infrastructure is partitioned into three sections (owner, Dec 11): Ansible runs and
-// Terraform configs are automation executed from the selected host, while the Containers
-// section keeps the runtime tabs (stacks, images, volumes, networks, Kubernetes).
+// Infrastructure is partitioned into four sections (owner, Dec 11-12): Ansible runs and
+// Terraform configs are automation executed from the selected host, the Containers
+// section keeps the runtime tabs (stacks, builder, images, volumes, networks), and
+// Kubernetes is its own section alongside them.
 internal const val INFRA_SECTION_ANSIBLE = 0
 internal const val INFRA_SECTION_CONTAINERS = 1
 internal const val INFRA_SECTION_TERRAFORM = 2
+internal const val INFRA_SECTION_KUBERNETES = 3
 
 @Composable
 fun InfraScreen(viewModel: AppViewModel) {
@@ -67,22 +68,23 @@ fun InfraScreen(viewModel: AppViewModel) {
             return@Column
         }
 
-        // Reload belongs to Containers (the Ansible/Terraform lists are live flows; reloading
-        // Docker there did nothing visible). While a load runs the button spins and stops.
-        if (!typing && viewModel.infraSection == INFRA_SECTION_CONTAINERS) Row(
+        // Reload belongs to Containers and Kubernetes (the Ansible/Terraform lists are live
+        // flows; reloading Docker there did nothing visible). While a load runs the button
+        // spins and stops.
+        if (!typing && (viewModel.infraSection == INFRA_SECTION_CONTAINERS || viewModel.infraSection == INFRA_SECTION_KUBERNETES)) Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(stringResource(R.string.infra_title, srv.name), fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
-            val refreshing = if (viewModel.activeInfraTab == INFRA_TAB_KUBERNETES) {
+            val refreshing = if (viewModel.infraSection == INFRA_SECTION_KUBERNETES) {
                 viewModel.isKubernetesLoading(srv)
             } else {
                 viewModel.dockerLoading
             }
             IconButton(
                 onClick = {
-                    if (viewModel.activeInfraTab == INFRA_TAB_KUBERNETES) viewModel.loadKubernetes(srv) else viewModel.loadDocker()
+                    if (viewModel.infraSection == INFRA_SECTION_KUBERNETES) viewModel.loadKubernetes(srv) else viewModel.loadDocker()
                 },
                 enabled = !refreshing,
                 modifier = Modifier.testTag("infra.reload"),
@@ -111,6 +113,12 @@ fun InfraScreen(viewModel: AppViewModel) {
                 modifier = Modifier.testTag("infra.section.containers"),
             )
             FilterChip(
+                selected = viewModel.infraSection == INFRA_SECTION_KUBERNETES,
+                onClick = { viewModel.infraSection = INFRA_SECTION_KUBERNETES },
+                label = { Text(stringResource(R.string.kubernetes)) },
+                modifier = Modifier.testTag("infra.section.kubernetes"),
+            )
+            FilterChip(
                 selected = viewModel.infraSection == INFRA_SECTION_TERRAFORM,
                 onClick = { viewModel.infraSection = INFRA_SECTION_TERRAFORM },
                 label = { Text(stringResource(R.string.infra_section_terraform)) },
@@ -118,7 +126,9 @@ fun InfraScreen(viewModel: AppViewModel) {
             )
         }
         val pages = rememberSubtabPages(viewModel.activeInfraTab, INFRA_TAB_COUNT) { viewModel.activeInfraTab = it }
-        if (!typing) SubtabRow(
+        // The runtime subtabs belong to Containers only; Ansible, Kubernetes and Terraform
+        // are single pages under their section chips.
+        if (!typing && viewModel.infraSection == INFRA_SECTION_CONTAINERS) SubtabRow(
             pages,
             scrollable = true,
             edgePadding = 0.dp,
@@ -129,7 +139,6 @@ fun InfraScreen(viewModel: AppViewModel) {
             Tab(selected = viewModel.activeInfraTab == 2, onClick = { viewModel.activeInfraTab = 2 }) { Text(stringResource(R.string.images), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
             Tab(selected = viewModel.activeInfraTab == 3, onClick = { viewModel.activeInfraTab = 3 }) { Text(stringResource(R.string.volumes), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
             Tab(selected = viewModel.activeInfraTab == 4, onClick = { viewModel.activeInfraTab = 4 }) { Text(stringResource(R.string.networks), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
-            Tab(selected = viewModel.activeInfraTab == INFRA_TAB_KUBERNETES, onClick = { viewModel.activeInfraTab = INFRA_TAB_KUBERNETES }, modifier = Modifier.testTag("infra.tab.kubernetes")) { Text(stringResource(R.string.kubernetes), fontSize = OmniTextSize.Dense, modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), maxLines = 1) }
         }
 
         when (viewModel.infraSection) {
@@ -139,14 +148,15 @@ fun InfraScreen(viewModel: AppViewModel) {
             INFRA_SECTION_TERRAFORM -> Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                 TerraformConfigsView(viewModel, srv)
             }
+            // A cluster's hosts often run no Docker at all, so this section ignores the container lists' state.
+            INFRA_SECTION_KUBERNETES -> Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                KubernetesTab(viewModel, srv)
+            }
             else -> SubtabPager(pages, Modifier.fillMaxWidth().weight(1f)) { page ->
             Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                 when {
                     page == INFRA_TAB_BUILDER ->
                         ComposeBuilder(viewModel)
-                    // A cluster's hosts often run no Docker at all, so this tab ignores the container lists' state.
-                    page == INFRA_TAB_KUBERNETES ->
-                        KubernetesTab(viewModel, srv)
                     // Only a page with nothing to show yet waits on a spinner: a reload of a host
                     // running no containers kept Images, Volumes and Networks, and their scroll.
                     infraPageWaits(page, viewModel.dockerLoading, viewModel.dockerContainers, viewModel.dockerImages, viewModel.dockerVolumes, viewModel.dockerNetworks) ->

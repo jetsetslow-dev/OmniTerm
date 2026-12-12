@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.FleetTab
 import com.jetsetslow.omniterm.ui.INFRA_SECTION_ANSIBLE
 import com.jetsetslow.omniterm.ui.INFRA_SECTION_CONTAINERS
+import com.jetsetslow.omniterm.ui.INFRA_SECTION_KUBERNETES
 import com.jetsetslow.omniterm.ui.INFRA_SECTION_TERRAFORM
 import com.jetsetslow.omniterm.ui.INFRA_TAB_COUNT
 import com.jetsetslow.omniterm.ui.MonitorTab
@@ -146,9 +147,9 @@ class E2eAppSurfaceStressTest {
         renderSubtabs(vm, Screen.Fleet, FleetTab.entries.size) { vm.fleetTabIndex = it }
         renderSubtabs(vm, Screen.Monitor, MonitorTab.entries.size) { vm.activeMonitorTab = it }
         renderSubtabs(vm, Screen.SFTP, 4) { vm.activeSftpTab = it }
-        // Infrastructure sections first (Ansible/Terraform are single pages), then the
+        // Infrastructure sections first (Ansible/Kubernetes/Terraform are single pages), then the
         // Containers section's runtime tabs.
-        listOf(INFRA_SECTION_ANSIBLE, INFRA_SECTION_TERRAFORM).forEach { section ->
+        listOf(INFRA_SECTION_ANSIBLE, INFRA_SECTION_KUBERNETES, INFRA_SECTION_TERRAFORM).forEach { section ->
             composeRule.runOnUiThread {
                 vm.navigateTo(Screen.Infra)
                 vm.infraSection = section
