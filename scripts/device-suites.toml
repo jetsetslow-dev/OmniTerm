@@ -276,8 +276,8 @@ seconds = 60
 
 [suite.alert-lifecycle-stress]
 run = "E2eAlertLifecycleStressTest"
-args = ["omniterm_e2e_alerts=yes", "network_host"]
-fixtures = ["omniterm-test-shares"]
+args = ["omniterm_e2e_alerts=yes", "network_host", "port", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker"]
 lab_host = false
 seconds = 120
 
@@ -458,7 +458,7 @@ seconds = 60
 run = "E2eForegroundServiceProofTest"
 args = ["omniterm_e2e_foreground_proof=yes", "omniterm_e2e_foreground_essential=yes", "omniterm_e2e_demo_password=@OMNITERM_TEST_PASSWORD"]
 fixtures = ["omniterm-test-demo"]
-lab_host = false
+lab_host = true
 seconds = 60
 
 [suite.host-checks]

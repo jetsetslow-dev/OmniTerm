@@ -1064,6 +1064,7 @@ private fun TerminalOpenPicker(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
+                .minimumInteractiveComponentSize()
                 .clickable(enabled = !viewModel.isTerminalConnecting) { expanded = true }
                 .background(scheme.primaryContainer, RoundedCornerShape(6.dp))
                 .heightIn(min = 34.dp)
@@ -1860,11 +1861,11 @@ private fun SplitHandle(stacked: Boolean, modifier: Modifier = Modifier, onReset
     val growLabel = stringResource(R.string.split_grow_first)
     val shrinkLabel = stringResource(R.string.split_shrink_first)
     val resetLabel = stringResource(R.string.split_reset_even)
-    // A comfortably large touch target (whole strip) wrapping a thin visible grip.
+    // A 48.dp touch strip wrapping a thin visible grip (F11: was 32.dp, under the floor).
     val strip = if (stacked) {
-        modifier.fillMaxWidth().height(32.dp)
+        modifier.fillMaxWidth().height(48.dp)
     } else {
-        modifier.fillMaxHeight().width(32.dp)
+        modifier.fillMaxHeight().width(48.dp)
     }
     Box(
         strip
@@ -2576,8 +2577,9 @@ private fun PaneTerminalContent(
             // Memoized on the snapshot's row list: recompositions that keep the same published
             // snapshot (focus, font, cursor) skip the join; a new published snapshot rebuilds it,
             // as its text may have changed anywhere.
-            val terminalContentDescription = remember(snapshot.rows) {
-                terminalContentDescriptionText(snapshot.rows)
+            val terminalOutputPrefix = stringResource(R.string.terminal_output_prefix)
+            val terminalContentDescription = remember(snapshot.rows, snapshot.cols, terminalOutputPrefix) {
+                terminalContentDescriptionText(snapshot.rows, snapshot.cols, terminalOutputPrefix)
             }
             TerminalCanvas(
                 snapshot = snapshot,

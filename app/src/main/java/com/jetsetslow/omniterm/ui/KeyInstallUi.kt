@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
@@ -63,7 +64,7 @@ internal fun KeyInstallDialog(viewModel: AppViewModel) {
                             .testTag("keyInstall.key.${key.id}"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RadioButton(selected = key.alias == keyAlias, onClick = null, enabled = !started)
+                        RadioButton(selected = key.alias == keyAlias, onClick = null, enabled = !started, modifier = Modifier.clearAndSetSemantics {})
                         Text(key.alias, modifier = Modifier.padding(start = 8.dp))
                     }
                 }
@@ -80,7 +81,7 @@ internal fun KeyInstallDialog(viewModel: AppViewModel) {
                                 .testTag("keyInstall.host.${srv.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Checkbox(checked = srv.id in picked, onCheckedChange = null, enabled = !started && !windows)
+                            Checkbox(checked = srv.id in picked, onCheckedChange = null, enabled = !started && !windows, modifier = Modifier.clearAndSetSemantics {})
                             Column(Modifier.padding(start = 8.dp)) {
                                 Text(HostDisplay.name(srv))
                                 if (windows) Text(stringResource(R.string.key_install_windows), style = MaterialTheme.typography.bodySmall)
@@ -102,7 +103,7 @@ internal fun KeyInstallDialog(viewModel: AppViewModel) {
                         .testTag("keyInstall.use"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(checked = useForSignIn, onCheckedChange = null, enabled = !started)
+                    Checkbox(checked = useForSignIn, onCheckedChange = null, enabled = !started, modifier = Modifier.clearAndSetSemantics {})
                     Text(stringResource(R.string.key_install_use_for_sign_in), modifier = Modifier.padding(start = 8.dp))
                 }
             }

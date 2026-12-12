@@ -74,6 +74,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
 
@@ -147,11 +153,22 @@ fun CodeEditor(
     var regexError by remember { mutableStateOf<String?>(null) }
     var scrollToCursorTrigger by remember { mutableStateOf(0) }
 
-    val matches = remember(value, query, caseSensitive, useRegex) {
-        regexError = null
-        if (query.isEmpty()) emptyList()
-        else runCatching { findMatches(value, query, caseSensitive, useRegex) }
-            .getOrElse { regexError = "Invalid pattern"; emptyList() }
+    var matches by remember { mutableStateOf(emptyList<Pair<Int, Int>>()) }
+    var matchGeneration by remember { mutableIntStateOf(0) }
+    val invalidPatternText = stringResource(R.string.invalid_pattern)
+    // Debounced find off Main, as terminal find does: searching the whole buffer on every
+    // keystroke — with a pattern the user typed as a regex — must not run during composition.
+    // A result is published only while its generation is still the latest, and the search
+    // itself is time-bounded (see computeCodeFindMatches), so neither a stale answer nor a
+    // catastrophic pattern can land. No state is written inside remember any more.
+    SafeLaunchedEffect(value, query, caseSensitive, useRegex) {
+        val generation = ++matchGeneration
+        delay(150)
+        val result = computeCodeFindMatches(generation, value, query, caseSensitive, useRegex)
+        if (result != null && acceptCodeFindResult(matchGeneration, result)) {
+            matches = result.matches
+            regexError = if (result.invalid) invalidPatternText else null
+        }
     }
     // Which match the cursor is on (or the next one after it).
     val currentMatchIndex = remember(field.selection, matches) {
@@ -184,7 +201,7 @@ fun CodeEditor(
             } else {
                 value.replace(query, replacement, ignoreCase = !caseSensitive)
             }
-        }.getOrElse { regexError = "Invalid pattern"; return }
+        }.getOrElse { regexError = invalidPatternText; return }
         onValueChange(next)
     }
 
@@ -880,6 +897,51 @@ internal fun findMatches(text: String, query: String, caseSensitive: Boolean, us
                 i = text.indexOf(query, i + query.length, ignoreCase = !caseSensitive)
             }
         }
+    }
+}
+
+/** One find computation's outcome, tagged with the generation that asked for it. */
+internal data class CodeFindResult(
+    val generation: Int,
+    val matches: List<Pair<Int, Int>>,
+    val invalid: Boolean,
+)
+
+/** Whether [result] may still be published: it must exist and carry the latest [generation]. */
+internal fun acceptCodeFindResult(latestGeneration: Int, result: CodeFindResult?): Boolean =
+    result != null && result.generation == latestGeneration
+
+/** How long one find may run before its result is discarded as too slow. */
+internal const val CODE_FIND_TIMEOUT_MS = 800L
+
+/**
+ * Runs [findMatches] on [dispatcher] bounded by [timeoutMs], for the async find above. Returns
+ * null when the bound passes (the caller keeps its previous matches; the blocked worker is
+ * abandoned, its late answer discarded by the timeout, not by faith), and an invalid-result
+ * for a pattern that does not compile. Cancellation still propagates.
+ */
+internal suspend fun computeCodeFindMatches(
+    generation: Int,
+    text: String,
+    query: String,
+    caseSensitive: Boolean,
+    useRegex: Boolean,
+    timeoutMs: Long = CODE_FIND_TIMEOUT_MS,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): CodeFindResult? {
+    if (query.isEmpty()) return CodeFindResult(generation, emptyList(), invalid = false)
+    return try {
+        withTimeoutOrNull(timeoutMs) {
+            CodeFindResult(
+                generation,
+                withContext(dispatcher) { findMatches(text, query, caseSensitive, useRegex) },
+                invalid = false,
+            )
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        CodeFindResult(generation, emptyList(), invalid = true)
     }
 }
 

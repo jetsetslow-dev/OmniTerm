@@ -652,7 +652,10 @@ fun OmniAppBar(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { onHome() }.padding(4.dp),
+            modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                .minimumInteractiveComponentSize()
+                .clickable(onClickLabel = stringResource(R.string.servers_home)) { onHome() }
+                .padding(4.dp),
         ) {
             // The app's one neutral accent, as on the selected tab; red, green and amber only mean a status.
             Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
@@ -991,7 +994,7 @@ fun HostPickerField(
     var showDialog by remember { mutableStateOf(false) }
 
     val summary = when {
-        allHostsOption && 0 in selectedIds -> "All hosts"
+        allHostsOption && 0 in selectedIds -> stringResource(R.string.all_hosts)
         selectedIds.isEmpty() -> "Choose hosts…"
         else -> {
             val names = servers.filter { it.id in selectedIds }.map { if (isSelectable(it)) it.name else "${it.name} (offline)" }
@@ -1083,7 +1086,9 @@ fun HostPickerDialog(
                             Text(stringResource(R.string.select_all_2),
                                 fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.clickable { onSelectAll() }.padding(4.dp),
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                                    .clickable(onClickLabel = stringResource(R.string.select_all_2)) { onSelectAll() }
+                                    .padding(4.dp),
                             )
                         }
                         if (onClear != null) {
@@ -1091,7 +1096,9 @@ fun HostPickerDialog(
                             Text(stringResource(R.string.clear),
                                 fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                 color = OmniTheme.status.error,
-                                modifier = Modifier.clickable { onClear() }.padding(4.dp),
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                                    .clickable(onClickLabel = stringResource(R.string.clear)) { onClear() }
+                                    .padding(4.dp),
                             )
                         }
                     }
@@ -1102,8 +1109,8 @@ fun HostPickerDialog(
                     if (allHostsOption && query.isBlank()) {
                         item(key = 0) {
                             HostPickerRow(
-                                name = "All hosts",
-                                detail = "Applies to every saved host",
+                                name = stringResource(R.string.all_hosts),
+                                detail = stringResource(R.string.all_hosts_detail),
                                 online = true,
                                 identity = null,
                                 checked = 0 in selectedIds,

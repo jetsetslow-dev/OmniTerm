@@ -7,6 +7,9 @@ import com.jetsetslow.omniterm.ui.HIGHLIGHT_MAX_CHARS_CAP
 import com.jetsetslow.omniterm.ui.HiKind
 import com.jetsetslow.omniterm.ui.HighlightPalette
 import com.jetsetslow.omniterm.ui.clampHighlightLimit
+import com.jetsetslow.omniterm.ui.CodeFindResult
+import com.jetsetslow.omniterm.ui.acceptCodeFindResult
+import com.jetsetslow.omniterm.ui.computeCodeFindMatches
 import com.jetsetslow.omniterm.ui.findMatches
 import com.jetsetslow.omniterm.ui.goToLine
 import com.jetsetslow.omniterm.ui.highlightAll
@@ -15,7 +18,10 @@ import com.jetsetslow.omniterm.ui.languageForFileName
 import com.jetsetslow.omniterm.ui.largeEditorWindowEnd
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -150,6 +156,80 @@ class CodeEditorTest {
         assertEquals(0, clampHighlightLimit(0))
         assertEquals(42, clampHighlightLimit(42))
         assertEquals(HIGHLIGHT_MAX_CHARS_CAP, clampHighlightLimit(Int.MAX_VALUE))
+    }
+
+    // The async find behind the editor's find bar: bounded, generation-tagged, off Main.
+    // runBlocking with real time on purpose — runTest's virtual clock must not wrap the real
+    // Dispatchers.Default work (see AGENTS.md, "Keep tests platform-safe").
+
+    @Test
+    fun computeFindMatchesReturnsMatchesForItsGeneration() = runBlocking {
+        val result = computeCodeFindMatches(
+            generation = 3,
+            text = "Foo foo FOO",
+            query = "foo",
+            caseSensitive = false,
+            useRegex = false,
+        )
+        assertEquals(CodeFindResult(3, listOf(0 to 3, 4 to 7, 8 to 11), invalid = false), result)
+        assertTrue(acceptCodeFindResult(latestGeneration = 3, result))
+    }
+
+    @Test
+    fun computeFindMatchesReportsAnInvalidPatternInsteadOfThrowing() = runBlocking {
+        val result = computeCodeFindMatches(
+            generation = 1,
+            text = "abc",
+            query = "[",
+            caseSensitive = true,
+            useRegex = true,
+        )
+        assertEquals(CodeFindResult(1, emptyList(), invalid = true), result)
+    }
+
+    @Test
+    fun computeFindMatchesEmptyQueryIsEmptyNotTimeout() = runBlocking {
+        val result = computeCodeFindMatches(
+            generation = 2,
+            text = "abc",
+            query = "",
+            caseSensitive = false,
+            useRegex = true,
+        )
+        assertEquals(CodeFindResult(2, emptyList(), invalid = false), result)
+    }
+
+    @Test
+    fun staleGenerationResultsAreDiscarded() {
+        val stale = CodeFindResult(generation = 1, matches = listOf(0 to 1), invalid = false)
+        assertTrue(!acceptCodeFindResult(latestGeneration = 2, stale))
+        assertTrue(acceptCodeFindResult(latestGeneration = 1, stale))
+        assertTrue(!acceptCodeFindResult(latestGeneration = 1, result = null))
+    }
+
+    @Test
+    fun catastrophicPatternIsBoundedByTimeoutAndDiscarded() = runBlocking {
+        // A nested-quantifier pattern against a long run of a's ending in b backtracks
+        // exponentially. The compute must come back (null: discarded) inside a generous
+        // real-time bound, not run to completion — and its late answer must not be publishable
+        // for a newer generation. Triple-nested here because the desktop JVM optimises plain
+        // (a+)+$ away (measured: instant at any length); Android's ICU regex does not, which
+        // is the device risk this bound exists for. ~7s of work on this host at n=26 against
+        // a 250ms bound, so the timeout discard is what returns, on any realistic machine.
+        val started = System.nanoTime()
+        val result = computeCodeFindMatches(
+            generation = 1,
+            text = "a".repeat(26) + "b",
+            query = "((a+)+)+$",
+            caseSensitive = true,
+            useRegex = true,
+            timeoutMs = 250,
+            dispatcher = Dispatchers.Default,
+        )
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertNull("catastrophic pattern must time out, not complete", result)
+        assertTrue("bounded by the timeout, took ${elapsedMs}ms", elapsedMs < 10_000)
+        assertTrue(!acceptCodeFindResult(latestGeneration = 2, result))
     }
 
     @Test

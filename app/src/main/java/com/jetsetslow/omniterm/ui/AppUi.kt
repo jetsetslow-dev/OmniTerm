@@ -537,7 +537,7 @@ fun ConfirmHost(controller: ConfirmController) {
                             ),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(checked = controller.optionChecked, onCheckedChange = null)
+                        Checkbox(checked = controller.optionChecked, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
                         Spacer(Modifier.width(8.dp))
                         Text(option)
                     }
@@ -782,7 +782,7 @@ internal fun SensitiveActionDialog(
             onDismissRequest = onCancel,
             title = { Text(stringResource(title)) },
             text = {
-                Column {
+                Column(Modifier.heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())) {
                     Text(question, fontSize = 14.sp)
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(R.string.use_your_screen_lock_to_continue), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2005,11 +2005,15 @@ private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { selectedId = server.id }
+                            .selectable(selected = selectedId == server.id, role = Role.RadioButton) { selectedId = server.id }
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RadioButton(selected = selectedId == server.id, onClick = { selectedId = server.id })
+                        RadioButton(
+                            selected = selectedId == server.id,
+                            onClick = null,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
                         Column(Modifier.weight(1f)) {
                             Text(server.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
@@ -2034,7 +2038,7 @@ private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
                             ),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(checked = endTmuxSessions, onCheckedChange = null)
+                        Checkbox(checked = endTmuxSessions, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
                         Spacer(Modifier.width(8.dp))
                         Text(
                             if (tmuxCount == 1) {
@@ -3423,13 +3427,17 @@ fun ServersMainView(viewModel: AppViewModel) {
                         Text(stringResource(R.string.credentials), fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                credentialProfileId = null; credentialKeyAlias = null
-                            }.padding(vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth()
+                                .selectable(
+                                    selected = credentialProfileId == null && credentialKeyAlias == null,
+                                    role = Role.RadioButton,
+                                ) { credentialProfileId = null; credentialKeyAlias = null }
+                                .padding(vertical = 4.dp),
                         ) {
                             RadioButton(
                                 selected = credentialProfileId == null && credentialKeyAlias == null,
                                 onClick = null,
+                                modifier = Modifier.clearAndSetSemantics {},
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.bulk_edit_dont_change))
@@ -3440,11 +3448,18 @@ fun ServersMainView(viewModel: AppViewModel) {
                                 items(bulkProfiles) { profile ->
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth().clickable {
-                                            credentialProfileId = profile.id; credentialKeyAlias = null
-                                        }.padding(vertical = 4.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .selectable(
+                                                selected = credentialProfileId == profile.id,
+                                                role = Role.RadioButton,
+                                            ) { credentialProfileId = profile.id; credentialKeyAlias = null }
+                                            .padding(vertical = 4.dp),
                                     ) {
-                                        RadioButton(selected = credentialProfileId == profile.id, onClick = null)
+                                        RadioButton(
+                                            selected = credentialProfileId == profile.id,
+                                            onClick = null,
+                                            modifier = Modifier.clearAndSetSemantics {},
+                                        )
                                         Spacer(Modifier.width(8.dp))
                                         Column {
                                             Text(profile.profileName)
@@ -4421,9 +4436,15 @@ fun AddServerSheet(
                                     items(savedProfiles) { profile ->
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.fillMaxWidth().clickable { selectedProfileId = profile.id }.padding(vertical = 4.dp)
+                                            modifier = Modifier.fillMaxWidth()
+                                                .selectable(selected = selectedProfileId == profile.id, role = Role.RadioButton) { selectedProfileId = profile.id }
+                                                .padding(vertical = 4.dp)
                                         ) {
-                                            RadioButton(selected = selectedProfileId == profile.id, onClick = null)
+                                            RadioButton(
+                                                selected = selectedProfileId == profile.id,
+                                                onClick = null,
+                                                modifier = Modifier.clearAndSetSemantics {},
+                                            )
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Column {
                                                 Text(profile.profileName)

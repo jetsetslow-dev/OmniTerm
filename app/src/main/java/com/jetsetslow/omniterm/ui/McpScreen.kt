@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
@@ -25,6 +26,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -248,8 +251,16 @@ private fun mcpStatusText(state: com.jetsetslow.omniterm.mcp.McpServerState): St
 
 @Composable
 private fun ReachRow(label: String, selected: Boolean, tag: String, onPick: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        RadioButton(selected = selected, onClick = onPick, modifier = Modifier.testTag(tag))
+    // The whole row is the radio choice (the label was a dead stop before); the inner
+    // button is decorative only, and the test tag moved up to the row it now names.
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton) { onPick() }
+            .testTag(tag)
+            .padding(horizontal = 8.dp),
+    ) {
+        RadioButton(selected = selected, onClick = null, modifier = Modifier.clearAndSetSemantics {})
         Text(label, fontSize = 13.sp)
     }
 }
@@ -309,6 +320,10 @@ fun McpApprovalDialog(viewModel: AppViewModel) {
                 if (pending.size > 1) {
                     Text(stringResource(R.string.mcp_approval_more, pending.size - 1), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                // Back is deliberately dead here (onDismissRequest above): an approval must be
+                // answered, not shrugged away. Say so where the eye lands, so the dead back
+                // gesture reads as "use Deny" instead of a broken dialog.
+                Text(stringResource(R.string.mcp_approval_use_deny), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = {
