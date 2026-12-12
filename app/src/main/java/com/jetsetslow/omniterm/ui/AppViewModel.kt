@@ -24736,6 +24736,1198 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Mutable accumulation for one backup restore transaction: the section helpers below run
+     * inside the caller's transaction in the original section order and record what they
+     * restore here for the later sections (and the final report) that follow them. A plain
+     * class with reassigned fields, like [RestoredDevices] nearby, because each section
+     * replaces its own collections and counts as it runs.
+     */
+    private class BackupRestoreTxnState(
+        val selectedBackupServerIds: Set<Int>? = null,
+    ) {
+        var backupProfiles: List<CredentialProfileEntity> = emptyList()
+        var localTunnelsAtStart: List<TunnelEntity> = emptyList()
+        var backupTunnels: Map<Int, org.json.JSONObject> = emptyMap()
+        var allowedKeyAliases = mutableSetOf<String>()
+        var allowedProfileOldIds = mutableSetOf<Int>()
+        var profileArr: org.json.JSONArray = org.json.JSONArray()
+        var skippedDivergentProfiles = mutableListOf<String>()
+        var existingProfiles = mutableMapOf<String, CredentialProfileEntity>()
+        var availableCredSlots = 0
+        var skippedExistingKeys = mutableListOf<String>()
+        var importedKeys = 0
+        var skippedKeysByLimit = 0
+        var skippedUnreferencedKeyNames = mutableListOf<String>()
+        var skippedUnreferencedProfileNames = mutableListOf<String>()
+        var profileIdMap = mutableMapOf<Int, Int>()
+        var importedProfiles = 0
+        var skippedProfilesByLimit = 0
+        var tunnelIdMap = mutableMapOf<Int, Int>()
+        var serverIdMap = mutableMapOf<Int, Int>()
+        var imported = 0
+        var skippedExistingServers = mutableListOf<String>()
+        var skippedServersByLimit = 0
+        var skippedHostKeysByLimit = 0
+        var pendingKnownHosts: Map<String, String> = emptyMap()
+        var divergentScriptKeys = mutableSetOf<Pair<String, String>>()
+        var skippedExistingScripts = mutableListOf<String>()
+        var importedScripts = 0
+        var automationConfigLines: List<String> = emptyList()
+        var restoredDevices = RestoredDevices()
+        var scriptIdsByKey: Map<Pair<String, String>, Int> = emptyMap()
+        var ruleIdMap = mutableMapOf<Int, Int>()
+        var importedRules = 0
+        var activeAlertIdMap = mutableMapOf<Int, Int>()
+        var importedActiveAlerts = 0
+        var importedHistory = 0
+        var skippedExistingWol = mutableListOf<String>()
+        var importedWol = 0
+        var skippedDivergentTelnet = mutableListOf<String>()
+        var importedTelnet = 0
+        var skippedDivergentKube = mutableListOf<String>()
+        var importedKube = 0
+        var skippedDivergentShares = mutableListOf<String>()
+        var shareIdMap = mutableMapOf<Int, Int>()
+        var importedNetworkShares = 0
+        var importedPortForwards = 0
+        var importedSettings = 0
+        var restoredLock: Map<String, String> = emptyMap()
+        var pendingCrashLogs: List<CrashLog.Entry> = emptyList()
+        var importedCrashLogs = 0
+        var importedSessions = 0
+        var importedStacks = 0
+        var importedMonitoring = 0
+        var importedFleetRuns = 0
+        var importedAssistantCalls = 0
+        var importedGrants = 0
+        var assistantRestored = false
+        var automationForcedOff = false
+        var dedupedGrantLabels: List<String> = emptyList()
+        var droppedGrantDescriptions: List<String> = emptyList()
+        var assistantUnmappedHosts = 0
+    }
+
+    private fun serverSelected(state: BackupRestoreTxnState, o: org.json.JSONObject, index: Int): Boolean {
+        if (state.selectedBackupServerIds == null) return true
+        val oldId = o.optInt("id", 0).takeIf { it != 0 } ?: (index + 1)
+        return oldId in state.selectedBackupServerIds
+    }
+
+    private fun localTunnelLike(state: BackupRestoreTxnState, backupTunnel: org.json.JSONObject): TunnelEntity? =
+        state.localTunnelsAtStart.firstOrNull {
+            it.name.equals(backupTunnel.optString("name").trim(), ignoreCase = true) && it.config == backupTunnel.optString("config")
+        }
+
+    // A backup host's route in this phone's terms, so a host saved here directly is
+    // not mistaken for the backup's copy that goes through a tunnel, or the reverse.
+    private fun backupRoute(state: BackupRestoreTxnState, backup: org.json.JSONObject): String {
+        val oldTunnelId = backup.optInt("tunnelId", 0).takeIf { it != 0 } ?: return serverRoute(null, "")
+        val local = state.backupTunnels[oldTunnelId]?.let { localTunnelLike(state, it) }
+        return if (local != null) serverRoute(local.id, backup.optString("tunnelHost")) else "restored-tunnel:$oldTunnelId"
+    }
+
+    private suspend fun sameServerEndpoint(
+        state: BackupRestoreTxnState,
+        existing: ServerEntity,
+        backup: org.json.JSONObject,
+    ): Boolean {
+        val candidate = ServerEntity(
+            name = backup.optString("name"), host = backup.optString("host"),
+            port = backup.optInt("port", 22), username = backup.optString("username"),
+            authType = backup.optString("authType", "password"),
+            authProfileId = backup.optInt("authProfileId", 0),
+        )
+        val incoming = com.jetsetslow.omniterm.data.serverIdentity(candidate, state.backupProfiles)?.copy(route = backupRoute(state, backup))
+        return incoming != null && incoming == com.jetsetslow.omniterm.data.serverIdentity(existing, repository.getAllProfiles())
+    }
+
+    private fun restoredScriptId(state: BackupRestoreTxnState, ref: org.json.JSONObject?): Int? = ref?.let {
+        val key = it.optString("category", "General").ifBlank { "General" } to it.optString("name")
+        // A divergent script (above) binds nothing: a Script Check rule
+        // keeps an unknown target, a runbook offer clears, a grant is
+        // dropped and named, a schedule is left out — never the local
+        // script that happens to share the name. An identical script
+        // (skipped silently above) still binds here.
+        if (key in state.divergentScriptKeys) null else state.scriptIdsByKey[key]
+    }
+
+    /**
+     * The backup restore transaction body, run by the caller inside the database
+     * transaction under the backup and alert-state locks. Extracted into one helper per
+     * backup section (each recording into [state], in the original section order) because
+     * the whole body in one lambda exceeded the JVM method-size limit. The report at the
+     * end composes the same success message the lambda returned.
+     */
+    private suspend fun restoreBackupInTransaction(
+        root: org.json.JSONObject,
+        closedSelection: BackupSelection,
+        state: BackupRestoreTxnState,
+        crashLogsBefore: List<CrashLog.Entry>,
+    ): Pair<Boolean, String> {
+        screenBackupRestoreSelection(root, closedSelection, state)
+        restoreBackupKeys(root, closedSelection, state)
+        restoreBackupProfiles(root, closedSelection, state)
+        restoreBackupTunnels(root, closedSelection, state)
+        restoreBackupServers(root, closedSelection, state)
+        restoreBackupScripts(root, closedSelection, state)
+
+        // Ansible playbooks and Terraform configs, with their control hosts
+        // (in a function of its own: this restore method has hit the JVM limit).
+        state.automationConfigLines = if (closedSelection.servers) {
+            restoreAutomationConfigs(root, state.serverIdMap)
+        } else {
+            emptyList()
+        }
+
+        // SNMP devices and Proxmox servers, with the hosts, before the alert rules about
+        // them (in functions of their own: this one is at the JVM's size limit for a method).
+        state.restoredDevices = if (closedSelection.servers) restoreDevices(root, state.tunnelIdMap) else RestoredDevices()
+
+        restoreBackupRules(root, closedSelection, state)
+        restoreBackupActiveAlerts(root, closedSelection, state)
+
+        // Alert history (in a function of its own: the restore lambda is at
+        // the JVM's method-size limit, and the alert lock below added to it).
+        state.importedHistory = if (closedSelection.alertHistory) {
+            restoreAlertHistory(root, state.serverIdMap, state.restoredDevices.subjects, state.activeAlertIdMap)
+        } else {
+            0
+        }
+
+        restoreBackupWolTargets(root, closedSelection, state)
+        restoreBackupTelnetHosts(root, closedSelection, state)
+        restoreBackupKubeClusters(root, closedSelection, state)
+        restoreBackupNetworkShares(root, closedSelection, state)
+        restoreBackupPortForwards(root, closedSelection, state)
+        restoreBackupSettings(root, closedSelection, state, crashLogsBefore)
+        restoreBackupHistory(root, closedSelection, state)
+        restoreBackupAutomation(root, closedSelection, state)
+
+        val imported = state.imported
+        val importedKeys = state.importedKeys
+        val importedProfiles = state.importedProfiles
+        val importedScripts = state.importedScripts
+        val importedRules = state.importedRules
+        val importedActiveAlerts = state.importedActiveAlerts
+        val importedHistory = state.importedHistory
+        val importedWol = state.importedWol
+        val importedTelnet = state.importedTelnet
+        val importedKube = state.importedKube
+        val restoredDevices = state.restoredDevices
+        val importedSessions = state.importedSessions
+        val importedStacks = state.importedStacks
+        val importedFleetRuns = state.importedFleetRuns
+        val importedMonitoring = state.importedMonitoring
+        val importedAssistantCalls = state.importedAssistantCalls
+        val importedGrants = state.importedGrants
+        val assistantRestored = state.assistantRestored
+        val importedNetworkShares = state.importedNetworkShares
+        val importedPortForwards = state.importedPortForwards
+        val importedSettings = state.importedSettings
+        val importedCrashLogs = state.importedCrashLogs
+        val automationForcedOff = state.automationForcedOff
+        val restoredLock = state.restoredLock
+        val skippedServersByLimit = state.skippedServersByLimit
+        val skippedKeysByLimit = state.skippedKeysByLimit
+        val skippedProfilesByLimit = state.skippedProfilesByLimit
+        val skippedHostKeysByLimit = state.skippedHostKeysByLimit
+        val skippedUnreferencedKeyNames = state.skippedUnreferencedKeyNames
+        val skippedUnreferencedProfileNames = state.skippedUnreferencedProfileNames
+        val dedupedGrantLabels = state.dedupedGrantLabels
+        val droppedGrantDescriptions = state.droppedGrantDescriptions
+        val assistantUnmappedHosts = state.assistantUnmappedHosts
+        val skippedExistingKeys = state.skippedExistingKeys
+        val skippedDivergentProfiles = state.skippedDivergentProfiles
+        val skippedExistingScripts = state.skippedExistingScripts
+        val skippedExistingWol = state.skippedExistingWol
+        val skippedDivergentTelnet = state.skippedDivergentTelnet
+        val skippedDivergentKube = state.skippedDivergentKube
+        val skippedDivergentShares = state.skippedDivergentShares
+        val automationConfigLines = state.automationConfigLines
+        val skippedExistingServers = state.skippedExistingServers
+
+        // Report any partial restore explicitly with its reason, so a backup that
+        // exceeds the free Play Store limit never silently drops servers, credentials,
+        // or pinned host keys without telling the user why.
+        val skippedParts = buildList {
+            if (skippedServersByLimit > 0) add("$skippedServersByLimit server(s)")
+            if (skippedKeysByLimit > 0) add("$skippedKeysByLimit key(s)")
+            if (skippedProfilesByLimit > 0) add("$skippedProfilesByLimit profile(s)")
+            if (skippedHostKeysByLimit > 0) add("$skippedHostKeysByLimit pinned host key(s)")
+        }
+        val skippedSuffix = if (skippedParts.isNotEmpty()) {
+            " Skipped ${skippedParts.joinToString(", ")} because the free Play Store build is " +
+                "limited to $freePlayStoreLimit item(s). Unlock OmniTerm to restore everything."
+        } else {
+            ""
+        }
+        val skippedUnreferencedSuffix = buildList {
+            if (skippedUnreferencedKeyNames.isNotEmpty()) {
+                add("${skippedUnreferencedKeyNames.size} key(s) not used by any restored host or share (${skippedUnreferencedKeyNames.joinToString(", ")})")
+            }
+            if (skippedUnreferencedProfileNames.isNotEmpty()) {
+                add("${skippedUnreferencedProfileNames.size} profile(s) not used by any restored host or share (${skippedUnreferencedProfileNames.joinToString(", ")})")
+            }
+        }.joinToString(", ").let { if (it.isEmpty()) "" else " Skipped $it. They were not restored." }
+        // Tokens this phone already had (kept, with their scope), tokens the backup
+        // carried that could not be pointed at a restored script or host, and the
+        // assistant hosts with no counterpart here: named, never silently dropped.
+        val automationReportSuffix = buildList {
+            if (dedupedGrantLabels.isNotEmpty()) {
+                add(
+                    "${dedupedGrantLabels.size} automation token(s) already on this phone " +
+                        "were kept as they are (${dedupedGrantLabels.joinToString(", ")})",
+                )
+            }
+            if (droppedGrantDescriptions.isNotEmpty()) {
+                add("Automation token(s) not restored: ${droppedGrantDescriptions.joinToString(", ")}")
+            }
+            if (assistantUnmappedHosts > 0) {
+                add(
+                    "The AI assistant's token refers to $assistantUnmappedHosts host(s) " +
+                        "that were not restored, so they were left out",
+                )
+            }
+        }.joinToString(". ").let { if (it.isEmpty()) "" else " $it." }
+        val skippedDivergentLines = skippedExistingKeys + skippedDivergentProfiles +
+            skippedExistingScripts + skippedExistingWol + skippedDivergentTelnet +
+            skippedDivergentKube + skippedDivergentShares + automationConfigLines +
+            restoredDevices.divergentLines
+        return Pair(
+            true,
+            "Restored $imported server(s), $importedKeys key(s), $importedProfiles profile(s), " +
+                "$importedScripts script(s), $importedRules rule(s), $importedActiveAlerts active alert(s), $importedHistory alert history, $importedWol WoL, " +
+                (if (importedTelnet > 0) "$importedTelnet Telnet connection(s), " else "") +
+                (if (importedKube > 0) "$importedKube Kubernetes cluster(s), " else "") +
+                (if (restoredDevices.snmp > 0) "${restoredDevices.snmp} SNMP device(s), " else "") +
+                (if (restoredDevices.proxmox > 0) "${restoredDevices.proxmox} Proxmox server(s), " else "") +
+                (if (importedSessions > 0) "$importedSessions tmux session(s), " else "") +
+                (if (importedStacks > 0) "$importedStacks Compose stack(s), " else "") +
+                (if (importedFleetRuns > 0) "$importedFleetRuns Fleet run(s), " else "") +
+                (if (importedMonitoring > 0) "$importedMonitoring monitoring point(s), " else "") +
+                (if (importedAssistantCalls > 0) "$importedAssistantCalls AI assistant call(s), " else "") +
+                (if (importedGrants > 0) "$importedGrants automation token(s), " else "") +
+                (if (assistantRestored) "the AI assistant's settings, " else "") +
+                "$importedNetworkShares share(s), $importedPortForwards tunnel(s), $importedSettings setting(s), $importedCrashLogs crash log(s)." +
+                when {
+                    automationForcedOff && assistantRestored -> " Automation and the AI assistant are off until you turn them on in Tools."
+                    automationForcedOff -> " Automation is off until you turn it on in Tools."
+                    assistantRestored -> " The AI assistant is off until you turn it on in Tools."
+                    else -> ""
+                } +
+                (if (restoredLock.isNotEmpty()) " App Lock now asks for the backup's PIN." else "") +
+                skippedSuffix +
+                skippedUnreferencedSuffix +
+                automationReportSuffix +
+                skippedExistingServers.joinToString(separator = "\n", prefix = if (skippedExistingServers.isEmpty()) "" else "\n") +
+                skippedDivergentLines.joinToString(separator = "\n", prefix = if (skippedDivergentLines.isEmpty()) "" else "\n"),
+        )
+    }
+
+    private suspend fun screenBackupRestoreSelection(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        state.backupProfiles = root.optJSONArray("credentialProfiles")?.let { rows ->
+            (0 until rows.length()).map { index ->
+                val row = rows.getJSONObject(index)
+                CredentialProfileEntity(
+                    id = row.optInt("id"), profileName = row.optString("profileName"),
+                    username = row.optString("username"), authType = row.optString("authType", "password"),
+                )
+            }
+        } ?: emptyList()
+        // A backup's tunnel is this phone's own when one here has the same name and
+        // configuration; restoring reuses it. Any other one the restore adds.
+        state.localTunnelsAtStart = repository.getAllTunnels()
+        val backupTunnelArr = root.optJSONArray("vpnTunnels") ?: org.json.JSONArray()
+        state.backupTunnels = (0 until backupTunnelArr.length()).map { backupTunnelArr.getJSONObject(it) }
+            .associateBy { it.optInt("id", 0) }
+
+        state.allowedKeyAliases = mutableSetOf<String>()
+        state.allowedProfileOldIds = mutableSetOf<Int>()
+        if (closedSelection.servers) {
+            val arr = root.optJSONArray("servers") ?: org.json.JSONArray()
+            var availableHostSlots = (hostLimit - repository.getAllServers().size).coerceAtLeast(0)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                if (!serverSelected(state, o, i)) continue
+                val nm = o.getString("name")
+                val allServersNow = repository.getAllServers()
+                val sameEndpoint = allServersNow.firstOrNull { sameServerEndpoint(state, it, o) }
+                if (sameEndpoint != null) {
+                    state.allowedKeyAliases.add(o.optString("authKeyAlias"))
+                    state.allowedKeyAliases.add(o.optString("proxyKeyAlias"))
+                    state.allowedProfileOldIds.add(o.optInt("authProfileId", 0))
+                    continue
+                }
+                // Host names are unique case-insensitively, trimmed (the editor's
+                // rule, saveUniqueServer): a backup host whose name is taken here by
+                // a different endpoint is skipped by the restore loop below, so it
+                // claims no slot and drags in no key or profile here either.
+                if (allServersNow.any { it.name.trim().equals(nm.trim(), ignoreCase = true) }) continue
+                // An incomplete proxy is likewise skipped below, never inserted.
+                if (com.jetsetslow.omniterm.data.HostCredentials.proxyProblem(
+                        o.optString("proxyType", "none"),
+                        o.optString("proxyHost", ""),
+                        o.optInt("proxyPort", 0),
+                    ) != null
+                ) {
+                    continue
+                }
+                if (availableHostSlots > 0) {
+                    availableHostSlots--
+                    state.allowedKeyAliases.add(o.optString("authKeyAlias"))
+                    state.allowedKeyAliases.add(o.optString("proxyKeyAlias"))
+                    state.allowedProfileOldIds.add(o.optInt("authProfileId", 0))
+                }
+            }
+        }
+        if (closedSelection.networkShares) {
+            val shareArr = root.optJSONArray("networkShares") ?: org.json.JSONArray()
+            for (i in 0 until shareArr.length()) {
+                val profileId = shareArr.getJSONObject(i).optInt("authProfileId", 0)
+                if (profileId != 0) state.allowedProfileOldIds.add(profileId)
+            }
+        }
+        state.profileArr = root.optJSONArray("credentialProfiles") ?: org.json.JSONArray()
+        for (i in 0 until state.profileArr.length()) {
+            val profile = state.profileArr.getJSONObject(i)
+            val oldId = profile.optInt("id", 0)
+            if ((closedSelection.servers || closedSelection.networkShares) && oldId !in state.allowedProfileOldIds) continue
+            state.allowedKeyAliases.add(profile.optString("keyAlias"))
+        }
+        state.allowedKeyAliases.remove("")
+    }
+
+    private suspend fun restoreBackupKeys(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        // Credential profiles saved here under a backup profile's name but with
+        // different credentials: skipped and named below, like divergent keys
+        // and scripts (deliberate taxonomy, changed from aborting the whole
+        // restore: one divergent profile must not lose every other section,
+        // and hosts naming it restore without that profile rather than with
+        // the local one's credentials silently substituted).
+        state.skippedDivergentProfiles = mutableListOf<String>()
+        val existingKeysByAlias = repository.getAllKeys().associateBy { it.alias }.toMutableMap()
+        state.existingProfiles = repository.getAllProfiles().associateBy { it.profileName }.toMutableMap()
+        state.availableCredSlots = (credentialProfileLimit - state.existingProfiles.size - existingKeysByAlias.size).coerceAtLeast(0)
+        // An alias the backup brings with different key material than the one saved
+        // here is skipped and named; an identical key is a silent skip.
+        state.skippedExistingKeys = mutableListOf<String>()
+
+        val keyArr = root.optJSONArray("sshKeys") ?: org.json.JSONArray()
+        state.importedKeys = 0
+        state.skippedKeysByLimit = 0
+        // Keys/profiles no restored host or share references are dropped below;
+        // they are named in the result instead of vanishing silently.
+        state.skippedUnreferencedKeyNames = mutableListOf<String>()
+        state.skippedUnreferencedProfileNames = mutableListOf<String>()
+        for (i in 0 until if (closedSelection.sshKeys) keyArr.length() else 0) {
+            val o = keyArr.getJSONObject(i)
+            val alias = o.getString("alias")
+            if ((closedSelection.servers || closedSelection.networkShares) && alias !in state.allowedKeyAliases) {
+                if (alias.isNotBlank()) state.skippedUnreferencedKeyNames.add(alias)
+                continue
+            }
+            val keyType = o.optString("keyType", "RSA")
+            val privateKey = o.optString("privateKey")
+            val publicKey = o.optString("publicKey")
+            // Only a certificate that still parses and fits the key comes back.
+            val certificate = runCatching {
+                SshKeyMaterial.checkedCertificate(
+                    o.optString("certificate"),
+                    SshKeyMaterial.publicBlob(privateKey, publicKey),
+                )
+            }.getOrDefault("")
+            val existingKey = existingKeysByAlias[alias]
+            if (existingKey != null) {
+                if (existingKey.keyType != keyType || existingKey.privateKey != privateKey ||
+                    existingKey.publicKey != publicKey || existingKey.certificate != certificate
+                ) {
+                    state.skippedExistingKeys.add(
+                        "Skipped key \"$alias\": a key with this alias but different material " +
+                            "is already saved here, and is unchanged.",
+                    )
+                }
+                continue
+            }
+            if (state.availableCredSlots <= 0) {
+                state.skippedKeysByLimit++
+                continue
+            }
+            val insertedKey = SshKeyEntity(
+                alias = alias,
+                keyType = keyType,
+                privateKey = privateKey,
+                publicKey = publicKey,
+                fingerprint = o.optString("fingerprint").ifBlank {
+                    SshWire.publicBlob(publicKey)?.let(SshWire::fingerprint)
+                        ?: keyMaterialFingerprint(privateKey)
+                },
+                certificate = certificate,
+            )
+            repository.insertKey(insertedKey)
+            existingKeysByAlias[alias] = insertedKey
+            state.importedKeys++
+            state.availableCredSlots--
+        }
+    }
+
+    private suspend fun restoreBackupProfiles(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        state.profileIdMap = mutableMapOf<Int, Int>()
+        state.importedProfiles = 0
+        state.skippedProfilesByLimit = 0
+        for (i in 0 until if (closedSelection.credentialProfiles) state.profileArr.length() else 0) {
+            val o = state.profileArr.getJSONObject(i)
+            val name = o.getString("profileName")
+            val oldId = o.optInt("id", 0)
+            val existing = state.existingProfiles[name]
+            if (existing != null) {
+                val sameProfile = existing.username == o.optString("username") &&
+                    existing.authType == o.optString("authType", "password") &&
+                    existing.keyAlias == jsonNullableString(o, "keyAlias") &&
+                    existing.password == jsonNullableString(o, "password")
+                if (!sameProfile) {
+                    // Skip and report (see skippedDivergentProfiles): the
+                    // backup's old id deliberately gets no mapping, so nothing
+                    // restored points at this phone's different credentials.
+                    // Divergence is checked BEFORE the unreferenced guard below: a divergent
+                    // profile is reported as divergent even when no restored host/share
+                    // references it — "unused" alone would hide that this phone holds
+                    // different credentials under the same name. Identical-but-unused
+                    // profiles still take the unused line. Never aborts the restore.
+                    state.skippedDivergentProfiles.add(
+                        "Skipped credential profile \"$name\": a profile with this name " +
+                            "but different credentials is already saved here, and is unchanged.",
+                    )
+                    continue
+                }
+            }
+            if ((closedSelection.servers || closedSelection.networkShares) && oldId != 0 && !state.allowedProfileOldIds.contains(oldId)) {
+                if (name.isNotBlank()) state.skippedUnreferencedProfileNames.add(name)
+                continue
+            }
+            if (existing != null) {
+                if (oldId != 0) state.profileIdMap[oldId] = existing.id
+                continue
+            }
+            if (state.availableCredSlots <= 0) {
+                state.skippedProfilesByLimit++
+                continue
+            }
+            val profile = CredentialProfileEntity(
+                profileName = name,
+                username = o.optString("username"),
+                authType = o.optString("authType", "password"),
+                password = jsonNullableString(o, "password"),
+                keyAlias = jsonNullableString(o, "keyAlias"),
+                groupName = o.optString("groupName", "General").ifBlank { "General" },
+            )
+            val newId = repository.insertProfile(
+                profile
+            ).toInt()
+            if (oldId != 0) state.profileIdMap[oldId] = newId
+            state.existingProfiles[name] = profile.copy(id = newId)
+            state.importedProfiles++
+            state.availableCredSlots--
+        }
+    }
+
+    private suspend fun restoreBackupTunnels(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        // VPN tunnels first, so restored hosts and shares point at them. One already here
+        // with the same name and configuration is reused; any other is added. Shares
+        // restored without their hosts bring only the tunnels they go through.
+        state.tunnelIdMap = mutableMapOf<Int, Int>()
+        val backupShareArr = root.optJSONArray("networkShares") ?: org.json.JSONArray()
+        val shareTunnelIds = if (closedSelection.networkShares) {
+            (0 until backupShareArr.length()).mapNotNullTo(HashSet()) { backupShareArr.getJSONObject(it).optInt("tunnelId", 0).takeIf { id -> id != 0 } }
+        } else emptySet()
+        if (closedSelection.servers || shareTunnelIds.isNotEmpty()) {
+            val takenNames = state.localTunnelsAtStart.map { it.name.lowercase() }.toMutableSet()
+            for ((oldTunnelId, o) in state.backupTunnels) {
+                if (!closedSelection.servers && oldTunnelId !in shareTunnelIds) continue
+                val tunnelName = o.optString("name").trim()
+                val tunnelConfig = o.optString("config")
+                val kind = o.optString("kind", TunnelKinds.WIREGUARD)
+                // A kind this version cannot run is left out: its hosts stay pointed at a
+                // missing tunnel, so they fail closed rather than go direct.
+                if (oldTunnelId == 0 || tunnelName.isEmpty() || tunnelConfig.isBlank() || kind !in TunnelKinds.ALL) continue
+                state.tunnelIdMap[oldTunnelId] = localTunnelLike(state, o)?.id ?: run {
+                    val freeName = generateSequence(1) { it + 1 }
+                        .map { n -> if (n == 1) tunnelName else "$tunnelName ($n)" }
+                        .first { it.lowercase() !in takenNames }
+                    takenNames += freeName.lowercase()
+                    // A tunnel the phone already has keeps its own Wi-Fi list; a new one takes the backup's.
+                    val directWifi = o.optJSONArray("directWifi")
+                        ?.let { names -> (0 until names.length()).map { names.optString(it) } }.orEmpty()
+                    repository.insertTunnel(
+                        TunnelEntity(name = freeName, kind = kind, config = tunnelConfig, directWifi = TunnelNetworks.stored(directWifi)),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun restoreBackupServers(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        val arr = root.optJSONArray("servers") ?: org.json.JSONArray()
+        // Maps backup server ids to restored ids so server-scoped records (alert rules,
+        // backup jobs) can be re-pointed even when the local ids differ.
+        state.serverIdMap = mutableMapOf<Int, Int>()
+        // Hosts whose servers were actually restored or already present locally — their
+        // pinned trust keys may be imported. Hosts skipped by the limit are excluded so
+        // restore never leaves orphaned trust entries for servers that don't exist.
+        val restoredHosts = mutableSetOf<Pair<String, Int>>()
+        state.imported = 0
+        state.skippedExistingServers = mutableListOf<String>()
+        state.skippedServersByLimit = 0
+        var availableHostSlots = (hostLimit - repository.getAllServers().size).coerceAtLeast(0)
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (!serverSelected(state, o, i)) continue
+            val nm = o.getString("name")
+            val oldId = o.optInt("id", 0)
+            val allServersNow = repository.getAllServers()
+            val existing = allServersNow.firstOrNull { sameServerEndpoint(state, it, o) }
+            if (existing != null) {
+                if (oldId != 0) state.serverIdMap[oldId] = existing.id
+                restoredHosts.add(existing.host to existing.port)
+                state.skippedExistingServers.add(
+                    "Skipped \"$nm\": " + duplicateServerMessage(existing.name).replaceFirstChar { it.lowercase() }
+                )
+                continue
+            }
+            // Host names are unique case-insensitively, trimmed — the editor's rule
+            // (saveUniqueServer), which a bare insertServer here bypassed, letting a
+            // case-variant duplicate slip in. Such a host is skipped and named, and
+            // its records do not remap (there is no restored row to point them at).
+            val nameClash = allServersNow.firstOrNull {
+                it.name.trim().equals(nm.trim(), ignoreCase = true)
+            }
+            if (nameClash != null) {
+                state.skippedExistingServers.add(
+                    "Skipped \"$nm\": a host named \"${nameClash.name}\" already exists here " +
+                        "with a different endpoint, and is unchanged.",
+                )
+                continue
+            }
+            if (!closedSelection.servers) continue
+            // An incomplete proxy would only fail at connect time; skip and name the
+            // host here instead of inserting a row that can never dial as configured.
+            val proxyProblem = com.jetsetslow.omniterm.data.HostCredentials.proxyProblem(
+                o.optString("proxyType", "none"),
+                o.optString("proxyHost", ""),
+                o.optInt("proxyPort", 0),
+            )
+            if (proxyProblem != null) {
+                state.skippedExistingServers.add(
+                    "Skipped \"$nm\": its proxy is incomplete ($proxyProblem), so it was not restored.",
+                )
+                continue
+            }
+            if (availableHostSlots <= 0) {
+                state.skippedServersByLimit++
+                continue
+            }
+            val oldProfileId = if (o.has("authProfileId") && !o.isNull("authProfileId")) o.optInt("authProfileId") else 0
+            val newId = repository.saveUniqueServer(
+                ServerEntity(
+                    name = nm, host = o.getString("host"), port = o.optInt("port", 22),
+                    username = o.optString("username"), groupName = o.optString("groupName", "Default"),
+                    serverColor = OmniColors.hostColorName(o.optString("serverColor", "Default")), authType = o.optString("authType", "password"),
+                    authKeyAlias = jsonNullableString(o, "authKeyAlias"),
+                    authPassword = jsonNullableString(o, "authPassword"),
+                    sudoPassword = o.optString("sudoPassword", ""),
+                    authProfileId = state.profileIdMap[oldProfileId],
+                    notes = o.optString("notes", ""), keepAlive = o.optInt("keepAlive", 30),
+                    sshCompression = o.optBoolean("sshCompression", false),
+                    persistentSession = o.optBoolean("persistentSession", false),
+                    agentForwarding = o.optBoolean("agentForwarding", false),
+                    proxyCommand = o.optString("proxyCommand", ""),
+                    proxyType = o.optString("proxyType", "none"),
+                    proxyHost = o.optString("proxyHost", ""),
+                    proxyPort = o.optInt("proxyPort", 0),
+                    proxyUser = o.optString("proxyUser", ""),
+                    proxyPassword = o.optString("proxyPassword", ""),
+                    proxyKeyAlias = o.optString("proxyKeyAlias", "").takeIf { it.isNotBlank() },
+                    status = "offline",
+                    // A host that went through a tunnel never goes direct after a
+                    // restore: without its tunnel it keeps a reference to none, so
+                    // it fails until the user picks one (or None).
+                    tunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { state.tunnelIdMap[it] ?: MISSING_TUNNEL_ID },
+                    tunnelHost = o.optString("tunnelHost", ""),
+                    tags = HostTags.format(HostTags.parse(o.optString("tags", ""))),
+                    tmuxControlMode = jsonNullableBoolean(o, "tmuxControlMode"),
+                    // Backups from before it was a choice: checked by itself, as then.
+                    autoRefresh = o.optBoolean("autoRefresh", true),
+                    inFleet = o.optBoolean("inFleet", true),
+                )
+            ).toInt()
+            if (oldId != 0) state.serverIdMap[oldId] = newId
+            restoredHosts.add(o.getString("host") to o.optInt("port", 22))
+            state.imported++
+            availableHostSlots--
+        }
+
+        // Saved Fleet targets, on the hosts restored or already here; the phone's
+        // own set of a name wins over the backup's.
+        if (closedSelection.servers) {
+            BackupFleetTargets.restore(
+                root.optJSONArray("fleetTargetSets"),
+                state.serverIdMap,
+                repository.fleetTargetSets().map { it.name },
+            ).forEach { repository.saveFleetTargetSet(it) }
+        }
+
+        // Pinned host keys travel with the servers (schema 3+). Only import keys for
+        // hosts actually restored (or already present) so a limited restore doesn't
+        // leave orphaned trust entries for skipped hosts. Existing pins still win, so a
+        // backup can never overwrite a key this device already verified. The import
+        // itself is deferred past the commit (pendingKnownHosts, above).
+        state.skippedHostKeysByLimit = 0
+        if (closedSelection.servers) {
+            root.optJSONObject("knownHosts")?.let { kh ->
+                val entries = mutableMapOf<String, String>()
+                kh.keys().forEach { k -> entries[k] = kh.optString(k) }
+                val kept = SshHostKeyTrust.filterEntriesForHosts(entries, restoredHosts)
+                state.skippedHostKeysByLimit = entries.size - kept.size
+                state.pendingKnownHosts = kept
+            }
+        }
+    }
+
+    private suspend fun restoreBackupScripts(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        // Quick scripts (dedup by category + name). The same name with a different
+        // command is skipped and named below; an identical script is a silent skip.
+        val existingScriptsByKey = repository.getAllScripts()
+            .associateBy { it.category to it.name }
+            .toMutableMap()
+        state.skippedExistingScripts = mutableListOf<String>()
+        // (category, name) keys whose backup script was skipped for a different
+        // command already saved here: binding a rule, runbook, grant or schedule
+        // to that local script would silently point it at a script the backup
+        // never named, so restoredScriptId refuses these keys below.
+        state.divergentScriptKeys = mutableSetOf<Pair<String, String>>()
+        val scriptArr = root.optJSONArray("quickScripts") ?: org.json.JSONArray()
+        state.importedScripts = 0
+        for (i in 0 until if (closedSelection.scripts) scriptArr.length() else 0) {
+            val o = scriptArr.getJSONObject(i)
+            val name = o.optString("name")
+            val category = o.optString("category", "General").ifBlank { "General" }
+            val scriptKey = category to name
+            if (name.isBlank()) continue
+            val existingScript = existingScriptsByKey[scriptKey]
+            if (existingScript != null) {
+                if (existingScript.command != o.optString("command")) {
+                    state.divergentScriptKeys.add(scriptKey)
+                    state.skippedExistingScripts.add(
+                        "Skipped script \"$name\": a script with this name but a different " +
+                            "command is already saved here, and is unchanged.",
+                    )
+                }
+                continue
+            }
+            val insertedScript = QuickScriptEntity(
+                emoji = o.optString("emoji", "LIN"), name = name, command = o.optString("command"),
+                color = o.optString("color", "cyan"), longRunning = o.optBoolean("longRunning", false),
+                category = category, sortOrder = o.optInt("sortOrder", 0),
+                availableForQuick = o.optBoolean("availableForQuick", category != "Fleet"),
+                availableForFleet = o.optBoolean("availableForFleet", category == "Fleet"),
+                targetOs = o.optString("targetOs", "Any").ifBlank { "Any" },
+                targetSystem = o.optString("targetSystem", "Any").ifBlank { "Any" },
+                notes = o.optString("notes", ""),
+                presetKey = o.optString("presetKey", "").ifBlank { null },
+            )
+            repository.insertScript(insertedScript)
+            existingScriptsByKey[scriptKey] = insertedScript
+            state.importedScripts++
+        }
+    }
+
+    private suspend fun restoreBackupRules(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        // Alert rules (re-point serverId; dedup by server+metric+threshold+window+target).
+        fun sameRule(rule: AlertRuleEntity, serverId: Int, metric: String, threshold: Float, window: String, target: String) =
+            rule.serverId == serverId && rule.metricName == metric && rule.thresholdValue == threshold &&
+                rule.triggerWindow == window && rule.target == target
+        val existingRuleKeys = repository.getAllRules()
+            .map { "${it.serverId}|${it.metricName}|${it.thresholdValue}|${it.triggerWindow}|${it.target}" }.toMutableSet()
+        val ruleArr = root.optJSONArray("alertRules") ?: org.json.JSONArray()
+        state.ruleIdMap = mutableMapOf<Int, Int>()
+        // A rule names its scripts by category and name (see buildBackupJson); the
+        // scripts above are restored first, so look them up on this device now.
+        state.scriptIdsByKey = repository.getAllScripts()
+            .groupBy { it.category to it.name }.mapValues { (_, same) -> same.minOf { it.id } }
+        state.importedRules = 0
+        for (i in 0 until if (closedSelection.alertRules) ruleArr.length() else 0) {
+            val o = ruleArr.getJSONObject(i)
+            val oldRuleId = o.optInt("id", 0)
+            val oldServerId = o.optInt("serverId", 0)
+            val mappedServerId = remapBackupServerId(oldServerId, state.serverIdMap, state.restoredDevices.subjects) ?: continue
+            val threshold = o.optDouble("thresholdValue", 0.0).toFloat()
+            // A window that does not parse would read as "now"; clamp it to the
+            // editor's minimum instead, as triggerWindowMs does when reading it.
+            // One that parses but is absurd (a corrupt or hostile backup naming
+            // a centuries-long window, which would never fire) is clamped to a
+            // sane maximum of 30 days ([MAX_TRIGGER_WINDOW_MINUTES]).
+            val windowMinutes = triggerWindowMinutes(o.optString("triggerWindow", "5m"))
+            val window = if (windowMinutes == null || windowMinutes < 0) {
+                "2m"
+            } else {
+                "${windowMinutes.coerceAtMost(MAX_TRIGGER_WINDOW_MINUTES)}m"
+            }
+            val metric = o.optString("metricName")
+            val target = if (metric == HostChecks.SCRIPT_CHECK) {
+                restoredScriptId(state, o.optJSONObject("targetScript"))?.toString().orEmpty()
+            } else {
+                o.optString("target", "")
+            }
+            val key = "$mappedServerId|$metric|$threshold|$window|$target"
+            if (key in existingRuleKeys) {
+                if (oldRuleId != 0) {
+                    repository.getAllRules().find { sameRule(it, mappedServerId, metric, threshold, window, target) }
+                        ?.let { state.ruleIdMap[oldRuleId] = it.id }
+                }
+                continue
+            }
+            repository.insertRule(
+                AlertRuleEntity(
+                    serverId = mappedServerId, metricName = metric,
+                    mountPoint = o.optString("mountPoint", "/"), thresholdValue = threshold,
+                    severity = o.optString("severity", "WARNING"), triggerWindow = window,
+                    enabled = restoredRuleEnabled(o.optBoolean("enabled", true), metric, mappedServerId),
+                    secret = o.optString("secret", "").substringBefore('\n'),
+                    notes = o.optString("notes", ""),
+                    presetKey = o.optString("presetKey", "").ifBlank { null },
+                    target = target,
+                    runbookScriptId = restoredScriptId(state, o.optJSONObject("runbookScript")),
+                    runbookNotify = RunNotify.of(o.optString("runbookNotify")),
+                    // A count a check cannot use (0, more than ten) comes back as one ping.
+                    pingCount = o.optInt("pingCount", 1).takeIf { EndpointChecks.pingCountProblem(it) == null } ?: 1,
+                )
+            )
+            repository.getAllRules().find { sameRule(it, mappedServerId, metric, threshold, window, target) }?.let { restoredRule ->
+                if (oldRuleId != 0) state.ruleIdMap[oldRuleId] = restoredRule.id
+            }
+            existingRuleKeys.add(key)
+            state.importedRules++
+        }
+    }
+
+    private suspend fun restoreBackupActiveAlerts(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        val existingActiveAlertsByKey = repository.getActiveAlerts()
+            .associateBy { "${it.ruleId}|${it.serverId}|${it.metricName}" }.toMutableMap()
+        state.activeAlertIdMap = mutableMapOf<Int, Int>()
+        val activeAlertArr = root.optJSONArray("activeAlerts") ?: org.json.JSONArray()
+        state.importedActiveAlerts = 0
+        for (i in 0 until if (closedSelection.activeAlerts) activeAlertArr.length() else 0) {
+            val o = activeAlertArr.getJSONObject(i)
+            val oldActiveAlertId = o.optInt("id", 0)
+            val oldServerId = o.optInt("serverId", 0)
+            val mappedServerId = remapBackupServerId(oldServerId, state.serverIdMap, state.restoredDevices.subjects) ?: continue
+            val mappedRuleId = state.ruleIdMap[o.optInt("ruleId", 0)] ?: continue
+            val metric = o.optString("metricName")
+            val key = "$mappedRuleId|$mappedServerId|$metric"
+            val existingAlert = existingActiveAlertsByKey[key]
+            if (existingAlert != null) {
+                if (oldActiveAlertId > 0) state.activeAlertIdMap[oldActiveAlertId] = existingAlert.id
+                continue
+            }
+            // Paused in the backup, it waits for a check here too. Not paused there, it
+            // pauses now when its host's auto refresh is off here, as if turned off here.
+            val pausedAt = o.optLong("pausedAt", 0L)
+            val resumedAt = o.optLong("resumedAt", 0L)
+            val hostPaused = mappedServerId > 0 && repository.getServerById(mappedServerId)?.autoRefresh == false
+            val restoredAlert = ActiveAlertEntity(
+                    ruleId = mappedRuleId, serverId = mappedServerId, metricName = metric,
+                    currentValue = o.optDouble("currentValue", 0.0).toFloat(),
+                    thresholdValue = o.optDouble("thresholdValue", 0.0).toFloat(),
+                    severity = o.optString("severity", "WARNING"),
+                    triggeredTime = o.optLong("triggeredTime", System.currentTimeMillis()),
+                    acknowledged = o.optBoolean("acknowledged", false),
+                    mutedUntil = o.optLong("mutedUntil", 0L),
+                    pausedAt = if (hostPaused && pausedAt <= resumedAt) System.currentTimeMillis() else pausedAt,
+                    resumedAt = resumedAt,
+                )
+            val newAlertId = repository.insertAlert(restoredAlert).toInt()
+            if (oldActiveAlertId > 0) state.activeAlertIdMap[oldActiveAlertId] = newAlertId
+            existingActiveAlertsByKey[key] = restoredAlert.copy(id = newAlertId)
+            state.importedActiveAlerts++
+        }
+    }
+
+    private suspend fun restoreBackupWolTargets(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        // Wake-on-LAN targets (dedup by MAC). The same MAC with a different SecureOn
+        // password is skipped and named below; the same password is a silent skip.
+        val existingWolByMac = repository.getAllWolTargets()
+            .associateBy { it.macAddress.lowercase() }
+            .toMutableMap()
+        state.skippedExistingWol = mutableListOf<String>()
+        val wolArr = root.optJSONArray("wolTargets") ?: org.json.JSONArray()
+        state.importedWol = 0
+        for (i in 0 until if (closedSelection.wolTargets) wolArr.length() else 0) {
+            val o = wolArr.getJSONObject(i)
+            val mac = o.optString("macAddress")
+            if (mac.isBlank()) continue
+            val secureOn = WakeOnLan.normalizeSecureOn(o.optString("secureOnPassword"))
+            val existingWol = existingWolByMac[mac.lowercase()]
+            if (existingWol != null) {
+                if (WakeOnLan.normalizeSecureOn(existingWol.secureOnPassword) != secureOn) {
+                    state.skippedExistingWol.add(
+                        "Skipped WoL \"${o.optString("name", "Target")}\": a target with this " +
+                            "MAC but a different SecureOn password is already saved here " +
+                            "(\"${existingWol.name}\"), and is unchanged.",
+                    )
+                }
+                continue
+            }
+            val insertedWol = WolTargetEntity(
+                name = o.optString("name", "Target"), macAddress = mac,
+                broadcastIp = o.optString("broadcastIp", "192.168.1.255"),
+                ipAddress = o.optString("ipAddress", ""),
+                port = o.optInt("port", 9), notes = o.optString("notes", ""),
+                lastWokenTime = o.optLong("lastWokenTime", 0L),
+                secureOnPassword = secureOn,
+            )
+            repository.insertWolTarget(insertedWol)
+            existingWolByMac[mac.lowercase()] = insertedWol
+            state.importedWol++
+        }
+    }
+
+    private suspend fun restoreBackupTelnetHosts(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        // Saved Telnet connections, with the hosts (dedup by address and port).
+        val existingTelnet = repository.getAllTelnetHosts()
+            .associateTo(mutableMapOf()) { "${it.host.lowercase(Locale.ROOT)}:${it.port}" to it }
+        state.skippedDivergentTelnet = mutableListOf<String>()
+        val telnetArr = root.optJSONArray("telnetHosts") ?: org.json.JSONArray()
+        state.importedTelnet = 0
+        for (i in 0 until if (closedSelection.servers) telnetArr.length() else 0) {
+            val o = telnetArr.getJSONObject(i)
+            val address = o.optString("host").trim()
+            val port = o.optInt("port", TelnetSession.DEFAULT_PORT)
+            if (address.isEmpty() || port !in 1..65535) continue
+            val telnetKey = "${address.lowercase(Locale.ROOT)}:$port"
+            val telnetName = o.optString("name").ifBlank { address }
+            val existingTelnetHost = existingTelnet[telnetKey]
+            if (existingTelnetHost != null) {
+                if (existingTelnetHost.name != telnetName) {
+                    state.skippedDivergentTelnet.add(
+                        "Skipped Telnet connection \"$telnetName\": a connection to $address:$port " +
+                            "named \"${existingTelnetHost.name}\" is already saved here, and is unchanged.",
+                    )
+                }
+                continue
+            }
+            val telnetHost = TelnetHostEntity(name = telnetName, host = address, port = port)
+            repository.insertTelnetHost(telnetHost)
+            existingTelnet[telnetKey] = telnetHost
+            state.importedTelnet++
+        }
+    }
+
+    private suspend fun restoreBackupKubeClusters(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        // Saved Kubernetes clusters, with the hosts (dedup by name and address).
+        val existingKube = repository.getAllKubeClusters()
+            .associateTo(mutableMapOf()) { "${it.name}|${it.server}" to it }
+        state.skippedDivergentKube = mutableListOf<String>()
+        val kubeArr = root.optJSONArray("kubeClusters") ?: org.json.JSONArray()
+        state.importedKube = 0
+        for (i in 0 until if (closedSelection.servers) kubeArr.length() else 0) {
+            val o = kubeArr.getJSONObject(i)
+            val name = o.optString("name").trim()
+            val server = o.optString("server").trim()
+            if (name.isEmpty() || !server.startsWith("https://")) continue
+            val cluster = KubeClusterEntity(
+                name = name,
+                server = server,
+                caPem = o.optString("caPem"),
+                clientCertPem = o.optString("clientCertPem"),
+                clientKeyPem = o.optString("clientKeyPem"),
+                token = o.optString("token"),
+                namespace = o.optString("namespace"),
+            )
+            val existingCluster = existingKube["$name|$server"]
+            if (existingCluster != null) {
+                if (existingCluster.copy(id = 0) != cluster) {
+                    state.skippedDivergentKube.add(
+                        "Skipped Kubernetes cluster \"$name\": a cluster with this name and " +
+                            "address but different settings is already saved here, and is unchanged.",
+                    )
+                }
+                continue
+            }
+            repository.insertKubeCluster(cluster)
+            existingKube["$name|$server"] = cluster
+            state.importedKube++
+        }
+    }
+
+    private suspend fun restoreBackupNetworkShares(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        // Network shares (dedup by endpoint + path; auth profile ids are re-pointed).
+        // shareIdMap tracks old id → restored/existing id so per-share settings
+        // (share_bookmarks_{id}) can follow their share, mirroring serverIdMap.
+        // The route is part of the key, as a host's is: a share saved here directly is not
+        // the backup's copy that goes through a tunnel, or the reverse.
+        val existingSharesByKey = repository.getAllNetworkShares()
+            .associateBy { "${it.protocol.uppercase(Locale.ROOT)}|${it.address.lowercase(Locale.ROOT)}|${it.port}|${it.sharePath.trim('/')}|${serverRoute(it.tunnelId, it.tunnelHost)}" }
+            .toMutableMap()
+        val existingShareKeys = existingSharesByKey.keys.toMutableSet()
+        state.skippedDivergentShares = mutableListOf<String>()
+        state.shareIdMap = mutableMapOf<Int, Int>()
+        val shareArr = root.optJSONArray("networkShares") ?: org.json.JSONArray()
+        state.importedNetworkShares = 0
+        for (i in 0 until if (closedSelection.networkShares) shareArr.length() else 0) {
+            val o = shareArr.getJSONObject(i)
+            val protocol = o.optString("protocol", "SMB").uppercase(Locale.ROOT)
+            val address = o.optString("address")
+            val port = o.optInt("port", defaultNetworkSharePort(protocol))
+            val sharePath = o.optString("sharePath", "").trim('/')
+            if (address.isBlank()) continue
+            val oldShareId = o.optInt("id", 0)
+            val key = "$protocol|${address.lowercase(Locale.ROOT)}|$port|$sharePath|${backupRoute(state, o)}"
+            // A tunnel the backup has but this phone could not restore stays named, so the
+            // share fails closed ("no longer exists") instead of going direct.
+            val shareTunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { state.tunnelIdMap[it] ?: MISSING_TUNNEL_ID }
+            val oldProfileId = o.optInt("authProfileId", 0)
+            val candidate = NetworkShareEntity(
+                name = o.optString("name", "$protocol $address"),
+                protocol = protocol,
+                address = address,
+                port = port,
+                sharePath = sharePath,
+                workgroup = o.optString("workgroup", ""),
+                username = o.optString("username", ""),
+                password = o.optString("password", ""),
+                authProfileId = state.profileIdMap[oldProfileId],
+                anonymous = o.optBoolean("anonymous", true),
+                // Old backups predate the flag; default from the same port
+                // heuristic the DB migration uses so behavior doesn't change.
+                useHttps = o.optBoolean("useHttps", protocol == "WEBDAV" && (port == 443 || port == 8443)),
+                notes = o.optString("notes", ""),
+                lastChecked = o.optLong("lastChecked", 0L),
+                lastStatus = o.optString("lastStatus", "unknown"),
+                tunnelId = shareTunnelId,
+                tunnelHost = if (shareTunnelId != null) o.optString("tunnelHost", "").trim() else "",
+            )
+            if (key in existingShareKeys) {
+                // Duplicate of a share we already have — its bookmarks re-point there.
+                // Different sign-in/connection settings are named, like divergent
+                // keys and scripts; the volatile last-checked/status fields and
+                // the display name are not divergence.
+                existingSharesByKey[key]?.let { existing ->
+                    if (oldShareId != 0) state.shareIdMap[oldShareId] = existing.id
+                    val divergent = existing.workgroup != candidate.workgroup ||
+                        existing.username != candidate.username ||
+                        existing.password != candidate.password ||
+                        existing.authProfileId != candidate.authProfileId ||
+                        existing.anonymous != candidate.anonymous ||
+                        existing.useHttps != candidate.useHttps
+                    if (divergent) {
+                        state.skippedDivergentShares.add(
+                            "Skipped share \"${candidate.name}\": a share at this address with different " +
+                                "sign-in or connection settings is already saved here, and is unchanged.",
+                        )
+                    }
+                }
+                continue
+            }
+            val newShareId = repository.insertNetworkShare(candidate)
+            if (oldShareId != 0) state.shareIdMap[oldShareId] = newShareId.toInt()
+            existingShareKeys.add(key)
+            existingSharesByKey[key] = candidate.copy(id = newShareId.toInt())
+            state.importedNetworkShares++
+        }
+    }
+
+    private suspend fun restoreBackupPortForwards(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        // Port-forward definitions follow their restored SSH host. They are never
+        // auto-started as part of restore: importing data must not open listeners or
+        // create remote forwards without a fresh user action on this device.
+        val existingTunnelKeys = repository.getAllPortForwards().mapTo(mutableSetOf()) {
+            "${it.serverId}|${it.kind}|${it.bindHost}|${it.bindPort}|${it.destHost}|${it.destPort}"
+        }
+        val portForwardArr = root.optJSONArray("portForwards") ?: org.json.JSONArray()
+        state.importedPortForwards = 0
+        for (i in 0 until if (closedSelection.portForwards) portForwardArr.length() else 0) {
+            val o = portForwardArr.getJSONObject(i)
+            val serverId = state.serverIdMap[o.optInt("serverId", 0)] ?: continue
+            val kind = o.optString("kind", "local")
+            if (kind !in setOf("local", "remote", "dynamic")) continue
+            val bindHost = o.optString("bindHost", "127.0.0.1").ifBlank { "127.0.0.1" }
+            val bindPort = o.optInt("bindPort", 0)
+            val destHost = o.optString("destHost", "")
+            val destPort = o.optInt("destPort", 0)
+            if (bindPort !in 1..65_535) continue
+            if (kind != "dynamic" && (destHost.isBlank() || destPort !in 1..65_535)) continue
+            val normalizedDestHost = if (kind == "dynamic") "" else destHost
+            val normalizedDestPort = if (kind == "dynamic") 0 else destPort
+            val key = "$serverId|$kind|$bindHost|$bindPort|$normalizedDestHost|$normalizedDestPort"
+            if (key in existingTunnelKeys) continue
+            repository.insertPortForward(
+                PortForwardEntity(
+                    serverId = serverId,
+                    name = o.optString("name", "Restored tunnel").take(120),
+                    kind = kind,
+                    bindHost = bindHost.take(255),
+                    bindPort = bindPort,
+                    destHost = normalizedDestHost.take(255),
+                    destPort = normalizedDestPort,
+                    autoStart = false,
+                )
+            )
+            existingTunnelKeys.add(key)
+            state.importedPortForwards++
+        }
+    }
+
+    private suspend fun restoreBackupSettings(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState, crashLogsBefore: List<CrashLog.Entry>) {
+        // App settings / config (overwrite by key — full restore of preferences).
+        val settingsObj = root.optJSONObject("settings")
+        state.importedSettings = 0
+        if (settingsObj != null && closedSelection.settings) {
+            // Defensive: never restore device-local settings even if an old backup carried them.
+            val it = settingsObj.keys()
+            // Per-endpoint settings are keyed by the OLD server/share id; re-point them
+            // to the restored id. If the owning endpoint wasn't restored, skip the
+            // setting entirely so we don't leave orphaned rows pointing at nothing.
+            val perServerPrefixes = listOf("sftp_bookmarks_")
+            val perSharePrefixes = listOf("share_bookmarks_")
+            while (it.hasNext()) {
+                val originalKey = it.next()
+                if (!settingGoesInBackups(originalKey) || originalKey in BackupAccess.APP_LOCK_SETTINGS) continue
+                var newKey = originalKey
+                val prefix = perServerPrefixes.firstOrNull { p -> originalKey.startsWith(p) }
+                if (prefix != null) {
+                    val oldSrvId = originalKey.removePrefix(prefix).toIntOrNull() ?: 0
+                    val mapped = state.serverIdMap[oldSrvId]
+                    if (oldSrvId != 0 && mapped == null) continue // owning server not restored
+                    if (mapped != null) newKey = "$prefix$mapped"
+                }
+                val sharePrefix = perSharePrefixes.firstOrNull { p -> originalKey.startsWith(p) }
+                if (sharePrefix != null) {
+                    val oldShareId = originalKey.removePrefix(sharePrefix).toIntOrNull() ?: 0
+                    val mapped = state.shareIdMap[oldShareId]
+                    if (mapped == null) continue // owning share not restored (or pre-id backup)
+                    newKey = "$sharePrefix$mapped"
+                }
+                repository.insertSetting(newKey, settingsObj.getString(originalKey))
+                state.importedSettings++
+            }
+        }
+        // App Lock comes back only to lock: a backup without one leaves this phone's lock.
+        state.restoredLock = if (closedSelection.settings) BackupAccess.appLockToRestore(settingsObj) else emptyMap()
+        state.restoredLock.forEach { (key, value) -> repository.insertSetting(key, value) }
+        state.importedSettings += state.restoredLock.size
+
+        // Backups strip pristine default alert rules, so a restored alert_presets=true
+        // needs its preset rows recreated or the toggle shows ON with no rules behind it.
+        if (repository.getSetting("alert_presets") == "true") {
+            seedMissingDefaultAlertRules()
+        }
+
+        // Crash logs (opt-in). Merged into the on-device history newest-first after
+        // the commit (pendingCrashLogs, above); deduped by timestamp so re-importing
+        // the same backup doesn't pile up duplicates. The count is previewed from
+        // the pre-restore snapshot, which is what the deferred merge starts from.
+        val crashArr = root.optJSONArray("crashLogs") ?: org.json.JSONArray()
+        state.importedCrashLogs = 0
+        if (closedSelection.crashLogs) {
+            val restored = (0 until crashArr.length()).mapNotNull { i ->
+                val o = crashArr.optJSONObject(i) ?: return@mapNotNull null
+                CrashLog.Entry(o.optLong("t"), o.optString("r"))
+            }
+            state.pendingCrashLogs = restored
+            state.importedCrashLogs = CrashLog.mergeableCount(crashLogsBefore, restored)
+        }
+    }
+
+    private suspend fun restoreBackupHistory(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        // History and device state. Sessions, stacks and monitoring follow their
+        // hosts. A Fleet run keeps a host that is not on this phone by its name,
+        // under an id no host here has, so "Use again" never picks another host.
+        state.importedSessions = 0
+        state.importedStacks = 0
+        if (closedSelection.servers) {
+            val namesById = repository.getAllServers().associate { it.id to it.name }
+            state.importedSessions = repository.restorePersistentSessions(
+                BackupHistory.sessionsFrom(root.optJSONArray("tmuxSessions")).mapNotNull { s ->
+                    val id = state.serverIdMap[s.serverId] ?: return@mapNotNull null
+                    s.copy(serverId = id, serverName = namesById[id] ?: s.serverName)
+                },
+            )
+            state.importedStacks = repository.restoreStacks(
+                BackupHistory.stacksFrom(root.optJSONArray("composeStacks"))
+                    .mapNotNull { s -> state.serverIdMap[s.serverId]?.let { s.copy(serverId = it) } },
+            )
+        }
+        state.importedMonitoring = 0
+        if (closedSelection.monitoringHistory) {
+            // Points this phone would prune at once are not worth adding.
+            val retentionDays = repository.getSetting("metrics_retention")?.toIntOrNull() ?: metricsRetentionDays
+            val cutoff = System.currentTimeMillis() - retentionDays * 24L * 60 * 60 * 1000
+            for ((oldId, points) in BackupHistory.monitoringFrom(root.optJSONArray("monitoringHistory"))) {
+                val id = state.serverIdMap[oldId] ?: continue
+                state.importedMonitoring += repository.restoreMetricHistory(id, points.filter { it.timestamp >= cutoff })
+            }
+        }
+        state.importedFleetRuns = if (!closedSelection.fleetHistory) 0 else repository.restoreFleetRuns(
+            BackupHistory.fleetRunsFrom(root.optJSONArray("fleetRuns")).map { (run, hosts) ->
+                // A host not on this phone matches none of its hosts; its attempts stay one host's.
+                val elsewhere = HashMap<Int, Int>()
+                run to hosts.map { h ->
+                    h.copy(serverId = state.serverIdMap[h.serverId] ?: elsewhere.getOrPut(h.serverId) { -(elsewhere.size + 1) })
+                }.distinctBy { it.serverId to it.attempt }
+            },
+        )
+        state.importedAssistantCalls = if (!closedSelection.assistantLog) 0 else {
+            repository.restoreMcpCalls(BackupHistory.assistantCallsFrom(root.optJSONArray("assistantCalls")))
+        }
+    }
+
+    private suspend fun restoreBackupAutomation(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
+        // Automation grants and the AI assistant's settings, pointed at this phone's
+        // scripts and hosts. Both come back switched off (user, Nov 9), so no other
+        // app or assistant gets in until the user turns them on here — whenever the
+        // backup carries the section and it was selected, even when every token it
+        // carries was already here: a token this phone already holds keeps working
+        // on this phone, so restoring its backup must still switch both off rather
+        // than leave a live token running under restored data. A backup whose
+        // automation section was not selected is different: it leaves this phone's
+        // switches, tokens and assistant exactly as they are, by the user's choice.
+        val automationObj = root.optJSONObject("automation")
+        state.importedGrants = 0
+        state.assistantRestored = false
+        state.automationForcedOff = false
+        state.dedupedGrantLabels = emptyList()
+        state.droppedGrantDescriptions = emptyList()
+        state.assistantUnmappedHosts = 0
+        if (closedSelection.automation && automationObj != null) {
+            val parsedGrants = BackupAccess.grantsFrom(automationObj, { restoredScriptId(state, it) }) { state.serverIdMap[it] }
+            val grantRestore = repository.restoreAutomationGrants(parsedGrants.grants)
+            state.importedGrants = grantRestore.added
+            state.dedupedGrantLabels = grantRestore.dedupedLabels
+            state.droppedGrantDescriptions = parsedGrants.dropped
+            repository.insertSetting(Automation.SETTING_ENABLED, "false")
+            repository.insertSetting(McpSettings.ENABLED, "false")
+            state.automationForcedOff = true
+            BackupAccess.assistantFrom(automationObj) { state.serverIdMap[it] }?.let { assistant ->
+                // An old token or tunnel of this phone's that the backup lacks goes too.
+                repository.deleteSetting(McpSettings.TOKEN_HASH)
+                repository.deleteSetting(McpSettings.TUNNEL_PORT)
+                assistant.settings.forEach { (key, value) -> repository.insertSetting(key, value) }
+                state.assistantUnmappedHosts = assistant.unmappedHosts
+                state.assistantRestored = true
+            }
+        }
+
+        // Fleet's schedules, paused like automation; the phone's own schedule of a name wins.
+        if (closedSelection.automation) {
+            BackupFleetSchedules.restore(
+                root.optJSONArray("fleetSchedules"),
+                { restoredScriptId(state, it) },
+                state.serverIdMap,
+                repository.fleetSchedules().map { it.name },
+            ).forEach { repository.saveFleetSchedule(it) }
+        }
+    }
+
     /** Restore from encrypted backup text. [onResult] gets (success, message). */
     fun restoreEncryptedBackup(
         envelopeText: String,
@@ -24783,7 +25975,9 @@ class AppViewModel @JvmOverloads constructor(
                         // partial restore with the database as the truth. The snapshots above are
                         // taken before the transaction, for the compensation a failed apply attempts.
                         var pendingKnownHosts: Map<String, String> = emptyMap()
+                        var knownHostsImportAttempted = false
                         var pendingCrashLogs: List<CrashLog.Entry> = emptyList()
+                        val txnState = BackupRestoreTxnState(selectedBackupServerIds)
                         try {
                         // Lock order: backupRestoreMutex (outer, above) before alertStateMutex
                         // (here) — the only place both are taken, and no alertStateMutex
@@ -24795,941 +25989,27 @@ class AppViewModel @JvmOverloads constructor(
                         // itself (Mutex is not reentrant).
                         alertStateMutex.withLock {
                         val txnResult = repository.inTransaction {
-                        fun serverSelected(o: org.json.JSONObject, index: Int): Boolean {
-                            if (selectedBackupServerIds == null) return true
-                            val oldId = o.optInt("id", 0).takeIf { it != 0 } ?: (index + 1)
-                            return oldId in selectedBackupServerIds
+                        restoreBackupInTransaction(root, closedSelection, txnState, crashLogsBefore)
                         }
-                        val backupProfiles = root.optJSONArray("credentialProfiles")?.let { rows ->
-                            (0 until rows.length()).map { index ->
-                                val row = rows.getJSONObject(index)
-                                CredentialProfileEntity(
-                                    id = row.optInt("id"), profileName = row.optString("profileName"),
-                                    username = row.optString("username"), authType = row.optString("authType", "password"),
-                                )
-                            }
-                        } ?: emptyList()
-                        // A backup's tunnel is this phone's own when one here has the same name and
-                        // configuration; restoring reuses it. Any other one the restore adds.
-                        val localTunnelsAtStart = repository.getAllTunnels()
-                        val backupTunnelArr = root.optJSONArray("vpnTunnels") ?: org.json.JSONArray()
-                        val backupTunnels = (0 until backupTunnelArr.length()).map { backupTunnelArr.getJSONObject(it) }
-                            .associateBy { it.optInt("id", 0) }
-                        fun localTunnelLike(backupTunnel: org.json.JSONObject): TunnelEntity? = localTunnelsAtStart.firstOrNull {
-                            it.name.equals(backupTunnel.optString("name").trim(), ignoreCase = true) && it.config == backupTunnel.optString("config")
-                        }
-                        // A backup host's route in this phone's terms, so a host saved here directly is
-                        // not mistaken for the backup's copy that goes through a tunnel, or the reverse.
-                        fun backupRoute(backup: org.json.JSONObject): String {
-                            val oldTunnelId = backup.optInt("tunnelId", 0).takeIf { it != 0 } ?: return serverRoute(null, "")
-                            val local = backupTunnels[oldTunnelId]?.let(::localTunnelLike)
-                            return if (local != null) serverRoute(local.id, backup.optString("tunnelHost")) else "restored-tunnel:$oldTunnelId"
-                        }
-
-                        suspend fun sameServerEndpoint(existing: ServerEntity, backup: org.json.JSONObject): Boolean {
-                            val candidate = ServerEntity(
-                                name = backup.optString("name"), host = backup.optString("host"),
-                                port = backup.optInt("port", 22), username = backup.optString("username"),
-                                authType = backup.optString("authType", "password"),
-                                authProfileId = backup.optInt("authProfileId", 0),
-                            )
-                            val incoming = com.jetsetslow.omniterm.data.serverIdentity(candidate, backupProfiles)?.copy(route = backupRoute(backup))
-                            return incoming != null && incoming == com.jetsetslow.omniterm.data.serverIdentity(existing, repository.getAllProfiles())
-                        }
-
-                        val allowedKeyAliases = mutableSetOf<String>()
-                        val allowedProfileOldIds = mutableSetOf<Int>()
-                        if (closedSelection.servers) {
-                            val arr = root.optJSONArray("servers") ?: org.json.JSONArray()
-                            var availableHostSlots = (hostLimit - repository.getAllServers().size).coerceAtLeast(0)
-                            for (i in 0 until arr.length()) {
-                                val o = arr.getJSONObject(i)
-                                if (!serverSelected(o, i)) continue
-                                val nm = o.getString("name")
-                                val allServersNow = repository.getAllServers()
-                                val sameEndpoint = allServersNow.firstOrNull { sameServerEndpoint(it, o) }
-                                if (sameEndpoint != null) {
-                                    allowedKeyAliases.add(o.optString("authKeyAlias"))
-                                    allowedKeyAliases.add(o.optString("proxyKeyAlias"))
-                                    allowedProfileOldIds.add(o.optInt("authProfileId", 0))
-                                    continue
-                                }
-                                // Host names are unique case-insensitively, trimmed (the editor's
-                                // rule, saveUniqueServer): a backup host whose name is taken here by
-                                // a different endpoint is skipped by the restore loop below, so it
-                                // claims no slot and drags in no key or profile here either.
-                                if (allServersNow.any { it.name.trim().equals(nm.trim(), ignoreCase = true) }) continue
-                                // An incomplete proxy is likewise skipped below, never inserted.
-                                if (com.jetsetslow.omniterm.data.HostCredentials.proxyProblem(
-                                        o.optString("proxyType", "none"),
-                                        o.optString("proxyHost", ""),
-                                        o.optInt("proxyPort", 0),
-                                    ) != null
-                                ) {
-                                    continue
-                                }
-                                if (availableHostSlots > 0) {
-                                    availableHostSlots--
-                                    allowedKeyAliases.add(o.optString("authKeyAlias"))
-                                    allowedKeyAliases.add(o.optString("proxyKeyAlias"))
-                                    allowedProfileOldIds.add(o.optInt("authProfileId", 0))
-                                }
-                            }
-                        }
-                        if (closedSelection.networkShares) {
-                            val shareArr = root.optJSONArray("networkShares") ?: org.json.JSONArray()
-                            for (i in 0 until shareArr.length()) {
-                                val profileId = shareArr.getJSONObject(i).optInt("authProfileId", 0)
-                                if (profileId != 0) allowedProfileOldIds.add(profileId)
-                            }
-                        }
-                        val profileArr = root.optJSONArray("credentialProfiles") ?: org.json.JSONArray()
-                        for (i in 0 until profileArr.length()) {
-                            val profile = profileArr.getJSONObject(i)
-                            val oldId = profile.optInt("id", 0)
-                            if ((closedSelection.servers || closedSelection.networkShares) && oldId !in allowedProfileOldIds) continue
-                            allowedKeyAliases.add(profile.optString("keyAlias"))
-                        }
-                        allowedKeyAliases.remove("")
-
-                        val existingKeysByAlias = repository.getAllKeys().associateBy { it.alias }.toMutableMap()
-                        val existingProfiles = repository.getAllProfiles().associateBy { it.profileName }.toMutableMap()
-                        var availableCredSlots = (credentialProfileLimit - existingProfiles.size - existingKeysByAlias.size).coerceAtLeast(0)
-                        // An alias the backup brings with different key material than the one saved
-                        // here is skipped and named; an identical key is a silent skip.
-                        val skippedExistingKeys = mutableListOf<String>()
-
-                        val keyArr = root.optJSONArray("sshKeys") ?: org.json.JSONArray()
-                        var importedKeys = 0
-                        var skippedKeysByLimit = 0
-                        // Keys/profiles no restored host or share references are dropped below;
-                        // they are named in the result instead of vanishing silently.
-                        val skippedUnreferencedKeyNames = mutableListOf<String>()
-                        val skippedUnreferencedProfileNames = mutableListOf<String>()
-                        for (i in 0 until if (closedSelection.sshKeys) keyArr.length() else 0) {
-                            val o = keyArr.getJSONObject(i)
-                            val alias = o.getString("alias")
-                            if ((closedSelection.servers || closedSelection.networkShares) && alias !in allowedKeyAliases) {
-                                if (alias.isNotBlank()) skippedUnreferencedKeyNames.add(alias)
-                                continue
-                            }
-                            val keyType = o.optString("keyType", "RSA")
-                            val privateKey = o.optString("privateKey")
-                            val publicKey = o.optString("publicKey")
-                            // Only a certificate that still parses and fits the key comes back.
-                            val certificate = runCatching {
-                                SshKeyMaterial.checkedCertificate(
-                                    o.optString("certificate"),
-                                    SshKeyMaterial.publicBlob(privateKey, publicKey),
-                                )
-                            }.getOrDefault("")
-                            val existingKey = existingKeysByAlias[alias]
-                            if (existingKey != null) {
-                                if (existingKey.keyType != keyType || existingKey.privateKey != privateKey ||
-                                    existingKey.publicKey != publicKey || existingKey.certificate != certificate
-                                ) {
-                                    skippedExistingKeys.add(
-                                        "Skipped key \"$alias\": a key with this alias but different material " +
-                                            "is already saved here, and is unchanged.",
-                                    )
-                                }
-                                continue
-                            }
-                            if (availableCredSlots <= 0) {
-                                skippedKeysByLimit++
-                                continue
-                            }
-                            val insertedKey = SshKeyEntity(
-                                alias = alias,
-                                keyType = keyType,
-                                privateKey = privateKey,
-                                publicKey = publicKey,
-                                fingerprint = o.optString("fingerprint").ifBlank {
-                                    SshWire.publicBlob(publicKey)?.let(SshWire::fingerprint)
-                                        ?: keyMaterialFingerprint(privateKey)
-                                },
-                                certificate = certificate,
-                            )
-                            repository.insertKey(insertedKey)
-                            existingKeysByAlias[alias] = insertedKey
-                            importedKeys++
-                            availableCredSlots--
-                        }
-
-                        val profileIdMap = mutableMapOf<Int, Int>()
-                        var importedProfiles = 0
-                        var skippedProfilesByLimit = 0
-                        for (i in 0 until if (closedSelection.credentialProfiles) profileArr.length() else 0) {
-                            val o = profileArr.getJSONObject(i)
-                            val name = o.getString("profileName")
-                            val oldId = o.optInt("id", 0)
-                            if ((closedSelection.servers || closedSelection.networkShares) && oldId != 0 && !allowedProfileOldIds.contains(oldId)) {
-                                if (name.isNotBlank()) skippedUnreferencedProfileNames.add(name)
-                                continue
-                            }
-                            val existing = existingProfiles[name]
-                            if (existing != null) {
-                                require(
-                                    existing.username == o.optString("username") &&
-                                        existing.authType == o.optString("authType", "password") &&
-                                        existing.keyAlias == jsonNullableString(o, "keyAlias") &&
-                                        existing.password == jsonNullableString(o, "password")
-                                ) {
-                                    "Credential profile '$name' already exists with different credentials."
-                                }
-                                if (oldId != 0) profileIdMap[oldId] = existing.id
-                                continue
-                            }
-                            if (availableCredSlots <= 0) {
-                                skippedProfilesByLimit++
-                                continue
-                            }
-                            val profile = CredentialProfileEntity(
-                                profileName = name,
-                                username = o.optString("username"),
-                                authType = o.optString("authType", "password"),
-                                password = jsonNullableString(o, "password"),
-                                keyAlias = jsonNullableString(o, "keyAlias"),
-                                groupName = o.optString("groupName", "General").ifBlank { "General" },
-                            )
-                            val newId = repository.insertProfile(
-                                profile
-                            ).toInt()
-                            if (oldId != 0) profileIdMap[oldId] = newId
-                            existingProfiles[name] = profile.copy(id = newId)
-                            importedProfiles++
-                            availableCredSlots--
-                        }
-
-                        // VPN tunnels first, so restored hosts and shares point at them. One already here
-                        // with the same name and configuration is reused; any other is added. Shares
-                        // restored without their hosts bring only the tunnels they go through.
-                        val tunnelIdMap = mutableMapOf<Int, Int>()
-                        val backupShareArr = root.optJSONArray("networkShares") ?: org.json.JSONArray()
-                        val shareTunnelIds = if (closedSelection.networkShares) {
-                            (0 until backupShareArr.length()).mapNotNullTo(HashSet()) { backupShareArr.getJSONObject(it).optInt("tunnelId", 0).takeIf { id -> id != 0 } }
-                        } else emptySet()
-                        if (closedSelection.servers || shareTunnelIds.isNotEmpty()) {
-                            val takenNames = localTunnelsAtStart.map { it.name.lowercase() }.toMutableSet()
-                            for ((oldTunnelId, o) in backupTunnels) {
-                                if (!closedSelection.servers && oldTunnelId !in shareTunnelIds) continue
-                                val tunnelName = o.optString("name").trim()
-                                val tunnelConfig = o.optString("config")
-                                val kind = o.optString("kind", TunnelKinds.WIREGUARD)
-                                // A kind this version cannot run is left out: its hosts stay pointed at a
-                                // missing tunnel, so they fail closed rather than go direct.
-                                if (oldTunnelId == 0 || tunnelName.isEmpty() || tunnelConfig.isBlank() || kind !in TunnelKinds.ALL) continue
-                                tunnelIdMap[oldTunnelId] = localTunnelLike(o)?.id ?: run {
-                                    val freeName = generateSequence(1) { it + 1 }
-                                        .map { n -> if (n == 1) tunnelName else "$tunnelName ($n)" }
-                                        .first { it.lowercase() !in takenNames }
-                                    takenNames += freeName.lowercase()
-                                    // A tunnel the phone already has keeps its own Wi-Fi list; a new one takes the backup's.
-                                    val directWifi = o.optJSONArray("directWifi")
-                                        ?.let { names -> (0 until names.length()).map { names.optString(it) } }.orEmpty()
-                                    repository.insertTunnel(
-                                        TunnelEntity(name = freeName, kind = kind, config = tunnelConfig, directWifi = TunnelNetworks.stored(directWifi)),
-                                    )
-                                }
-                            }
-                        }
-
-                        val arr = root.optJSONArray("servers") ?: org.json.JSONArray()
-                        // Maps backup server ids to restored ids so server-scoped records (alert rules,
-                        // backup jobs) can be re-pointed even when the local ids differ.
-                        val serverIdMap = mutableMapOf<Int, Int>()
-                        // Hosts whose servers were actually restored or already present locally — their
-                        // pinned trust keys may be imported. Hosts skipped by the limit are excluded so
-                        // restore never leaves orphaned trust entries for servers that don't exist.
-                        val restoredHosts = mutableSetOf<Pair<String, Int>>()
-                        var imported = 0
-                        val skippedExistingServers = mutableListOf<String>()
-                        var skippedServersByLimit = 0
-                        var availableHostSlots = (hostLimit - repository.getAllServers().size).coerceAtLeast(0)
-                        for (i in 0 until arr.length()) {
-                            val o = arr.getJSONObject(i)
-                            if (!serverSelected(o, i)) continue
-                            val nm = o.getString("name")
-                            val oldId = o.optInt("id", 0)
-                            val allServersNow = repository.getAllServers()
-                            val existing = allServersNow.firstOrNull { sameServerEndpoint(it, o) }
-                            if (existing != null) {
-                                if (oldId != 0) serverIdMap[oldId] = existing.id
-                                restoredHosts.add(existing.host to existing.port)
-                                skippedExistingServers.add(
-                                    "Skipped \"$nm\": " + duplicateServerMessage(existing.name).replaceFirstChar { it.lowercase() }
-                                )
-                                continue
-                            }
-                            // Host names are unique case-insensitively, trimmed — the editor's rule
-                            // (saveUniqueServer), which a bare insertServer here bypassed, letting a
-                            // case-variant duplicate slip in. Such a host is skipped and named, and
-                            // its records do not remap (there is no restored row to point them at).
-                            val nameClash = allServersNow.firstOrNull {
-                                it.name.trim().equals(nm.trim(), ignoreCase = true)
-                            }
-                            if (nameClash != null) {
-                                skippedExistingServers.add(
-                                    "Skipped \"$nm\": a host named \"${nameClash.name}\" already exists here " +
-                                        "with a different endpoint, and is unchanged.",
-                                )
-                                continue
-                            }
-                            if (!closedSelection.servers) continue
-                            // An incomplete proxy would only fail at connect time; skip and name the
-                            // host here instead of inserting a row that can never dial as configured.
-                            val proxyProblem = com.jetsetslow.omniterm.data.HostCredentials.proxyProblem(
-                                o.optString("proxyType", "none"),
-                                o.optString("proxyHost", ""),
-                                o.optInt("proxyPort", 0),
-                            )
-                            if (proxyProblem != null) {
-                                skippedExistingServers.add(
-                                    "Skipped \"$nm\": its proxy is incomplete ($proxyProblem), so it was not restored.",
-                                )
-                                continue
-                            }
-                            if (availableHostSlots <= 0) {
-                                skippedServersByLimit++
-                                continue
-                            }
-                            val oldProfileId = if (o.has("authProfileId") && !o.isNull("authProfileId")) o.optInt("authProfileId") else 0
-                            val newId = repository.saveUniqueServer(
-                                ServerEntity(
-                                    name = nm, host = o.getString("host"), port = o.optInt("port", 22),
-                                    username = o.optString("username"), groupName = o.optString("groupName", "Default"),
-                                    serverColor = OmniColors.hostColorName(o.optString("serverColor", "Default")), authType = o.optString("authType", "password"),
-                                    authKeyAlias = jsonNullableString(o, "authKeyAlias"),
-                                    authPassword = jsonNullableString(o, "authPassword"),
-                                    sudoPassword = o.optString("sudoPassword", ""),
-                                    authProfileId = profileIdMap[oldProfileId],
-                                    notes = o.optString("notes", ""), keepAlive = o.optInt("keepAlive", 30),
-                                    sshCompression = o.optBoolean("sshCompression", false),
-                                    persistentSession = o.optBoolean("persistentSession", false),
-                                    agentForwarding = o.optBoolean("agentForwarding", false),
-                                    proxyCommand = o.optString("proxyCommand", ""),
-                                    proxyType = o.optString("proxyType", "none"),
-                                    proxyHost = o.optString("proxyHost", ""),
-                                    proxyPort = o.optInt("proxyPort", 0),
-                                    proxyUser = o.optString("proxyUser", ""),
-                                    proxyPassword = o.optString("proxyPassword", ""),
-                                    proxyKeyAlias = o.optString("proxyKeyAlias", "").takeIf { it.isNotBlank() },
-                                    status = "offline",
-                                    // A host that went through a tunnel never goes direct after a
-                                    // restore: without its tunnel it keeps a reference to none, so
-                                    // it fails until the user picks one (or None).
-                                    tunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { tunnelIdMap[it] ?: MISSING_TUNNEL_ID },
-                                    tunnelHost = o.optString("tunnelHost", ""),
-                                    tags = HostTags.format(HostTags.parse(o.optString("tags", ""))),
-                                    tmuxControlMode = jsonNullableBoolean(o, "tmuxControlMode"),
-                                    // Backups from before it was a choice: checked by itself, as then.
-                                    autoRefresh = o.optBoolean("autoRefresh", true),
-                                    inFleet = o.optBoolean("inFleet", true),
-                                )
-                            ).toInt()
-                            if (oldId != 0) serverIdMap[oldId] = newId
-                            restoredHosts.add(o.getString("host") to o.optInt("port", 22))
-                            imported++
-                            availableHostSlots--
-                        }
-
-                        // Saved Fleet targets, on the hosts restored or already here; the phone's
-                        // own set of a name wins over the backup's.
-                        if (closedSelection.servers) {
-                            BackupFleetTargets.restore(
-                                root.optJSONArray("fleetTargetSets"),
-                                serverIdMap,
-                                repository.fleetTargetSets().map { it.name },
-                            ).forEach { repository.saveFleetTargetSet(it) }
-                        }
-
-                        // Pinned host keys travel with the servers (schema 3+). Only import keys for
-                        // hosts actually restored (or already present) so a limited restore doesn't
-                        // leave orphaned trust entries for skipped hosts. Existing pins still win, so a
-                        // backup can never overwrite a key this device already verified. The import
-                        // itself is deferred past the commit (pendingKnownHosts, above).
-                        var skippedHostKeysByLimit = 0
-                        if (closedSelection.servers) {
-                            root.optJSONObject("knownHosts")?.let { kh ->
-                                val entries = mutableMapOf<String, String>()
-                                kh.keys().forEach { k -> entries[k] = kh.optString(k) }
-                                val kept = SshHostKeyTrust.filterEntriesForHosts(entries, restoredHosts)
-                                skippedHostKeysByLimit = entries.size - kept.size
-                                pendingKnownHosts = kept
-                            }
-                        }
-
-                        // Quick scripts (dedup by category + name). The same name with a different
-                        // command is skipped and named below; an identical script is a silent skip.
-                        val existingScriptsByKey = repository.getAllScripts()
-                            .associateBy { it.category to it.name }
-                            .toMutableMap()
-                        val skippedExistingScripts = mutableListOf<String>()
-                        val scriptArr = root.optJSONArray("quickScripts") ?: org.json.JSONArray()
-                        var importedScripts = 0
-                        for (i in 0 until if (closedSelection.scripts) scriptArr.length() else 0) {
-                            val o = scriptArr.getJSONObject(i)
-                            val name = o.optString("name")
-                            val category = o.optString("category", "General").ifBlank { "General" }
-                            val scriptKey = category to name
-                            if (name.isBlank()) continue
-                            val existingScript = existingScriptsByKey[scriptKey]
-                            if (existingScript != null) {
-                                if (existingScript.command != o.optString("command")) {
-                                    skippedExistingScripts.add(
-                                        "Skipped script \"$name\": a script with this name but a different " +
-                                            "command is already saved here, and is unchanged.",
-                                    )
-                                }
-                                continue
-                            }
-                            val insertedScript = QuickScriptEntity(
-                                emoji = o.optString("emoji", "LIN"), name = name, command = o.optString("command"),
-                                color = o.optString("color", "cyan"), longRunning = o.optBoolean("longRunning", false),
-                                category = category, sortOrder = o.optInt("sortOrder", 0),
-                                availableForQuick = o.optBoolean("availableForQuick", category != "Fleet"),
-                                availableForFleet = o.optBoolean("availableForFleet", category == "Fleet"),
-                                targetOs = o.optString("targetOs", "Any").ifBlank { "Any" },
-                                targetSystem = o.optString("targetSystem", "Any").ifBlank { "Any" },
-                                notes = o.optString("notes", ""),
-                                presetKey = o.optString("presetKey", "").ifBlank { null },
-                            )
-                            repository.insertScript(insertedScript)
-                            existingScriptsByKey[scriptKey] = insertedScript
-                            importedScripts++
-                        }
-
-                        // Ansible playbooks and Terraform configs, with their control hosts
-                        // (in a function of its own: this restore method has hit the JVM limit).
-                        if (closedSelection.servers) restoreAutomationConfigs(root, serverIdMap)
-
-                        // SNMP devices and Proxmox servers, with the hosts, before the alert rules about
-                        // them (in functions of their own: this one is at the JVM's size limit for a method).
-                        val restoredDevices = if (closedSelection.servers) restoreDevices(root, tunnelIdMap) else RestoredDevices()
-
-                        // Alert rules (re-point serverId; dedup by server+metric+threshold+window+target).
-                        fun sameRule(rule: AlertRuleEntity, serverId: Int, metric: String, threshold: Float, window: String, target: String) =
-                            rule.serverId == serverId && rule.metricName == metric && rule.thresholdValue == threshold &&
-                                rule.triggerWindow == window && rule.target == target
-                        val existingRuleKeys = repository.getAllRules()
-                            .map { "${it.serverId}|${it.metricName}|${it.thresholdValue}|${it.triggerWindow}|${it.target}" }.toMutableSet()
-                        val ruleArr = root.optJSONArray("alertRules") ?: org.json.JSONArray()
-                        val ruleIdMap = mutableMapOf<Int, Int>()
-                        // A rule names its scripts by category and name (see buildBackupJson); the
-                        // scripts above are restored first, so look them up on this device now.
-                        val scriptIdsByKey = repository.getAllScripts()
-                            .groupBy { it.category to it.name }.mapValues { (_, same) -> same.minOf { it.id } }
-                        fun restoredScriptId(ref: org.json.JSONObject?): Int? = ref?.let {
-                            scriptIdsByKey[it.optString("category", "General").ifBlank { "General" } to it.optString("name")]
-                        }
-                        var importedRules = 0
-                        for (i in 0 until if (closedSelection.alertRules) ruleArr.length() else 0) {
-                            val o = ruleArr.getJSONObject(i)
-                            val oldRuleId = o.optInt("id", 0)
-                            val oldServerId = o.optInt("serverId", 0)
-                            val mappedServerId = remapBackupServerId(oldServerId, serverIdMap, restoredDevices.subjects) ?: continue
-                            val threshold = o.optDouble("thresholdValue", 0.0).toFloat()
-                            // A window that does not parse would read as "now"; clamp it to the
-                            // editor's minimum instead, as triggerWindowMs does when reading it.
-                            // One that parses but is absurd (a corrupt or hostile backup naming
-                            // a centuries-long window, which would never fire) is clamped to a
-                            // sane maximum of 30 days ([MAX_TRIGGER_WINDOW_MINUTES]).
-                            val windowMinutes = triggerWindowMinutes(o.optString("triggerWindow", "5m"))
-                            val window = if (windowMinutes == null || windowMinutes < 0) {
-                                "2m"
-                            } else {
-                                "${windowMinutes.coerceAtMost(MAX_TRIGGER_WINDOW_MINUTES)}m"
-                            }
-                            val metric = o.optString("metricName")
-                            val target = if (metric == HostChecks.SCRIPT_CHECK) {
-                                restoredScriptId(o.optJSONObject("targetScript"))?.toString().orEmpty()
-                            } else {
-                                o.optString("target", "")
-                            }
-                            val key = "$mappedServerId|$metric|$threshold|$window|$target"
-                            if (key in existingRuleKeys) {
-                                if (oldRuleId != 0) {
-                                    repository.getAllRules().find { sameRule(it, mappedServerId, metric, threshold, window, target) }
-                                        ?.let { ruleIdMap[oldRuleId] = it.id }
-                                }
-                                continue
-                            }
-                            repository.insertRule(
-                                AlertRuleEntity(
-                                    serverId = mappedServerId, metricName = metric,
-                                    mountPoint = o.optString("mountPoint", "/"), thresholdValue = threshold,
-                                    severity = o.optString("severity", "WARNING"), triggerWindow = window,
-                                    enabled = restoredRuleEnabled(o.optBoolean("enabled", true), metric, mappedServerId),
-                                    secret = o.optString("secret", "").substringBefore('\n'),
-                                    notes = o.optString("notes", ""),
-                                    presetKey = o.optString("presetKey", "").ifBlank { null },
-                                    target = target,
-                                    runbookScriptId = restoredScriptId(o.optJSONObject("runbookScript")),
-                                    runbookNotify = RunNotify.of(o.optString("runbookNotify")),
-                                    // A count a check cannot use (0, more than ten) comes back as one ping.
-                                    pingCount = o.optInt("pingCount", 1).takeIf { EndpointChecks.pingCountProblem(it) == null } ?: 1,
-                                )
-                            )
-                            repository.getAllRules().find { sameRule(it, mappedServerId, metric, threshold, window, target) }?.let { restoredRule ->
-                                if (oldRuleId != 0) ruleIdMap[oldRuleId] = restoredRule.id
-                            }
-                            existingRuleKeys.add(key)
-                            importedRules++
-                        }
-
-                        val existingActiveAlertsByKey = repository.getActiveAlerts()
-                            .associateBy { "${it.ruleId}|${it.serverId}|${it.metricName}" }.toMutableMap()
-                        val activeAlertIdMap = mutableMapOf<Int, Int>()
-                        val activeAlertArr = root.optJSONArray("activeAlerts") ?: org.json.JSONArray()
-                        var importedActiveAlerts = 0
-                        for (i in 0 until if (closedSelection.activeAlerts) activeAlertArr.length() else 0) {
-                            val o = activeAlertArr.getJSONObject(i)
-                            val oldActiveAlertId = o.optInt("id", 0)
-                            val oldServerId = o.optInt("serverId", 0)
-                            val mappedServerId = remapBackupServerId(oldServerId, serverIdMap, restoredDevices.subjects) ?: continue
-                            val mappedRuleId = ruleIdMap[o.optInt("ruleId", 0)] ?: continue
-                            val metric = o.optString("metricName")
-                            val key = "$mappedRuleId|$mappedServerId|$metric"
-                            val existingAlert = existingActiveAlertsByKey[key]
-                            if (existingAlert != null) {
-                                if (oldActiveAlertId > 0) activeAlertIdMap[oldActiveAlertId] = existingAlert.id
-                                continue
-                            }
-                            // Paused in the backup, it waits for a check here too. Not paused there, it
-                            // pauses now when its host's auto refresh is off here, as if turned off here.
-                            val pausedAt = o.optLong("pausedAt", 0L)
-                            val resumedAt = o.optLong("resumedAt", 0L)
-                            val hostPaused = mappedServerId > 0 && repository.getServerById(mappedServerId)?.autoRefresh == false
-                            val restoredAlert = ActiveAlertEntity(
-                                    ruleId = mappedRuleId, serverId = mappedServerId, metricName = metric,
-                                    currentValue = o.optDouble("currentValue", 0.0).toFloat(),
-                                    thresholdValue = o.optDouble("thresholdValue", 0.0).toFloat(),
-                                    severity = o.optString("severity", "WARNING"),
-                                    triggeredTime = o.optLong("triggeredTime", System.currentTimeMillis()),
-                                    acknowledged = o.optBoolean("acknowledged", false),
-                                    mutedUntil = o.optLong("mutedUntil", 0L),
-                                    pausedAt = if (hostPaused && pausedAt <= resumedAt) System.currentTimeMillis() else pausedAt,
-                                    resumedAt = resumedAt,
-                                )
-                            val newAlertId = repository.insertAlert(restoredAlert).toInt()
-                            if (oldActiveAlertId > 0) activeAlertIdMap[oldActiveAlertId] = newAlertId
-                            existingActiveAlertsByKey[key] = restoredAlert.copy(id = newAlertId)
-                            importedActiveAlerts++
-                        }
-
-                        // Alert history (in a function of its own: the restore lambda is at
-                        // the JVM's method-size limit, and the alert lock below added to it).
-                        val importedHistory = if (closedSelection.alertHistory) {
-                            restoreAlertHistory(root, serverIdMap, restoredDevices.subjects, activeAlertIdMap)
-                        } else {
-                            0
-                        }
-
-                        // Wake-on-LAN targets (dedup by MAC). The same MAC with a different SecureOn
-                        // password is skipped and named below; the same password is a silent skip.
-                        val existingWolByMac = repository.getAllWolTargets()
-                            .associateBy { it.macAddress.lowercase() }
-                            .toMutableMap()
-                        val skippedExistingWol = mutableListOf<String>()
-                        val wolArr = root.optJSONArray("wolTargets") ?: org.json.JSONArray()
-                        var importedWol = 0
-                        for (i in 0 until if (closedSelection.wolTargets) wolArr.length() else 0) {
-                            val o = wolArr.getJSONObject(i)
-                            val mac = o.optString("macAddress")
-                            if (mac.isBlank()) continue
-                            val secureOn = WakeOnLan.normalizeSecureOn(o.optString("secureOnPassword"))
-                            val existingWol = existingWolByMac[mac.lowercase()]
-                            if (existingWol != null) {
-                                if (WakeOnLan.normalizeSecureOn(existingWol.secureOnPassword) != secureOn) {
-                                    skippedExistingWol.add(
-                                        "Skipped WoL \"${o.optString("name", "Target")}\": a target with this " +
-                                            "MAC but a different SecureOn password is already saved here " +
-                                            "(\"${existingWol.name}\"), and is unchanged.",
-                                    )
-                                }
-                                continue
-                            }
-                            val insertedWol = WolTargetEntity(
-                                name = o.optString("name", "Target"), macAddress = mac,
-                                broadcastIp = o.optString("broadcastIp", "192.168.1.255"),
-                                ipAddress = o.optString("ipAddress", ""),
-                                port = o.optInt("port", 9), notes = o.optString("notes", ""),
-                                lastWokenTime = o.optLong("lastWokenTime", 0L),
-                                secureOnPassword = secureOn,
-                            )
-                            repository.insertWolTarget(insertedWol)
-                            existingWolByMac[mac.lowercase()] = insertedWol
-                            importedWol++
-                        }
-
-                        // Saved Telnet connections, with the hosts (dedup by address and port).
-                        val existingTelnet = repository.getAllTelnetHosts().mapTo(mutableSetOf()) { "${it.host.lowercase(Locale.ROOT)}:${it.port}" }
-                        val telnetArr = root.optJSONArray("telnetHosts") ?: org.json.JSONArray()
-                        var importedTelnet = 0
-                        for (i in 0 until if (closedSelection.servers) telnetArr.length() else 0) {
-                            val o = telnetArr.getJSONObject(i)
-                            val address = o.optString("host").trim()
-                            val port = o.optInt("port", TelnetSession.DEFAULT_PORT)
-                            if (address.isEmpty() || port !in 1..65535) continue
-                            if (!existingTelnet.add("${address.lowercase(Locale.ROOT)}:$port")) continue
-                            repository.insertTelnetHost(TelnetHostEntity(name = o.optString("name").ifBlank { address }, host = address, port = port))
-                            importedTelnet++
-                        }
-
-                        // Saved Kubernetes clusters, with the hosts (dedup by name and address).
-                        val existingKube = repository.getAllKubeClusters().mapTo(mutableSetOf()) { "${it.name}|${it.server}" }
-                        val kubeArr = root.optJSONArray("kubeClusters") ?: org.json.JSONArray()
-                        var importedKube = 0
-                        for (i in 0 until if (closedSelection.servers) kubeArr.length() else 0) {
-                            val o = kubeArr.getJSONObject(i)
-                            val name = o.optString("name").trim()
-                            val server = o.optString("server").trim()
-                            if (name.isEmpty() || !server.startsWith("https://")) continue
-                            if (!existingKube.add("$name|$server")) continue
-                            repository.insertKubeCluster(
-                                KubeClusterEntity(
-                                    name = name,
-                                    server = server,
-                                    caPem = o.optString("caPem"),
-                                    clientCertPem = o.optString("clientCertPem"),
-                                    clientKeyPem = o.optString("clientKeyPem"),
-                                    token = o.optString("token"),
-                                    namespace = o.optString("namespace"),
-                                ),
-                            )
-                            importedKube++
-                        }
-
-
-                        // Network shares (dedup by endpoint + path; auth profile ids are re-pointed).
-                        // shareIdMap tracks old id → restored/existing id so per-share settings
-                        // (share_bookmarks_{id}) can follow their share, mirroring serverIdMap.
-                        // The route is part of the key, as a host's is: a share saved here directly is not
-                        // the backup's copy that goes through a tunnel, or the reverse.
-                        val existingSharesByKey = repository.getAllNetworkShares()
-                            .associateBy { "${it.protocol.uppercase(Locale.ROOT)}|${it.address.lowercase(Locale.ROOT)}|${it.port}|${it.sharePath.trim('/')}|${serverRoute(it.tunnelId, it.tunnelHost)}" }
-                            .toMutableMap()
-                        val existingShareKeys = existingSharesByKey.keys.toMutableSet()
-                        val shareIdMap = mutableMapOf<Int, Int>()
-                        val shareArr = root.optJSONArray("networkShares") ?: org.json.JSONArray()
-                        var importedNetworkShares = 0
-                        for (i in 0 until if (closedSelection.networkShares) shareArr.length() else 0) {
-                            val o = shareArr.getJSONObject(i)
-                            val protocol = o.optString("protocol", "SMB").uppercase(Locale.ROOT)
-                            val address = o.optString("address")
-                            val port = o.optInt("port", defaultNetworkSharePort(protocol))
-                            val sharePath = o.optString("sharePath", "").trim('/')
-                            if (address.isBlank()) continue
-                            val oldShareId = o.optInt("id", 0)
-                            val key = "$protocol|${address.lowercase(Locale.ROOT)}|$port|$sharePath|${backupRoute(o)}"
-                            // A tunnel the backup has but this phone could not restore stays named, so the
-                            // share fails closed ("no longer exists") instead of going direct.
-                            val shareTunnelId = o.optInt("tunnelId", 0).takeIf { it != 0 }?.let { tunnelIdMap[it] ?: MISSING_TUNNEL_ID }
-                            if (key in existingShareKeys) {
-                                // Duplicate of a share we already have — its bookmarks re-point there.
-                                existingSharesByKey[key]?.let { if (oldShareId != 0) shareIdMap[oldShareId] = it.id }
-                                continue
-                            }
-                            val oldProfileId = o.optInt("authProfileId", 0)
-                            val newShareId = repository.insertNetworkShare(
-                                NetworkShareEntity(
-                                    name = o.optString("name", "$protocol $address"),
-                                    protocol = protocol,
-                                    address = address,
-                                    port = port,
-                                    sharePath = sharePath,
-                                    workgroup = o.optString("workgroup", ""),
-                                    username = o.optString("username", ""),
-                                    password = o.optString("password", ""),
-                                    authProfileId = profileIdMap[oldProfileId],
-                                    anonymous = o.optBoolean("anonymous", true),
-                                    // Old backups predate the flag; default from the same port
-                                    // heuristic the DB migration uses so behavior doesn't change.
-                                    useHttps = o.optBoolean("useHttps", protocol == "WEBDAV" && (port == 443 || port == 8443)),
-                                    notes = o.optString("notes", ""),
-                                    lastChecked = o.optLong("lastChecked", 0L),
-                                    lastStatus = o.optString("lastStatus", "unknown"),
-                                    tunnelId = shareTunnelId,
-                                    tunnelHost = if (shareTunnelId != null) o.optString("tunnelHost", "").trim() else "",
-                                )
-                            )
-                            if (oldShareId != 0) shareIdMap[oldShareId] = newShareId.toInt()
-                            existingShareKeys.add(key)
-                            importedNetworkShares++
-                        }
-
-                        // Port-forward definitions follow their restored SSH host. They are never
-                        // auto-started as part of restore: importing data must not open listeners or
-                        // create remote forwards without a fresh user action on this device.
-                        val existingTunnelKeys = repository.getAllPortForwards().mapTo(mutableSetOf()) {
-                            "${it.serverId}|${it.kind}|${it.bindHost}|${it.bindPort}|${it.destHost}|${it.destPort}"
-                        }
-                        val portForwardArr = root.optJSONArray("portForwards") ?: org.json.JSONArray()
-                        var importedPortForwards = 0
-                        for (i in 0 until if (closedSelection.portForwards) portForwardArr.length() else 0) {
-                            val o = portForwardArr.getJSONObject(i)
-                            val serverId = serverIdMap[o.optInt("serverId", 0)] ?: continue
-                            val kind = o.optString("kind", "local")
-                            if (kind !in setOf("local", "remote", "dynamic")) continue
-                            val bindHost = o.optString("bindHost", "127.0.0.1").ifBlank { "127.0.0.1" }
-                            val bindPort = o.optInt("bindPort", 0)
-                            val destHost = o.optString("destHost", "")
-                            val destPort = o.optInt("destPort", 0)
-                            if (bindPort !in 1..65_535) continue
-                            if (kind != "dynamic" && (destHost.isBlank() || destPort !in 1..65_535)) continue
-                            val normalizedDestHost = if (kind == "dynamic") "" else destHost
-                            val normalizedDestPort = if (kind == "dynamic") 0 else destPort
-                            val key = "$serverId|$kind|$bindHost|$bindPort|$normalizedDestHost|$normalizedDestPort"
-                            if (key in existingTunnelKeys) continue
-                            repository.insertPortForward(
-                                PortForwardEntity(
-                                    serverId = serverId,
-                                    name = o.optString("name", "Restored tunnel").take(120),
-                                    kind = kind,
-                                    bindHost = bindHost.take(255),
-                                    bindPort = bindPort,
-                                    destHost = normalizedDestHost.take(255),
-                                    destPort = normalizedDestPort,
-                                    autoStart = false,
-                                )
-                            )
-                            existingTunnelKeys.add(key)
-                            importedPortForwards++
-                        }
-
-                        // App settings / config (overwrite by key — full restore of preferences).
-                        val settingsObj = root.optJSONObject("settings")
-                        var importedSettings = 0
-                        if (settingsObj != null && closedSelection.settings) {
-                            // Defensive: never restore device-local settings even if an old backup carried them.
-                            val it = settingsObj.keys()
-                            // Per-endpoint settings are keyed by the OLD server/share id; re-point them
-                            // to the restored id. If the owning endpoint wasn't restored, skip the
-                            // setting entirely so we don't leave orphaned rows pointing at nothing.
-                            val perServerPrefixes = listOf("sftp_bookmarks_")
-                            val perSharePrefixes = listOf("share_bookmarks_")
-                            while (it.hasNext()) {
-                                val originalKey = it.next()
-                                if (!settingGoesInBackups(originalKey) || originalKey in BackupAccess.APP_LOCK_SETTINGS) continue
-                                var newKey = originalKey
-                                val prefix = perServerPrefixes.firstOrNull { p -> originalKey.startsWith(p) }
-                                if (prefix != null) {
-                                    val oldSrvId = originalKey.removePrefix(prefix).toIntOrNull() ?: 0
-                                    val mapped = serverIdMap[oldSrvId]
-                                    if (oldSrvId != 0 && mapped == null) continue // owning server not restored
-                                    if (mapped != null) newKey = "$prefix$mapped"
-                                }
-                                val sharePrefix = perSharePrefixes.firstOrNull { p -> originalKey.startsWith(p) }
-                                if (sharePrefix != null) {
-                                    val oldShareId = originalKey.removePrefix(sharePrefix).toIntOrNull() ?: 0
-                                    val mapped = shareIdMap[oldShareId]
-                                    if (mapped == null) continue // owning share not restored (or pre-id backup)
-                                    newKey = "$sharePrefix$mapped"
-                                }
-                                repository.insertSetting(newKey, settingsObj.getString(originalKey))
-                                importedSettings++
-                            }
-                        }
-                        // App Lock comes back only to lock: a backup without one leaves this phone's lock.
-                        val restoredLock = if (closedSelection.settings) BackupAccess.appLockToRestore(settingsObj) else emptyMap()
-                        restoredLock.forEach { (key, value) -> repository.insertSetting(key, value) }
-                        importedSettings += restoredLock.size
+                        pendingKnownHosts = txnState.pendingKnownHosts
+                        pendingCrashLogs = txnState.pendingCrashLogs
                         // Handed to the code after the commit, which engages the lock at once.
-                        restoredLockSettings = restoredLock
-
-                        // Backups strip pristine default alert rules, so a restored alert_presets=true
-                        // needs its preset rows recreated or the toggle shows ON with no rules behind it.
-                        if (repository.getSetting("alert_presets") == "true") {
-                            seedMissingDefaultAlertRules()
-                        }
-
-                        // Crash logs (opt-in). Merged into the on-device history newest-first after
-                        // the commit (pendingCrashLogs, above); deduped by timestamp so re-importing
-                        // the same backup doesn't pile up duplicates. The count is previewed from
-                        // the pre-restore snapshot, which is what the deferred merge starts from.
-                        val crashArr = root.optJSONArray("crashLogs") ?: org.json.JSONArray()
-                        var importedCrashLogs = 0
-                        if (closedSelection.crashLogs) {
-                            val restored = (0 until crashArr.length()).mapNotNull { i ->
-                                val o = crashArr.optJSONObject(i) ?: return@mapNotNull null
-                                CrashLog.Entry(o.optLong("t"), o.optString("r"))
-                            }
-                            pendingCrashLogs = restored
-                            importedCrashLogs = CrashLog.mergeableCount(crashLogsBefore, restored)
-                        }
-
-                        // History and device state. Sessions, stacks and monitoring follow their
-                        // hosts. A Fleet run keeps a host that is not on this phone by its name,
-                        // under an id no host here has, so "Use again" never picks another host.
-                        var importedSessions = 0
-                        var importedStacks = 0
-                        if (closedSelection.servers) {
-                            val namesById = repository.getAllServers().associate { it.id to it.name }
-                            importedSessions = repository.restorePersistentSessions(
-                                BackupHistory.sessionsFrom(root.optJSONArray("tmuxSessions")).mapNotNull { s ->
-                                    val id = serverIdMap[s.serverId] ?: return@mapNotNull null
-                                    s.copy(serverId = id, serverName = namesById[id] ?: s.serverName)
-                                },
-                            )
-                            importedStacks = repository.restoreStacks(
-                                BackupHistory.stacksFrom(root.optJSONArray("composeStacks"))
-                                    .mapNotNull { s -> serverIdMap[s.serverId]?.let { s.copy(serverId = it) } },
-                            )
-                        }
-                        var importedMonitoring = 0
-                        if (closedSelection.monitoringHistory) {
-                            // Points this phone would prune at once are not worth adding.
-                            val retentionDays = repository.getSetting("metrics_retention")?.toIntOrNull() ?: metricsRetentionDays
-                            val cutoff = System.currentTimeMillis() - retentionDays * 24L * 60 * 60 * 1000
-                            for ((oldId, points) in BackupHistory.monitoringFrom(root.optJSONArray("monitoringHistory"))) {
-                                val id = serverIdMap[oldId] ?: continue
-                                importedMonitoring += repository.restoreMetricHistory(id, points.filter { it.timestamp >= cutoff })
-                            }
-                        }
-                        val importedFleetRuns = if (!closedSelection.fleetHistory) 0 else repository.restoreFleetRuns(
-                            BackupHistory.fleetRunsFrom(root.optJSONArray("fleetRuns")).map { (run, hosts) ->
-                                // A host not on this phone matches none of its hosts; its attempts stay one host's.
-                                val elsewhere = HashMap<Int, Int>()
-                                run to hosts.map { h ->
-                                    h.copy(serverId = serverIdMap[h.serverId] ?: elsewhere.getOrPut(h.serverId) { -(elsewhere.size + 1) })
-                                }.distinctBy { it.serverId to it.attempt }
-                            },
-                        )
-                        val importedAssistantCalls = if (!closedSelection.assistantLog) 0 else {
-                            repository.restoreMcpCalls(BackupHistory.assistantCallsFrom(root.optJSONArray("assistantCalls")))
-                        }
-
-                        // Automation grants and the AI assistant's settings, pointed at this phone's
-                        // scripts and hosts. Both come back switched off (user, Nov 9), so no other
-                        // app or assistant gets in until the user turns them on here — whenever the
-                        // backup carries the section and it was selected, even when every token it
-                        // carries was already here: a token this phone already holds keeps working
-                        // on this phone, so restoring its backup must still switch both off rather
-                        // than leave a live token running under restored data. A backup whose
-                        // automation section was not selected is different: it leaves this phone's
-                        // switches, tokens and assistant exactly as they are, by the user's choice.
-                        val automationObj = root.optJSONObject("automation")
-                        var importedGrants = 0
-                        var assistantRestored = false
-                        var automationForcedOff = false
-                        var dedupedGrantLabels: List<String> = emptyList()
-                        var droppedGrantDescriptions: List<String> = emptyList()
-                        var assistantUnmappedHosts = 0
-                        if (closedSelection.automation && automationObj != null) {
-                            val parsedGrants = BackupAccess.grantsFrom(automationObj, ::restoredScriptId) { serverIdMap[it] }
-                            val grantRestore = repository.restoreAutomationGrants(parsedGrants.grants)
-                            importedGrants = grantRestore.added
-                            dedupedGrantLabels = grantRestore.dedupedLabels
-                            droppedGrantDescriptions = parsedGrants.dropped
-                            repository.insertSetting(Automation.SETTING_ENABLED, "false")
-                            repository.insertSetting(McpSettings.ENABLED, "false")
-                            automationForcedOff = true
-                            BackupAccess.assistantFrom(automationObj) { serverIdMap[it] }?.let { assistant ->
-                                // An old token or tunnel of this phone's that the backup lacks goes too.
-                                repository.deleteSetting(McpSettings.TOKEN_HASH)
-                                repository.deleteSetting(McpSettings.TUNNEL_PORT)
-                                assistant.settings.forEach { (key, value) -> repository.insertSetting(key, value) }
-                                assistantUnmappedHosts = assistant.unmappedHosts
-                                assistantRestored = true
-                            }
-                        }
-
-                        // Fleet's schedules, paused like automation; the phone's own schedule of a name wins.
-                        if (closedSelection.automation) {
-                            BackupFleetSchedules.restore(
-                                root.optJSONArray("fleetSchedules"),
-                                ::restoredScriptId,
-                                serverIdMap,
-                                repository.fleetSchedules().map { it.name },
-                            ).forEach { repository.saveFleetSchedule(it) }
-                        }
-
-                        // Report any partial restore explicitly with its reason, so a backup that
-                        // exceeds the free Play Store limit never silently drops servers, credentials,
-                        // or pinned host keys without telling the user why.
-                        val skippedParts = buildList {
-                            if (skippedServersByLimit > 0) add("$skippedServersByLimit server(s)")
-                            if (skippedKeysByLimit > 0) add("$skippedKeysByLimit key(s)")
-                            if (skippedProfilesByLimit > 0) add("$skippedProfilesByLimit profile(s)")
-                            if (skippedHostKeysByLimit > 0) add("$skippedHostKeysByLimit pinned host key(s)")
-                        }
-                        val skippedSuffix = if (skippedParts.isNotEmpty()) {
-                            " Skipped ${skippedParts.joinToString(", ")} because the free Play Store build is " +
-                                "limited to $freePlayStoreLimit item(s). Unlock OmniTerm to restore everything."
-                        } else {
-                            ""
-                        }
-                        val skippedUnreferencedSuffix = buildList {
-                            if (skippedUnreferencedKeyNames.isNotEmpty()) {
-                                add("${skippedUnreferencedKeyNames.size} key(s) not used by any restored host or share (${skippedUnreferencedKeyNames.joinToString(", ")})")
-                            }
-                            if (skippedUnreferencedProfileNames.isNotEmpty()) {
-                                add("${skippedUnreferencedProfileNames.size} profile(s) not used by any restored host or share (${skippedUnreferencedProfileNames.joinToString(", ")})")
-                            }
-                        }.joinToString(", ").let { if (it.isEmpty()) "" else " Skipped $it. They were not restored." }
-                        // Tokens this phone already had (kept, with their scope), tokens the backup
-                        // carried that could not be pointed at a restored script or host, and the
-                        // assistant hosts with no counterpart here: named, never silently dropped.
-                        val automationReportSuffix = buildList {
-                            if (dedupedGrantLabels.isNotEmpty()) {
-                                add(
-                                    "${dedupedGrantLabels.size} automation token(s) already on this phone " +
-                                        "were kept as they are (${dedupedGrantLabels.joinToString(", ")})",
-                                )
-                            }
-                            if (droppedGrantDescriptions.isNotEmpty()) {
-                                add("Automation token(s) not restored: ${droppedGrantDescriptions.joinToString(", ")}")
-                            }
-                            if (assistantUnmappedHosts > 0) {
-                                add(
-                                    "The AI assistant's token refers to $assistantUnmappedHosts host(s) " +
-                                        "that were not restored, so they were left out",
-                                )
-                            }
-                        }.joinToString(". ").let { if (it.isEmpty()) "" else " $it." }
-                        val skippedDivergentLines = skippedExistingKeys + skippedExistingScripts + skippedExistingWol
-                        Pair(
-                            true,
-                            "Restored $imported server(s), $importedKeys key(s), $importedProfiles profile(s), " +
-                                "$importedScripts script(s), $importedRules rule(s), $importedActiveAlerts active alert(s), $importedHistory alert history, $importedWol WoL, " +
-                                (if (importedTelnet > 0) "$importedTelnet Telnet connection(s), " else "") +
-                                (if (importedKube > 0) "$importedKube Kubernetes cluster(s), " else "") +
-                                (if (restoredDevices.snmp > 0) "${restoredDevices.snmp} SNMP device(s), " else "") +
-                                (if (restoredDevices.proxmox > 0) "${restoredDevices.proxmox} Proxmox server(s), " else "") +
-                                (if (importedSessions > 0) "$importedSessions tmux session(s), " else "") +
-                                (if (importedStacks > 0) "$importedStacks Compose stack(s), " else "") +
-                                (if (importedFleetRuns > 0) "$importedFleetRuns Fleet run(s), " else "") +
-                                (if (importedMonitoring > 0) "$importedMonitoring monitoring point(s), " else "") +
-                                (if (importedAssistantCalls > 0) "$importedAssistantCalls AI assistant call(s), " else "") +
-                                (if (importedGrants > 0) "$importedGrants automation token(s), " else "") +
-                                (if (assistantRestored) "the AI assistant's settings, " else "") +
-                                "$importedNetworkShares share(s), $importedPortForwards tunnel(s), $importedSettings setting(s), $importedCrashLogs crash log(s)." +
-                                when {
-                                    automationForcedOff && assistantRestored -> " Automation and the AI assistant are off until you turn them on in Tools."
-                                    automationForcedOff -> " Automation is off until you turn it on in Tools."
-                                    assistantRestored -> " The AI assistant is off until you turn it on in Tools."
-                                    else -> ""
-                                } +
-                                (if (restoredLock.isNotEmpty()) " App Lock now asks for the backup's PIN." else "") +
-                                skippedSuffix +
-                                skippedUnreferencedSuffix +
-                                automationReportSuffix +
-                                skippedExistingServers.joinToString(separator = "\n", prefix = if (skippedExistingServers.isEmpty()) "" else "\n") +
-                                skippedDivergentLines.joinToString(separator = "\n", prefix = if (skippedDivergentLines.isEmpty()) "" else "\n"),
-                        )
-                        }
+                        restoredLockSettings = txnState.restoredLock
                         // The transaction has committed: now, and only now, the two stores outside
                         // it. A failure here leaves the database (the truth) restored and is
                         // reported as a partial restore, after a best-effort compensation of that
                         // store back to its pre-restore snapshot (losing pins asks again, safely).
                         val deferredStoreFailures = mutableListOf<String>()
                         if (pendingKnownHosts.isNotEmpty()) {
+                            knownHostsImportAttempted = true
                             try {
                                 SshHostKeyTrust.importEntries(pendingKnownHosts)
                             } catch (e: Exception) {
                                 if (e is CancellationException) throw e
                                 deferredStoreFailures += "pinned host keys"
-                                runCatching { SshHostKeyTrust.replaceEntries(knownHostsBefore) }
+                                runCatching {
+                                    compensateKnownHostsAfterFailedRestore(knownHostsBefore, pendingKnownHosts, importAttempted = true)
+                                }
                             }
                         }
                         if (pendingCrashLogs.isNotEmpty()) {
@@ -25755,8 +26035,12 @@ class AppViewModel @JvmOverloads constructor(
                         } catch (e: Throwable) {
                             // Room rolls its database transaction back. The external stores are
                             // applied only after the commit, so they still hold their pre-restore
-                            // snapshots; re-assert them so a reported failure keeps neither store.
-                            SshHostKeyTrust.replaceEntries(knownHostsBefore)
+                            // snapshots; merge-compensate known hosts (never replace: a pin
+                            // verified while this restore ran must survive its failure) and
+                            // re-assert the crash history so a reported failure keeps neither.
+                            runCatching {
+                                compensateKnownHostsAfterFailedRestore(knownHostsBefore, txnState.pendingKnownHosts, knownHostsImportAttempted)
+                            }
                             CrashLog.replace(getApplication(), crashLogsBefore)
                             throw e
                         }
