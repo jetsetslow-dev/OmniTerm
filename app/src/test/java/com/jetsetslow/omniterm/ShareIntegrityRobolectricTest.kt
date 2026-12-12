@@ -837,6 +837,75 @@ class ShareIntegrityRobolectricTest {
         }
     }
 
+    /**
+     * Round-3 N23: a multi-download leg whose client returns a short count on cancel without
+     * throwing (JSch EOF-on-cancel) must fail — the partial destination is discarded by the
+     * caller's failure path, never kept/finished as Success. Also: a known listing size
+     * holds the copy to account.
+     */
+    @Test
+    fun checkedDownloadRefusesShortOnCancelAndSizeMismatch() = withModel { model, main, _ ->
+        val fake = FakeFsClient(
+            files = mutableMapOf("/src/big.bin" to ByteArray(10) { it.toByte() }),
+            dirs = mutableSetOf("/", "/src"),
+        )
+        // Cancel lands during the stream: the row exists, the user cancels it, then the leg
+        // returns its (short) count without throwing.
+        withContext(main) {
+            model.sftpTransfers.add(
+                SftpTransferItem(
+                    serverId = 7, serverName = "host", direction = "Download", name = "big.bin",
+                    remotePath = "/src/big.bin",
+                ),
+            )
+        }
+        val transferId = model.sftpTransfers.single().id
+        fake.truncateDownloadsTo = 3
+        fake.onDownload = { runBlocking { withContext(main) { model.cancelSftpTransfer(transferId) } } }
+        val out = java.io.ByteArrayOutputStream()
+        val cancelFailure = runCatching {
+            model.downloadRemoteFileChecked(fake, "/src/big.bin", out, transferId, expectedSize = 10L)
+        }.exceptionOrNull()
+        assertTrue("cancelled leg refused: $cancelFailure", cancelFailure != null)
+        assertTrue("row would finish Failure, not Success: $cancelFailure", cancelFailure is RuntimeException)
+
+        // No cancel, but the short count disagrees with the known listing size: refused.
+        val fake2 = FakeFsClient(
+            files = mutableMapOf("/src/big.bin" to ByteArray(10) { it.toByte() }),
+            dirs = mutableSetOf("/", "/src"),
+        )
+        fake2.truncateDownloadsTo = 3
+        val out2 = java.io.ByteArrayOutputStream()
+        val sizeFailure = runCatching {
+            model.downloadRemoteFileChecked(fake2, "/src/big.bin", out2, "never-cancelled", expectedSize = 10L)
+        }.exceptionOrNull()
+        assertTrue("size mismatch refused: $sizeFailure", sizeFailure is IOException)
+        assertTrue("names both counts: ${sizeFailure?.message}", sizeFailure?.message.orEmpty().contains("3 of 10"))
+
+        // Exact count: copied through.
+        val fake3 = FakeFsClient(
+            files = mutableMapOf("/src/big.bin" to ByteArray(10) { it.toByte() }),
+            dirs = mutableSetOf("/", "/src"),
+        )
+        val out3 = java.io.ByteArrayOutputStream()
+        val copied = model.downloadRemoteFileChecked(fake3, "/src/big.bin", out3, "fine", expectedSize = 10L)
+        assertEquals(10L, copied)
+        assertEquals(10, out3.size())
+    }
+
+    /** Round-3 N28: exhausting the directory budget with folders queued truncates the walk. */
+    @Test
+    fun shareSearchWalkTruncatesWhenTheDirectoryBudgetRunsOut() = withModel { model, _, _ ->
+        val fake = FakeFsClient(dirs = mutableSetOf("/", "/d0"))
+        fake.phantomEntries["/d0"] = listOf(SftpFile("d1", true, 0L, ""))
+        fake.dirs += "/d0/d1"
+        fake.phantomEntries["/d0/d1"] = listOf(SftpFile("d2", true, 0L, ""))
+        fake.dirs += "/d0/d1/d2"
+        val walk = model.collectShareSearchHits(fake, "/d0", { true }, dirBudget = 1)
+        assertTrue("walk ran: $walk", walk != null)
+        assertTrue("budget exhaustion truncates: $walk", walk!!.truncated)
+    }
+
     // ---- harness ----
 
     /** An in-memory [RemoteFsClient]; listings name direct children only, like the real ones. */

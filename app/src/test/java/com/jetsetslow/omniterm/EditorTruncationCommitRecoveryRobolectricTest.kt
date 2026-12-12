@@ -146,16 +146,17 @@ class EditorTruncationCommitRecoveryRobolectricTest {
         val destPath = "/f/$destName"
         val backupPath = "/f/$backupName"
 
-        // Aged backup, destination stands: orphan-deleted, destination byte-identical, and no
-        // truncated-name file ever appears.
+        // Aged backup, destination stands under its LONG name: round-3 correction — a
+        // longer prefixed present name is not proof the destination is this backup's, so the
+        // backup is listed-and-left, never orphan-swept and never renamed to truncated.
         val fake = CommitFake(mutableMapOf(destPath to "new".toByteArray(), backupPath to "old".toByteArray()))
         val entries = listOf(
             SftpFile(destName, false, 3L, "", nowSeconds),
             SftpFile(backupName, false, 3L, "", nowSeconds - 7_200L),
         )
         val recovered = model.recoverCommitBackups(fake, "/f", entries)
-        assertThat(recovered.map { it.name }).containsExactly(destName)
-        assertThat(fake.files.keys).containsExactly(destPath)
+        assertThat(recovered.map { it.name }).containsExactly(destName, backupName)
+        assertThat(fake.files.keys).containsExactly(destPath, backupPath)
         assertThat(fake.files[destPath]!!.decodeToString()).isEqualTo("new")
 
         // Fresh backup: kept listed, still never renamed (the truncated file must not appear).
@@ -168,15 +169,18 @@ class EditorTruncationCommitRecoveryRobolectricTest {
         assertThat(kept.map { it.name }).containsExactly(destName, backupName)
         assertThat(freshFake.files.keys).containsExactly(destPath, backupPath)
 
-        // Destination missing but embedded truncated: the true name is unknowable — the backup
-        // stays (listed, unswept) instead of being renamed to the truncated name.
+        // Destination missing, no prefix present, embedded (192 bytes) below the budget:
+        // provably whole-enough to resurface — restored to the embedded name (visible,
+        // renamable by the user) instead of staying a mystery hidden file forever.
         val lonelyFake = CommitFake(mutableMapOf(backupPath to "old".toByteArray()))
         val lonely = model.recoverCommitBackups(
             lonelyFake, "/f",
             listOf(SftpFile(backupName, false, 3L, "", nowSeconds - 7_200L)),
         )
-        assertThat(lonely.map { it.name }).containsExactly(backupName)
-        assertThat(lonelyFake.files.keys).containsExactly(backupPath)
+        val embeddedName = "界".repeat(64)
+        assertThat(lonely.map { it.name }).containsExactly(embeddedName)
+        assertThat(lonelyFake.files.keys).containsExactly("/f/$embeddedName")
+        assertThat(lonelyFake.files["/f/$embeddedName"]!!.decodeToString()).isEqualTo("old")
 
         // Two present long names share the embedded prefix: ambiguous — left untouched.
         val otherName = "界".repeat(65) + "亩"

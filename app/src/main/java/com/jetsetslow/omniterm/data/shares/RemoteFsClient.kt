@@ -113,6 +113,14 @@ object ShareClients {
         return when (share.protocol.uppercase(Locale.ROOT)) {
             // First segment is the share name and already consumed by the connection.
             "SMB" -> "/" + configured.split('/').drop(1).filter { it.isNotEmpty() }.joinToString("/")
+            // The configured path is plain typed provenance: escape literal % per segment so
+            // the encoding-aware client sends it as itself (never a decoded lookalike).
+            "WEBDAV" -> if (configured.isBlank()) {
+                client.home()
+            } else {
+                "/" + configured.split('/').filter { it.isNotEmpty() }
+                    .joinToString("/") { it.replace("%", "%25") }
+            }
             else -> if (configured.isBlank()) client.home() else "/$configured"
         }
     }
@@ -262,7 +270,10 @@ internal fun staleStagedFilePaths(
                 entry.modTimeSeconds > 0L &&
                 nowMs - entry.modTimeSeconds * 1000L > maxAgeMs
         }
-        .map { entry -> if (parent == "/") "/${entry.name}" else "${parent.trimEnd('/')}/${entry.name}" }
+        .map { entry ->
+            val segment = entry.encodedName ?: entry.name
+            if (parent == "/") "/$segment" else "${parent.trimEnd('/')}/$segment"
+        }
 }
 
 /**
@@ -298,7 +309,10 @@ internal fun knownStagedFilePaths(dir: String, entries: List<SftpFile>, knownNam
                 STAGED_FILE_MARKER in entry.name &&
                 !isCommitBackupName(entry.name)
         }
-        .map { entry -> if (parent == "/") "/${entry.name}" else "${parent.trimEnd('/')}/${entry.name}" }
+        .map { entry ->
+            val segment = entry.encodedName ?: entry.name
+            if (parent == "/") "/$segment" else "${parent.trimEnd('/')}/$segment"
+        }
 }
 
 /** How old an orphaned commit backup must be before a listing may delete it while its destination stands. */
@@ -327,9 +341,9 @@ internal fun orphanCommitBackupPaths(
             if (entry.isDirectory || entry.modTimeSeconds <= 0L) {
                 false
             } else {
-                // DEST_PRESENT covers both the exact embedded name and — for a long destination
-                // whose embedded name was truncated at construction — the one present longer
-                // name it is a prefix of. The active-commit guard uses that full present name.
+                // DEST_PRESENT is exact-embedded-name only (the sole orphan-deletable kind): a
+                // longer present name merely sharing the embedded prefix is left listed, never
+                // swept — it may be an unrelated neighbour, not proof the destination stands.
                 val disposition = commitBackupDisposition(entry.name, present)
                 disposition != null &&
                     disposition.kind == CommitBackupDispositionKind.DEST_PRESENT &&
@@ -337,7 +351,10 @@ internal fun orphanCommitBackupPaths(
                     nowMs - entry.modTimeSeconds * 1000L > maxAgeMs
             }
         }
-        .map { entry -> if (parent == "/") "/${entry.name}" else "${parent.trimEnd('/')}/${entry.name}" }
+        .map { entry ->
+            val segment = entry.encodedName ?: entry.name
+            if (parent == "/") "/$segment" else "${parent.trimEnd('/')}/$segment"
+        }
 }
 
 // ── Commit backups: the pre-commit copy kept beside the destination ──────────────────────────
@@ -415,16 +432,34 @@ internal fun embeddedDestMayBeTruncated(embedded: String): Boolean =
 
 /** What a listing should do with one commit backup, given the names present beside it. */
 internal enum class CommitBackupDispositionKind {
-    /** Its destination stands (exactly, or as the one longer prefixed name): orphan-eligible. */
+    /**
+     * Its destination stands under the EXACT embedded name: the only orphan-deletable kind.
+     * (A longer name merely sharing the embedded prefix may be an unrelated neighbour, so
+     * prefix matches are never swept — see [PREFIX_PRESENT_LEFT].)
+     */
     DEST_PRESENT,
 
-    /** Its destination is missing and the embedded name is whole: rename the backup back to it. */
+    /**
+     * Its destination is missing, no present name has the embedded name as a strict prefix,
+     * and the embedded name is provably whole (shorter than the embedding budget): rename
+     * the backup back to it, resurfacing the file under its visible name.
+     */
     RESTORE_TO_EMBEDDED,
 
-    /** Truncated embedded name matching several present names: leave it untouched (and listed). */
+    /**
+     * One present longer name starts with the embedded name: the destination may stand under
+     * that name, but it may equally be an unrelated neighbour — leave the backup listed and
+     * untouched (never swept, never renamed to the embedded/truncated name).
+     */
+    PREFIX_PRESENT_LEFT,
+
+    /** Several present names start with the embedded name: ambiguous, leave it listed. */
     AMBIGUOUS_PREFIX,
 
-    /** Truncated embedded name with no present match: its true name is unknowable; leave it. */
+    /**
+     * No present match, but the embedded name fills the whole budget (a truncated max-length
+     * name is indistinguishable from a whole max-length one): leave it listed, never guess.
+     */
     TRUNCATED_WITHOUT_MATCH,
 }
 
@@ -432,13 +467,23 @@ internal enum class CommitBackupDispositionKind {
 internal data class CommitBackupDisposition(val kind: CommitBackupDispositionKind, val destName: String?)
 
 /**
- * Decides [backupName]'s fate against [presentNames] (the folder's other entry names). The
- * long-name trap this closes: prefix-matching a backup to its destination used to recover the
- * TRUNCATED embedded name — renaming the only copy of a 198-byte file to a wrong visible name
- * even though the real destination stood beside it. A present longer name the embedded prefix
- * belongs to is therefore treated as the destination standing (orphan-delete), never as a
- * rename target; several such candidates are ambiguous and the backup is left in place, listed,
- * for a human to judge.
+ * Decides [backupName]'s fate against [presentNames] (the folder's other entry names), in
+ * never-guess order:
+ * 1. The embedded name itself stands beside it: destination present — the ONLY case the
+ *    orphan sweep may delete (a longer prefixed neighbour proves nothing: it may be an
+ *    unrelated file that merely shares the prefix, and sweeping on it deleted the only
+ *    copy after 60 s).
+ * 2. Any present name has the embedded name as a strict prefix: the destination may stand
+ *    under it (one candidate) or several may compete (ambiguous) — either way the backup
+ *    is left listed and untouched, never renamed to the embedded/truncated name.
+ * 3. No prefix present and the embedded name is shorter than the embedding budget: it is
+ *    provably whole (truncation only ever fills the budget), so restore it to that name —
+ *    this covers whole 191–193-byte names that an earlier band misclassified as truncated.
+ * 4. No prefix present but the embedded name fills the budget: whole-max-length and
+ *    truncated are indistinguishable — left listed, never guessed.
+ * The long-name trap this closes: prefix-matching a backup to its destination used to
+ * recover the TRUNCATED embedded name — renaming the only copy of a 198-byte file to a
+ * wrong visible name even though the real destination stood beside it.
  */
 internal fun commitBackupDisposition(backupName: String, presentNames: Collection<String>): CommitBackupDisposition? {
     val embedded = commitBackupDestName(backupName) ?: return null
@@ -446,17 +491,19 @@ internal fun commitBackupDisposition(backupName: String, presentNames: Collectio
     if (embedded in present) {
         return CommitBackupDisposition(CommitBackupDispositionKind.DEST_PRESENT, embedded)
     }
-    if (!embeddedDestMayBeTruncated(embedded)) {
-        return CommitBackupDisposition(CommitBackupDispositionKind.RESTORE_TO_EMBEDDED, embedded)
-    }
-    val prefixMatches = present.filter { it.startsWith(embedded) }
-    return when (prefixMatches.size) {
-        1 -> CommitBackupDisposition(CommitBackupDispositionKind.DEST_PRESENT, prefixMatches.single())
-        else -> if (prefixMatches.isEmpty()) {
-            CommitBackupDisposition(CommitBackupDispositionKind.TRUNCATED_WITHOUT_MATCH, null)
+    val prefixMatches = present.filter { it != embedded && it.startsWith(embedded) }
+    if (prefixMatches.isNotEmpty()) {
+        return if (prefixMatches.size == 1) {
+            CommitBackupDisposition(CommitBackupDispositionKind.PREFIX_PRESENT_LEFT, prefixMatches.single())
         } else {
             CommitBackupDisposition(CommitBackupDispositionKind.AMBIGUOUS_PREFIX, null)
         }
+    }
+    val embeddedBytes = embedded.toByteArray(Charsets.UTF_8).size
+    return if (embeddedBytes < COMMIT_BACKUP_EMBEDDED_BUDGET_BYTES) {
+        CommitBackupDisposition(CommitBackupDispositionKind.RESTORE_TO_EMBEDDED, embedded)
+    } else {
+        CommitBackupDisposition(CommitBackupDispositionKind.TRUNCATED_WITHOUT_MATCH, null)
     }
 }
 
@@ -560,6 +607,26 @@ internal fun sudoSaveReadbackBytes(output: String): ByteArray? {
     if (end <= begin) return null
     val encoded = lines.subList(begin + 1, end).joinToString("") { it.filterNot(Char::isWhitespace) }
     return decodeBase64Strict(encoded)
+}
+
+/**
+ * Whether a sudo editor save is confirmed: true when the base64 read-back byte-matches
+ * [expectedBytes]; false when it reads back different; null when unconfirmed (the caller
+ * keeps the editor open). When there is NO read-back because the host has no base64 tool —
+ * the framing markers are absent, not merely unparsable — and the `wc -c` size matches, the
+ * save confirms on that (weaker) size evidence instead of looping forever on "try saving
+ * again": the caller labels it as size-checked. A present-but-unreadable read-back stays
+ * unconfirmed even when the size matches.
+ */
+internal fun sudoSaveConfirmed(
+    readBack: ByteArray?,
+    wcSize: Long,
+    expectedBytes: ByteArray,
+    readbackMarkersPresent: Boolean,
+): Boolean? = when {
+    readBack != null -> readBack.contentEquals(expectedBytes)
+    !readbackMarkersPresent && wcSize == expectedBytes.size.toLong() -> true
+    else -> null
 }
 
 /**

@@ -2909,17 +2909,14 @@ private fun PortScanTab(viewModel: AppViewModel) {
 @Composable
 private fun WolTab(viewModel: AppViewModel) {
     val targetComputers by viewModel.wolTargets.collectAsStateWithLifecycle()
-    var showAddWol by remember { mutableStateOf(false) }
-    var editingTarget by remember { mutableStateOf<WolTargetEntity?>(null) }
-    // When a scanned host is tapped, prefill the Add dialog from it.
-    var prefill by remember { mutableStateOf<AppViewModel.ScannedWolDevice?>(null) }
+    // The editor's draft lives in the ViewModel (WolDialogDraft): dialog visibility derives
+    // from it, so typed edits (SecureOn included) survive rotation/recreation.
     // "Add as Wake-on-LAN target" on the Host Scan tab lands here: it switches to this tab and
     // leaves the device in the VM, because this composable does not exist yet at the moment of the
     // tap and so cannot be handed the device directly.
     SafeLaunchedEffect(viewModel.pendingWolPrefill) {
         viewModel.pendingWolPrefill?.let { device ->
-            prefill = device
-            showAddWol = true
+            viewModel.beginWolDialog(null, device)
             viewModel.pendingWolPrefill = null
         }
     }
@@ -2931,7 +2928,7 @@ private fun WolTab(viewModel: AppViewModel) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             WolLanScanner(
                 viewModel = viewModel,
-                onPick = { device -> prefill = device; showAddWol = true },
+                onPick = { device -> viewModel.beginWolDialog(null, device) },
             )
         }
         Row(
@@ -2940,7 +2937,7 @@ private fun WolTab(viewModel: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(stringResource(R.string.saved_targets), fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button(onClick = { prefill = null; showAddWol = true }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(48.dp)) {
+            Button(onClick = { viewModel.beginWolDialog(null, null) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(48.dp)) {
                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(stringResource(R.string.add_target), fontSize = 12.sp)
@@ -3000,7 +2997,7 @@ private fun WolTab(viewModel: AppViewModel) {
                                 Spacer(Modifier.width(4.dp))
                                 Text(stringResource(R.string.wake), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
-                            IconButton(onClick = { editingTarget = target }) {
+                            IconButton(onClick = { viewModel.beginWolDialog(target, null) }) {
                                 Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_wol_target), tint = OmniTheme.status.info)
                             }
                             IconButton(
@@ -3021,32 +3018,20 @@ private fun WolTab(viewModel: AppViewModel) {
         }
     }
 
-    if (showAddWol || editingTarget != null) {
-        val target = editingTarget
-        // For an edit, seed from the saved target. For an add, seed from the tapped scanned host (if
-        // any), otherwise blank. The remember key includes both so re-opening with a different source
-        // re-initializes the fields.
-        val seedName = target?.name ?: prefill?.name ?: ""
-        val seedMac = target?.macAddress ?: prefill?.mac ?: ""
-        // The scanned subnet's real directed broadcast, threaded through the prefill by
-        // wolBroadcastFor (its /24 fallback for an IPv4 host with no known scan prefix, and
-        // the host's own address for an IPv6 host, whose packet goes unicast). With no host
-        // at all, the current network's broadcast when one is known — never a fabricated
-        // 192.168.1.255; blank stays blank behind the field's hint.
-        val seedBroadcastIp = target?.broadcastIp ?: prefill?.broadcastIp ?: viewModel.wolManualDefaultBroadcast()
-        val seedIpAddress = target?.ipAddress ?: prefill?.ip ?: ""
-        val seedPort = (target?.port ?: 9).toString()
-        val seedNotes = target?.notes ?: ""
-        val seedSecureOn = target?.secureOnPassword ?: ""
-        var name by remember(target, prefill) { mutableStateOf(seedName) }
-        var mac by remember(target, prefill) { mutableStateOf(seedMac) }
-        var broadcastIp by remember(target, prefill) { mutableStateOf(seedBroadcastIp) }
-        var ipAddress by remember(target, prefill) { mutableStateOf(seedIpAddress) }
-        var port by remember(target, prefill) { mutableStateOf(seedPort) }
-        var notes by remember(target, prefill) { mutableStateOf(seedNotes) }
-        var secureOnPassword by remember(target, prefill) { mutableStateOf(seedSecureOn) }
+    // Draft-driven (WolDialogDraft in the VM): fields read/write the draft, so a rotation
+    // re-seeds from it instead of from the saved target/scan prefill. Seeds (edit target,
+    // scanned host, manual broadcast default) are applied once by beginWolDialog.
+    viewModel.wolDialogDraft?.let { draft ->
+        val editing = draft.editingId > 0
+        val name = draft.name
+        val mac = draft.mac
+        val broadcastIp = draft.broadcastIp
+        val ipAddress = draft.ipAddress
+        val port = draft.portText
+        val notes = draft.notes
+        val secureOnPassword = draft.secureOnPassword
         // Why the view model refused the last save; shown here and the editor stays open.
-        var saveError by remember(target, prefill) { mutableStateOf<String?>(null) }
+        val saveError = viewModel.wolDialogSaveError
         // A malformed MAC makes the magic packet unroutable, and a blank port used to fall back to 9
         // silently -- both save a target that simply never wakes the machine.
         val macError = macAddressError(mac)
@@ -3054,13 +3039,10 @@ private fun WolTab(viewModel: AppViewModel) {
         val wolPortError = portError(port)
         val secureOnFieldError = secureOnError(secureOnPassword)
         fun dismissEditor() {
-            showAddWol = false
-            editingTarget = null
-            prefill = null
+            viewModel.dismissWolDialogDraft()
         }
         val discardSubject = stringResource(R.string.discard_subject_wol_target)
-        val dirty = name != seedName || mac != seedMac || broadcastIp != seedBroadcastIp ||
-            ipAddress != seedIpAddress || port != seedPort || notes != seedNotes || secureOnPassword != seedSecureOn
+        val dirty = draft.isDirty()
         fun attemptDismissEditor() {
             if (dirty) {
                 confirm.askDiscardUnsavedEdits(discardSubject) { dismissEditor() }
@@ -3071,16 +3053,16 @@ private fun WolTab(viewModel: AppViewModel) {
 
         AlertDialog(
             onDismissRequest = { attemptDismissEditor() },
-            title = { Text(if (target == null) stringResource(R.string.configure_wol_pointer) else stringResource(R.string.edit_wol_pointer)) },
+            title = { Text(if (!editing) stringResource(R.string.configure_wol_pointer) else stringResource(R.string.edit_wol_pointer)) },
             text = {
                 Column(
                     modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.machine_name)) }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = name, onValueChange = { viewModel.updateWolDialogDraft(draft.copy(name = it)) }, label = { Text(stringResource(R.string.machine_name)) }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         value = mac,
-                        onValueChange = { mac = it },
+                        onValueChange = { viewModel.updateWolDialogDraft(draft.copy(mac = it)) },
                         label = { Text(stringResource(R.string.mac_address_target)) },
                         modifier = Modifier.fillMaxWidth(),
                         isError = mac.isNotEmpty() && macError != null,
@@ -3088,7 +3070,7 @@ private fun WolTab(viewModel: AppViewModel) {
                     )
                     OutlinedTextField(
                         value = broadcastIp,
-                        onValueChange = { broadcastIp = it },
+                        onValueChange = { viewModel.updateWolDialogDraft(draft.copy(broadcastIp = it)) },
                         label = { Text(stringResource(R.string.broadcast_ip_network_segment)) },
                         modifier = Modifier.fillMaxWidth(),
                         // Not the phone pad: an IPv6 unicast target needs hex letters and ':'.
@@ -3101,10 +3083,10 @@ private fun WolTab(viewModel: AppViewModel) {
                             )
                         },
                     )
-                    OutlinedTextField(value = ipAddress, onValueChange = { ipAddress = it }, label = { Text(stringResource(R.string.host_ip_address_for_online_status)) }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true)
+                    OutlinedTextField(value = ipAddress, onValueChange = { viewModel.updateWolDialogDraft(draft.copy(ipAddress = it)) }, label = { Text(stringResource(R.string.host_ip_address_for_online_status)) }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true)
                     OutlinedTextField(
                         value = port,
-                        onValueChange = { port = it.filter { c -> c.isDigit() } },
+                        onValueChange = { viewModel.updateWolDialogDraft(draft.copy(portText = it.filter { c -> c.isDigit() })) },
                         label = { Text(stringResource(R.string.udp_port)) },
                         modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -3114,13 +3096,13 @@ private fun WolTab(viewModel: AppViewModel) {
                     )
                     OmniPasswordField(
                         value = secureOnPassword,
-                        onValueChange = { secureOnPassword = it },
+                        onValueChange = { viewModel.updateWolDialogDraft(draft.copy(secureOnPassword = it)) },
                         label = stringResource(R.string.wol_secure_on_password),
                         modifier = Modifier.fillMaxWidth(),
                         isError = secureOnFieldError != null,
                         supportingText = secureOnFieldError?.let { error -> { Text(error) } },
                     )
-                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+                    OutlinedTextField(value = notes, onValueChange = { viewModel.updateWolDialogDraft(draft.copy(notes = it)) }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
                     saveError?.let { error ->
                         Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                     }
@@ -3129,20 +3111,15 @@ private fun WolTab(viewModel: AppViewModel) {
             confirmButton = {
                 Button(
                     onClick = {
-                        val wolPort = port.trim().toIntOrNull() ?: return@Button
-                        // Only a save the view model accepted dismisses: a refusal stays
-                        // open here, on the reason, instead of pretending the target saved.
-                        val error = if (target == null) {
-                            viewModel.addWolTarget(name, mac, broadcastIp, ipAddress, wolPort, notes, secureOnPassword)
-                        } else {
-                            viewModel.updateWolTarget(target, name, mac, broadcastIp, ipAddress, wolPort, notes, secureOnPassword)
-                        }
-                        if (error == null) dismissEditor() else saveError = error
+                        // Only a save the view model accepted dismisses (it clears the draft,
+                        // password included): a refusal stays open on the reason instead of
+                        // pretending the target saved.
+                        viewModel.saveWolDialogDraft { }
                     },
                     enabled = name.isNotBlank() && broadcastIp.isNotBlank() &&
                         macError == null && broadcastError == null && wolPortError == null && secureOnFieldError == null,
                 ) {
-                    Text(if (target == null) stringResource(R.string.add_configuration) else stringResource(R.string.save_changes_2))
+                    Text(if (!editing) stringResource(R.string.add_configuration) else stringResource(R.string.save_changes_2))
                 }
             },
             dismissButton = {

@@ -81,6 +81,7 @@ import com.jetsetslow.omniterm.data.shares.SUDO_SAVE_B64_END
 import com.jetsetslow.omniterm.data.shares.commitBackupDisposition
 import com.jetsetslow.omniterm.data.shares.commitBackupMayBeFor
 import com.jetsetslow.omniterm.data.shares.commitBackupSiblingName
+import com.jetsetslow.omniterm.data.shares.sudoSaveConfirmed
 import com.jetsetslow.omniterm.data.shares.sudoSaveReadbackBytes
 import com.jetsetslow.omniterm.data.shares.decodeBase64Strict
 import com.jetsetslow.omniterm.data.shares.decodeUtf8Strict
@@ -9769,6 +9770,141 @@ class AppViewModel @JvmOverloads constructor(
                         repository.deleteRule(rule)
                     }
                 if (enabled) seedMissingDefaultAlertRules()
+            }
+        })
+    }
+
+    /**
+     * The Wake-on-LAN editor's draft while it is open (mirrors [ShareDialogDraft]): held in the
+     * ViewModel so typed edits — the SecureOn password included — survive rotation/recreation
+     * instead of living in dialog-local `remember` state. Memory-only by design: the draft is
+     * never persisted as a draft, [secureOnPassword] exists only until save/dismiss clears it,
+     * and process death loses the draft (accepted: the saved target row is untouched).
+     * [initial] is the seeded snapshot the dirty check compares against.
+     */
+    data class WolDialogDraft(
+        val editingId: Int,
+        val name: String,
+        val mac: String,
+        val broadcastIp: String,
+        val ipAddress: String,
+        val portText: String,
+        val notes: String,
+        val secureOnPassword: String,
+        /** Which target this draft is for: its id, or 'new' + the seeded mac/ip. Fixed at open. */
+        val draftKey: String = if (editingId > 0) "wol:$editingId" else "wol:new:$mac:$ipAddress",
+        val initial: WolDialogDraft? = null,
+    ) {
+        /** True when any field differs from the seeded snapshot. */
+        fun isDirty(): Boolean {
+            val seed = initial ?: return false
+            return name != seed.name || mac != seed.mac || broadcastIp != seed.broadcastIp ||
+                ipAddress != seed.ipAddress || portText != seed.portText || notes != seed.notes ||
+                secureOnPassword != seed.secureOnPassword
+        }
+
+        companion object {
+            /** The seeded draft for [target]/[prefill]; [initial] snapshots itself for dirty checks. */
+            fun seeded(
+                target: WolTargetEntity?,
+                prefill: ScannedWolDevice?,
+                defaultBroadcastIp: String,
+            ): WolDialogDraft {
+                val base = WolDialogDraft(
+                    editingId = target?.id ?: 0,
+                    name = target?.name ?: prefill?.name ?: "",
+                    mac = target?.macAddress ?: prefill?.mac ?: "",
+                    broadcastIp = target?.broadcastIp ?: prefill?.broadcastIp ?: defaultBroadcastIp,
+                    ipAddress = target?.ipAddress ?: prefill?.ip ?: "",
+                    portText = (target?.port ?: 9).toString(),
+                    notes = target?.notes ?: "",
+                    secureOnPassword = target?.secureOnPassword ?: "",
+                )
+                return base.copy(initial = base)
+            }
+        }
+    }
+
+    /** The WoL editor's draft while it is open; null between dialogs. See [WolDialogDraft]. */
+    var wolDialogDraft by mutableStateOf<WolDialogDraft?>(null); private set
+    var wolDialogSaveError by mutableStateOf<String?>(null); private set
+
+    /**
+     * Seed a fresh WoL editor draft from [target] (edit) or [prefill] (scan/add). The dialog's
+     * visibility derives from [wolDialogDraft], so a draft still open for a DIFFERENT target is
+     * never silently overwritten: it is preserved, the refusal is recorded in
+     * [wolDialogSaveError], and false is returned. Re-opening the same target keeps its edits,
+     * exactly as a rotation does.
+     */
+    fun beginWolDialog(target: WolTargetEntity?, prefill: ScannedWolDevice?): Boolean {
+        val incoming = WolDialogDraft.seeded(target, prefill, wolManualDefaultBroadcast())
+        val existing = wolDialogDraft
+        if (existing != null) {
+            if (existing.draftKey == incoming.draftKey) return true
+            wolDialogSaveError =
+                "Finish or cancel the Wake-on-LAN editor that is already open before opening another target."
+            return false
+        }
+        wolDialogSaveError = null
+        wolDialogDraft = incoming
+        return true
+    }
+
+    fun updateWolDialogDraft(draft: WolDialogDraft) {
+        wolDialogDraft = draft
+    }
+
+    /** Forget the editor draft (Cancel/dismiss, or after it saved): its SecureOn password goes with it. */
+    fun dismissWolDialogDraft() {
+        wolDialogDraft = null
+        wolDialogSaveError = null
+    }
+
+    /**
+     * Persist the open WoL draft, reporting through [onResult]. Success clears the draft
+     * (password included) and [onResult] true; a refusal leaves draft and dialog untouched
+     * with [wolDialogSaveError] on screen, so typed edits are never lost to a failed save.
+     */
+    fun saveWolDialogDraft(onResult: (Boolean) -> Unit) {
+        val draft = wolDialogDraft
+        if (draft == null) {
+            onResult(false)
+            return
+        }
+        val port = draft.portText.trim().toIntOrNull()
+        if (port == null) {
+            wolDialogSaveError = "Enter a UDP port."
+            onResult(false)
+            return
+        }
+        safeScope.launch {
+            val error = if (draft.editingId > 0) {
+                // The row is re-read, not taken from the flow snapshot (which can lag a
+                // just-saved target): the edit lands on the row as it stands, preserving
+                // its id and last-woken time.
+                val current = repository.getAllWolTargets().firstOrNull { it.id == draft.editingId }
+                if (current == null) {
+                    wolDialogSaveError = "That Wake-on-LAN target no longer exists."
+                    onResult(false)
+                    return@launch
+                }
+                updateWolTarget(
+                    current, draft.name, draft.mac, draft.broadcastIp, draft.ipAddress,
+                    port, draft.notes, draft.secureOnPassword,
+                )
+            } else {
+                addWolTarget(
+                    draft.name, draft.mac, draft.broadcastIp, draft.ipAddress,
+                    port, draft.notes, draft.secureOnPassword,
+                )
+            }
+            if (error == null) {
+                wolDialogDraft = null
+                wolDialogSaveError = null
+                onResult(true)
+            } else {
+                wolDialogSaveError = error
+                onResult(false)
             }
         }
     }
@@ -21884,10 +22020,13 @@ class AppViewModel @JvmOverloads constructor(
                     var destUri: android.net.Uri? = null
                     try {
                         destUri = createDocumentInTree(context, folderUri, name)
+                        // Known listing size (when the listing reported one) holds the copy to
+                        // account; the checked download also refuses a short-on-cancel return.
+                        val expectedSize = sftpEntries.firstOrNull { it.name == name }?.size ?: 0L
                         val copied = withContext(Dispatchers.IO) {
                             context.contentResolver.openOutputStream(destUri).use { output ->
                                 output ?: throw java.io.IOException("Could not open destination for $name.")
-                                client.downloadTo(remotePath, output, transferProgress(transferId))
+                                downloadRemoteFileChecked(client, remotePath, output, transferId, expectedSize)
                             }
                         }
                         ok++
@@ -22340,6 +22479,29 @@ class AppViewModel @JvmOverloads constructor(
         return totalBytes
     }
 
+    /**
+     * One checked multi-download leg: streams [remotePath] to [output], then refuses a cancel
+     * that landed during the stream (JSch reads a closed stream as EOF and returns a short
+     * count WITHOUT throwing — the partial destination must be discarded by the caller's
+     * failure path, never finished as Success) and, when the listing reported
+     * [expectedSize] > 0, any byte-count mismatch. Mirrors [downloadToDevice]'s post-check.
+     * Internal as the seam for the short-on-cancel tests.
+     */
+    internal suspend fun downloadRemoteFileChecked(
+        client: RemoteFsClient,
+        remotePath: String,
+        output: java.io.OutputStream,
+        transferId: String,
+        expectedSize: Long,
+    ): Long {
+        val copied = client.downloadTo(remotePath, output, transferProgress(transferId))
+        if (transferId in cancelledTransferIds) throw TransferCancelledException()
+        if (expectedSize > 0L && copied != expectedSize) {
+            throw java.io.IOException("Downloaded $copied of $expectedSize bytes for \"$remotePath\" — the copy is incomplete.")
+        }
+        return copied
+    }
+
     /** Downloads [remotePath] into the device document [uri] and returns the bytes written. */
     private suspend fun downloadToDevice(
         client: RemoteFsClient,
@@ -22475,20 +22637,25 @@ class AppViewModel @JvmOverloads constructor(
                         }
                         installed = true
                         val readBack = sudoSaveReadbackBytes(out)
-                        when {
-                            withinReadbackLimit && readBack != null -> {
-                                val matches = readBack.contentEquals(expectedBytes)
-                                if (!matches) {
-                                    mismatchDetail = "the file installed as root reads back with different bytes"
-                                }
-                                matches
+                        val wcSize = out.lineSequence().lastOrNull { it.trim().toLongOrNull() != null }?.trim()?.toLongOrNull() ?: -1L
+                        reported = wcSize
+                        if (!withinReadbackLimit) {
+                            // Over the read-back limit the size remains the only evidence.
+                            if (wcSize < 0L) null else wcSize == expected
+                        } else {
+                            val confirmedOnReadback = sudoSaveConfirmed(
+                                readBack = readBack,
+                                wcSize = wcSize,
+                                expectedBytes = expectedBytes,
+                                readbackMarkersPresent = SUDO_SAVE_B64_BEGIN in out,
+                            )
+                            if (confirmedOnReadback == false) {
+                                mismatchDetail = "the file installed as root reads back with different bytes"
+                            } else if (confirmedOnReadback == true && readBack == null) {
+                                // No base64 tool on this host: confirmed on size evidence only.
+                                confirmationNote = " (size-checked; no base64 read-back on this host)"
                             }
-                            withinReadbackLimit -> null // no readable read-back: unconfirmed
-                            else -> {
-                                val wcSize = out.lineSequence().lastOrNull { it.trim().toLongOrNull() != null }?.trim()?.toLongOrNull() ?: -1L
-                                reported = wcSize
-                                if (wcSize < 0L) null else wcSize == expected
-                            }
+                            confirmedOnReadback
                         }
                     } finally {
                         if (!installed) discardStagedFile(client, tmp, saveDiscardProvider)
@@ -24222,26 +24389,16 @@ class AppViewModel @JvmOverloads constructor(
             var succeeded = false
             try {
                 withContext(Dispatchers.IO) {
-                    val parsed = java.net.URL(url)
-                    // Resolve bounded BEFORE connecting: HttpURLConnection's own lookup has no
-                    // deadline, so a blackhole name held the test (and its running state) far
-                    // past the connect timeout. Resolution shares the endpoint-checks pool.
-                    val host = parsed.host
-                    if (host.isNotBlank() &&
-                        EndpointChecks.resolveBounded(host, speedTestResolveTimeoutMs) == null
-                    ) {
-                        throw java.io.IOException("Could not resolve $host")
-                    }
-                    val conn = (parsed.openConnection() as java.net.HttpURLConnection).apply {
-                        connectTimeout = 8000
-                        readTimeout = 8000
-                        requestMethod = "GET"
-                        setRequestProperty("User-Agent", "OmniTerm-SpeedTest")
-                        instanceFollowRedirects = true
-                    }
-                    activeSpeedTestConnection = conn
-                    var downloadInput: java.io.InputStream? = null
+                    // Resolve bounded BEFORE connecting and follow redirects by hand (max 5,
+                    // every hop resolved inside the one connect deadline): the automatic
+                    // follower resolved redirect hosts with no deadline at all. The helper
+                    // returns the connected final connection.
                     val startedAt = System.nanoTime()
+                    val conn = openSpeedTestLocation(
+                        url,
+                        startedAt + speedTestResolveTimeoutMs * 1_000_000L,
+                    ) { activeSpeedTestConnection = it }
+                    var downloadInput: java.io.InputStream? = null
                     // A non-2xx response and a cancelled download both leave the socket connected
                     // with its stream unread, which parks it in the keep-alive pool until GC.
                     // Nothing below closes it on those paths, so own the whole connection here.
@@ -28275,6 +28432,63 @@ internal fun pruneOpenWithCache(dir: java.io.File, maxFiles: Int = OPEN_WITH_CAC
     files.sortedByDescending { it.lastModified() }
         .drop(maxFiles)
         .forEach { runCatching { it.delete() } }
+}
+
+/** The most redirects one speed test follows by hand (see [openSpeedTestLocation]). */
+internal const val MAX_SPEED_TEST_REDIRECTS = 5
+
+private val SPEED_TEST_REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
+
+/**
+ * Opens and connects the speed-test GET for [startUrl], following redirects MANUALLY (at most
+ * [MAX_SPEED_TEST_REDIRECTS] hops): every hop's host is resolved through
+ * [EndpointChecks.resolveBounded] against the one overall [deadlineNanos] (the automatic
+ * follower's per-hop lookup had no deadline, so a redirect into a blackhole name held the test
+ * far past its connect budget). Intermediate connections are disconnected; [trackConnection]
+ * receives each hop's connection so a cancel can disconnect the live one. Returns the connected
+ * final connection (any status — the caller judges 2xx). Blocking; call off the main thread.
+ */
+internal fun openSpeedTestLocation(
+    startUrl: String,
+    deadlineNanos: Long,
+    trackConnection: (java.net.HttpURLConnection) -> Unit = {},
+): java.net.HttpURLConnection {
+    var current = runCatching { java.net.URI(startUrl) }.getOrNull()
+        ?: throw java.io.IOException("Invalid speed test address")
+    var redirects = 0
+    while (true) {
+        val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L)
+        if (remainingMs <= 0L) throw java.net.SocketTimeoutException("Speed test timed out connecting")
+        val host = current.host
+        if (host.isNullOrBlank() || EndpointChecks.resolveBounded(host, remainingMs) == null) {
+            throw java.io.IOException("Could not resolve ${host ?: current}")
+        }
+        val conn = (current.toURL().openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = remainingMs.toInt().coerceIn(1, 8_000)
+            readTimeout = 8_000
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", "OmniTerm-SpeedTest")
+            instanceFollowRedirects = false
+        }
+        trackConnection(conn)
+        conn.connect()
+        val status = conn.responseCode
+        val location = if (status in SPEED_TEST_REDIRECT_STATUSES) conn.getHeaderField("Location") else null
+        if (status !in SPEED_TEST_REDIRECT_STATUSES || location.isNullOrBlank()) {
+            return conn
+        }
+        if (redirects >= MAX_SPEED_TEST_REDIRECTS) {
+            conn.disconnect()
+            throw java.io.IOException("Too many redirects (over $MAX_SPEED_TEST_REDIRECTS)")
+        }
+        val next = runCatching { current.resolve(location.trim()) }.getOrNull()
+        conn.disconnect()
+        if (next == null || next.scheme?.lowercase() !in setOf("http", "https")) {
+            throw java.io.IOException("Redirect to an unsupported address")
+        }
+        current = next
+        redirects++
+    }
 }
 
 /**

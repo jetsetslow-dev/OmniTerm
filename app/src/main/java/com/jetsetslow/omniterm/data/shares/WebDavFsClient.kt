@@ -69,13 +69,20 @@ class WebDavFsClient(
         route,
     ).build()
 
+    /**
+     * Provenance contract for [path] segments (the sniff below is only sound under it): paths
+     * reaching this client are OPERATION paths built by the ViewModel, where a segment that
+     * came from a listing rides in its encoded form (a flat entry's encodedName, e.g.
+     * `a%2Fb.txt`) and a segment from any plain source — a typed or device-picked name — has
+     * its literal `%` escaped to `%25` by the builder before joining. Under that contract a
+     * segment carrying a %XX escape IS an encoded segment and must be added encoded (wire
+     * stays `a%2Fb.txt`); a plain segment is added decoded (OkHttp encodes it). Splitting
+     * the decoded display path instead rebuilt a/b.txt as nested a/b.txt — the wrong object.
+     * (Sniffing alone, without the builders' escaping, misread a plain `discount%20sale.txt`
+     * as the encoded form of `discount sale.txt`.)
+     */
     private fun urlFor(path: String, trailingSlash: Boolean = false): HttpUrl {
         val builder = base.newBuilder()
-        // A segment carrying a %XX escape arrived in encoded form (a listed entry's
-        // encodedName, e.g. the flat file a%2Fb.txt): add it encoded so the wire segment
-        // stays a%2Fb.txt. Plain segments are added decoded (OkHttp encodes them). Splitting
-        // the decoded display path instead rebuilt a/b.txt as nested a/b.txt — the wrong
-        // object entirely.
         path.split('/').filter { it.isNotEmpty() }.forEach { segment ->
             if (PERCENT_ESCAPE.containsMatchIn(segment)) {
                 builder.addEncodedPathSegment(segment)
@@ -117,6 +124,20 @@ class WebDavFsClient(
         // Overall deadline watchdog: the per-read timeout restarts on every trickled chunk, so
         // only cancelling the call bounds the whole listing (~60 s in production).
         kotlinx.coroutines.coroutineScope {
+            // Navigation-away (the browsing job is cancelled) must abandon the blocking execute
+            // at once, not only at the 60 s watchdog: cancelling the call unblocks it.
+            // Cancel-request hook: a child parked in awaitCancellation is cancelled the moment
+            // this scope is cancelled (children cancel promptly even while execute() below is
+            // blocked in a socket read), and its finally cancels the call to unblock that read.
+            // (A Job completion handler would only fire after the blocked coroutine unwound —
+            // i.e. never, which is exactly the deadlock this replaces.)
+            val canceller = launch {
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    call.cancel()
+                }
+            }
             val watchdog = launch {
                 kotlinx.coroutines.delay(listingTimeoutMs)
                 call.cancel()
@@ -149,6 +170,7 @@ class WebDavFsClient(
                 }
             } finally {
                 watchdog.cancel()
+                canceller.cancel()
             }
         }
     }

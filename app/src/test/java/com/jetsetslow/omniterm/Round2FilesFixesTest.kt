@@ -39,22 +39,26 @@ class Round2FilesFixesTest {
     private fun backupFor(dest: String): String =
         commitBackupSiblingName(dest, "u".repeat(36))
 
+    /**
+     * Round-3 N24: a single longer-prefixed present name is NOT proof the destination stands
+     * (it may be an unrelated neighbour), so it is listed-and-left — never orphan-swept.
+     * Only the EXACT embedded name standing beside the backup is orphan-deletable.
+     */
     @Test
-    fun longCjkDestinationStandingBesideItsBackupIsPresentNotRenamedToTruncated() {
-        // 198-byte CJK destination: embedded in the backup truncated to 192 bytes. The present
-        // longer name is the destination standing (orphan-eligible), never a rename target.
+    fun longCjkDestinationBesideItsBackupIsLeftListedNotOrphanSwept() {
+        // 198-byte CJK destination: embedded in the backup truncated to 192 bytes.
         val dest = "界".repeat(66)
         assertEquals(198, dest.toByteArray(Charsets.UTF_8).size)
         val backup = backupFor(dest)
         val disposition = commitBackupDisposition(backup, listOf(dest))
-        assertEquals(CommitBackupDispositionKind.DEST_PRESENT, disposition?.kind)
+        assertEquals(CommitBackupDispositionKind.PREFIX_PRESENT_LEFT, disposition?.kind)
         assertEquals(dest, disposition?.destName)
-        // And the aged orphan sweep takes that backup (its dest full name drives the guard).
+        // Even aged past the orphan sweep guard, the backup survives: prefix != proof.
         val nowSeconds = 1_800_000_000L
         fun entry(name: String, ageSeconds: Long) =
             SftpFile(name, false, 3L, "", nowSeconds - ageSeconds)
         assertEquals(
-            listOf("/f/$backup"),
+            emptyList<String>(),
             orphanCommitBackupPaths(
                 "/f",
                 listOf(entry(dest, 7_200L), entry(backup, 7_200L)),
@@ -62,12 +66,16 @@ class Round2FilesFixesTest {
                 activeDestPaths = emptySet(),
             ),
         )
-        // A fresh such backup is kept (may belong to a settling commit), still never renamed.
+        // Control: an EXACT embedded-name destination standing beside an aged backup IS swept.
+        val exactDest = "a".repeat(193)
+        val exactBackup = backupFor(exactDest)
+        val exactDisposition = commitBackupDisposition(exactBackup, listOf(exactDest))
+        assertEquals(CommitBackupDispositionKind.DEST_PRESENT, exactDisposition?.kind)
         assertEquals(
-            emptyList<String>(),
+            listOf("/f/$exactBackup"),
             orphanCommitBackupPaths(
                 "/f",
-                listOf(entry(dest, 7_200L), entry(backup, 30L)),
+                listOf(entry(exactDest, 7_200L), entry(exactBackup, 7_200L)),
                 nowSeconds * 1000L,
                 activeDestPaths = emptySet(),
             ),
@@ -75,32 +83,48 @@ class Round2FilesFixesTest {
     }
 
     @Test
-    fun maxLengthDestinationStandingBesideItsBackupIsPresent() {
+    fun maxLengthDestinationBesideItsBackupIsLeftListed() {
         val dest = "a".repeat(255)
         val disposition = commitBackupDisposition(backupFor(dest), listOf(dest))
-        assertEquals(CommitBackupDispositionKind.DEST_PRESENT, disposition?.kind)
+        assertEquals(CommitBackupDispositionKind.PREFIX_PRESENT_LEFT, disposition?.kind)
         assertEquals(dest, disposition?.destName)
     }
 
+    /**
+     * Round-3 N25: with no prefix present, an embedded name shorter than the budget is
+     * provably whole and restores (covering whole 191–193-byte names); one filling the
+     * budget stays left (whole-max-length vs truncated is indistinguishable). Ambiguous
+     * prefix matches stay left. A prefix neighbour blocks restore for any length.
+     */
     @Test
-    fun ambiguousPrefixMatchesAndTruncatedWithoutMatchAreLeftAlone() {
+    fun lonelyBackupsRestoreWhenWholeAndStayLeftWhenAmbiguousOrBudgetFull() {
         val dest = "界".repeat(66)
         val backup = backupFor(dest)
         val otherLong = "界".repeat(65) + "亩"
         // Two present names share the truncated embedded prefix: ambiguous, leave + surface.
         val ambiguous = commitBackupDisposition(backup, listOf(dest, otherLong))
         assertEquals(CommitBackupDispositionKind.AMBIGUOUS_PREFIX, ambiguous?.kind)
-        // No present match for a truncated embedded name: true name unknowable, leave it.
-        val unmatched = commitBackupDisposition(backup, listOf("unrelated.txt"))
-        assertEquals(CommitBackupDispositionKind.TRUNCATED_WITHOUT_MATCH, unmatched?.kind)
+        // Lonely truncated-embedded backup (192 bytes < budget, no prefix present): restores
+        // to the embedded name, resurfacing the file visibly instead of a mystery hidden file.
+        val lonely = commitBackupDisposition(backup, listOf("unrelated.txt"))
+        assertEquals(CommitBackupDispositionKind.RESTORE_TO_EMBEDDED, lonely?.kind)
+        assertEquals("界".repeat(64), lonely?.destName)
+        // Whole 193-byte ASCII destination missing: embedded is the whole name — restored.
+        val whole193 = "a".repeat(193)
+        val restored193 = commitBackupDisposition(backupFor(whole193), listOf("unrelated.txt"))
+        assertEquals(CommitBackupDispositionKind.RESTORE_TO_EMBEDDED, restored193?.kind)
+        assertEquals(whole193, restored193?.destName)
+        // Whole 194-byte (budget-filling) name: indistinguishable from truncated — left.
+        val whole194 = "a".repeat(194)
+        val left194 = commitBackupDisposition(backupFor(whole194), listOf("unrelated.txt"))
+        assertEquals(CommitBackupDispositionKind.TRUNCATED_WITHOUT_MATCH, left194?.kind)
         // A short (whole) embedded name with its destination missing restores exactly.
         val short = commitBackupDisposition(backupFor("note.txt"), listOf("other.txt"))
         assertEquals(CommitBackupDispositionKind.RESTORE_TO_EMBEDDED, short?.kind)
         assertEquals("note.txt", short?.destName)
-        // A short embedded name is NOT orphaned by an unrelated longer prefixed neighbour:
-        // truncation cannot have happened, so the missing destination still restores.
+        // ANY present strict-prefix neighbour blocks restore (never guess), whatever the length.
         val shortWithNeighbour = commitBackupDisposition(backupFor("note.txt"), listOf("note.txt.bak"))
-        assertEquals(CommitBackupDispositionKind.RESTORE_TO_EMBEDDED, shortWithNeighbour?.kind)
+        assertEquals(CommitBackupDispositionKind.PREFIX_PRESENT_LEFT, shortWithNeighbour?.kind)
     }
 
     // ── N2/N3: decoded names that would escape their folder ──
@@ -137,6 +161,125 @@ class Round2FilesFixesTest {
         val plain = ref.copy(encodedName = null, name = "plain.txt")
         assertEquals("/dav/plain.txt", remoteRefSourcePath(plain))
         assertEquals("/dest/plain.txt", remoteRefDestPath(plain, "/dest", destSegmentsEncoded = true))
+    }
+
+    // ── Round-3 N27: plain % names escape for encoded destinations ──
+
+    @Test
+    fun plainPercentNamesAreEscapedForEncodedDestinationsOnly() {
+        val ref = RemoteFileRef(
+            shareId = 7,
+            sourceLabel = "nas (SMB)",
+            dir = "/nas",
+            name = "discount%20sale.txt",
+            isDirectory = false,
+            encodedName = null,
+        )
+        // Encoded destination: literal % escaped so the wire object stays discount%20sale.txt.
+        assertEquals("/dest/discount%2520sale.txt", remoteRefDestPath(ref, "/dest", destSegmentsEncoded = true))
+        // Plain destination: name untouched.
+        assertEquals("/dest/discount%20sale.txt", remoteRefDestPath(ref, "/dest", destSegmentsEncoded = false))
+    }
+
+    // ── Round-3 N26: sudo save confirmation without a base64 read-back ──
+
+    @Test
+    fun sudoSaveConfirmsOnSizeWhenBase64ToolIsAbsentButNotWhenReadbackIsUnreadable() {
+        val expected = "saved-bytes".toByteArray(Charsets.UTF_8)
+        // wc matches, no framing markers (no base64 tool on the host): confirm on size.
+        assertEquals(
+            true,
+            com.jetsetslow.omniterm.data.shares.sudoSaveConfirmed(
+                readBack = null, wcSize = expected.size.toLong(),
+                expectedBytes = expected, readbackMarkersPresent = false,
+            ),
+        )
+        // wc disagrees: still unconfirmed.
+        assertNull(
+            com.jetsetslow.omniterm.data.shares.sudoSaveConfirmed(
+                readBack = null, wcSize = 3L,
+                expectedBytes = expected, readbackMarkersPresent = false,
+            ),
+        )
+        // Markers present but read-back unreadable: unconfirmed even when wc matches.
+        assertNull(
+            com.jetsetslow.omniterm.data.shares.sudoSaveConfirmed(
+                readBack = null, wcSize = expected.size.toLong(),
+                expectedBytes = expected, readbackMarkersPresent = true,
+            ),
+        )
+        // A present read-back decides byte-exactly, whatever wc says.
+        assertEquals(
+            true,
+            com.jetsetslow.omniterm.data.shares.sudoSaveConfirmed(
+                readBack = expected.copyOf(), wcSize = 999L,
+                expectedBytes = expected, readbackMarkersPresent = true,
+            ),
+        )
+        assertEquals(
+            false,
+            com.jetsetslow.omniterm.data.shares.sudoSaveConfirmed(
+                readBack = "different!!".toByteArray(Charsets.UTF_8), wcSize = expected.size.toLong(),
+                expectedBytes = expected, readbackMarkersPresent = true,
+            ),
+        )
+    }
+
+    // ── Round-3 N29: speed-test location following is manual and bounded ──
+
+    @Test
+    fun speedTestRedirectToAnUnresolvableHostFailsInsideTheDeadline() {
+        val server = com.sun.net.httpserver.HttpServer.create(
+            java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0,
+        )
+        server.createContext("/redir") { ex ->
+            ex.responseHeaders.add("Location", "http://blackhole.invalid/big.bin")
+            ex.sendResponseHeaders(302, -1)
+            ex.close()
+        }
+        server.createContext("/a") { ex ->
+            ex.responseHeaders.add("Location", "/b")
+            ex.sendResponseHeaders(302, -1)
+            ex.close()
+        }
+        server.createContext("/b") { ex -> ex.sendResponseHeaders(200, -1); ex.close() }
+        server.start()
+        val originalLookup = com.jetsetslow.omniterm.data.EndpointChecks.addressLookup
+        com.jetsetslow.omniterm.data.EndpointChecks.addressLookup = { host ->
+            if (host == "blackhole.invalid") {
+                Thread.sleep(30_000)
+                java.net.InetAddress.getByName("127.0.0.1")
+            } else {
+                java.net.InetAddress.getByName(host)
+            }
+        }
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val started = System.nanoTime()
+            val failure = runCatching {
+                com.jetsetslow.omniterm.ui.openSpeedTestLocation(
+                    "$base/redir",
+                    System.nanoTime() + 400_000_000L,
+                )
+            }.exceptionOrNull()
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue("bounded resolve failure: $failure", failure is java.io.IOException)
+            assertTrue("said to resolve: ${failure?.message}", failure?.message.orEmpty().contains("resolve"))
+            assertTrue("failed inside the deadline (${elapsedMs}ms)", elapsedMs < 3_000)
+            // A short in-budget chain still lands on the final 200 connection.
+            val conn = com.jetsetslow.omniterm.ui.openSpeedTestLocation(
+                "$base/a",
+                System.nanoTime() + 5_000_000_000L,
+            )
+            try {
+                assertEquals(200, conn.responseCode)
+            } finally {
+                conn.disconnect()
+            }
+        } finally {
+            com.jetsetslow.omniterm.data.EndpointChecks.addressLookup = originalLookup
+            server.stop(0)
+        }
     }
 
     // ── N18: sudo save read-back framing ──

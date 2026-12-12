@@ -20,6 +20,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -142,6 +143,62 @@ class WakeOnLanRobolectricTest {
         assertNotNull(editError)
         delay(300)
         assertEquals("a1b2c3d4e5f6", repository.getAllWolTargets().single().secureOnPassword)
+    }
+
+    /**
+     * Round-3 N7: the WoL editor draft lives in the ViewModel (WolDialogDraft), so edits —
+     * SecureOn included — survive a recomposition/rotation-equivalent re-open, a different
+     * target cannot clobber it, save clears it (password included), and dismiss forgets it.
+     */
+    @Test
+    fun wolDialogDraftSurvivesReopenRefusesClobberAndClearsOnSave() = withModel { model, repository ->
+        // A routable broadcast (the loopback helper default is refused as a WoL target).
+        repository.insertWolTarget(target(port = 9, broadcast = "192.168.1.255"))
+        val stored = repository.getAllWolTargets().single()
+        withContext(main) {
+            assertTrue(model.beginWolDialog(stored, null))
+            val opened = model.wolDialogDraft!!
+            assertEquals("pc", opened.name)
+            assertFalse(opened.isDirty())
+            model.updateWolDialogDraft(opened.copy(name = "renamed-pc", secureOnPassword = "a1b2c3d4e5f6"))
+            assertTrue(model.wolDialogDraft!!.isDirty())
+            // Rotation-equivalent: re-opening the same target keeps the edits and the dirty flag.
+            assertTrue(model.beginWolDialog(stored, null))
+            assertEquals("renamed-pc", model.wolDialogDraft?.name)
+            assertEquals("a1b2c3d4e5f6", model.wolDialogDraft?.secureOnPassword)
+            assertTrue(model.wolDialogDraft!!.isDirty())
+            // A different target cannot silently overwrite the open draft.
+            assertFalse(model.beginWolDialog(stored.copy(id = 99, name = "other"), null))
+            assertEquals("renamed-pc", model.wolDialogDraft?.name)
+            assertTrue(model.wolDialogSaveError.orEmpty().contains("already open"))
+
+            // Save clears the draft (SecureOn included) and persists the edit.
+            val saved = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            model.saveWolDialogDraft { saved.complete(it) }
+            assertEquals(true, withTimeout(10_000) { saved.await() })
+            assertNull(model.wolDialogDraft)
+            assertNull(model.wolDialogSaveError)
+
+            // A refused save keeps the draft and its reason; dismiss forgets both.
+            assertTrue(model.beginWolDialog(null, null))
+            model.updateWolDialogDraft(
+                model.wolDialogDraft!!.copy(name = "new-pc", mac = "not-a-mac", broadcastIp = "192.168.1.255"),
+            )
+            val refusedSaved = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            model.saveWolDialogDraft { refusedSaved.complete(it) }
+            assertEquals(false, withTimeout(10_000) { refusedSaved.await() })
+            assertNotNull(model.wolDialogDraft)
+            assertNotNull(model.wolDialogSaveError)
+            model.dismissWolDialogDraft()
+            assertNull(model.wolDialogDraft)
+            assertNull(model.wolDialogSaveError)
+        }
+        withTimeout(10_000) {
+            while (repository.getAllWolTargets().singleOrNull()?.name != "renamed-pc") delay(25)
+        }
+        val savedRow = repository.getAllWolTargets().single()
+        assertEquals("renamed-pc", savedRow.name)
+        assertEquals("a1b2c3d4e5f6", savedRow.secureOnPassword)
     }
 
     private lateinit var main: ExecutorCoroutineDispatcher
