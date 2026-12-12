@@ -70,6 +70,8 @@ class RemoteCommandShellSyntaxTest {
             "tmuxAttachCommand(adopted)" to RemoteCommands.tmuxAttachCommand("main", adopted = true),
             "TMUX_LIST_SESSIONS" to RemoteCommands.TMUX_LIST_SESSIONS,
             "staleAnsibleRunDirs(space in path)" to RemoteCommands.staleAnsibleRunDirs("/home/o'clock/.omniterm-ansible"),
+            "staleTerraformDirs(space in path)" to RemoteCommands.staleTerraformDirs("/home/o'clock/.omniterm-tf", listOf(7, 42)),
+            "staleTerraformDirs(no live configs)" to RemoteCommands.staleTerraformDirs("/home/tester/.omniterm-tf", emptyList()),
         )
 
         HostTool.entries.forEach { tool ->

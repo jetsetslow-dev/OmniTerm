@@ -12283,14 +12283,34 @@ class AppViewModel @JvmOverloads constructor(
      * ([RemoteCommands.staleAnsibleRunDirs] carries the exact bounds): a run whose process
      * died before its cleanup ran would otherwise leave inventory passwords and keys on
      * the control host forever. Every failure here is swallowed — the run itself still
-     * fails loudly if the host is unreachable when it syncs its own files. Terraform has
-     * no analogue: its dir is persistent state, deleted only with its config.
+     * fails loudly if the host is unreachable when it syncs its own files.
      */
-    private suspend fun sweepStaleAnsibleRunDirs(control: ServerEntity) {
+    private suspend fun sweepStaleAnsibleRunDirs(control: ServerEntity) =
+        sweepBestEffort(control) { home -> RemoteCommands.staleAnsibleRunDirs("$home/.omniterm-ansible") }
+
+    /**
+     * Best-effort deletion, on [control] only, of orphaned Terraform config dirs older than
+     * an hour ([RemoteCommands.staleTerraformDirs] carries the exact bounds): changing a
+     * config's control host in the editor, or deleting its row while the app was dead,
+     * abandons its state dir — secrets included — on the old host. Dirs of configs still
+     * saved against [control] are excluded by exact name, [runningConfigId] always (the
+     * collected configs flow can lag a just-saved row), so live state is never swept however
+     * old it is. Every failure is swallowed, as for Ansible above.
+     */
+    private suspend fun sweepStaleTerraformDirs(control: ServerEntity, runningConfigId: Int) =
+        sweepBestEffort(control) { home ->
+            val liveIds = terraformConfigs.value
+                .filter { it.controlHostId == control.id }
+                .map { it.id } + runningConfigId
+            RemoteCommands.staleTerraformDirs("$home/.omniterm-tf", liveIds)
+        }
+
+    /** Run [commandForHome] on [control] under its home, swallowing every failure but cancellation. */
+    private suspend fun sweepBestEffort(control: ServerEntity, commandForHome: (String) -> String) {
         try {
             val home = executeSshCommand(control, "pwd").trim().lines().firstOrNull()?.trim().orEmpty()
             if (home.startsWith("/")) {
-                executeSshCommand(control, RemoteCommands.staleAnsibleRunDirs("$home/.omniterm-ansible"))
+                executeSshCommand(control, commandForHome(home))
             }
         } catch (e: CancellationException) {
             throw e
@@ -12488,6 +12508,10 @@ class AppViewModel @JvmOverloads constructor(
             automationRunTitle = "Terraform ${if (apply) "apply" else "plan"}: ${config.name}"
             val control = servers.value.find { it.id == config.controlHostId }
                 ?: error("Its control host no longer exists. Pick another in the editor.")
+            // Before syncing this config: clear orphaned state dirs on this control host
+            // (best-effort, never fatal — see sweepStaleTerraformDirs). This config's own
+            // dir is among the live exclusions, so its state is never swept.
+            sweepStaleTerraformDirs(control, configId)
             var base: String? = null
             try {
                 val files = buildMap {
