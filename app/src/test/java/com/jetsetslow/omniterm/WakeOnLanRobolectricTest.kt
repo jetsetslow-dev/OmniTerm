@@ -160,7 +160,7 @@ class WakeOnLanRobolectricTest {
             val opened = model.wolDialogDraft!!
             assertEquals("pc", opened.name)
             assertFalse(opened.isDirty())
-            model.updateWolDialogDraft(opened.copy(name = "renamed-pc", secureOnPassword = "a1b2c3d4e5f6"))
+            model.updateWolDialogDraft(opened.copy(name = "renamed-pc", secureOnPassword = "a1b2c3d4e5f6")) // gitleaks:allow -- fake test fixture, not a real credential
             assertTrue(model.wolDialogDraft!!.isDirty())
             // Rotation-equivalent: re-opening the same target keeps the edits and the dirty flag.
             assertTrue(model.beginWolDialog(stored, null))
