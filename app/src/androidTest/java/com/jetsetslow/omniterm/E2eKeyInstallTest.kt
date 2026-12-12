@@ -121,9 +121,6 @@ class E2eKeyInstallTest {
             try {
                 composeRule.runOnUiThread { vm.closeKeyInstall() }
                 // The host signs in as it did, and its authorized_keys is as it was.
-                val restored = java.util.concurrent.CountDownLatch(1)
-                composeRule.runOnUiThread { vm.updateServer(host) { restored.countDown() } }
-                restored.await(15, java.util.concurrent.TimeUnit.SECONDS)
                 key?.let { made ->
                     val blob = made.publicKey.trim().split(Regex("\\s+"))[1]
                     sh(
@@ -131,7 +128,24 @@ class E2eKeyInstallTest {
                     )
                     if (!hadFile) sh("[ -s ~/.ssh/authorized_keys ] || rm -f ~/.ssh/authorized_keys")
                     if (!hadFolder) sh("rmdir ~/.ssh 2>/dev/null || true")
-                    composeRule.runOnUiThread { vm.deleteKey(made) }
+                    // Restore the host row and delete the key awaited, in that order, straight
+                    // through the repository — NOT vm.updateServer + vm.deleteKey. The VM save
+                    // path (saveUniqueServer) rightly refuses this restore: the sweep seeds
+                    // "E2E Split Persistent" at the same endpoint/user by password auth, so
+                    // flipping this host back to password auth collides with that twin's
+                    // identity and the save is refused naming it. The old cleanup counted that
+                    // refusal down a latch as if it were success and deleted the key anyway,
+                    // leaving this host dangling on a deleted key for every later suite. The
+                    // provisioner creates the twin through this same repository bypass; the
+                    // cleanup restores through it symmetrically, verifies, then deletes.
+                    runBlocking {
+                        repository.updateServer(host)
+                        val restoredHost = repository.getServerById(host.id)
+                        assertEquals("password", restoredHost?.authType)
+                        assertNull(restoredHost?.authKeyAlias)
+                        repository.deleteKey(made)
+                        assertNull(repository.getKeyByAlias(made.alias))
+                    }
                 }
                 transport.shutdown()
             } catch (cleanup: Throwable) {

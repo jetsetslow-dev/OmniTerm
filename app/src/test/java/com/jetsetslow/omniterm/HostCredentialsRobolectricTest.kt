@@ -144,6 +144,51 @@ class HostCredentialsRobolectricTest {
     }
 
     @Test
+    fun unreadableStoredHostPasswordIsNamed() {
+        val id = runBlocking {
+            val hostId = repository.insertServer(
+                ServerEntity(
+                    name = "Unreadable fixture", host = "unreadable.invalid", username = "fixture-user",
+                    authType = "password", authPassword = "fixture-secret",
+                ),
+            ).toInt()
+            // Corrupt the stored ciphertext (a lost Keystore key): it now reads back blank.
+            val db = AppDatabase.getDatabase(application)
+            val raw = db.serverDao().getServerById(hostId)!!
+            db.serverDao().updateServer(raw.copy(authPassword = "enc:v1:AAAAcorruptAAAA"))
+            hostId
+        }
+        val host = runBlocking { repository.getServerById(id)!! }
+        assertTrue("the unreadable state is flagged, not blank-as-if-none", host.authPasswordUnreadable)
+        assertEquals(null, host.authPassword)
+
+        val message = buildError(host)
+        assertTrue(message, message.contains("Unreadable fixture"))
+        assertTrue(message, message.contains("unreadable"))
+    }
+
+    @Test
+    fun unreadableStoredProfilePasswordIsNamed() {
+        val profile = insertFixtureProfile(keyAlias = null)
+        runBlocking {
+            val db = AppDatabase.getDatabase(application)
+            val raw = db.credentialProfileDao().getProfileById(profile.id)!!
+            db.credentialProfileDao().insertProfile(raw.copy(password = "enc:v1:AAAAcorruptAAAA"))
+        }
+        val readBack = runBlocking { repository.getCredentialProfileById(profile.id)!! }
+        assertTrue(readBack.passwordUnreadable)
+        assertEquals(null, readBack.password)
+
+        val host = ServerEntity(
+            name = "Profile unreadable fixture", host = "profileunreadable.invalid", username = "",
+            authType = "profile", authProfileId = profile.id,
+        )
+        val message = buildError(host)
+        assertTrue(message, message.contains("Fixture profile"))
+        assertTrue(message, message.contains("unreadable"))
+    }
+
+    @Test
     fun deleteProxyKeyLeavesExplicitError() {
         val key = insertFixtureKey()
         val host = ServerEntity(

@@ -217,7 +217,16 @@ internal fun socketFactoryFor(creds: SshCredentials): com.jcraft.jsch.SocketFact
  */
 internal fun applyProxy(session: Session, creds: SshCredentials) {
     val host = creds.proxyHost.trim()
-    if (host.isEmpty() || creds.proxyPort <= 0) return
+    // Last-resort guard for direct SshCredentials callers: HostCredentials.build already refuses
+    // an incomplete proxy with the host's name, but a caller that built credentials by hand and
+    // named an http/socks5 proxy must fail loudly here instead of silently dialling the target
+    // directly (which would bypass the proxy the user asked for). "ssh" jump hosts are owned by
+    // buildJumpedJschSession and "none" needs no proxy, so neither is policed here.
+    if (creds.proxyType == "http" || creds.proxyType == "socks5") {
+        check(host.isNotEmpty() && host.none { it.isWhitespace() } && creds.proxyPort in 1..65535) {
+            "Proxy is incomplete: a ${creds.proxyType} proxy needs a proxy host and a port 1-65535."
+        }
+    }
     when (creds.proxyType) {
         "http" -> session.setProxy(ProxyHTTP(host, creds.proxyPort).apply {
             if (creds.proxyUser.isNotEmpty()) setUserPasswd(creds.proxyUser, creds.proxyPassword)

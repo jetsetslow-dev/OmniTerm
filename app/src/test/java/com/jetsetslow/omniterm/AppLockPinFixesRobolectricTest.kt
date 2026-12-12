@@ -18,6 +18,7 @@ import com.jetsetslow.omniterm.ui.PIN_LOCKOUT_ELAPSED_KEY
 import com.jetsetslow.omniterm.ui.PIN_LOCKOUT_MS
 import com.jetsetslow.omniterm.ui.PIN_MAX_ATTEMPTS
 import com.jetsetslow.omniterm.ui.PreviousExit
+import com.jetsetslow.omniterm.ui.UNREADABLE_PIN_MESSAGE
 import com.jetsetslow.omniterm.ui.hashPinForStorage
 import com.jetsetslow.omniterm.ui.isPinLockoutActive
 import com.jetsetslow.omniterm.ui.pinLockoutAfterFailure
@@ -260,5 +261,130 @@ class AppLockPinFixesRobolectricTest {
         // And the reset is not a second change-PIN door once a readable PIN exists again.
         assertFalse(withContext(main) { vm.replaceUnreadablePin("2222") })
         assertTrue(vm.verifyPin("9374"))
+    }
+
+    @Test
+    fun lockoutDeadlineLapsesWhenEitherBootCountIsNull() {
+        val deadline = clock.now + PIN_LOCKOUT_MS
+        val stored = pinLockoutAfterFailure(PIN_MAX_ATTEMPTS, clock.now, clock.boot)
+        val storedNullBoot = pinLockoutAfterFailure(PIN_MAX_ATTEMPTS, clock.now, null)
+        // Both present and matching: holds until the deadline, then lapses.
+        assertTrue(isPinLockoutActive(stored, deadline - 1, clock.boot))
+        assertFalse(isPinLockoutActive(stored, deadline, clock.boot))
+        // Either side null: lapses at once (the count still stands), even both null — plain
+        // equality used to call null == null "the same boot" and hold the deadline.
+        assertFalse("now side null lapses", isPinLockoutActive(stored, clock.now, null))
+        assertFalse("stored side null lapses", isPinLockoutActive(storedNullBoot, clock.now, clock.boot))
+        assertFalse("both null lapses", isPinLockoutActive(storedNullBoot, clock.now, null))
+        assertFalse("different boot lapses", isPinLockoutActive(stored, clock.now, clock.boot?.plus(1)))
+    }
+
+    @Test
+    fun fifthFailureIsDurableBeforeTheVerifyReturnsAndSurvivesARestart() = withLock(hashPinForStorage("4826")) { harness ->
+        val repository = harness.repository
+        val vm = harness.open()
+        repeat(PIN_MAX_ATTEMPTS) {
+            withContext(main) { vm.verifyPinForSensitiveAction("0000") }
+        }
+        // No polling: the failure path awaits its writes, so the count and lockout are in the
+        // database the moment the fifth verify returns — a kill here loses nothing.
+        assertEquals(PIN_MAX_ATTEMPTS.toString(), repository.getSetting("pin_failed_attempts"))
+        assertEquals((clock.now + PIN_LOCKOUT_MS).toString(), repository.getSetting(PIN_LOCKOUT_ELAPSED_KEY))
+        assertEquals(clock.boot.toString(), repository.getSetting(PIN_LOCKOUT_BOOT_KEY))
+
+        // A fresh ViewModel over the same database (the restart) is still throttled.
+        val store2 = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        try {
+            val restarted = withContext(main) { AppViewModel(application).also { store2.put("vm2", it) } }
+            waitWhileOnMain(main, 10_000) { !restarted.securitySettingsLoaded }
+            val refused = withContext(main) { restarted.verifyPinForSensitiveAction("4826") }
+            assertEquals("Too many attempts — wait a moment", refused)
+        } finally {
+            runBlocking { clearViewModelsAndAwaitTerminalJobs(store2, main) }
+        }
+    }
+
+    @Test
+    fun biometricSuccessResetsTheThrottle() = withLock(hashPinForStorage("4826")) { harness ->
+        val repository = harness.repository
+        val vm = harness.open()
+        repeat(3) { withContext(main) { vm.verifyPinForSensitiveAction("0000") } }
+        withContext(main) { vm.biometricSuccessUnlock() }
+        // The count is cleared in memory at once and persisted: the correct PIN verifies, and
+        // two more failures after it do not reach the lockout the old count would have armed.
+        val accepted = withContext(main) { vm.verifyPinForSensitiveAction("4826") }
+        assertNull(accepted)
+        withTimeout(5_000) {
+            while (repository.getSetting("pin_failed_attempts")?.toIntOrNull()?.let { it > 2 } == true) delay(20)
+        }
+        assertNotNull(withContext(main) { vm.verifyPinForSensitiveAction("0000") })
+        val second = withContext(main) { vm.verifyPinForSensitiveAction("0000") }
+        assertEquals("Incorrect PIN", second)
+    }
+
+    @Test
+    fun unreadablePinWithLockOnRoutesSudoToDeviceCredentialAndCountsNothing() = withLock(hashPinForStorage("4826")) { harness ->
+        val repository = harness.repository
+        corruptStoredPin()
+        val vm = harness.open()
+        assertTrue(vm.pinStorageUnreadable)
+        assertTrue(vm.isAppLockEnabled)
+        assertFalse(
+            "sudo must offer the device credential, not a PIN entry that can never match",
+            vm.sudoAuthUsesAppLock,
+        )
+        val refusal = withContext(main) { vm.verifyPinForSensitiveAction("4826") }
+        assertEquals(UNREADABLE_PIN_MESSAGE, refusal)
+        delay(300)
+        assertNull("an unreadable attempt must not increment the throttle", repository.getSetting("pin_failed_attempts"))
+        assertFalse(vm.verifyPin("4826"))
+    }
+
+    @Test
+    fun unreadablePinWithLockOffIsClassifiedAndCannotBeArmedByTheToggle() = withLock(null) { harness ->
+        val repository = harness.repository
+        corruptStoredPin()
+        val vm = harness.open()
+        assertTrue("the unreadable row is classified even with App Lock off", vm.pinStorageUnreadable)
+        assertFalse(vm.isAppLockEnabled)
+        assertEquals("", vm.savedPin)
+
+        val refusal = withContext(main) { vm.verifyPinForSensitiveAction("1234") }
+        assertEquals(UNREADABLE_PIN_MESSAGE, refusal)
+        delay(300)
+        assertNull("no throttle increment for an unreadable attempt", repository.getSetting("pin_failed_attempts"))
+
+        // Toggling App Lock on must not arm the fail-closed lockout: the reset flow owns it.
+        withContext(main) { vm.saveAppLockToggle(true) }
+        delay(300)
+        assertFalse(vm.isAppLockEnabled)
+        assertNull(repository.getSetting("app_lock_enabled"))
+    }
+
+    @Test
+    fun lockScreenPinEntryVerifiesOffTheMainThread() = withLock(hashPinForStorage("4826")) { harness ->
+        val vm = harness.open()
+        assertTrue(vm.isAppLocked)
+        withContext(main) {
+            vm.currentPinInput = "0000"
+            vm.submitPinCode()
+        }
+        waitWhileOnMain(main, 10_000) { vm.lockScreenError != "Incorrect PIN — try again" }
+        assertTrue(vm.isAppLocked)
+        // The failure path clears the input after its red flash: let it, so the clear cannot
+        // wipe the correct PIN typed next.
+        waitWhileOnMain(main, 10_000) { vm.dotsFlashRed }
+
+        withContext(main) {
+            vm.currentPinInput = "4826"
+            vm.submitPinCode()
+        }
+        waitWhileOnMain(main, 10_000) { vm.isAppLocked }
+    }
+
+    private suspend fun corruptStoredPin() {
+        val db = AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>())
+        db.appSettingDao().insertSetting(AppSettingEntity("app_pin", "enc:v1:AAAAcorruptAAAA"))
     }
 }

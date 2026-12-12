@@ -5126,6 +5126,98 @@ fun SettingsToolView(viewModel: AppViewModel) {
         )
     }
 
+    // Settings save with an unreadable stored PIN: no PIN entry can ever match the blank
+    // sentinel, so the check is the phone's own screen lock (the sensitive-action dialog's
+    // device path), never a PIN field counting failures.
+    if (showSaveAuthDevice) {
+        SensitiveActionDialog(
+            viewModel = viewModel,
+            key = "settingsSaveDevice",
+            title = R.string.authenticate_to_save,
+            question = stringResource(R.string.pin_storage_unreadable),
+            biometricSubtitle = R.string.confirm_it_s_you,
+            noScreenLockText = R.string.pin_reset_no_screen_lock,
+            onCancel = { showSaveAuthDevice = false },
+            onAuthenticated = { showSaveAuthDevice = false; applyDrafts() },
+        )
+    }
+
+    if (showPinResetGate) {
+        AlertDialog(
+            onDismissRequest = { showPinResetGate = false },
+            title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.pin_storage_unreadable), fontSize = 14.sp)
+                    if (!pinResetDeviceAvailable) {
+                        Text(stringResource(R.string.pin_reset_no_screen_lock), fontSize = 12.sp)
+                    }
+                    pinResetError?.let {
+                        Text(it, color = OmniTheme.status.error, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                if (pinResetDeviceAvailable) {
+                    Button(onClick = askDevicePinReset) {
+                        Text(stringResource(R.string.reset_pin_with_screen_lock))
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPinResetGate = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
+    if (showPinResetForm) {
+        var newPin by remember { mutableStateOf("") }
+        var confirmPin by remember { mutableStateOf("") }
+        val newPinValid = newPin.length in 4..8
+        val pinMismatch = confirmPin.isNotEmpty() && confirmPin != newPin
+        AlertDialog(
+            onDismissRequest = { showPinResetForm = false },
+            title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PinEntryField(
+                        value = newPin,
+                        onValueChange = { newPin = it },
+                        label = R.string.pin_4_8_digits,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTagValue = "settings.pinResetNew",
+                        isError = newPin.isNotEmpty() && !newPinValid,
+                        errorText = stringResource(R.string.pin_setup_error),
+                    )
+                    PinEntryField(
+                        value = confirmPin,
+                        onValueChange = { confirmPin = it },
+                        label = R.string.pin_setup_confirm_label,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTagValue = "settings.pinResetConfirm",
+                        isError = pinMismatch,
+                        errorText = stringResource(R.string.pin_mismatch_error),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newPinValid && confirmPin == newPin,
+                    onClick = {
+                        if (viewModel.replaceUnreadablePin(newPin)) {
+                            draftAppLock = true
+                            draftBiometrics = false
+                            showPinResetForm = false
+                        }
+                    },
+                ) { Text(stringResource(R.string.save_pin)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPinResetForm = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
     // Discard-changes prompt raised by the navigation guard when leaving with unsaved edits.
     if (viewModel.showSettingsDiscardDialog) {
         AlertDialog(

@@ -93,6 +93,30 @@ class SshConfigParserTest {
     }
 
     @Test
+    fun jumpPortsOutsideTheDialableRangeFallBackLikeHostPorts() {
+        val file = SshConfigParser.parse(
+            """
+            Host bastion
+              HostName bastion.example.net
+              Port 2200
+            Host via-alias
+              HostName 10.0.0.11
+              ProxyJump bastion:70000
+            Host via-literal
+              HostName 10.0.0.12
+              ProxyJump 198.51.100.9:0
+            Host via-negative
+              HostName 10.0.0.13
+              ProxyJump 198.51.100.10:-22
+            """.trimIndent(),
+        )
+        val byAlias = file.hosts.associateBy { it.alias }
+        assertEquals(2200, byAlias.getValue("via-alias").jump?.port, "an unusable explicit port falls back to the alias entry's port")
+        assertEquals(22, byAlias.getValue("via-literal").jump?.port)
+        assertEquals(22, byAlias.getValue("via-negative").jump?.port)
+    }
+
+    @Test
     fun patternsNegationMatchAndIncludeAreHandledAsSshDoes() {
         val file = SshConfigParser.parse(
             """

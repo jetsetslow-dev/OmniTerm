@@ -18,6 +18,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -39,6 +40,27 @@ object DeviceCredentialGate {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private val challenge = byteArrayOf(0x4f, 0x6d, 0x6e, 0x69)
     private val requests = AtomicInteger()
+
+    // Single-flight, mirroring [BiometricCryptoGate]: a dialog's Unlock button tapped twice (or the
+    // auto-prompt plus the button) must not start a second prompt whose refusal would surface as a
+    // spurious "unavailable" over the first prompt's answer. The second call is a silent no-op;
+    // the first prompt's callbacks still arrive exactly once.
+    private val authInFlight = AtomicBoolean(false)
+
+    val isAuthenticationInFlight: Boolean get() = authInFlight.get()
+
+    /**
+     * Called when the hosting activity is destroyed while finishing: any system prompt bound to it
+     * is gone for good and no further callback can arrive, so drop the in-flight claim rather than
+     * leaving the gate dead until process restart. Configuration changes must NOT call this.
+     */
+    fun onHostActivityFinished() {
+        authInFlight.set(false)
+    }
+
+    private fun clearInFlight() {
+        authInFlight.set(false)
+    }
 
     /** True when the phone has a screen lock to ask for; fingerprints and faces need one too. */
     fun isAvailable(context: Context): Boolean =
@@ -62,10 +84,24 @@ object DeviceCredentialGate {
             onUnavailable()
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            promptWithBoundKey(activity, title, subtitle, onAuthenticated, onUnavailable, onError)
-        } else {
-            confirmCredential(activity, title, subtitle, onAuthenticated, onUnavailable, onError)
+        if (!authInFlight.compareAndSet(false, true)) return
+        // Every terminal callback releases the claim first, so a callback that asks again at once
+        // (the dialog's Unlock button after an error) is not turned away by its own prompt.
+        val releaseAuthenticated: () -> Unit = { clearInFlight(); onAuthenticated() }
+        val releaseUnavailable: () -> Unit = { clearInFlight(); onUnavailable() }
+        val releaseError: (String?) -> Unit = { clearInFlight(); onError(it) }
+        // The whole body is guarded: building the prompt info, constructing the prompt and (pre-R)
+        // registering the result launcher each throw on some devices/runtimes, and a throw that
+        // escaped here left the caller with no callback at all — a dead button.
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                promptWithBoundKey(activity, title, subtitle, releaseAuthenticated, releaseUnavailable, releaseError)
+            } else {
+                confirmCredential(activity, title, subtitle, releaseAuthenticated, releaseUnavailable, releaseError)
+            }
+        }.onFailure {
+            clearInFlight()
+            onUnavailable()
         }
     }
 
@@ -127,17 +163,26 @@ object DeviceCredentialGate {
             override fun onDestroy(owner: LifecycleOwner) {
                 launcher?.unregister()
                 launcher = null
+                // The result will never come back for a destroyed host: free the single-flight
+                // claim instead of leaving every later prompt a silent no-op.
+                clearInFlight()
             }
         }
         activity.lifecycle.addObserver(destroyObserver)
-        launcher = activity.activityResultRegistry.register(
-            "omniterm.deviceCredential.${requests.incrementAndGet()}",
-            ActivityResultContracts.StartActivityForResult(),
-        ) { result ->
+        launcher = runCatching {
+            activity.activityResultRegistry.register(
+                "omniterm.deviceCredential.${requests.incrementAndGet()}",
+                ActivityResultContracts.StartActivityForResult(),
+            ) { result ->
+                activity.lifecycle.removeObserver(destroyObserver)
+                launcher?.unregister()
+                launcher = null
+                if (result.resultCode == Activity.RESULT_OK) onAuthenticated() else onError(null)
+            }
+        }.getOrElse {
             activity.lifecycle.removeObserver(destroyObserver)
-            launcher?.unregister()
-            launcher = null
-            if (result.resultCode == Activity.RESULT_OK) onAuthenticated() else onError(null)
+            onUnavailable()
+            return
         }
         // No screen-lock screen to open (not seen on a phone): stay locked rather than end the app.
         runCatching { launcher?.launch(intent) }

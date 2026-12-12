@@ -131,4 +131,42 @@ class DanglingCredentialsTest {
         assertTrue(missingProfile!!, missingProfile.contains("42"))
         assertTrue(missingProfile, missingProfile.contains("no longer exists"))
     }
+
+    @Test
+    fun missingCredentialMessageNamesTheProfilesOwnKeyAndTheJumpKey() {
+        // The selected profile exists and its key is present: fine, with or without a jump key.
+        assertNull(missingCredentialMessage("profile", null, 7, keys, profiles))
+        assertNull(missingCredentialMessage("password", null, null, keys, profiles, proxyKeyAlias = "fixturekey"))
+
+        // The profile's own key was deleted after the profile (and host) picked it.
+        val goneProfileKey = missingCredentialMessage("profile", null, 7, keys.filterNot { it.alias == "fixturekey" }, profiles)
+        assertNotNull(goneProfileKey)
+        assertTrue(goneProfileKey!!, goneProfileKey.contains("Key profile"))
+        assertTrue(goneProfileKey, goneProfileKey.contains("fixturekey"))
+        assertTrue(goneProfileKey, goneProfileKey.contains("no longer exists"))
+
+        // A key profile that never had a key selected.
+        val keyless = CredentialProfileEntity(
+            id = 9, profileName = "Keyless profile", username = "profile-user", authType = "key", keyAlias = null,
+        )
+        val noKeySelected = missingCredentialMessage("profile", null, 9, keys, profiles + keyless)
+        assertNotNull(noKeySelected)
+        assertTrue(noKeySelected!!, noKeySelected.contains("Keyless profile"))
+        assertTrue(noKeySelected, noKeySelected.contains("no SSH key selected"))
+
+        // A password profile never needs a key of its own.
+        assertNull(missingCredentialMessage("profile", null, 8, keys, profiles))
+
+        // The jump/proxy key: checked for every sign-in type, named as the jump key.
+        val goneJumpKey = missingCredentialMessage("password", null, null, keys, profiles, proxyKeyAlias = "gonejump")
+        assertNotNull(goneJumpKey)
+        assertTrue(goneJumpKey!!, goneJumpKey.contains("gonejump"))
+        assertTrue(goneJumpKey, goneJumpKey.contains("proxy/jump"))
+        assertTrue(goneJumpKey, goneJumpKey.contains("no longer exists"))
+
+        // The direct credential wins over the jump key when both are gone.
+        val directFirst = missingCredentialMessage("key", "gonekey", null, keys, profiles, proxyKeyAlias = "gonejump")
+        assertNotNull(directFirst)
+        assertTrue(directFirst!!, directFirst.contains("gonekey"))
+    }
 }

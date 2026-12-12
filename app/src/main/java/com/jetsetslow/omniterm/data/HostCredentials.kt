@@ -16,17 +16,30 @@ object HostCredentials {
     fun loginName(srv: ServerEntity, profile: CredentialProfileEntity?): String =
         profile?.takeIf { srv.authType == "profile" && it.id == srv.authProfileId }?.username ?: srv.username
 
+    /**
+     * Why a [proxyType] proxy to [proxyHost]:[proxyPort] cannot be used, or null when there is no
+     * proxy or it is complete. The one check the host form, [build] and a backup restore share:
+     * a named proxy with no host or a port outside 1-65535 must never be saved, dialled directly
+     * as if there were no proxy, or restored as a silently broken row.
+     */
+    fun proxyProblem(proxyType: String, proxyHost: String, proxyPort: Int): String? {
+        if (proxyType == "none") return null
+        val host = proxyHost.trim()
+        return if (host.isEmpty() || host.any { it.isWhitespace() } || proxyPort !in 1..65535) {
+            "a $proxyType proxy needs a proxy host and a port 1-65535"
+        } else {
+            null
+        }
+    }
+
     suspend fun build(repository: AppRepository, srv: ServerEntity, posixShell: Boolean): SshCredentials {
         // A proxy/jump host that is named but incomplete must fail here, visibly, instead of
         // silently dialling the target directly (applyProxy/isJumpHostsQuietly skipped a blank
         // proxy host or port). The form refuses to save such a host; this is the defence for
         // rows saved before that check, imported, or restored from a backup.
-        if (srv.proxyType != "none") {
-            val proxyHost = srv.proxyHost.trim()
-            require(proxyHost.isNotEmpty() && proxyHost.none { it.isWhitespace() } && srv.proxyPort in 1..65535) {
-                "Proxy is incomplete for \"${srv.name}\": a ${srv.proxyType} proxy needs a proxy host " +
-                    "and a port 1-65535. Edit the host to complete its proxy settings."
-            }
+        val incompleteProxy = proxyProblem(srv.proxyType, srv.proxyHost, srv.proxyPort)
+        require(incompleteProxy == null) {
+            "Proxy is incomplete for \"${srv.name}\": $incompleteProxy. Edit the host to complete its proxy settings."
         }
         // Read keys and profiles from the database, never from a screen's flow: with no screen
         // collecting it, such a flow is still empty, and the private key was silently dropped,
@@ -53,6 +66,16 @@ object HostCredentials {
         // profile host uses its profile's password only, never the host's own stored one.
         var pass: String? = if (srv.authType == "password") srv.authPassword else null
         var key: SshKeyEntity? = null
+        // A stored password this phone can no longer decrypt reads back blank, exactly like a
+        // host saved with none: building password-less credentials would fail as a generic
+        // sign-in error. Name the unreadable stored password instead (the host editor shows
+        // the same state and asks for the password to be typed again).
+        if (srv.authType == "password") {
+            require(!srv.authPasswordUnreadable) {
+                "\"${srv.name}\" stored password is unreadable on this phone. " +
+                    "Edit the host and type its password again."
+            }
+        }
         when (srv.authType) {
             "key" -> {
                 // Same rule as the profile above: a deleted key must name itself here, not build
@@ -66,8 +89,13 @@ object HostCredentials {
                 }
             }
             "profile" -> profile?.let { p ->
-                if (p.authType == "password") pass = p.password
-                else {
+                if (p.authType == "password") {
+                    require(!p.passwordUnreadable) {
+                        "\"${srv.name}\" uses credential profile \"${p.profileName}\", whose stored password " +
+                            "is unreadable on this phone. Edit the profile and type its password again."
+                    }
+                    pass = p.password
+                } else {
                     val alias = requireNotNull(p.keyAlias?.takeIf { it.isNotBlank() }) {
                         "\"${srv.name}\" uses credential profile \"${p.profileName}\", which has no SSH key selected. " +
                             "Edit the profile to choose a key."
@@ -126,10 +154,12 @@ fun hostsUsingProfileCount(servers: List<ServerEntity>, profileId: Int): Int =
     servers.count { it.authType == "profile" && it.authProfileId == profileId }
 
 /**
- * Why sign-in chosen as [authType] with [keyAlias]/[profileId] cannot be saved against [keys]/
- * [profiles], naming the credential that no longer exists, or null when it still does. Existence
- * cannot be pure-checked in the form's draft check, so the host editor and the ViewModel's
- * add/update entry points share this check on the rows they already have.
+ * Why sign-in chosen as [authType] with [keyAlias]/[profileId] (and [proxyKeyAlias] for the
+ * proxy/jump hop) cannot be saved against [keys]/[profiles], naming the credential that no
+ * longer exists, or null when it still does. Existence cannot be pure-checked in the form's
+ * draft check, so the host editor, the ViewModel's add/update entry points and the draft
+ * connection test share this one check on the rows they already have — including the selected
+ * profile's own key and the jump key, which each used to be re-derived (or missed) per caller.
  */
 fun missingCredentialMessage(
     authType: String,
@@ -137,23 +167,45 @@ fun missingCredentialMessage(
     profileId: Int?,
     keys: List<SshKeyEntity>,
     profiles: List<CredentialProfileEntity>,
-): String? = when (authType) {
-    "key" -> {
-        val alias = keyAlias?.takeIf { it.isNotBlank() }
-        when {
-            alias == null -> "Select a key."
-            keys.none { it.alias == alias } ->
-                "The SSH key \"$alias\" no longer exists. Choose another key or import it again."
-            else -> null
+    proxyKeyAlias: String? = null,
+): String? {
+    val direct = when (authType) {
+        "key" -> {
+            val alias = keyAlias?.takeIf { it.isNotBlank() }
+            when {
+                alias == null -> "Select a key."
+                keys.none { it.alias == alias } ->
+                    "The SSH key \"$alias\" no longer exists. Choose another key or import it again."
+                else -> null
+            }
         }
-    }
-    "profile" -> when {
-        profileId == null -> "Select a credential profile."
-        profiles.none { it.id == profileId } ->
-            "The credential profile (id $profileId) no longer exists. Choose another profile or re-create it."
+        "profile" -> when {
+            profileId == null -> "Select a credential profile."
+            profiles.none { it.id == profileId } ->
+                "The credential profile (id $profileId) no longer exists. Choose another profile or re-create it."
+            else -> {
+                // The profile's own key: a key profile whose key was deleted (or never chosen)
+                // signs in with nothing, so the save/test must name it here too.
+                val profile = profiles.first { it.id == profileId }
+                val alias = profile.keyAlias?.takeIf { it.isNotBlank() }
+                when {
+                    profile.authType == "password" -> null
+                    alias == null -> "Credential profile \"${profile.profileName}\" has no SSH key selected."
+                    keys.none { it.alias == alias } ->
+                        "Credential profile \"${profile.profileName}\" uses SSH key \"$alias\", which no longer exists."
+                    else -> null
+                }
+            }
+        }
         else -> null
     }
-    else -> null
+    if (direct != null) return direct
+    val jumpAlias = proxyKeyAlias?.takeIf { it.isNotBlank() }
+    return if (jumpAlias != null && keys.none { it.alias == jumpAlias }) {
+        "The proxy/jump SSH key \"$jumpAlias\" no longer exists."
+    } else {
+        null
+    }
 }
 
 /** What a saved host contributes to another host's proxy/jump fields when it is picked as the jump host. */

@@ -1,0 +1,121 @@
+package com.jetsetslow.omniterm
+
+import android.app.Application
+import androidx.lifecycle.ViewModelStore
+import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.mcp.McpSettings
+import com.jetsetslow.omniterm.ui.AppViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.Executors
+
+/**
+ * The settings setters that used to write raw inserts and set their state only after the
+ * insert landed (so a stale settings emission flickered them back, and a kill between the
+ * tap and the insert lost the change): now applied at once through saveSetting's overlay
+ * and persisted, with the collector — not a pre-set — as the source for alerts.
+ *
+ * Kept out of TelemetryReliabilityRobolectricTest on purpose: that class's resume-promptness
+ * check is a wall-clock assert over the shared fixture database, and this class's writes
+ * (intervals, MCP rows, extra fixture host) shifted its phase alignment.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class SettingsPersistenceRobolectricTest {
+
+    @Test
+    fun settingsSettersApplyAtOncePersistAndSurviveStaleEmissions() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val db = AppDatabase.getDatabase(application)
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repo = AppRepository(db)
+            val id = repo.insertServer(
+                ServerEntity(name = "Settings fixture", host = "settings-fixture.invalid", username = "fixture"),
+            ).toInt()
+            val model = withContext(main) { AppViewModel(application, QuietHosts()) }
+            store.put("test", model)
+            waitWhileOnMain(main, 10_000) { !model.securitySettingsLoaded }
+
+            withContext(main) { model.saveTelemetryInterval(17) }
+            assertEquals("applied at once, not after the insert", 17_000L, model.telemetryIntervalMs)
+            // A neighbouring write makes the collector re-read settings: a list read before the
+            // interval write landed must not revert it.
+            repo.insertSetting("metrics_retention", "9")
+            delay(300)
+            assertEquals(17_000L, withContext(main) { model.telemetryIntervalMs })
+            withTimeout(5_000) { while (repo.getSetting("telemetry_interval") != "17") delay(20) }
+
+            withContext(main) { model.saveRetentionSetting(3) }
+            assertEquals(3, model.metricsRetentionDays)
+            withTimeout(5_000) { while (repo.getSetting("metrics_retention") != "3") delay(20) }
+
+            // Alerts: no in-memory pre-set — the collector applies the overlaid value, and the
+            // stored row lands for the next cold start.
+            withContext(main) { model.saveAlertsEnabled(false) }
+            withTimeout(10_000) { while (repo.getSetting("alerts_enabled") != "false") delay(20) }
+            waitWhileOnMain(main, 10_000) { model.alertsEnabled }
+            withContext(main) { model.saveAlertsEnabled(true) }
+            withTimeout(10_000) { while (repo.getSetting("alerts_enabled") != "true") delay(20) }
+            waitWhileOnMain(main, 10_000) { !model.alertsEnabled }
+
+            // App Lock / biometrics toggles ride the same overlay path.
+            withContext(main) { model.saveAppLockToggle(false) }
+            withTimeout(5_000) { while (repo.getSetting("app_lock_enabled") != "false") delay(20) }
+            withContext(main) { model.saveBiometricsToggle(true) }
+            withTimeout(5_000) { while (repo.getSetting("biometrics_enabled") != "false") delay(20) }
+
+            // MCP: every setter persists through saveSetting, and mcpConfig (from the overlaid
+            // settings) shows the new values once the writes land.
+            withContext(main) {
+                model.saveMcpHosts(listOf(id))
+                model.saveMcpAnyCommand(true)
+                model.saveMcpPort(47822)
+                model.saveMcpNotify("always")
+                model.saveMcpTunnel(id, 47823)
+                model.saveMcpEnabled(false)
+            }
+            withTimeout(10_000) {
+                while (repo.getSetting(McpSettings.HOSTS) != id.toString() ||
+                    repo.getSetting(McpSettings.ANY_COMMAND) != "true" ||
+                    repo.getSetting(McpSettings.PORT) != "47822" ||
+                    repo.getSetting(McpSettings.NOTIFY) != "always" ||
+                    repo.getSetting(McpSettings.TUNNEL_HOST) != id.toString() ||
+                    repo.getSetting(McpSettings.TUNNEL_PORT) != "47823" ||
+                    repo.getSetting(McpSettings.ENABLED) != "false"
+                ) delay(20)
+            }
+            waitWhileOnMain(main, 10_000) {
+                val config = model.mcpConfig.value
+                config.hostIds != setOf(id) || !config.anyCommand || config.port != 47822 ||
+                    config.notify != "always" || config.tunnelHostId != id || config.tunnelPort != 47823 || config.enabled
+            }
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                withContext(Dispatchers.IO) { AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()).clearAllTables() }
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+}

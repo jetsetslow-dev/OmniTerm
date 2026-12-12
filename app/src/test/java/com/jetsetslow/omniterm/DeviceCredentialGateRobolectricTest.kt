@@ -45,5 +45,36 @@ class DeviceCredentialGateRobolectricTest {
         assertTrue("the refusal must surface, not dead-end", unavailable)
         assertFalse(authenticated)
         assertFalse(errored)
+        assertFalse(
+            "the single-flight claim is released on the terminal callback",
+            DeviceCredentialGate.isAuthenticationInFlight,
+        )
+
+        // And the gate is reusable at once: a second ask reports unavailable again instead of
+        // being swallowed as a duplicate while the first claim somehow lingered.
+        var unavailableAgain = false
+        DeviceCredentialGate.authenticate(
+            activity, "Title", "Subtitle",
+            onAuthenticated = {},
+            onUnavailable = { unavailableAgain = true },
+            onError = { errored = true },
+        )
+        assertTrue(unavailableAgain)
+        assertFalse(DeviceCredentialGate.isAuthenticationInFlight)
+    }
+
+    @Test
+    fun authenticateOnAFinishingActivityReportsUnavailableAndClaimsNothing() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        activity.finish()
+        var unavailable = false
+        DeviceCredentialGate.authenticate(
+            activity, "Title", "Subtitle",
+            onAuthenticated = { },
+            onUnavailable = { unavailable = true },
+            onError = { },
+        )
+        assertTrue(unavailable)
+        assertFalse(DeviceCredentialGate.isAuthenticationInFlight)
     }
 }

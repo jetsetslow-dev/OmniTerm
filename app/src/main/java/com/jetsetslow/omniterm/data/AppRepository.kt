@@ -586,11 +586,19 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun renamePersistentSessionsForServer(serverId: Int, serverName: String) =
         db.persistentSessionDao().renameServer(serverId, serverName)
 
-    private fun decryptServer(server: ServerEntity): ServerEntity = server.copy(
-        authPassword = SecretStore.decrypt(server.authPassword),
-        sudoPassword = SecretStore.decrypt(server.sudoPassword) ?: "",
-        proxyPassword = SecretStore.decrypt(server.proxyPassword) ?: "",
-    )
+    private fun decryptServer(server: ServerEntity): ServerEntity {
+        val authDecrypted = SecretStore.decrypt(server.authPassword)
+        return server.copy(
+            authPassword = authDecrypted,
+            sudoPassword = SecretStore.decrypt(server.sudoPassword) ?: "",
+            proxyPassword = SecretStore.decrypt(server.proxyPassword) ?: "",
+        ).apply {
+            // A stored ciphertext that no longer decrypts reads blank like "no password":
+            // flag it (like AppPinRead.Unreadable) so the editor can warn and retype instead
+            // of presenting the host as password-less.
+            authPasswordUnreadable = !server.authPassword.isNullOrEmpty() && authDecrypted == null
+        }
+    }
 
     /**
      * Encrypts [incoming] for storage, unless it is blank while [existingCipher] still holds a
@@ -628,8 +636,12 @@ class AppRepository(private val db: AppDatabase) {
     private fun encryptKey(key: SshKeyEntity, existingCipher: String? = null): SshKeyEntity =
         key.copy(privateKey = encryptPreserving(key.privateKey, existingCipher) ?: "")
 
-    private fun decryptProfile(profile: CredentialProfileEntity): CredentialProfileEntity =
-        profile.copy(password = SecretStore.decrypt(profile.password))
+    private fun decryptProfile(profile: CredentialProfileEntity): CredentialProfileEntity {
+        val decrypted = SecretStore.decrypt(profile.password)
+        return profile.copy(password = decrypted).apply {
+            passwordUnreadable = !profile.password.isNullOrEmpty() && decrypted == null
+        }
+    }
 
     private fun encryptProfile(profile: CredentialProfileEntity, existingCipher: String? = null): CredentialProfileEntity =
         profile.copy(password = encryptPreserving(profile.password, existingCipher))

@@ -152,6 +152,7 @@ class MainActivity : AppCompatActivity() {
     // changes skip this — androidx restores the live prompt and its retained callback across them.
     if (isFinishing) {
       com.jetsetslow.omniterm.data.BiometricCryptoGate.onHostActivityFinished()
+      com.jetsetslow.omniterm.data.DeviceCredentialGate.onHostActivityFinished()
     }
     // Finishing for good is the user closing OmniTerm: Back twice, or a swipe out of Recents while
     // the process lives on (the keep-alive service). The next open asks for App Lock even inside

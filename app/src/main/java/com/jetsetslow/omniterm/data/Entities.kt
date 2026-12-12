@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.data
 
 import androidx.room.Entity
+import androidx.room.Ignore
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
@@ -122,7 +123,13 @@ data class ServerEntity(
     // servers from fleet mode"). Left out, it is in none of Fleet's lists, counts, picks, runs or
     // schedules, nor in Tasker's or AI assistants' runs, and stays fully usable on its own.
     val inFleet: Boolean = true,
-)
+) {
+    // Not stored: set by AppRepository's decrypt when a stored [authPassword] ciphertext exists
+    // but this phone can no longer decrypt it (it then reads blank, like a host with no
+    // password). The editor warns from it and HostCredentials.build names it. A body property,
+    // not a constructor parameter: Room's KSP matching refuses an @Ignore constructor parameter.
+    @Ignore var authPasswordUnreadable: Boolean = false
+}
 
 /**
  * A saved set of Fleet targets, picked again with one tap: hosts by id ([serverIds]), whole
@@ -221,8 +228,13 @@ data class CredentialProfileEntity(
     val authType: String, // "password", "key"
     val password: String? = null,
     val keyAlias: String? = null,
-    val groupName: String = "General"
-)
+    val groupName: String = "General",
+) {
+    // Not stored: set by AppRepository's decrypt when a stored [password] ciphertext exists
+    // but this phone can no longer decrypt it; HostCredentials.build names it. A body
+    // property, not a constructor parameter (Room's KSP matching, as on ServerEntity).
+    @Ignore var passwordUnreadable: Boolean = false
+}
 
 @Entity(tableName = "alert_rules")
 data class AlertRuleEntity(
@@ -678,6 +690,12 @@ object UseOutcome {
     const val REFUSED = "refused"
     /** Nothing ran and nothing failed: every host it names has auto refresh off (a schedule). */
     const val SKIPPED = "skipped"
+    /**
+     * A schedule run claimed and in progress, written to the schedule at claim so a run the
+     * process does not survive still says it started; the finish overwrites it. Deliberately not
+     * in [ALL]: a backup/restore maps it to FAILED, which is what a run nobody saw finish is.
+     */
+    const val RUNNING = "running"
 
     val ALL = setOf(OK, FAILED, REFUSED, SKIPPED)
 }

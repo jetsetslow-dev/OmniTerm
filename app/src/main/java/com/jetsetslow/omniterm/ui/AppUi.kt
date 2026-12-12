@@ -594,6 +594,8 @@ internal fun BiometricPromptOnShow(
     @StringRes title: Int,
     @StringRes subtitle: Int,
     onAuthenticated: () -> Unit,
+    onUnavailable: () -> Unit = {},
+    onError: () -> Unit = {},
 ) {
     val context = LocalContext.current
     SafeLaunchedEffect(Unit) {
@@ -604,6 +606,8 @@ internal fun BiometricPromptOnShow(
                     title = activity.getString(title),
                     subtitle = activity.getString(subtitle),
                     onAuthenticated = onAuthenticated,
+                    onUnavailable = onUnavailable,
+                    onError = onError,
                 )
             }
         }
@@ -691,22 +695,38 @@ internal fun AppLockAuthDialog(
 ) {
     var pin by remember(key) { mutableStateOf("") }
     var error by remember(key) { mutableStateOf<String?>(null) }
-    BiometricPromptOnShow(viewModel, biometricTitle, biometricSubtitle, onAuthenticated)
+    val scope = rememberSafeCoroutineScope("AppUi")
+    val unavailableText = stringResource(R.string.device_credential_unavailable)
+    val failedText = stringResource(R.string.authentication_failed)
+    BiometricPromptOnShow(
+        viewModel, biometricTitle, biometricSubtitle, onAuthenticated,
+        onUnavailable = { error = unavailableText },
+        onError = { error = failedText },
+    )
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text(stringResource(title)) },
         text = {
-            Column {
+            // Capped and scrolling like the neighbouring dialogs: a long question at font
+            // scale 2 would otherwise push the PIN field and buttons off a small screen.
+            Column(Modifier.heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())) {
                 Text(text, fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
                 AppPinField(pin, onPinChange = { pin = it; error = null }, error = error)
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                val err = viewModel.verifyPinForSensitiveAction(pin)
-                if (err == null) onAuthenticated() else error = err
-            }) { Text(stringResource(R.string.confirm)) }
+            // The PBKDF2 verify runs off the main thread (see the ViewModel): while it runs the
+            // confirm is disabled, so a double-tap cannot queue a second counted attempt.
+            TextButton(
+                onClick = {
+                    scope.launch {
+                        val err = viewModel.verifyPinForSensitiveAction(pin)
+                        if (err == null) onAuthenticated() else error = err
+                    }
+                },
+                enabled = !viewModel.pinVerificationBusy,
+            ) { Text(stringResource(R.string.confirm)) }
         },
         dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) } },
     )
@@ -1139,6 +1159,12 @@ fun PinLockGateway(viewModel: AppViewModel) {
                 title = activity.getString(R.string.unlock_omniterm),
                 subtitle = activity.getString(R.string.authenticate_to_continue),
                 onAuthenticated = { viewModel.biometricSuccessUnlock() },
+                onUnavailable = {
+                    viewModel.lockScreenError = activity.getString(R.string.device_credential_unavailable)
+                },
+                onError = {
+                    viewModel.lockScreenError = activity.getString(R.string.authentication_failed)
+                },
             )
         }
     }
@@ -3750,7 +3776,17 @@ private fun StoredSecretField(
             label = label,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (hasStored && value.isEmpty()) {
+        if (storedUnreadable && value.isEmpty()) {
+            // The stored secret exists but this phone can no longer decrypt it: it reads blank
+            // like "no password saved", so say plainly that blank does NOT keep a usable saved
+            // password here — typing one again is the way back.
+            Text(
+                stringResource(R.string.stored_password_unreadable_retype),
+                fontSize = 11.sp,
+                color = OmniTheme.status.error,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        } else if (hasStored && value.isEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (forgetStored) stringResource(R.string.saved_password_will_be_removed_when)
@@ -4469,6 +4505,13 @@ fun AddServerSheet(
                                             )
                                         }
                                     }
+                                }
+                                if (savedProfiles.firstOrNull { it.id == selectedProfileId }?.passwordUnreadable == true) {
+                                    Text(
+                                        stringResource(R.string.stored_password_unreadable_retype),
+                                        color = OmniTheme.status.error,
+                                        fontSize = 11.sp,
+                                    )
                                 }
                             }
                         }

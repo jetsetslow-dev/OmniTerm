@@ -1461,6 +1461,9 @@ private const val PIN_PBKDF2_ITERATIONS = 210_000
 
 // Throttle policy for failed PIN attempts (internal so the policy itself is unit-testable).
 internal const val PIN_MAX_ATTEMPTS = 5
+
+/** The refusal every PIN entry shows for an unreadable stored PIN: it can never match, and trying counts nothing. */
+internal const val UNREADABLE_PIN_MESSAGE = "Stored PIN could not be read — reset it with your screen lock"
 internal const val PIN_LOCKOUT_MS = 30_000L
 
 /**
@@ -1539,13 +1542,16 @@ internal fun migratedPinLockout(
 internal data class AppPinLockState(val lockEngaged: Boolean, val storageUnreadable: Boolean)
 
 /**
- * Fail-closed reading of the stored PIN: [pinRowPresent] with a blank [pinValue] while App Lock is
- * on means the row exists but could not be decrypted, so the lock stays on (unreadable) instead of
- * reading as "no PIN, no lock".
+ * Fail-closed reading of the stored PIN: [pinRowPresent] with a blank [pinValue] means the row
+ * exists but could not be decrypted, so the lock stays on (unreadable) instead of reading as
+ * "no PIN, no lock" — and [AppPinLockState.storageUnreadable] says so whatever App Lock's
+ * switch says, because every gate that would otherwise offer PIN entry (settings save, the
+ * lock toggle, sudo) must route an unreadable row to the screen-lock reset instead of
+ * verifying against the blank sentinel. [AppPinLockState.lockEngaged] still needs the switch on.
  */
 internal fun appPinLockState(lockEnabled: Boolean, pinRowPresent: Boolean, pinValue: String?): AppPinLockState {
     val hasPin = !pinValue.isNullOrBlank()
-    val unreadable = lockEnabled && pinRowPresent && !hasPin
+    val unreadable = pinRowPresent && !hasPin
     return AppPinLockState(lockEngaged = lockEnabled && (hasPin || unreadable), storageUnreadable = unreadable)
 }
 
@@ -1786,6 +1792,21 @@ class AppViewModel @JvmOverloads constructor(
     /** True when a stored PIN row exists but cannot be decrypted: App Lock stays on, fail-closed. */
     var pinStorageUnreadable by mutableStateOf(false)
         private set
+
+    /**
+     * A PIN entry can actually match: a readable stored PIN exists. The unreadable sentinel
+     * ([savedPin] `""` with [pinStorageUnreadable]) is never usable — every gate checks this
+     * (or [pinStorageUnreadable] itself) instead of `savedPin == null`, so an unreadable row
+     * routes to the screen-lock reset and is never verified against `""`.
+     */
+    val hasUsablePin: Boolean get() = !pinStorageUnreadable && !savedPin.isNullOrBlank()
+
+    /** True while a PIN check (210k-round PBKDF2) is running off the main thread: confirms disable. */
+    var pinVerificationBusy by mutableStateOf(false)
+        private set
+
+    /** Serializes PIN verifies so concurrent attempts cannot race the throttle counter. */
+    private val pinVerifyMutex = Mutex()
     var isAppLockEnabled by mutableStateOf(false)
     var useBiometrics by mutableStateOf(false); private set
     private var appLockEngaged by mutableStateOf(false)
@@ -4995,8 +5016,13 @@ class AppViewModel @JvmOverloads constructor(
         pendingSudoAction = PendingSudoAction(srv.name, block)
     }
 
-    /** App Lock's biometrics or PIN confirm sudo actions while it is on. */
-    val sudoAuthUsesAppLock: Boolean get() = isAppLockEnabled && savedPin != null
+    /**
+     * App Lock's biometrics or PIN confirm sudo actions while it is on — but only with a usable
+     * PIN. An unreadable stored PIN (`savedPin == ""`, not null) used to pass the old `!= null`
+     * check and strand sudo on a PIN dialog that could never verify (counting throttle failures
+     * forever); with no usable PIN the sensitive-action dialog takes its device-credential path.
+     */
+    val sudoAuthUsesAppLock: Boolean get() = isAppLockEnabled && hasUsablePin
 
     /**
      * Run [block] with a command that elevates with sudo only when [usesSudo] says so for the host's
@@ -6708,25 +6734,50 @@ class AppViewModel @JvmOverloads constructor(
         persistPinThrottle()
     }
 
-    /** One more wrong PIN: counts it, locks at the limit in elapsed terms, and persists both. */
-    private fun recordPinFailure() {
+    /**
+     * The throttle writes, awaited before the caller returns: [NonCancellable] so even a caller
+     * being cancelled (the screen going away) cannot lose a failure count it just recorded —
+     * a kill after the fifth failure must still find the count and the lockout on disk.
+     */
+    private suspend fun persistPinThrottleNow() {
+        withContext(NonCancellable) {
+            pinThrottleValues().forEach { (key, value) -> persistSettingNow(key, value) }
+        }
+    }
+
+    private suspend fun resetPinThrottleNow() {
+        failedPinAttempts = 0
+        pinLockout = null
+        persistPinThrottleNow()
+    }
+
+    /** One more wrong PIN: counts it, locks at the limit in elapsed terms, and persists both before returning. */
+    private suspend fun recordPinFailure() {
         failedPinAttempts += 1
         pinLockoutAfterFailure(
             failedPinAttempts,
             appLockGrace.clock.elapsedRealtimeMs(),
             appLockGrace.clock.bootCount(),
         )?.let { pinLockout = it }
-        persistPinThrottle()
+        persistPinThrottleNow()
     }
 
-    private fun migratePinHashAfterSuccess(pin: String) {
-        if (savedPin?.startsWith(PIN_HASH_V2_PREFIX) == true) return
-        val upgraded = hashPinForStorage(pin)
+    /** The v2 hash [pin] should be upgraded to after a successful verify, or null when already v2. Runs on the caller's (background) thread. */
+    private fun pinHashUpgradeFor(stored: String?, pin: String): String? =
+        if (stored?.startsWith(PIN_HASH_V2_PREFIX) == true) null else hashPinForStorage(pin)
+
+    private fun applyPinHashUpgrade(upgraded: String?) {
+        if (upgraded == null) return
         savedPin = upgraded
-        safeScope.launch { repository.insertSetting("app_pin", upgraded) }
+        saveSetting("app_pin", upgraded)
     }
 
     fun handlePinTyping(digit: String) {
+        // An unreadable stored PIN can never match typed digits: say so and count nothing.
+        if (pinStorageUnreadable) {
+            lockScreenError = UNREADABLE_PIN_MESSAGE
+            return
+        }
         if (pinThrottledNow) {
             lockScreenError = "Too many attempts — wait a moment"
             return
@@ -6743,49 +6794,95 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun submitPinCode() {
+        // One verify at a time: a second submit while PBKDF2 runs is dropped, not queued
+        // (it would re-verify whatever input is on screen when its turn came).
+        if (pinVerificationBusy) return
+        if (pinStorageUnreadable) {
+            lockScreenError = UNREADABLE_PIN_MESSAGE
+            return
+        }
         if (pinThrottledNow) {
             lockScreenError = "Too many attempts — wait a moment"
             return
         }
-        if (verifyStoredPin(savedPin, currentPinInput)) {
-            val verifiedPin = currentPinInput
-            // Unlock app successfully
-            isAppLocked = false
-            appLockGrace.close()
-            currentPinInput = ""
-            lockScreenError = null
-            migratePinHashAfterSuccess(verifiedPin)
-            resetPinThrottle()
-            drainPendingExternalLaunches()
-        } else {
-            recordPinFailure()
-            // Trigger 600ms red flashing state
-            lockScreenError = if (failedPinAttempts >= PIN_MAX_ATTEMPTS) "Too many attempts — wait 30 seconds" else "Incorrect PIN — try again"
-            dotsFlashRed = true
-            safeScope.launch {
-                delay(600)
-                dotsFlashRed = false
-                currentPinInput = ""
+        // Capture the input now: the verify runs later, after other state may have moved.
+        val pin = currentPinInput
+        val stored = savedPin
+        pinVerificationBusy = true
+        safeScope.launch { submitPinCodeNow(pin, stored) }
+    }
+
+    private suspend fun submitPinCodeNow(pin: String, stored: String?) {
+        val failed = pinVerifyMutex.withLock {
+            if (pinThrottledNow) {
+                pinVerificationBusy = false
+                lockScreenError = "Too many attempts — wait a moment"
+                return@withLock false
             }
+            try {
+                // PBKDF2 (210k rounds) belongs on Dispatchers.Default, never the main thread:
+                // the lock screen's Unlock button stays responsive (busy) instead of freezing.
+                val (ok, upgraded) = withContext(Dispatchers.Default) {
+                    val verified = verifyStoredPin(stored, pin)
+                    verified to if (verified) pinHashUpgradeFor(stored, pin) else null
+                }
+                if (ok) {
+                    isAppLocked = false
+                    appLockGrace.close()
+                    currentPinInput = ""
+                    lockScreenError = null
+                    applyPinHashUpgrade(upgraded)
+                    resetPinThrottleNow()
+                    drainPendingExternalLaunches()
+                    false
+                } else {
+                    recordPinFailure()
+                    lockScreenError = if (failedPinAttempts >= PIN_MAX_ATTEMPTS) "Too many attempts — wait 30 seconds" else "Incorrect PIN — try again"
+                    dotsFlashRed = true
+                    true
+                }
+            } finally {
+                pinVerificationBusy = false
+            }
+        }
+        if (failed) {
+            delay(600)
+            dotsFlashRed = false
+            currentPinInput = ""
         }
     }
 
-    fun verifyPin(pin: String): Boolean = verifyStoredPin(savedPin, pin)
+    fun verifyPin(pin: String): Boolean = !pinStorageUnreadable && verifyStoredPin(savedPin, pin)
 
     /**
      * PIN check for privileged in-app gates outside the lock screen (sudo mode, protected settings).
      * Shares the same throttling counter as app unlock so alternate PIN prompts cannot be brute-forced
-     * independently.
+     * independently. The PBKDF2 verify runs on [Dispatchers.Default] under [pinVerifyMutex] (with
+     * [pinVerificationBusy] set for the dialog's confirm button), and a recorded failure is
+     * persisted before this returns. An unreadable stored PIN is never verified and never counts.
      */
-    fun verifyPinForSensitiveAction(pin: String): String? {
-        if (pinThrottledNow) return "Too many attempts — wait a moment"
-        return if (verifyStoredPin(savedPin, pin)) {
-            migratePinHashAfterSuccess(pin)
-            resetPinThrottle()
-            null
-        } else {
-            recordPinFailure()
-            if (failedPinAttempts >= PIN_MAX_ATTEMPTS) "Too many attempts — wait 30 seconds" else "Incorrect PIN"
+    suspend fun verifyPinForSensitiveAction(pin: String): String? {
+        if (pinStorageUnreadable) return UNREADABLE_PIN_MESSAGE
+        return pinVerifyMutex.withLock {
+            if (pinThrottledNow) return@withLock "Too many attempts — wait a moment"
+            pinVerificationBusy = true
+            try {
+                val stored = savedPin
+                val (ok, upgraded) = withContext(Dispatchers.Default) {
+                    val verified = verifyStoredPin(stored, pin)
+                    verified to if (verified) pinHashUpgradeFor(stored, pin) else null
+                }
+                if (ok) {
+                    applyPinHashUpgrade(upgraded)
+                    resetPinThrottleNow()
+                    null
+                } else {
+                    recordPinFailure()
+                    if (failedPinAttempts >= PIN_MAX_ATTEMPTS) "Too many attempts — wait 30 seconds" else "Incorrect PIN"
+                }
+            } finally {
+                pinVerificationBusy = false
+            }
         }
     }
 
@@ -20329,19 +20426,27 @@ class AppViewModel @JvmOverloads constructor(
      * take the lock over; the throttle resets only after that verification. Setting the first PIN
      * (none stored) needs no current PIN. Returns the refusal to show, or null when saved.
      */
-    fun savePinConfiguration(pin: String, currentPin: String? = null): String? {
+    suspend fun savePinConfiguration(pin: String, currentPin: String? = null): String? {
         if (pinStorageUnreadable) {
-            return "Stored PIN could not be read — reset it with your screen lock"
+            return UNREADABLE_PIN_MESSAGE
         }
         if (!savedPin.isNullOrBlank()) {
             verifyPinForSensitiveAction(currentPin.orEmpty())?.let { return it }
         }
-        val stored = hashPinForStorage(pin)
+        // Hashing is PBKDF2 too: off the main thread, with the busy flag up for the dialog.
+        val stored = try {
+            pinVerificationBusy = true
+            withContext(Dispatchers.Default) { hashPinForStorage(pin) }
+        } finally {
+            pinVerificationBusy = false
+        }
         savedPin = stored
         isAppLockEnabled = true
-        resetPinThrottle()
+        // The PIN writes register their overlay before the awaited throttle reset suspends:
+        // otherwise a settings emission landing mid-reset would revert savedPin to the old PIN.
         saveSetting("app_pin", stored)
         saveSetting("app_lock_enabled", "true")
+        resetPinThrottleNow()
         return null
     }
 
@@ -20368,51 +20473,45 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun saveAppLockToggle(enabled: Boolean) {
+        // Turning App Lock on with an unreadable stored PIN would arm a fail-closed lockout
+        // no PIN entry can open: the settings screen routes that case to the PIN reset flow
+        // instead, and this refuses it too so no caller can arm it behind the screen's back.
+        if (enabled && pinStorageUnreadable) return
         isAppLockEnabled = enabled
         if (!enabled) {
             useBiometrics = false
             isAppLocked = false
             appLockGrace.close()
         }
-        safeScope.launch {
-            repository.insertSetting("app_lock_enabled", enabled.toString())
-            if (!enabled) {
-                repository.insertSetting("biometrics_enabled", "false")
-            }
-        }
+        // Through saveSetting: the overlay holds the new value in every settings list until
+        // the write lands, so a stale emission cannot flicker the switch back.
+        saveSetting("app_lock_enabled", enabled.toString())
+        if (!enabled) saveSetting("biometrics_enabled", "false")
     }
 
     fun saveBiometricsToggle(enabled: Boolean) {
-        safeScope.launch {
-            val next = enabled && isAppLockEnabled && !savedPin.isNullOrBlank()
-            repository.insertSetting("biometrics_enabled", next.toString())
-            useBiometrics = next
-        }
+        val next = enabled && isAppLockEnabled && hasUsablePin
+        useBiometrics = next
+        saveSetting("biometrics_enabled", next.toString())
     }
 
     /** Persist and apply the auto-refresh interval (seconds, clamped 5..300). */
     fun saveTelemetryInterval(seconds: Int) {
         val s = seconds.coerceIn(5, 300)
-        safeScope.launch {
-            repository.insertSetting("telemetry_interval", s.toString())
-            telemetryIntervalMs = s * 1000L
-        }
+        telemetryIntervalMs = s * 1000L
+        saveSetting("telemetry_interval", s.toString())
     }
 
     fun saveRetentionSetting(days: Int) {
-        safeScope.launch {
-            repository.insertSetting("metrics_retention", days.toString())
-            metricsRetentionDays = days
-        }
+        metricsRetentionDays = days
+        saveSetting("metrics_retention", days.toString())
     }
 
     fun saveAlertHistoryLimit(limit: Int) {
         val next = limit.coerceIn(10, 100)
-        safeScope.launch {
-            repository.insertSetting("alert_history_limit", next.toString())
-            alertHistoryLimit = next
-            repository.pruneAlertHistoryPerServer(next)
-        }
+        alertHistoryLimit = next
+        saveSetting("alert_history_limit", next.toString())
+        safeScope.launch { repository.pruneAlertHistoryPerServer(next) }
     }
 
     fun saveAutomationEnabled(enabled: Boolean) {
@@ -21699,44 +21798,17 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
-    private fun backupSettingsSnapshot(existing: List<AppSettingEntity>): List<AppSettingEntity> {
-        val merged = existing.associateBy { it.key }.toMutableMap()
-        fun put(key: String, value: String) {
-            merged[key] = AppSettingEntity(key, value)
-        }
-
-        put("alerts_enabled", alertsEnabled.toString())
-        put("alert_presets", alertPresetsEnabled.toString())
-        put("alert_history_limit", alertHistoryLimit.toString())
-        put("homelab_presets", homelabPresetsEnabled.toString())
-        put("fleet_presets", fleetPresetsEnabled.toString())
-        put("backup_export_selection", backupExportSelection.encode())
-        put("terminal_font_size", terminalFontSize.toString())
-        put("terminal_theme", terminalTheme)
-        put("terminal_scrollback_limit", terminalScrollbackLimit.toString())
-        put("terminal_smart_swipe", smartSwipeInput.toString())
-        put("terminal_link_detection", terminalLinkDetection.toString())
-        put("link_open_in_app", linkOpenInApp.toString())
-        put("tmux_control_mode", tmuxControlMode.toString())
-        put("text_scale", textScale)
-        put("accessibility", isAccessibilityEnabled.toString())
-        put("amoled", isAmoledEnabled.toString())
-        put("sftp_sort", sftpSortOption.name)
-        put("editor_highlight_limit", editorHighlightLimit.toString())
-        put("health_scoring", healthConfig.encode())
-        put("telemetry_interval", (telemetryIntervalMs / 1000L).coerceIn(5L, 300L).toString())
-        put("metrics_retention", metricsRetentionDays.toString())
-        put("keep_screen_on", defaultKeepScreenOn.toString())
-        put("dark_mode", isDarkModeEnabled?.toString() ?: "")
-        put("background_keep_alive", isBackgroundKeepAlive.toString())
-        put("battery_saver_enabled", batterySaverEnabled.toString())
-        put("battery_saver_threshold", batterySaverThresholdPct.toString())
-        put("sftp_large_batch_file_threshold", sftpLargeBatchFileThreshold.toString())
-        put("sftp_large_batch_bytes_threshold", sftpLargeBatchBytesThreshold.toString())
-        put("backup_last_export_time", lastBackupExportTime.toString())
-
-        return merged.values.sortedBy { it.key }
-    }
+    /**
+     * The settings an export carries: the database rows [existing] (read fresh by the caller),
+     * with the [SettingWrites] overlay for writes saved here whose inserts have not landed
+     * yet. In-memory field values are deliberately NOT overlaid: they can lag the collector
+     * (or hold placeholders for settings never written), and a backup must carry what is
+     * actually stored, pending writes included — never a placeholder's guess at it. A setting
+     * with no row and nothing pending is simply absent; the collector's defaults apply on
+     * restore exactly as they do on a fresh install.
+     */
+    private fun backupSettingsSnapshot(existing: List<AppSettingEntity>): List<AppSettingEntity> =
+        settingWrites.over(existing).sortedBy { it.key }
 
     private fun gzip(bytes: ByteArray): ByteArray {
         val out = ByteArrayOutputStream()
@@ -22162,37 +22234,55 @@ class AppViewModel @JvmOverloads constructor(
                 // and then reads the restored state. Lock order: this mutex alone here, and
                 // before alertStateMutex in restore (see there) — never the reverse order.
                 backupRestoreMutex.withLock {
-                val srvs = repository.getAllServers()
-                val keys = repository.getAllKeys()
-                val profiles = repository.getAllProfiles()
-                val scripts = repository.getAllScripts()
-                val rules = repository.getAllRules()
-                val alertHistories = repository.getAlertHistory()
-                val wolTargets = repository.getAllWolTargets()
-                val networkShares = repository.getAllNetworkShares()
-                val portForwards = repository.getAllPortForwards()
-                val activeAlerts = repository.getActiveAlerts()
-                val settings = backupSettingsSnapshot(repository.getAllSettings())
+                // One read transaction for every database section: the mutex stops a restore
+                // committing underneath, but an ordinary delete committing between sequential
+                // reads tore the file (a host without its rules, or the reverse). Inside one
+                // transaction every read sees the same committed moment, whenever a delete lands.
+                val snapshot = repository.inTransaction {
+                    val servers = repository.getAllServers()
+                    backupExportSnapshotGate()
+                    BackupExportSnapshot(
+                        servers = servers,
+                        keys = repository.getAllKeys(),
+                        profiles = repository.getAllProfiles(),
+                        scripts = repository.getAllScripts(),
+                        rules = repository.getAllRules(),
+                        alertHistories = repository.getAlertHistory(),
+                        wolTargets = repository.getAllWolTargets(),
+                        networkShares = repository.getAllNetworkShares(),
+                        portForwards = repository.getAllPortForwards(),
+                        activeAlerts = repository.getActiveAlerts(),
+                        settings = backupSettingsSnapshot(repository.getAllSettings()),
+                        telnetHosts = repository.getAllTelnetHosts(),
+                        kubeClusters = repository.getAllKubeClusters(),
+                        snmpDevices = repository.getAllSnmpDevices(),
+                        proxmoxServers = repository.getAllProxmoxServers(),
+                        tunnels = repository.getAllTunnels(),
+                        history = backupHistoryRows(closedSelection),
+                        fleetTargetSets = repository.fleetTargetSets(),
+                    )
+                }
                 // Result counts are read back from the JSON actually built (below), not
                 // recomputed from these lists: the builder filters by selection, drops
                 // pristine presets, keeps only backup-eligible settings, and averages
                 // monitoring points, so a recomputation here drifted from the file.
                 var written: BackupContents? = null
                 val encrypted = closedSelection.hasSensitiveData()
-                val history = backupHistoryRows(closedSelection)
                 var tooLarge: String? = null
                 val ok = withContext(Dispatchers.IO) {
                     try {
                         val json = buildBackupJson(
-                            srvs, keys, profiles, scripts, rules, alertHistories, wolTargets,
-                            networkShares, portForwards, activeAlerts, settings, closedSelection,
-                            telnetHosts = repository.getAllTelnetHosts(),
-                            kubeClusters = repository.getAllKubeClusters(),
-                            snmpDevices = repository.getAllSnmpDevices(),
-                            proxmoxServers = repository.getAllProxmoxServers(),
-                            tunnels = repository.getAllTunnels(),
-                            history = history,
-                            fleetTargetSets = repository.fleetTargetSets(),
+                            snapshot.servers, snapshot.keys, snapshot.profiles, snapshot.scripts,
+                            snapshot.rules, snapshot.alertHistories, snapshot.wolTargets,
+                            snapshot.networkShares, snapshot.portForwards, snapshot.activeAlerts,
+                            snapshot.settings, closedSelection,
+                            telnetHosts = snapshot.telnetHosts,
+                            kubeClusters = snapshot.kubeClusters,
+                            snmpDevices = snapshot.snmpDevices,
+                            proxmoxServers = snapshot.proxmoxServers,
+                            tunnels = snapshot.tunnels,
+                            history = snapshot.history,
+                            fleetTargetSets = snapshot.fleetTargetSets,
                         )
                         written = backupContents(org.json.JSONObject(json))
                         val payload = if (encrypted) encryptBackupJson(json, passphrase) else json

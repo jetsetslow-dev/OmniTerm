@@ -299,6 +299,32 @@ class HostEditorActionsRobolectricTest {
         }
     }
 
+    /** A stored password this phone can no longer decrypt warns in the editor instead of showing blank-as-if-none. */
+    @Test
+    fun editingAHostWhoseStoredPasswordIsUnreadableWarnsToRetypeIt() {
+        val unreadable = runBlocking {
+            val repo = repository()
+            val id = repo.insertServer(
+                ServerEntity(
+                    name = "Unreadable password fixture", host = "unreadablepw.invalid",
+                    username = "fixture-user", authType = "password", authPassword = "fixture-secret",
+                ),
+            ).toInt()
+            val db = AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>())
+            val raw = db.serverDao().getServerById(id)!!
+            db.serverDao().updateServer(raw.copy(authPassword = "enc:v1:AAAAcorruptAAAA"))
+            repo.getServerById(id)!!
+        }
+        check(unreadable.authPasswordUnreadable) { "fixture must read back flagged unreadable" }
+        withEditor(serverToEdit = unreadable) { _, _ ->
+            composeTestRule.onNodeWithText("Credentials").performClick()
+            awaitText("unreadable on this phone")
+            check(composeTestRule.onAllNodesWithText("A password is saved").fetchSemanticsNodes().isEmpty()) {
+                "the editor presented an unreadable password as a usable saved one"
+            }
+        }
+    }
+
     /** Same refusal for a host whose credential profile was deleted after it was saved. */
     @Test
     fun savingAHostWhoseProfileWasDeletedIsRefusedNamingIt() {
