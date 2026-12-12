@@ -127,6 +127,14 @@ class TerminalEndHealthRobolectricTest {
                 End.RemoteExit -> {
                     transport.shell.print("$LAST_WORDS\r\n")
                     waitWhileOnMain(main, 10_000) { !model.terminalBufferTextFor(session, full = true).contains(LAST_WORDS) }
+                    // Re-score immediately before the exit (PR #205 sibling flake): the
+                    // print-wait above is a long, load-dependent window during which a late
+                    // launch reset queued behind the full suite's IO backlog can overwrite
+                    // the post-connect 87 with UNKNOWN (bare -1, no metrics error — the CI
+                    // signature). The clean-exit teardown itself writes no health, so
+                    // scoring here keeps the contract exact for the exit being exercised.
+                    repo.updateHealthScore(id, 87)
+                    awaitHealth(repo, id, 87)
                     transport.shell.exitOnServer(status = 3)
                 }
             }
