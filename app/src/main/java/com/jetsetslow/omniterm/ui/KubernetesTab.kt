@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.automirrored.filled.EventNote
 import androidx.compose.material3.AlertDialog
@@ -281,6 +282,10 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
     val viaHost = viewModel.kubeCluster(serverId) == null
     // Ages count from when the lists arrived, like the rest of what they show.
     val now = remember(snapshot) { System.currentTimeMillis() }
+    var search by remember(serverId) { mutableStateOf("") }
+    val query = search.trim()
+    fun matches(name: String, namespace: String = "") =
+        query.isBlank() || name.contains(query, ignoreCase = true) || namespace.contains(query, ignoreCase = true)
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -336,16 +341,24 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
             }
             if (loading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
         }
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            placeholder = { Text(stringResource(R.string.search), fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).testTag("k8s.search"),
+        )
         val viewError = snapshot.errors[scope.view]
         Box(Modifier.fillMaxWidth().weight(1f)) {
             if (viewError != null) {
                 KubeErrorPanel(viewModel, serverId, viewError)
             } else {
                 when (scope.view) {
-                    KubeView.Pods -> PodList(viewModel, serverId, snapshot.pods, now)
-                    KubeView.Deployments -> DeploymentList(viewModel, serverId, snapshot.deployments, now)
-                    KubeView.Services -> ServiceList(viewModel, serverId, snapshot.services)
-                    KubeView.Nodes -> NodeList(viewModel, serverId, snapshot.nodes, now)
+                    KubeView.Pods -> PodList(viewModel, serverId, snapshot.pods.filter { matches(it.name, it.namespace) }, now)
+                    KubeView.Deployments -> DeploymentList(viewModel, serverId, snapshot.deployments.filter { matches(it.name, it.namespace) }, now)
+                    KubeView.Services -> ServiceList(viewModel, serverId, snapshot.services.filter { matches(it.name, it.namespace) })
+                    KubeView.Nodes -> NodeList(viewModel, serverId, snapshot.nodes.filter { matches(it.name) }, now)
                 }
             }
         }

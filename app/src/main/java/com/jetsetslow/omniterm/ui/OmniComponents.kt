@@ -1038,7 +1038,7 @@ fun HostPickerDialog(
                     androidx.compose.material3.OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text(stringResource(R.string.search_hosts)) },
+                        label = { Text(stringResource(R.string.servers_search_placeholder)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )

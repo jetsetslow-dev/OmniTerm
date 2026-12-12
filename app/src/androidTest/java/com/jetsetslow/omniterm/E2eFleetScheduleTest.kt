@@ -69,7 +69,8 @@ class E2eFleetScheduleTest {
             composeRule.onNodeWithTag("fleet.schedules.new").performClick()
             composeRule.onNodeWithTag("fleet.schedule.name").performTextInput(NAME)
             composeRule.onNodeWithTag("fleet.schedule.script").performClick()
-            composeRule.onNodeWithTag("fleet.schedule.script.${script.id}").performClick()
+            composeRule.onNodeWithTag("scriptPicker.search").assertExists()
+            composeRule.onNodeWithText(SCRIPT, substring = true).performClick()
             composeRule.onNodeWithTag("fleet.schedule.targets").assertExists()
             // Pick the host here, in the editor's own target picker — the schedule must not
             // need Broadcast's picks seeded first (owner, 2026-12-12).

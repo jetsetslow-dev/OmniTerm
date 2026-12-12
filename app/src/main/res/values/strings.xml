@@ -1930,7 +1930,7 @@
     <string name="fleet_push_sudo">"Write with sudo"</string>
     <string name="fleet_push_sudo_explained">"For a folder the login may not write to, such as /etc. The file is uploaded to the login's home folder and moved into place as root, keeping the owner and permissions of a file it replaces."</string>
     <string name="fleet_push_sudo_confirm">"Written as root, with sudo, using each host's saved sudo password. OmniTerm asks you to confirm next."</string>
-    <string name="fleet_outputs_search">"Find in outputs"</string>
+    <string name="fleet_outputs_search">"Find in outputs, hosts or notes"</string>
     <string name="fleet_outputs_failed_only">"Failed only"</string>
     <string name="fleet_outputs_none_match">"No host matches."</string>
     <plurals name="fleet_outputs_showing">
@@ -2199,6 +2199,7 @@
     <string name="mcp_reach_phone_only">"Only this phone"</string>
     <string name="mcp_phone_port">"Port on this phone"</string>
     <string name="mcp_host_port">"Port on that host"</string>
+    <string name="mcp_port_range">"Enter a port from 1024 to 65535."</string>
     <string name="mcp_setup_title">"Set up your assistant"</string>
     <string name="mcp_setup_where">"Run these on %1$s, with OMNITERM_MCP_TOKEN set to your token. OmniTerm opens the port on that host\'s own address only, so other machines cannot reach it."</string>
     <string name="mcp_setup_this_phone">"this phone (in a terminal app such as Termux)"</string>

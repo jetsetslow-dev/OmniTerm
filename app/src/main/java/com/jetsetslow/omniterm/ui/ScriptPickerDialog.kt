@@ -62,7 +62,7 @@ fun ScriptPickerDialog(
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    label = { Text(stringResource(R.string.search_presets)) },
+                    label = { Text(stringResource(R.string.search)) },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("scriptPicker.search"),

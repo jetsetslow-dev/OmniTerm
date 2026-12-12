@@ -1,7 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,7 +13,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -265,22 +263,8 @@ private fun FleetScheduleEditor(
                 )
 
                 Text(stringResource(R.string.fleet_schedule_script), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Box {
-                    OutlinedButton(onClick = { pickingScript = true }, modifier = Modifier.fillMaxWidth().testTag("fleet.schedule.script")) {
-                        Text(script?.name ?: stringResource(R.string.fleet_schedule_pick_script), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OverflowDropdownMenu(expanded = pickingScript, onDismissRequest = { pickingScript = false }) {
-                        scripts.forEach { s ->
-                            DropdownMenuItem(
-                                text = { Text(s.name) },
-                                onClick = {
-                                    scriptId = s.id
-                                    pickingScript = false
-                                },
-                                modifier = Modifier.testTag("fleet.schedule.script.${s.id}"),
-                            )
-                        }
-                    }
+                OutlinedButton(onClick = { pickingScript = true }, modifier = Modifier.fillMaxWidth().testTag("fleet.schedule.script")) {
+                    Text(script?.name ?: stringResource(R.string.fleet_schedule_pick_script), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 problem?.let { Text(it, fontSize = 12.sp, color = OmniTheme.status.warn, modifier = Modifier.testTag("fleet.schedule.problem")) }
                 Text(stringResource(R.string.fleet_schedules_unattended), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -416,4 +400,13 @@ private fun FleetScheduleEditor(
         },
         dismissButton = { TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) } },
     )
+    if (pickingScript) {
+        ScriptPickerDialog(
+            title = stringResource(R.string.automation_pick_script),
+            scripts = scripts.sortedWith(compareBy<QuickScriptEntity> { it.name.lowercase() }.thenBy { it.id }),
+            emptyText = stringResource(R.string.no_scripts_saved_yet),
+            onPick = { picked -> picked?.let { scriptId = it.id }; pickingScript = false },
+            onDismiss = { pickingScript = false },
+        )
+    }
 }

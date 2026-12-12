@@ -10,7 +10,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -108,20 +107,19 @@ fun McpToolView(viewModel: AppViewModel) {
 
             SettingsCardHeader(stringResource(R.string.mcp_hosts_header), stringResource(R.string.mcp_hosts_help), OmniTheme.status.info)
             OmniCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                Column(modifier = Modifier.padding(16.dp)) {
                     if (servers.isEmpty()) {
-                        Text(stringResource(R.string.mcp_no_hosts_saved), fontSize = 13.sp, modifier = Modifier.padding(16.dp))
-                    }
-                    servers.forEach { srv ->
-                        val shared = srv.id in config.hostIds
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                            Checkbox(
-                                checked = shared,
-                                onCheckedChange = { on -> viewModel.saveMcpHosts(if (on) config.hostIds + srv.id else config.hostIds - srv.id) },
-                                modifier = Modifier.testTag("mcp.host.${srv.id}"),
-                            )
-                            Text(srv.name, fontSize = 13.sp)
-                        }
+                        Text(stringResource(R.string.mcp_no_hosts_saved), fontSize = 13.sp)
+                    } else {
+                        HostPickerField(
+                            label = stringResource(R.string.mcp_hosts_header),
+                            servers = servers,
+                            selectedIds = config.hostIds,
+                            onToggle = { id ->
+                                viewModel.saveMcpHosts(if (id in config.hostIds) config.hostIds - id else config.hostIds + id)
+                            },
+                            modifier = Modifier.testTag("mcp.hosts"),
+                        )
                     }
                 }
             }
@@ -269,6 +267,7 @@ private fun PortField(label: String, port: Int, tag: String, modifier: Modifier,
         },
         label = { Text(label) },
         isError = !valid,
+        supportingText = if (valid) null else ({ Text(stringResource(R.string.mcp_port_range)) }),
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = modifier.testTag(tag),
