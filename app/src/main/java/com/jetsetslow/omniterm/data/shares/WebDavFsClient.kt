@@ -1,11 +1,11 @@
 package com.jetsetslow.omniterm.data.shares
 
 import com.jetsetslow.omniterm.data.SftpFile
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.StringReader
-import java.net.URLDecoder
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -94,7 +94,15 @@ class WebDavFsClient(
             .build()
         http.newCall(req).execute().use { resp ->
             resp.failIfNotOk("list")
-            val xml = resp.body?.string() ?: throw IOException("WebDAV list returned an empty body.")
+            val respBody = resp.body ?: throw IOException("WebDAV list returned an empty body.")
+            // A listing is names and sizes, not content: cap it so a hostile or broken server
+            // cannot OOM the phone with an unbounded multistatus body.
+            if (respBody.contentLength() > MAX_PROPFIND_BYTES) {
+                throw IOException(
+                    "WebDAV list response is too large (${respBody.contentLength()} bytes, over the ${MAX_PROPFIND_BYTES}-byte limit).",
+                )
+            }
+            val xml = String(readCappedBytes(respBody.byteStream(), MAX_PROPFIND_BYTES), Charsets.UTF_8)
             val self = path.trim('/')
             parseMultistatus(xml)
                 .filter { it.path.trim('/') != self && it.name.isNotBlank() }
@@ -127,6 +135,10 @@ class WebDavFsClient(
         http.newCall(req).execute().use { it.failIfNotOk("rename") }
     }
 
+    // RFC 4918 §9.6: DELETE on a collection deletes the collection and every member, so a
+    // folder delete needs no client-side walk — unlike SMB/FTP/SFTP, whose rmdir refuses
+    // non-empty directories. WebDAV has no symlink concept in this client: listings never
+    // report isSymbolicLink, so nothing here can descend through a link.
     override suspend fun delete(path: String, isDirectory: Boolean) = withContext(Dispatchers.IO) {
         val req = request(urlFor(path, trailingSlash = isDirectory)).delete().build()
         http.newCall(req).execute().use { it.failIfNotOk("delete") }
@@ -210,11 +222,57 @@ class WebDavFsClient(
                 if (slash >= 0) hostAndPath.substring(slash) else "/"
             }
         } else href
-        return runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+        return percentDecodePath(raw)
+    }
+
+    /**
+     * Percent-decode a URL path (%XX bytes, read as UTF-8) without form decoding: in a path
+     * segment '+' is a literal plus, not a space — `URLDecoder.decode` would turn a file named
+     * `a+b.txt` into `a b.txt`, and the share would then open, rename and delete the wrong name.
+     * An invalid %XX escape is kept literally.
+     */
+    private fun percentDecodePath(raw: String): String {
+        val bytes = ByteArrayOutputStream(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val escaped = if (raw[i] == '%' && i + 2 < raw.length) raw.substring(i + 1, i + 3).toIntOrNull(16) else null
+            if (escaped != null) {
+                bytes.write(escaped)
+                i += 3
+            } else {
+                val codePoint = Character.codePointAt(raw, i)
+                bytes.write(String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8))
+                i += Character.charCount(codePoint)
+            }
+        }
+        return runCatching { String(bytes.toByteArray(), Charsets.UTF_8) }.getOrDefault(raw)
     }
 
     private fun parseHttpDate(value: String): Long =
         runCatching {
             SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(value)?.time ?: 0L
         }.getOrDefault(0L)
+}
+
+/** The most a PROPFIND multistatus body may occupy before the listing is refused as too large. */
+internal const val MAX_PROPFIND_BYTES: Long = 8L * 1024 * 1024
+
+/**
+ * Reads [input] fully — the caller closes it — but refuses more than [maxBytes]: one byte past
+ * the cap throws instead of buffering unboundedly. A body of exactly [maxBytes] is accepted.
+ */
+internal fun readCappedBytes(input: InputStream, maxBytes: Long): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        total += read
+        if (total > maxBytes) {
+            throw IOException("WebDAV list response is too large (over the $maxBytes-byte limit).")
+        }
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
 }

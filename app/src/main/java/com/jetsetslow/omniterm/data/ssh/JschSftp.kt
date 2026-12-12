@@ -165,12 +165,15 @@ class JschSftp(
                 val modSeconds = attrs.mTime.toLong()
                 SftpFile(
                     name = e.filename,
+                    // A symlink's attrs describe the link (S_IFLNK): isDir is false even for a
+                    // link to a folder, and size is the target path's length, not its size.
                     isDirectory = attrs.isDir,
                     size = attrs.size,
                     // As every other file browser shows it. JSch's mtimeString is Date.toString(),
                     // which Android 15 formats in the root locale: "Mon M11 02 14:50:41 GMT+05:30".
                     modDate = formatFsDate(modSeconds * 1000L),
                     modTimeSeconds = modSeconds,
+                    isSymbolicLink = attrs.isLink,
                 )
             }
     }

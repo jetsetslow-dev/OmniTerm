@@ -1158,7 +1158,16 @@ data class RemoteFileRef(
     val name: String,
     val isDirectory: Boolean,
     val size: Long = 0L,
+    /** Staged entry is itself a symbolic link; see [com.jetsetslow.omniterm.data.SftpFile]. */
+    val isSymbolicLink: Boolean = false,
 )
+
+/**
+ * How many files inside a folder paste already exist at the destination (and so will be
+ * overwritten by the merge). [truncated] means the bounded walk stopped early, so [count]
+ * is a floor, not the whole total.
+ */
+data class NestedOverwriteCount(val count: Int, val truncated: Boolean = false)
 
 /**
  * A broadcast host's state, with the word its card shows. Reconnecting and Detached are tmux runs
@@ -2377,6 +2386,10 @@ class AppViewModel @JvmOverloads constructor(
     // addresses takes long enough that a spinner alone reads as a hang.
     var networkShareScanProgress by mutableStateOf<Float?>(null); private set
     private var networkShareScanCidrPrefilled = false
+    private var networkShareScanJob: Job? = null
+
+    /** True while a share save (editor or scan) is in flight; a second tap is a no-op. */
+    private var networkShareSaveInFlight = false
 
     // The Network Shares tab's last save, delete or check result, shown above the list. The scan
     // dialog has its own status line; this one is seen without opening it.
@@ -2468,6 +2481,96 @@ class AppViewModel @JvmOverloads constructor(
     /** Live progress for a running recursive paste: files done + current path (null when idle). */
     var crossPasteProgress by mutableStateOf<String?>(null); private set
 
+    /**
+     * Nested overwrite warning for the clipboard bar: files inside staged folders that already
+     * exist at the destination folder and would be replaced by the merge. Null until counted
+     * for the current destination/clipboard; the top-level same-name warning stays separate.
+     */
+    var crossPasteNestedOverwriteCount by mutableStateOf<Int?>(null); private set
+    var crossPasteNestedOverwriteTruncated by mutableStateOf(false); private set
+    private var crossPasteWarningJob: Job? = null
+    private var crossPasteWarningKey: String? = null
+
+    private fun invalidateCrossPasteWarning() {
+        crossPasteWarningKey = null
+        crossPasteNestedOverwriteCount = null
+        crossPasteNestedOverwriteTruncated = false
+        crossPasteWarningJob?.cancel()
+        crossPasteWarningJob = null
+    }
+
+    /**
+     * Count, for the destination the clipboard bar is showing at, the nested files a recursive
+     * paste would overwrite, and publish [crossPasteNestedOverwriteCount] for the bar's warning.
+     * Keyed on destination + clipboard + the recurse opt-in, so recompositions don't recount;
+     * a stale count is dropped when the key moves on. Counting is best-effort: any failure
+     * leaves the count null (no warning) rather than blocking the paste.
+     */
+    fun refreshCrossPasteNestedOverwriteWarning(destServerId: Int?, destShareId: Int?, destDir: String) {
+        val folderRefs = crossClipboard.filter { it.isDirectory && !it.isSymbolicLink }
+        val key = listOf(
+            destServerId.toString(), destShareId.toString(), destDir,
+            crossPasteRecurseFolders.toString(),
+            folderRefs.joinToString(";") { "${it.serverId}|${it.shareId}|${it.dir}|${it.name}" },
+        ).joinToString("|")
+        if (key == crossPasteWarningKey) return
+        crossPasteWarningKey = key
+        crossPasteNestedOverwriteCount = null
+        crossPasteNestedOverwriteTruncated = false
+        if (!crossPasteRecurseFolders || folderRefs.isEmpty()) return
+        if (destServerId == null && destShareId == null) return
+        crossPasteWarningJob?.cancel()
+        crossPasteWarningJob = safeScope.launch(Dispatchers.IO) {
+            val destClient = try {
+                when {
+                    destServerId != null -> {
+                        val srv = repository.getServerById(destServerId) ?: return@launch
+                        sftpClientFor(srv)
+                    }
+                    destShareId != null -> {
+                        val share = repository.getAllNetworkShares().firstOrNull { it.id == destShareId }
+                            ?: return@launch
+                        shareFsClient(share)
+                    }
+                    else -> return@launch
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch
+            }
+            val sourceClients = mutableMapOf<String, RemoteFsClient>()
+            try {
+                var total = 0
+                var truncated = false
+                for (ref in folderRefs) {
+                    val src = sourceClients.getOrPut("${ref.serverId}|${ref.shareId}") { clientForRef(ref) }
+                    val counted = countNestedFileOverwrites(
+                        src, joinPath(ref.dir, ref.name),
+                        destClient, joinPath(destDir, ref.name),
+                    )
+                    total += counted.count
+                    truncated = truncated || counted.truncated
+                }
+                withContext(Dispatchers.Main) {
+                    if (crossPasteWarningKey == key) {
+                        crossPasteNestedOverwriteCount = total
+                        crossPasteNestedOverwriteTruncated = truncated
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Best-effort warning only; the paste itself reports any real failure.
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    sourceClients.values.forEach { runCatching { it.close() } }
+                    runCatching { destClient.close() }
+                }
+            }
+        }
+    }
+
     // ── Batch transfer position: "file X of N" for any sequential multi-file operation ──
     // Batches (multi-upload, multi-download, cross-endpoint paste) run one file at a time, so the
     // aggregate banner would otherwise always read "1 file" with no sense of overall position.
@@ -2477,16 +2580,20 @@ class AppViewModel @JvmOverloads constructor(
     private val transferBatchIdGen = java.util.concurrent.atomic.AtomicLong(0)
     val transferBatchTotal: Int get() = transferBatches.values.sumOf { it.first }
     val transferBatchDone: Int get() = transferBatches.values.sumOf { it.second }
-    private fun beginTransferBatch(total: Int): Long {
+    internal fun beginTransferBatch(total: Int): Long {
         val id = transferBatchIdGen.incrementAndGet()
         transferBatches[id] = total to 0
+        transferBatchGenerations[id] = transferBatchGeneration.get()
         return id
     }
     private fun advanceTransferBatch(id: Long) {
         val (total, done) = transferBatches[id] ?: return
         transferBatches[id] = total to (done + 1).coerceAtMost(total)
     }
-    private fun endTransferBatch(id: Long) { transferBatches.remove(id) }
+    private fun endTransferBatch(id: Long) {
+        transferBatches.remove(id)
+        transferBatchGenerations.remove(id)
+    }
 
     // ── LIVE REMOTE DATA (real SSH; replaces the old in-memory simulator) ──
     var dockerContainers by mutableStateOf<List<SimContainer>>(emptyList()); private set
@@ -13704,7 +13811,7 @@ class AppViewModel @JvmOverloads constructor(
         else -> 0
     }
 
-    private suspend fun persistNetworkShare(share: NetworkShareEntity, onInvalid: (String) -> Unit): NetworkShareEntity? {
+    internal suspend fun persistNetworkShare(share: NetworkShareEntity, onInvalid: (String) -> Unit): NetworkShareEntity? {
         val normalizedProtocol = share.protocol.uppercase(Locale.ROOT).ifBlank { "SMB" }
         var normalized = share.copy(
             name = share.name.trim().ifBlank { "${normalizedProtocol.lowercase(Locale.ROOT)}://${share.address.trim()}" },
@@ -13746,24 +13853,52 @@ class AppViewModel @JvmOverloads constructor(
             onInvalid("Username is required for ${normalized.protocol} shares that are not anonymous.")
             return null
         }
-        if (!normalized.anonymous && normalized.authProfileId == null && normalized.username.isNotBlank()) {
-            val profileName = normalized.name.ifBlank { "${normalized.protocol} ${normalized.address}" }
-            val profileId = repository.insertProfile(
-                CredentialProfileEntity(
-                    profileName = "Network Share - $profileName",
-                    username = normalized.username,
-                    authType = "password",
-                    password = normalized.password,
-                    groupName = "Network Shares",
-                )
-            ).toInt()
-            normalized = normalized.copy(authProfileId = profileId, username = "", password = "")
+        // Minting, dedup and the share insert happen in one transaction: re-saving the same
+        // username/password reuses the existing password profile instead of minting a new one
+        // every time, a mint counts against the credential-profile limit like every other mint
+        // path, and a share insert that fails leaves no orphan profile behind.
+        var limitError: String? = null
+        repository.inTransaction {
+            if (!normalized.anonymous && normalized.authProfileId == null && normalized.username.isNotBlank()) {
+                val profiles = repository.getAllProfiles()
+                val existing = profiles.firstOrNull {
+                    it.authType == "password" &&
+                        it.username == normalized.username &&
+                        (it.password ?: "") == normalized.password
+                }
+                val profileId = if (existing != null) {
+                    existing.id
+                } else if (profiles.size + repository.getAllKeys().size >= credentialProfileLimit) {
+                    limitError = credentialProfileLimitMessage()
+                    return@inTransaction
+                } else {
+                    val profileName = normalized.name.ifBlank { "${normalized.protocol} ${normalized.address}" }
+                    repository.insertProfile(
+                        CredentialProfileEntity(
+                            profileName = "Network Share - $profileName",
+                            username = normalized.username,
+                            authType = "password",
+                            password = normalized.password,
+                            groupName = "Network Shares",
+                        )
+                    ).toInt()
+                }
+                normalized = normalized.copy(authProfileId = profileId, username = "", password = "")
+            }
+            repository.insertNetworkShare(normalized)
         }
-        repository.insertNetworkShare(normalized)
+        limitError?.let {
+            onInvalid(it)
+            return null
+        }
         return normalized
     }
 
     fun saveNetworkShare(share: NetworkShareEntity) {
+        // Set synchronously on the tap, before launching: a double-tap cannot start a second
+        // save (and a second profile mint) while the first is still in flight.
+        if (networkShareSaveInFlight) return
+        networkShareSaveInFlight = true
         safeScope.launch {
             try {
                 val previous = share.id.takeIf { it != 0 }?.let { id -> repository.getAllNetworkShares().firstOrNull { it.id == id } }
@@ -13781,6 +13916,8 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 showNetworkShareMessage("Save failed: ${e.message ?: "unknown error"}", isError = true)
+            } finally {
+                networkShareSaveInFlight = false
             }
         }
     }
@@ -13892,17 +14029,56 @@ class AppViewModel @JvmOverloads constructor(
         val route = ShareRoute.now(repository, share)
         val tunnelId = route.tunnelId
         val dialled = route.dialHost(share.address)
-        val why: String? = if (tunnelId == null) {
-            if (canConnect(share.address, share.port, timeoutMs = 1200)) null else "no answer"
-        } else {
-            try {
-                withContext(Dispatchers.IO) { ShareTunnelSockets.reach(route, share.protocol, dialled, share.port, ShareRoute.TUNNEL_CHECK_MS) }
-            } catch (e: TunnelCannotCarry) {
-                e.message ?: "This tunnel cannot carry this share."
+        val protocol = share.protocol.uppercase(Locale.ROOT)
+        val browsable = protocol in setOf("SMB", "FTP", "SFTP", "WEBDAV")
+        var why: String?
+        var status: String
+        when {
+            share.port <= 0 || protocol == "CUSTOM" -> {
+                // No port to dial and no protocol to authenticate with: say unknown rather
+                // than claiming online (or unreachable) for a share nothing can be checked.
+                why = "Availability cannot be checked for a $protocol share."
+                status = "unknown"
+            }
+            browsable -> {
+                why = try {
+                    probeShareAuthenticated(share)
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e.message ?: "could not sign in or list the share"
+                }
+                if (why != null && tunnelId != null) {
+                    // Keep the tunnel classification: when the tunnel itself cannot carry the
+                    // share or is down, that — not the auth failure behind it — is the reason.
+                    try {
+                        withContext(Dispatchers.IO) { ShareTunnelSockets.reach(route, share.protocol, dialled, share.port, ShareRoute.TUNNEL_CHECK_MS) }
+                    } catch (e: TunnelCannotCarry) {
+                        why = e.message ?: "This tunnel cannot carry this share."
+                    } catch (e: Exception) {
+                        val message = e.message
+                        if (message != null && TunnelManager.isTunnelDown(message)) why = message
+                    }
+                }
+                status = if (why == null) "online" else "unreachable"
+            }
+            else -> {
+                // Save-only protocols with a port (NFS): the plain reachability check is all
+                // there is — no authenticated listing exists for them.
+                why = if (tunnelId == null) {
+                    if (canConnect(share.address, share.port, timeoutMs = 1200)) null else "no answer"
+                } else {
+                    try {
+                        withContext(Dispatchers.IO) { ShareTunnelSockets.reach(route, share.protocol, dialled, share.port, ShareRoute.TUNNEL_CHECK_MS) }
+                    } catch (e: TunnelCannotCarry) {
+                        e.message ?: "This tunnel cannot carry this share."
+                    }
+                }
+                status = if (why == null) "online" else "unreachable"
             }
         }
         val now = System.currentTimeMillis()
-        val status = if (why == null) "online" else "unreachable"
         if (why == null) LiveRoutes.record(LiveRoutes.share(share.id), LiveRoutes.CHECK, tunnelId)
         else LiveRoutes.drop(LiveRoutes.share(share.id), LiveRoutes.CHECK)
         val down = why?.takeIf { tunnelId != null && TunnelManager.isTunnelDown(it) }
@@ -13917,6 +14093,21 @@ class AppViewModel @JvmOverloads constructor(
         }
         val tunnelName = tunnelId?.let { repository.getTunnel(it)?.name ?: "#$it" }
         return ShareCheck(status, why, tunnelName, dialled)
+    }
+
+    /**
+     * The lightest authenticated check of a browsable share: sign in with its resolved
+     * credentials over its route (the same client browsing builds) and list its starting
+     * directory. A wrong password, a dangling profile or a key profile on a non-SFTP share
+     * fails here and reads unreachable — a bare TCP connect used to call those online.
+     */
+    private suspend fun probeShareAuthenticated(share: NetworkShareEntity) {
+        val client = routedShareClient(share).first
+        try {
+            withContext(Dispatchers.IO) { client.list(ShareClients.startPath(share, client)) }
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { client.close() } }
+        }
     }
 
     /** Checks [shares] again now, each shown as being checked until it answers. */
@@ -13983,13 +14174,22 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    fun addNetworkShareFromScan(hit: NetworkShareScanHit) {
+    fun addNetworkShareFromScan(hit: NetworkShareScanHit, onResult: (Boolean) -> Unit = {}) {
+        if (networkShareSaveInFlight) {
+            onResult(false)
+            return
+        }
+        if (hit.protocol in setOf("SMB", "SFTP")) {
+            val message = "${hit.protocol} needs configuration before saving."
+            networkShareScanStatus = message
+            showNetworkShareMessage(message, isError = true)
+            onResult(false)
+            return
+        }
+        networkShareSaveInFlight = true
         safeScope.launch {
-            if (hit.protocol in setOf("SMB", "SFTP")) {
-                networkShareScanStatus = "${hit.protocol} needs configuration before saving."
-                return@launch
-            }
             try {
+                var invalidMessage: String? = null
                 val saved = persistNetworkShare(
                     NetworkShareEntity(
                         name = hit.label,
@@ -14001,16 +14201,42 @@ class AppViewModel @JvmOverloads constructor(
                         lastChecked = System.currentTimeMillis(),
                         lastStatus = "online",
                     ),
-                ) { networkShareScanStatus = it }
+                ) {
+                    invalidMessage = it
+                    networkShareScanStatus = it
+                }
                 if (saved != null) {
                     networkShareScanStatus = "Saved ${saved.name}."
+                    showNetworkShareMessage("Saved ${saved.name}.")
                     networkShareScanHits.remove(hit)
+                    onResult(true)
+                } else {
+                    // The dialog stays open on failure (onResult(false)) with the reason on
+                    // screen — in its own status line and on the tab's message card alike.
+                    val message = invalidMessage ?: "Save failed."
+                    networkShareScanStatus = message
+                    showNetworkShareMessage(message, isError = true)
+                    onResult(false)
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                networkShareScanStatus = "Save failed: ${e.message ?: "unknown error"}"
+                val message = "Save failed: ${e.message ?: "unknown error"}"
+                networkShareScanStatus = message
+                showNetworkShareMessage(message, isError = true)
+                onResult(false)
+            } finally {
+                networkShareSaveInFlight = false
             }
         }
+    }
+
+    /** Stop a running LAN scan (dialog dismiss, or its Stop button); no-op when idle. */
+    fun cancelNetworkShareScan() {
+        val job = networkShareScanJob ?: return
+        networkShareScanJob = null
+        if (!job.isActive) return
+        networkShareScanStatus = "Scan cancelled."
+        job.cancel()
     }
 
     fun scanNetworkShares(cidrInput: String = networkShareScanCidr) {
@@ -14164,20 +14390,40 @@ class AppViewModel @JvmOverloads constructor(
 
     // ── Network share browser (real SMB/FTP/SFTP/WebDAV file operations) ──
 
-    /** Resolve the share's login: linked credential profile first, then inline creds. */
+    /**
+     * Resolve the share's login: linked credential profile first, then inline creds.
+     *
+     * A linked profile that no longer resolves is an error, never a silent downgrade: falling
+     * through to the share's (usually empty) inline creds signed SMB in as guest, FTP in
+     * anonymously and WebDAV with no auth — a weaker login than the share was saved with, with
+     * nothing on screen saying so. The same goes for an SSH key profile on a non-SFTP share,
+     * whose password is empty by construction. Both throw, and browse/connect surfaces the
+     * message (loadShareDir's shareError), mirroring the missing-key error in
+     * [shareSshCredentials]. Inline-credential and anonymous shares are unchanged.
+     */
     private suspend fun shareCredentials(share: NetworkShareEntity): Pair<String, String> {
-        if (share.anonymous) return "" to ""
         share.authProfileId?.let { id ->
-            repository.getAllProfiles().firstOrNull { it.id == id }?.let { p ->
-                return p.username to (p.password ?: "")
+            val profile = repository.getAllProfiles().firstOrNull { it.id == id }
+                ?: throw java.io.IOException(
+                    "Credential profile $id for share \"${share.name}\" no longer exists. " +
+                        "Pick another credential profile, or re-enter the share's username and password.",
+                )
+            if (profile.authType == "key") {
+                throw java.io.IOException(
+                    "Credential profile \"${profile.profileName}\" is an SSH key profile and cannot sign in to the " +
+                        "${share.protocol.uppercase(Locale.ROOT)} share \"${share.name}\". " +
+                        "Use a password credential profile for this share, or enter its username and password.",
+                )
             }
+            return profile.username to (profile.password ?: "")
         }
+        if (share.anonymous) return "" to ""
         return share.username to share.password
     }
 
     /** An SFTP share's SSH login without its route: a key profile's key, else the user and password. */
     private suspend fun shareSshCredentials(share: NetworkShareEntity): SshCredentials {
-        if (!share.anonymous && share.authProfileId != null) {
+        if (share.authProfileId != null) {
             val profile = repository.getAllProfiles().firstOrNull { it.id == share.authProfileId }
             if (profile != null && profile.authType == "key") {
                 val key = repository.getAllKeys().find { it.alias == profile.keyAlias }
@@ -14370,19 +14616,27 @@ class AppViewModel @JvmOverloads constructor(
     fun shareMkdir(name: String) {
         val trimmed = name.trim()
         if (trimmed.isBlank()) return
+        entryNameError(trimmed)?.let { shareError = it; return }
         shareMutate("Created folder \"$trimmed\"") { it.mkdir(joinPath(sharePath, trimmed)) }
     }
 
     fun shareRename(file: SftpFile, newName: String) {
         val trimmed = newName.trim()
         if (trimmed.isBlank() || trimmed == file.name) return
+        // Defense in depth behind the dialog's inline error: a path separator or dot-segment
+        // must never reach the protocol rename (WebDAV MOVE / SFTP rename would act on it).
+        entryNameError(trimmed)?.let { shareError = it; return }
         shareMutate("Renamed to \"$trimmed\"") {
             it.rename(joinPath(sharePath, file.name), joinPath(sharePath, trimmed), file.isDirectory)
         }
     }
 
     fun shareDelete(file: SftpFile) {
-        shareMutate("Deleted \"${file.name}\"") { it.delete(joinPath(sharePath, file.name), file.isDirectory) }
+        // Folders go through the recursive tree delete (their rmdir refuses non-empty folders
+        // on SMB/FTP/SFTP); a symbolic link is unlinked only, whatever it points at.
+        shareMutate("Deleted \"${file.name}\"") { client ->
+            deleteEntry(client, joinPath(sharePath, file.name), file)
+        }
     }
 
     /** Download a file from the browsed share into a SAF-picked destination. */
@@ -14529,6 +14783,7 @@ class AppViewModel @JvmOverloads constructor(
                     name = f.name,
                     isDirectory = f.isDirectory,
                     size = f.size,
+                    isSymbolicLink = f.isSymbolicLink,
                 )
             }
         }
@@ -14553,7 +14808,7 @@ class AppViewModel @JvmOverloads constructor(
                 val client = browserClient(share)
                 for (f in targets) {
                     try {
-                        client.delete(joinPath(sharePath, f.name), f.isDirectory)
+                        deleteEntry(client, joinPath(sharePath, f.name), f)
                         ok++
                     } catch (e: CancellationException) {
                         throw e
@@ -14590,6 +14845,10 @@ class AppViewModel @JvmOverloads constructor(
             val batchId = beginTransferBatch(files.size)
             try {
                 for (f in files) {
+                    if (isTransferBatchCancelled(batchId)) {
+                        if (firstErr == null) firstErr = "Cancelled"
+                        break
+                    }
                     try {
                         val destUri = createDocumentInTree(context, treeUri, f.name)
                         // Inner logs its own failures to the transfer row; only count real successes.
@@ -15026,6 +15285,7 @@ class AppViewModel @JvmOverloads constructor(
             name = file.name,
             isDirectory = file.isDirectory,
             size = file.size,
+            isSymbolicLink = file.isSymbolicLink,
         )
         stageCrossRefs(listOf(ref), move)
         // A share staging replaces any same-server SFTP staging (the two would be ambiguous).
@@ -15085,6 +15345,7 @@ class AppViewModel @JvmOverloads constructor(
             var destClient: RemoteFsClient? = null
             var ok = 0
             var skippedDirs = 0
+            val skippedLinkPaths = mutableListOf<String>()
             var firstErr: String? = null
             val batchId = beginTransferBatch(refs.size)
             try {
@@ -15121,10 +15382,35 @@ class AppViewModel @JvmOverloads constructor(
                     val sourceKey = "${ref.serverId}|${ref.shareId}"
                     val src = sourceClients.getOrPut(sourceKey) { clientForRef(ref) }
 
-                    if (ref.isDirectory) {
+                    // A staged link: to a folder it is skipped and reported (no protocol here
+                    // recreates the link); to a file it copies the target's content below, sized
+                    // by the followed stat rather than the link's own listing size.
+                    var linkExpectedSize = ref.size
+                    var linkSkipRestate = false
+                    if (ref.isSymbolicLink) {
+                        val followedIsDirectory = src.followedIsDirectory(srcPath)
+                        if (followedIsDirectory == true || (followedIsDirectory == null && ref.isDirectory)) {
+                            skippedLinkPaths += srcPath
+                            if (firstErr == null) {
+                                firstErr = "${ref.name}: symbolic link to a folder — skipped (folder links are not copied)"
+                            }
+                            continue
+                        }
+                        val followedSize = src.followedSize(srcPath)
+                        linkExpectedSize = followedSize ?: 0L
+                        linkSkipRestate = followedSize == null
+                    }
+
+                    if (ref.isDirectory && !ref.isSymbolicLink) {
                         if (!recurse) { skippedDirs++; continue }
                         try {
-                            val filesCopied = copyTreeBetween(src, srcPath, destClient, destPath, ref.name, destLabel, isMove)
+                            val filesCopied = copyTreeBetween(
+                                src, srcPath, destClient, destPath, ref.name, destLabel, isMove,
+                                batchId = batchId,
+                                onSkippedLink = { skippedLinkPaths += it },
+                            )
+                            // Throws with the per-entry failures when any part of the source
+                            // tree survives, so the move reports that failure instead of "Moved".
                             if (isMove) deleteTree(src, srcPath)
                             ok++
                             copiedFiles += filesCopied
@@ -15251,14 +15537,26 @@ class AppViewModel @JvmOverloads constructor(
      * A mid-stream source failure closes the pipe, which the uploader sees as EOF — so the byte
      * count is verified afterwards and a short copy fails loudly instead of leaving a silently
      * truncated file at the destination marked as success.
+     *
+     * Verification when the listing reported no size ([expectedSize] 0): the source is re-stated
+     * after the copy and the download leg must match it when it reports one, and the staged
+     * destination's reported size must match the transferred count when it reports one. The
+     * limit is a protocol that reports no size for either: then an early-ending source is
+     * indistinguishable from a complete copy of an unknown-size file, and only the transferred
+     * count stands as evidence. Internal (not private) as the seam for ShareCopyIntegrity tests.
+     *
+     * [skipSourceRestateSizeCheck] is for a symlink-to-file whose protocol cannot stat through
+     * the link: the re-stated listing size would be the link's own (its target path's length),
+     * so the download leg must not be held to it. The destination-size check still applies.
      */
-    private suspend fun streamCopyBetween(
+    internal suspend fun streamCopyBetween(
         src: RemoteFsClient,
         srcPath: String,
         dest: RemoteFsClient,
         destPath: String,
         expectedSize: Long,
         transferId: String,
+        skipSourceRestateSizeCheck: Boolean = false,
     ): Long = withContext(Dispatchers.IO) {
         val pipeIn = java.io.PipedInputStream(1 shl 20)
         val pipeOut = java.io.PipedOutputStream(pipeIn)
@@ -15445,17 +15743,42 @@ class AppViewModel @JvmOverloads constructor(
         isMove: Boolean,
         depth: Int = 0,
         maxDepth: Int = 40,
+        batchId: Long? = null,
+        onSkippedLink: ((String) -> Unit)? = null,
     ): Int {
         if (depth > maxDepth) throw java.io.IOException("Folder nesting too deep (>$maxDepth) — aborting to avoid a symlink loop.")
-        // mkdir is idempotent enough here: a pre-existing dir on the destination is fine (merge).
-        runCatching { dest.mkdir(destPath) }
+        ensureDestinationDirectory(dest, destPath)
         var files = 0
         val entries = src.list(srcPath)
         for (entry in entries) {
+            // Cancel-all aborts the tree before the next entry is started.
+            if (batchId != null && isTransferBatchCancelled(batchId)) throw TransferCancelledException()
             val childSrc = joinPath(srcPath, entry.name)
             val childDest = joinPath(destPath, entry.name)
-            if (entry.isDirectory) {
-                files += copyTreeBetween(src, childSrc, dest, childDest, "$rootName/${entry.name}", destLabel, isMove, depth + 1, maxDepth)
+            // A link-to-folder is reported and skipped (never descended into, never recreated);
+            // a link-to-file falls through to the file copy below with the followed size.
+            var expectedSize = entry.size
+            var skipRestate = false
+            if (entry.isSymbolicLink) {
+                val followedIsDirectory = src.followedIsDirectory(childSrc)
+                if (followedIsDirectory == true || (followedIsDirectory == null && entry.isDirectory)) {
+                    if (onSkippedLink == null) {
+                        throw java.io.IOException(
+                            "Cannot copy symbolic link to a folder \"$childSrc\": folder links are not copied across endpoints.",
+                        )
+                    }
+                    onSkippedLink(childSrc)
+                    continue
+                }
+                val followedSize = src.followedSize(childSrc)
+                expectedSize = followedSize ?: 0L
+                skipRestate = followedSize == null
+            }
+            if (entry.isDirectory && !entry.isSymbolicLink) {
+                files += copyTreeBetween(
+                    src, childSrc, dest, childDest, "$rootName/${entry.name}", destLabel, isMove,
+                    depth + 1, maxDepth, batchId, onSkippedLink,
+                )
             } else {
                 crossPasteProgress = "$rootName/${entry.name}"
                 val transferId = addTransfer(0, destLabel, if (isMove) "Move" else "Copy", "$rootName/${entry.name}", "$destLabel:$childDest")
@@ -15486,16 +15809,149 @@ class AppViewModel @JvmOverloads constructor(
         return files
     }
 
-    /** Depth-first delete of a tree (used to finish a folder move). Files first, then the dirs. */
-    private suspend fun deleteTree(client: RemoteFsClient, path: String, depth: Int = 0, maxDepth: Int = 40) {
-        if (depth > maxDepth) return
-        val entries = runCatching { client.list(path) }.getOrDefault(emptyList())
+    /**
+     * Depth-first delete of a tree (used to finish a folder move). Files first, then the dirs.
+     * Every entry is attempted, but a failure is no longer swallowed: the collected per-entry
+     * failures are thrown as one error naming each path that could not be deleted, so a folder
+     * move whose source cleanup failed reports the failure (and keeps its clipboard for a
+     * retry) instead of "Moved" over a source tree that is still there. Internal (not private)
+     * as the seam for ShareCopyIntegrity tests.
+     */
+    internal suspend fun deleteTree(client: RemoteFsClient, path: String, depth: Int = 0, maxDepth: Int = 40) {
+        val failures = mutableListOf<String>()
+        deleteTreeCollecting(client, path, depth, maxDepth, failures)
+        if (failures.isNotEmpty()) {
+            throw java.io.IOException("Could not delete \"$path\" completely: ${failures.joinToString("; ")}")
+        }
+    }
+
+    /**
+     * Delete one browsed entry honestly: a folder's whole contents go with it (the recursive
+     * [deleteTree] — SMB/FTP/SFTP rmdir refuses non-empty folders, and WebDAV's collection
+     * DELETE is recursive per RFC 4918 either way); a symbolic link is unlinked only, never
+     * followed into its target. Internal as the seam for share-integrity tests.
+     */
+    internal suspend fun deleteEntry(client: RemoteFsClient, path: String, entry: SftpFile) {
+        when {
+            entry.isSymbolicLink -> client.delete(path, false)
+            entry.isDirectory -> deleteTree(client, path)
+            else -> client.delete(path, false)
+        }
+    }
+
+    /**
+     * Count the files under [srcPath] that already exist at the same relative path under
+     * [destPath] — the nested files a folder paste merging the two trees would overwrite
+     * (the top-level name check cannot see these). Bounded: at most [maxEntries] listings
+     * and [maxDepth] levels, with [NestedOverwriteCount.truncated] marking an early stop.
+     * Links are counted as files when a same-named non-directory exists at the destination
+     * and are never descended into. Internal as the seam for the overwrite-warning tests.
+     */
+    internal suspend fun countNestedFileOverwrites(
+        src: RemoteFsClient,
+        srcPath: String,
+        dest: RemoteFsClient,
+        destPath: String,
+        maxDepth: Int = 40,
+        maxEntries: Int = 5_000,
+    ): NestedOverwriteCount {
+        // budget[0] = listings left, budget[1] = 1 once the budget truncated the walk.
+        val budget = intArrayOf(maxEntries, 0)
+        val count = countNestedCollecting(src, srcPath, dest, destPath, 0, maxDepth, budget)
+        return NestedOverwriteCount(count, truncated = budget[1] == 1)
+    }
+
+    private suspend fun countNestedCollecting(
+        src: RemoteFsClient,
+        srcPath: String,
+        dest: RemoteFsClient,
+        destPath: String,
+        depth: Int,
+        maxDepth: Int,
+        budget: IntArray,
+    ): Int {
+        if (depth > maxDepth || budget[0] <= 0) {
+            if (budget[0] <= 0) budget[1] = 1
+            return 0
+        }
+        budget[0]--
+        val srcEntries = try {
+            src.list(srcPath)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return 0
+        }
+        val destEntries = try {
+            dest.list(destPath)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return 0
+        }
+        val destByName = destEntries.associateBy { it.name }
+        var count = 0
+        for (entry in srcEntries) {
+            val destEntry = destByName[entry.name] ?: continue
+            when {
+                entry.isSymbolicLink -> if (!destEntry.isDirectory) count++
+                entry.isDirectory -> {
+                    if (destEntry.isDirectory && !destEntry.isSymbolicLink) {
+                        count += countNestedCollecting(
+                            src, joinPath(srcPath, entry.name),
+                            dest, joinPath(destPath, entry.name),
+                            depth + 1, maxDepth, budget,
+                        )
+                    }
+                }
+                else -> if (!destEntry.isDirectory) count++
+            }
+        }
+        return count
+    }
+
+    private suspend fun deleteTreeCollecting(
+        client: RemoteFsClient,
+        path: String,
+        depth: Int,
+        maxDepth: Int,
+        failures: MutableList<String>,
+    ) {
+        if (depth > maxDepth) {
+            failures += "$path (folder nesting too deep)"
+            return
+        }
+        val entries = try {
+            client.list(path)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failures += "$path: ${e.message ?: "could not list"}"
+            emptyList()
+        }
         for (entry in entries) {
             val child = joinPath(path, entry.name)
-            if (entry.isDirectory) deleteTree(client, child, depth + 1, maxDepth)
-            else runCatching { client.delete(child, false) }
+            // A symbolic link is deleted as a link only — never listed or descended into, even
+            // when the protocol reports the directory attribute for a link to a folder.
+            if (entry.isDirectory && !entry.isSymbolicLink) {
+                deleteTreeCollecting(client, child, depth + 1, maxDepth, failures)
+            } else {
+                try {
+                    client.delete(child, false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failures += "$child: ${e.message ?: "delete failed"}"
+                }
+            }
         }
-        runCatching { client.delete(path, true) }
+        try {
+            client.delete(path, true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failures += "$path: ${e.message ?: "delete failed"}"
+        }
     }
 
     // ── SFTP (real ChannelSftp) ──
@@ -15575,6 +16031,7 @@ class AppViewModel @JvmOverloads constructor(
             name = file.name,
             isDirectory = file.isDirectory,
             size = file.size,
+            isSymbolicLink = file.isSymbolicLink,
         )
         stageCrossRefs(listOf(ref), move)
         clearLocalSftpClipboard()
@@ -16223,7 +16680,12 @@ class AppViewModel @JvmOverloads constructor(
             try {
                 val err = if (sftpSudo && srv != null)
                     runSftpSudo(srv, "rm -rf -- ${shellQuote(joinPath(sftpPath, file.name))}")
-                else { sftpClientOrNull()?.delete(joinPath(sftpPath, file.name), file.isDirectory); null }
+                else {
+                    // Non-sudo: folders delete recursively through the SFTP client (rmdir alone
+                    // refuses non-empty folders); a symlink is unlinked only, never followed.
+                    sftpClientOrNull()?.let { deleteEntry(it, joinPath(sftpPath, file.name), file) }
+                    null
+                }
                 if (err != null) { sftpError = err; return@launch }
                 sftpStatus = "Deleted \"${file.name}\"${sudoTag()}"
                 loadSftp(sftpPath)
@@ -16348,10 +16810,12 @@ class AppViewModel @JvmOverloads constructor(
                         name = f.name,
                         isDirectory = f.isDirectory,
                         size = f.size,
+                        isSymbolicLink = f.isSymbolicLink,
                     )
                 }
             }
             crossClipboardIsMove = move
+            invalidateCrossPasteWarning()
         }
         val verb = if (move) "Cut" else "Copied"
         sftpStatus = "$verb ${sftpClipboard.size} item(s) — paste in a folder here, on another host, or in a share"
@@ -16486,6 +16950,40 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 pasteConflictUnverified = found.any { it.verdict == ConflictVerdict.UNKNOWN }
+                // Folder clashes merge rather than replace, but the files inside them are
+                // overwritten where both trees have them — count those (bounded) so the dialog
+                // can say how many. Best-effort and non-sudo only: a listing failure, or sudo
+                // mode (where this client may not read the tree), simply leaves the count out.
+                val folderClashes = found.filter { it.verdict == ConflictVerdict.DIRECTORY }
+                pasteConflictNestedOverwrites = if (folderClashes.isEmpty() || context.sudo) {
+                    emptyMap()
+                } else {
+                    val client = sftpClientFor(context.server)
+                    try {
+                        withContext(Dispatchers.IO) {
+                            folderClashes.associate { clash ->
+                                val source = context.sources.firstOrNull {
+                                    it.substringAfterLast('/') == clash.name
+                                }
+                                val count = if (source == null) {
+                                    0
+                                } else {
+                                    countNestedFileOverwrites(
+                                        client, source,
+                                        client, joinPath(context.destDir, clash.name),
+                                    ).count
+                                }
+                                clash.name to count
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        emptyMap()
+                    } finally {
+                        withContext(NonCancellable + Dispatchers.IO) { runCatching { client.close() } }
+                    }
+                }
                 if (found.isEmpty()) {
                     runSftpPaste(context, emptySet(), emptySet())
                 } else {
@@ -16626,7 +17124,7 @@ class AppViewModel @JvmOverloads constructor(
             var firstErr: String? = null
             for (f in targets) {
                 try {
-                    sftp.delete(joinPath(dir, f.name), f.isDirectory)
+                    deleteEntry(sftp, joinPath(dir, f.name), f)
                     ok++
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { if (firstErr == null) firstErr = e.message }
@@ -16781,6 +17279,11 @@ class AppViewModel @JvmOverloads constructor(
             val batchId = beginTransferBatch(picked.size)
             try {
                 for ((index, uri) in picked.withIndex()) {
+                    // Cancel-all stops the queue here, before the next row is even created.
+                    if (isTransferBatchCancelled(batchId)) {
+                        if (firstErr == null) firstErr = "Cancelled"
+                        break
+                    }
                     val name = pickedUploadName(context, uri, index)
                     val remotePath = joinPath(remoteDir, name)
                     val stagedPath = transferStagingPath(remotePath)
@@ -16933,9 +17436,37 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
+    /** Transfer ids with a retry already launched; see [claimSftpTransferRetry]. */
+    private val retryInFlightTransferIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Claim the one retry of [item] synchronously, on the tap: the live row's `retryable` is
+     * cleared here, before anything launches, so a double-tap — which passes the same stale
+     * item snapshot twice before recomposition — cannot start two parallel uploads to the same
+     * destination. Returns false when the row is gone, no longer retryable, or already claimed.
+     * The claim is released when the launched retry finishes; a failed retry's own new row is
+     * retryable in its turn. Internal as the seam for the double-tap test.
+     */
+    internal fun claimSftpTransferRetry(item: SftpTransferItem): Boolean {
+        if (item.id in retryInFlightTransferIds) return false
+        val index = sftpTransfers.indexOfFirst { it.id == item.id }
+        if (index < 0) return false
+        val current = sftpTransfers[index]
+        if (!current.retryable || current.sourceUri == null) return false
+        sftpTransfers[index] = current.copy(retryable = false)
+        retryInFlightTransferIds.add(item.id)
+        return true
+    }
+
     fun retrySftpTransfer(item: SftpTransferItem) {
-        if (!item.retryable || item.sourceUri == null) return
-        val uri = runCatching { android.net.Uri.parse(item.sourceUri) }.getOrNull() ?: return
+        if (!claimSftpTransferRetry(item)) return
+        val uri = item.sourceUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() } ?: run {
+            // Unparseable source: give the claim (and the row's Retry button) back.
+            retryInFlightTransferIds.remove(item.id)
+            val index = sftpTransfers.indexOfFirst { it.id == item.id }
+            if (index >= 0) sftpTransfers[index] = sftpTransfers[index].copy(retryable = true)
+            return
+        }
         val context = getApplication<android.app.Application>()
         // Retry is bound to the row's original endpoint and destination. Using selectedServer or
         // the currently browsed folder here can upload a failed file to an unrelated host after

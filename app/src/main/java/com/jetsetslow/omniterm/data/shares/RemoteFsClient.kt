@@ -10,6 +10,7 @@ import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
@@ -34,6 +35,22 @@ interface RemoteFsClient : Closeable {
     /** Interrupt blocking transfer I/O promptly; metadata clients may fall back to [close]. */
     fun cancelActiveTransfers() { close() }
     override fun close() {}
+
+    /**
+     * The size of what [path] points at when it is followed through a symbolic link, for sizing
+     * a cross-endpoint copy of a link-to-file (a listing reports the link's own size — the target
+     * path's length on SFTP). Null when this protocol cannot stat through the link cheaply; the
+     * copy then proceeds without a source-size check (the destination size is still verified).
+     */
+    suspend fun followedSize(path: String): Long? = null
+
+    /**
+     * Whether [path], followed through a symbolic link, is a directory. Distinguishes a
+     * link-to-file (copied as content) from a link-to-folder (skipped and reported) when the
+     * listing alone cannot — SFTP and FTP listings report links as neither file nor folder.
+     * Null when unknown: a copy attempt then surfaces the protocol's own error for a folder.
+     */
+    suspend fun followedIsDirectory(path: String): Boolean? = null
 }
 
 /** Thrown for protocols we can save/test but not browse (NFS, CUSTOM). */

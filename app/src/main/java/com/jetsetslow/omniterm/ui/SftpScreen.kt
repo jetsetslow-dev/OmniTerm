@@ -312,16 +312,21 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
         NetworkShareScanDialog(
             viewModel = viewModel,
             scannedHostsByIp = scannedHostsByIp,
-            onDismiss = { showScanDialog = false },
+            onDismiss = {
+                // Dismissing the dialog stops a running scan instead of leaving it probing.
+                viewModel.cancelNetworkShareScan()
+                showScanDialog = false
+            },
             onConfigure = { hit ->
                 editingShare = shareDraftFromScan(hit, anonymous = hit.protocol != "SFTP")
                 showScanDialog = false
                 showDialog = true
             },
             onSave = { hit ->
-                viewModel.addNetworkShareFromScan(hit)
-                if (hit.protocol !in setOf("SMB", "SFTP")) {
-                    showScanDialog = false
+                // Close only once the save actually landed; on failure the dialog stays open
+                // with the reason in its status line (and on the tab's message card).
+                viewModel.addNetworkShareFromScan(hit) { saved ->
+                    if (saved) showScanDialog = false
                 }
             },
         )
@@ -373,6 +378,9 @@ private fun NetworkShareScanDialog(
                     val barModifier = Modifier.fillMaxWidth().height(2.dp)
                     if (progress == null) LinearProgressIndicator(modifier = barModifier)
                     else LinearProgressIndicator(progress = { progress }, modifier = barModifier)
+                    TextButton(onClick = { viewModel.cancelNetworkShareScan() }) {
+                        Text(stringResource(R.string.stop))
+                    }
                 }
                 // Protocol noise filter: e.g. drop WebDAV on networks where every printer
                 // answers on 80/443. Persisted; at least one stays enabled.
@@ -1230,6 +1238,8 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     }
 
     renameTarget?.let { target ->
+        val newName = renameInput.trim()
+        val nameError = entryNameError(renameInput)
         AlertDialog(
             onDismissRequest = { renameTarget = null },
             title = { Text(stringResource(R.string.rename_2, target.name)) },
@@ -1240,14 +1250,27 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                     label = { Text(stringResource(R.string.new_name)) },
                     singleLine = true,
                     colors = omniTextFieldColors(),
+                    isError = nameError != null,
+                    supportingText = nameError?.let { message -> { Text(message) } },
                 )
             },
             confirmButton = {
                 Button(
-                    enabled = renameInput.isNotBlank() && !renameInput.contains('/') && renameInput != target.name,
+                    enabled = isValidEntryName(renameInput) && newName != target.name,
                     onClick = {
-                        viewModel.shareRename(target, renameInput)
                         renameTarget = null
+                        // Renaming onto an existing name replaces that entry on every protocol
+                        // here (WebDAV MOVE sends Overwrite: T, SFTP/SMB/FTP rename over) — warn
+                        // before clobbering, exactly as the SFTP pane does. The check is against
+                        // the open folder's listing; when that listing is unavailable or stale
+                        // the rename proceeds as it always has.
+                        val clobbers = newName != target.name && viewModel.shareEntries.any { it.name == newName }
+                        if (!clobbers) viewModel.shareRename(target, newName)
+                        else confirm.ask(
+                            confirm.str(R.string.overwrite_2, newName),
+                            confirm.str(R.string.already_exists_in_this_folder_and, newName),
+                            confirmLabel = confirm.str(R.string.overwrite),
+                        ) { viewModel.shareRename(target, newName) }
                     },
                 ) { Text(stringResource(R.string.rename)) }
             },
@@ -1267,8 +1290,18 @@ private fun CrossClipboardBar(
     confirm: ConfirmController,
     onPaste: () -> Unit,
     modifier: Modifier = Modifier,
+    destServerId: Int? = null,
+    destShareId: Int? = null,
+    destDir: String = "",
 ) {
     val hasFolders = viewModel.crossClipboard.any { it.isDirectory }
+    // Nested overwrites inside staged folders are invisible to the top-level name check, so
+    // count them (bounded) for this destination and warn below before the paste runs.
+    val warningKey = "$destServerId|$destShareId|$destDir|${viewModel.crossPasteRecurseFolders}|" +
+        viewModel.crossClipboard.joinToString(";") { "${it.serverId}|${it.shareId}|${it.dir}|${it.name}" }
+    SafeLaunchedEffect(warningKey) {
+        viewModel.refreshCrossPasteNestedOverwriteWarning(destServerId, destShareId, destDir.ifBlank { "/" })
+    }
     OmniCard(modifier = modifier.fillMaxWidth(), ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -1356,6 +1389,20 @@ private fun CrossClipboardBar(
                     )
                 }
             }
+            // Files inside a staged folder that already exist at the destination are replaced
+            // by the merge even when no top-level name clashes — warn with the count here.
+            viewModel.crossPasteNestedOverwriteCount?.takeIf { it > 0 }?.let { count ->
+                Text(
+                    if (viewModel.crossPasteNestedOverwriteTruncated) {
+                        "At least $count file(s) inside the folder(s) will be overwritten"
+                    } else {
+                        "$count file(s) inside the folder(s) will be overwritten"
+                    },
+                    fontSize = 11.sp,
+                    color = OmniTheme.status.warn,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
         }
     }
 }
@@ -1401,6 +1448,9 @@ internal fun NetworkShareDialog(
                 "SMB needs a Share/path value such as Public or Media."
             normalizedProtocol == "SFTP" && anonymous ->
                 "SFTP needs a username or credential profile."
+            credentialProfiles.firstOrNull { it.id == authProfileId }
+                ?.let { !shareProfileOffered(it.authType, normalizedProtocol) } == true ->
+                "SSH key profiles can only be used for SFTP shares. Pick a password profile, or enter a username and password."
             !anonymous && authProfileId == null && username.isBlank() ->
                 "Username is required when anonymous login is off and no profile is selected."
             tunnelProblem != null -> tunnelProblem
@@ -1457,6 +1507,13 @@ internal fun NetworkShareDialog(
                                 onClick = {
                                     portText = portAfterProtocolSwitch(portText, defaultPort(protocol), defaultPort(option))
                                     protocol = option
+                                    // A key profile selected for SFTP is not offered (and cannot
+                                    // sign in) on any other protocol: drop back to inline login
+                                    // rather than saving a share that can only fail.
+                                    if (credentialProfiles.firstOrNull { it.id == authProfileId }
+                                        ?.let { !shareProfileOffered(it.authType, option) } == true) {
+                                        authProfileId = null
+                                    }
                                     if (option == "SFTP") anonymous = false
                                     // Sensible TLS default when switching to WebDAV; still user-editable.
                                     if (option == "WEBDAV") useHttps = true
@@ -1555,7 +1612,10 @@ internal fun NetworkShareDialog(
                                 label = { Text(stringResource(R.string.new_profile)) },
                             )
                         }
-                        uniqueItems(credentialProfiles, key = { it.id }) { profile ->
+                        uniqueItems(
+                            credentialProfiles.filter { shareProfileOffered(it.authType, protocol) },
+                            key = { it.id },
+                        ) { profile ->
                             FilterChip(
                                 selected = authProfileId == profile.id,
                                 onClick = { authProfileId = profile.id },
@@ -1632,6 +1692,14 @@ internal fun portAfterProtocolSwitch(portText: String, oldDefault: Int, newDefau
     val wasDefault = typed.isEmpty() || typed.toIntOrNull() == oldDefault
     return if (!wasDefault) portText else newDefault.takeIf { it > 0 }?.toString().orEmpty()
 }
+
+/**
+ * Whether a credential profile of [authType] may be offered for a share of [protocol]: SSH key
+ * profiles can only sign in to SFTP shares, so every other protocol is offered password
+ * profiles only (a key chip there saved a share that could never sign in).
+ */
+internal fun shareProfileOffered(authType: String, protocol: String): Boolean =
+    protocol.uppercase(Locale.ROOT) == "SFTP" || !authType.equals("key", ignoreCase = true)
 
 private fun shareUri(share: NetworkShareEntity): String {
     val scheme = when (share.protocol.uppercase(Locale.ROOT)) {
@@ -2753,6 +2821,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
 
         // Renamer Dialog Box
         showRenameDialog?.let { renameFile ->
+            val renameNameError = entryNameError(renameInput)
             AlertDialog(
                 onDismissRequest = { showRenameDialog = null },
                 title = { Text(stringResource(R.string.rename_file)) },
@@ -2761,14 +2830,17 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                         value = renameInput,
                         onValueChange = { renameInput = it },
                         label = { Text(stringResource(R.string.new_name_2)) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        isError = renameNameError != null,
+                        supportingText = renameNameError?.let { message -> { Text(message) } },
                     )
                 },
                 confirmButton = {
                     Button(
+                        enabled = isValidEntryName(renameInput) && renameInput.trim() != renameFile.name,
                         onClick = {
                             if (renameInput.isNotBlank()) {
-                                val newName = renameInput
+                                val newName = renameInput.trim()
                                 showRenameDialog = null
                                 // Renaming onto an existing name replaces that entry (`mv` semantics
                                 // in sudo mode) — warn before clobbering.
@@ -3640,7 +3712,7 @@ fun PasteConflictDialog(viewModel: AppViewModel) {
                         Column {
                             Text(c.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                conflictDetail(c),
+                                conflictDetail(c, viewModel.pasteConflictNestedOverwrites[c.name] ?: 0),
                                 fontSize = 10.sp,
                                 color = when (c.verdict) {
                                     ConflictVerdict.IDENTICAL -> OmniTheme.status.ok
@@ -3678,9 +3750,14 @@ private fun conflictActionLabel(action: ConflictAction): String = when (action) 
     ConflictAction.KEEP_BOTH -> "Keep both"
 }
 
-private fun conflictDetail(c: TransferConflict): String = when (c.verdict) {
+private fun conflictDetail(c: TransferConflict, nestedOverwrites: Int = 0): String = when (c.verdict) {
     ConflictVerdict.DIRECTORY ->
-        "Folder — contents merge into the existing folder rather than replacing it"
+        "Folder — contents merge into the existing folder rather than replacing it" +
+            if (nestedOverwrites > 0) {
+                "; $nestedOverwrites file(s) inside already exist at the destination and will be overwritten"
+            } else {
+                ""
+            }
     ConflictVerdict.IDENTICAL ->
         "Identical content (checksums match) — overwriting changes nothing"
     ConflictVerdict.DIFFERENT ->
@@ -3690,13 +3767,31 @@ private fun conflictDetail(c: TransferConflict): String = when (c.verdict) {
             "${formatBytes(c.sourceSize)} vs ${formatBytes(c.destSize)} at destination"
 }
 
-/** Asks for the name of a new folder or file here; [onCreate] gets it, never blank and never with a "/". */
+/**
+ * Whether [name] (trimmed) can be one entry's name in either file browser: never blank, never
+ * a path separator ('/' or '\' — a backslash is a separator on the Windows-flavoured protocols
+ * and must not smuggle a path into a rename), and never the dot segments "." or "..". Names
+ * that merely start with a dot (".hidden", "...") stay valid.
+ */
+internal fun isValidEntryName(name: String): Boolean {
+    val trimmed = name.trim()
+    return trimmed.isNotEmpty() && trimmed != "." && trimmed != ".." && '/' !in trimmed && '\\' !in trimmed
+}
+
+/** The inline error for [isValidEntryName], or null when the name is acceptable (blank included: the confirm button's disabled state covers it). */
+internal fun entryNameError(name: String): String? {
+    if (name.isBlank() || isValidEntryName(name)) return null
+    return "Names can't contain '/' or '\\', and can't be '.' or '..'."
+}
+
+/** Asks for the name of a new folder or file here; [onCreate] gets it, never blank and never an invalid entry name (see [isValidEntryName]). */
 @Composable
 private fun NewNameDialog(@StringRes title: Int, @StringRes label: Int, onDismiss: () -> Unit, onCreate: (String) -> Unit) {
     var name by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     SafeLaunchedEffect(Unit) { focus.requestFocus() }
-    val valid = name.isNotBlank() && !name.contains('/')
+    val valid = isValidEntryName(name)
+    val nameError = entryNameError(name)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(title)) },

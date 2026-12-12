@@ -1,0 +1,601 @@
+package com.jetsetslow.omniterm
+
+import android.app.Application
+import androidx.lifecycle.ViewModelStore
+import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.CredentialProfileEntity
+import com.jetsetslow.omniterm.data.NetworkShareEntity
+import com.jetsetslow.omniterm.data.SftpFile
+import com.jetsetslow.omniterm.data.shares.RemoteFsClient
+import com.jetsetslow.omniterm.data.ssh.SshCredentials
+import com.jetsetslow.omniterm.data.ssh.SshTransport
+import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.NestedOverwriteCount
+import com.jetsetslow.omniterm.ui.SftpTransferItem
+import com.jetsetslow.omniterm.ui.SftpTransferStatus
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.Executors
+
+/**
+ * Share integrity guards: a share whose linked credential profile is gone (or is an SSH key
+ * profile on a non-SFTP share) fails with its reason on screen instead of silently signing in
+ * as guest/anonymous, and a cross-endpoint copy whose source ends early, whose destination
+ * folder cannot be created, or whose source tree cannot be deleted after a move fails loudly
+ * instead of committing a truncated file or reporting "Copied/Moved".
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@OptIn(ExperimentalCoroutinesApi::class)
+class ShareIntegrityRobolectricTest {
+    @get:Rule val keyStore = TestAndroidKeyStore()
+
+    private val application: Application get() = ApplicationProvider.getApplicationContext()
+
+    @Test
+    fun missingProfileShareDoesNotFallBackToGuest() = withModel { model, main, repository ->
+        // A deleted profile id: browse must surface the credential error, not try the share's
+        // empty inline creds (SMB guest / FTP anonymous / WebDAV no auth).
+        val danglingId = repository.insertNetworkShare(
+            NetworkShareEntity(
+                name = "dangling", protocol = "SMB", address = "192.0.2.9", port = 445, sharePath = "media",
+                username = "", password = "", authProfileId = 999, anonymous = false,
+            ),
+        ).toInt()
+        val dangling = repository.getAllNetworkShares().single { it.id == danglingId }
+        withContext(main) { model.openShareBrowser(dangling) }
+        waitWhileOnMain(main, 10_000) { model.shareError == null }
+        assertTrue("dangling profile error: ${model.shareError}", model.shareError.orEmpty().contains("no longer exists"))
+        assertTrue("no listing came from a guest fallback", model.shareEntries.isEmpty())
+        withContext(main) { model.closeShareBrowser() }
+
+        // An SSH key profile linked to an SMB share resolves to an empty password today; it
+        // must be an explicit error too.
+        val keyProfileId = repository.insertProfile(
+            CredentialProfileEntity(profileName = "lab-key", username = "alice", authType = "key", password = null, keyAlias = "lab"),
+        ).toInt()
+        val keyShareId = repository.insertNetworkShare(
+            NetworkShareEntity(
+                name = "keyed", protocol = "SMB", address = "192.0.2.10", port = 445, sharePath = "media",
+                username = "", password = "", authProfileId = keyProfileId, anonymous = false,
+            ),
+        ).toInt()
+        val keyShare = repository.getAllNetworkShares().single { it.id == keyShareId }
+        withContext(main) { model.openShareBrowser(keyShare) }
+        waitWhileOnMain(main, 10_000) { model.shareError == null }
+        val keyError = model.shareError.orEmpty()
+        assertTrue("key profile error: $keyError", keyError.contains("SSH key profile") && keyError.contains("SMB"))
+        assertTrue("no listing came from an empty-password fallback", model.shareEntries.isEmpty())
+    }
+
+    @Test
+    fun streamCopyWithUnknownSizeFailsWhenTheSourceEndsEarly() = withModel { model, _, _ ->
+        val src = FakeFsClient(
+            files = mutableMapOf("/src/big.bin" to ByteArray(100) { it.toByte() }),
+            dirs = mutableSetOf("/", "/src"),
+        )
+        src.truncateDownloadsTo = 3
+        val dest = FakeFsClient(dirs = mutableSetOf("/", "/dest"))
+
+        // The clipboard listing reported no size for this file; the source re-state after the
+        // copy does. A download leg that returns short without throwing must fail here — the
+        // caller commits only on a normal return, so nothing is committed.
+        val failure = runCatching {
+            model.streamCopyBetween(src, "/src/big.bin", dest, "/dest/.big.bin.omniterm-part-test", expectedSize = 0L, transferId = "integrity-eof")
+        }.exceptionOrNull()
+        assertTrue("expected an ended-early failure, got $failure", failure is IOException)
+        assertTrue("failure: ${failure?.message}", failure?.message.orEmpty().contains("ended early"))
+        assertFalse("the destination file must not be committed", dest.files.containsKey("/dest/big.bin"))
+    }
+
+    @Test
+    fun streamCopyWithUnknownSizeSucceedsWhenTheSourceRestatesTheTransferredCount() = withModel { model, _, _ ->
+        val payload = "hello".toByteArray()
+        val src = FakeFsClient(files = mutableMapOf("/src/note.txt" to payload), dirs = mutableSetOf("/", "/src"))
+        val dest = FakeFsClient(dirs = mutableSetOf("/", "/dest"))
+
+        val copied = model.streamCopyBetween(
+            src, "/src/note.txt", dest, "/dest/.note.txt.omniterm-part-test", expectedSize = 0L, transferId = "integrity-ok",
+        )
+        assertEquals(payload.size.toLong(), copied)
+        assertEquals(payload.size.toLong(), dest.files["/dest/.note.txt.omniterm-part-test"]?.size?.toLong())
+    }
+
+    @Test
+    fun folderCopyWithUnknownSizeEndsEarlyAndCommitsNothing() = withModel { model, _, _ ->
+        val src = FakeFsClient(
+            files = mutableMapOf("/src/big.bin" to ByteArray(100) { it.toByte() }),
+            dirs = mutableSetOf("/", "/src"),
+        )
+        src.truncateDownloadsTo = 3
+        // The listing copyTreeBetween walks reports no size; the re-state inside the copy does.
+        src.zeroSizeFirstListOf = "/src"
+        val dest = FakeFsClient(dirs = mutableSetOf("/"))
+
+        val failure = runCatching {
+            model.copyTreeBetween(src, "/src", dest, "/dest", "src", "dest", isMove = false)
+        }.exceptionOrNull()
+        assertTrue("expected the folder copy to fail, got $failure", failure is IOException)
+        assertTrue("failure: ${failure?.message}", failure?.message.orEmpty().contains("ended early"))
+        assertFalse("no committed file at the destination", dest.files.containsKey("/dest/big.bin"))
+        assertTrue("the staged file is discarded too: ${dest.files.keys}", dest.files.keys.none { it.contains("big.bin") })
+    }
+
+    @Test
+    fun folderCopyFailsWhenTheDestinationFolderCannotBeCreated() = withModel { model, _, _ ->
+        val src = FakeFsClient(
+            files = mutableMapOf("/src/big.bin" to ByteArray(4)),
+            dirs = mutableSetOf("/", "/src"),
+        )
+        val dest = FakeFsClient(dirs = mutableSetOf("/"))
+        dest.failMkdirPaths = setOf("/dest")
+
+        val failure = runCatching {
+            model.copyTreeBetween(src, "/src", dest, "/dest", "src", "dest", isMove = false)
+        }.exceptionOrNull()
+        assertTrue("expected a mkdir failure, got $failure", failure is IOException)
+        assertTrue("failure: ${failure?.message}", failure?.message.orEmpty().contains("Could not create destination folder"))
+        assertTrue("nothing streamed into the void", dest.files.isEmpty())
+
+        // An empty tree whose mkdir fails must fail too, not report a copy of nothing.
+        val emptySrc = FakeFsClient(dirs = mutableSetOf("/", "/empty"))
+        val emptyFailure = runCatching {
+            model.copyTreeBetween(emptySrc, "/empty", dest, "/dest", "empty", "dest", isMove = false)
+        }.exceptionOrNull()
+        assertTrue("expected the empty folder copy to fail, got $emptyFailure", emptyFailure is IOException)
+    }
+
+    @Test
+    fun deleteTreeReportsTheEntriesItCouldNotDelete() = withModel { model, _, _ ->
+        val src = FakeFsClient(
+            files = mutableMapOf("/src/a.txt" to ByteArray(1), "/src/sub/b.txt" to ByteArray(1)),
+            dirs = mutableSetOf("/", "/src", "/src/sub"),
+        )
+        src.failDeletePaths = setOf("/src/sub/b.txt")
+
+        val failure = runCatching { model.deleteTree(src, "/src") }.exceptionOrNull()
+        assertTrue("expected a delete failure, got $failure", failure is IOException)
+        assertTrue("failure names the entry: ${failure?.message}", failure?.message.orEmpty().contains("/src/sub/b.txt"))
+        assertFalse("entries that could be deleted still are", src.files.containsKey("/src/a.txt"))
+        assertTrue("the undeletable entry is still there", src.files.containsKey("/src/sub/b.txt"))
+    }
+
+    @Test
+    fun folderDeleteRemovesTheWholeTreeAndASymlinkIsUnlinkedOnly() = withModel { model, _, _ ->
+        val client = FakeFsClient(
+            files = mutableMapOf(
+                "/src/a.txt" to ByteArray(1),
+                "/src/sub/b.txt" to ByteArray(1),
+                "/target/keep.txt" to ByteArray(1),
+            ),
+            dirs = mutableSetOf("/", "/src", "/src/sub", "/target"),
+            links = mutableMapOf("/src/dirlink" to "/target"),
+        )
+
+        // A folder delete takes its contents with it (the dialog promises exactly that).
+        val srcEntry = client.list("/").single { it.name == "src" }
+        model.deleteEntry(client, "/src", srcEntry)
+        assertTrue("the tree is gone", client.files.isEmpty() || client.files.keys.none { it.startsWith("/src/") })
+        assertFalse("the folder itself is gone", "/src" in client.dirs)
+        assertFalse("the subfolder is gone", "/src/sub" in client.dirs)
+        assertTrue("the link target's contents were not touched", client.files.containsKey("/target/keep.txt"))
+
+        // Deleting a link-to-folder deletes the link only.
+        val client2 = FakeFsClient(
+            files = mutableMapOf("/target/keep.txt" to ByteArray(1)),
+            dirs = mutableSetOf("/", "/target"),
+            links = mutableMapOf("/linkdir" to "/target"),
+        )
+        val linkEntry = client2.list("/").single { it.name == "linkdir" }
+        assertTrue(linkEntry.isSymbolicLink)
+        model.deleteEntry(client2, "/linkdir", linkEntry)
+        assertFalse("the link is gone", client2.links.containsKey("/linkdir"))
+        assertTrue("the target file survives", client2.files.containsKey("/target/keep.txt"))
+        assertTrue("the target folder survives", "/target" in client2.dirs)
+    }
+
+    @Test
+    fun deleteTreeDoesNotDescendIntoALinkedFolder() = withModel { model, _, _ ->
+        val client = FakeFsClient(
+            files = mutableMapOf("/src/real.txt" to ByteArray(1), "/target/keep.txt" to ByteArray(1)),
+            dirs = mutableSetOf("/", "/src", "/target"),
+            links = mutableMapOf("/src/dirlink" to "/target"),
+        )
+        // Even reported with the directory flag (SMB-style), the link is unlinked, not walked.
+        client.linkToDirReportsDirectory = true
+        model.deleteTree(client, "/src")
+        assertFalse("the link is unlinked", client.links.containsKey("/src/dirlink"))
+        assertFalse("the real file is deleted", client.files.containsKey("/src/real.txt"))
+        assertTrue("the target's file was never walked into", client.files.containsKey("/target/keep.txt"))
+        assertFalse("the containing folder is deleted", "/src" in client.dirs)
+    }
+
+    @Test
+    fun crossCopyLinkToFileCopiesContentAndLinkToFolderIsSkippedAndReported() = withModel { model, _, _ ->
+        val src = FakeFsClient(
+            files = mutableMapOf(
+                "/src/target.txt" to "hello".toByteArray(),
+                "/targetdir/inside.txt" to ByteArray(3),
+            ),
+            dirs = mutableSetOf("/", "/src", "/targetdir"),
+            links = mutableMapOf(
+                "/src/link.txt" to "/src/target.txt",
+                "/src/dirlink" to "/targetdir",
+            ),
+        )
+        val dest = FakeFsClient(dirs = mutableSetOf("/"))
+        val skipped = mutableListOf<String>()
+
+        val copied = model.copyTreeBetween(
+            src, "/src", dest, "/dest", "src", "dest", isMove = false,
+            onSkippedLink = { skipped += it },
+        )
+        assertEquals(listOf("/src/dirlink"), skipped)
+        assertEquals(2, copied)  // target.txt + link.txt's content; the folder link added none
+        assertEquals("hello", dest.files["/dest/link.txt"]?.decodeToString())
+        assertFalse("nothing was copied out of the linked folder", dest.files.keys.any { it.contains("inside") })
+
+        // Without a skip reporter, the folder link fails the copy loudly instead of silently.
+        val dest2 = FakeFsClient(dirs = mutableSetOf("/"))
+        val failure = runCatching {
+            model.copyTreeBetween(src, "/src", dest2, "/dest", "src", "dest", isMove = false)
+        }.exceptionOrNull()
+        assertTrue("expected a folder-link failure, got $failure", failure is IOException)
+        assertTrue("failure: ${failure?.message}", failure?.message.orEmpty().contains("symbolic link to a folder"))
+    }
+
+    @Test
+    fun cancelAllStopsTheQueuedFilesOfARunningTreeCopy() = withModel { model, main, _ ->
+        val src = FakeFsClient(
+            files = mutableMapOf(
+                "/src/a.txt" to ByteArray(2),
+                "/src/b.txt" to ByteArray(2),
+                "/src/c.txt" to ByteArray(2),
+            ),
+            dirs = mutableSetOf("/", "/src"),
+        )
+        val dest = FakeFsClient(dirs = mutableSetOf("/"))
+        var downloads = 0
+        src.onDownload = {
+            downloads++
+            if (downloads == 1) {
+                // The user taps Cancel all while the first file streams.
+                model.cancelAllRunningTransfers()
+            }
+        }
+        val batchId = withContext(main) { model.beginTransferBatch(3) }
+        val failure = runCatching {
+            model.copyTreeBetween(
+                src, "/src", dest, "/dest", "src", "dest", isMove = false, batchId = batchId,
+            )
+        }.exceptionOrNull()
+        assertTrue("expected the tree copy to abort, got $failure", failure != null)
+        assertTrue("failure: ${failure?.message}", failure?.message.orEmpty().contains("cancelled", ignoreCase = true))
+        assertEquals("the in-flight file was cancelled and no queued file ever started", 1, downloads)
+        assertTrue("nothing was committed at the destination: ${dest.files.keys}", dest.files.isEmpty())
+
+        // A batch begun after the cancel is unaffected; the cancelled one stays cancelled.
+        val freshBatch = withContext(main) { model.beginTransferBatch(1) }
+        assertFalse(model.isTransferBatchCancelled(freshBatch))
+        assertTrue(model.isTransferBatchCancelled(batchId))
+    }
+
+    @Test
+    fun doubleTapRetryClaimsOnceAndClearsTheOldRowSynchronously() = withModel { model, main, _ ->
+        withContext(main) {
+            model.sftpTransfers.add(
+                SftpTransferItem(
+                    serverId = 7, serverName = "host", direction = "Upload", name = "f.txt",
+                    remotePath = "/f.txt", status = SftpTransferStatus.Failure,
+                    retryable = true, sourceUri = "content://test/f.txt",
+                ),
+            )
+            // The same stale snapshot a double-tap passes twice before recomposition.
+            val snapshot = model.sftpTransfers.single()
+            assertTrue(model.claimSftpTransferRetry(snapshot))
+            assertFalse("the old row lost Retry on the first tap", model.sftpTransfers.single().retryable)
+            assertFalse("the second tap of the same snapshot claims nothing", model.claimSftpTransferRetry(snapshot))
+            model.retrySftpTransfer(snapshot)
+            model.retrySftpTransfer(snapshot)
+            assertEquals("no parallel retry rows were launched", 1, model.sftpTransfers.size)
+        }
+    }
+
+    @Test
+    fun nestedOverwriteCountSeesInsideFoldersAndReportsTruncation() = withModel { model, _, _ ->
+        val src = FakeFsClient(
+            files = mutableMapOf(
+                "/src/a.txt" to ByteArray(1),
+                "/src/sub/b.txt" to ByteArray(1),
+                "/src/sub/c.txt" to ByteArray(1),
+                "/src/new/d.txt" to ByteArray(1),
+            ),
+            dirs = mutableSetOf("/", "/src", "/src/sub", "/src/new"),
+        )
+        val dest = FakeFsClient(
+            files = mutableMapOf(
+                "/dest/a.txt" to ByteArray(1),
+                "/dest/sub/b.txt" to ByteArray(1),
+                "/dest/sub/e.txt" to ByteArray(1),
+            ),
+            dirs = mutableSetOf("/", "/dest", "/dest/sub"),
+        )
+        val counted = model.countNestedFileOverwrites(src, "/src", dest, "/dest")
+        assertEquals(NestedOverwriteCount(2), counted)
+
+        val truncated = model.countNestedFileOverwrites(src, "/src", dest, "/dest", maxEntries = 1)
+        assertTrue("a spent budget is reported, not silently partial", truncated.truncated)
+    }
+
+    @Test
+    fun profileMintingDeduplicatesEnforcesTheLimitAndLeavesNoOrphan() = withModel { model, main, repository ->
+        fun shareNamed(name: String, password: String) = NetworkShareEntity(
+            name = name, protocol = "FTP", address = "192.0.2.5", port = 21,
+            username = "alice", password = password, anonymous = false,
+        )
+
+        val saved1 = model.persistNetworkShare(shareNamed("one", "pw-one")) { }
+        assertTrue("first save persists", saved1 != null)
+        val profileId = saved1!!.authProfileId
+        assertTrue("a profile was minted and linked", profileId != null)
+        assertEquals(1, repository.getAllProfiles().size)
+
+        val saved2 = model.persistNetworkShare(shareNamed("two", "pw-one")) { }
+        assertEquals("the same credentials reuse the profile", profileId, saved2?.authProfileId)
+        assertEquals("no second profile was minted", 1, repository.getAllProfiles().size)
+        assertEquals(2, repository.getAllNetworkShares().size)
+
+        // At the free-build limit (one credential method), a new password cannot mint — and
+        // the share that needed it is not saved either.
+        withContext(main) { model.updateLicenseEntitlement(enabled = true, unlocked = false) }
+        var limitError: String? = null
+        val saved3 = model.persistNetworkShare(shareNamed("three", "pw-other")) { limitError = it }
+        assertTrue("the over-limit save is refused", saved3 == null)
+        assertTrue("refusal: $limitError", limitError.orEmpty().contains("authentication"))
+        assertEquals("no orphan profile from the refused save", 1, repository.getAllProfiles().size)
+        assertEquals("and no half-saved share", 2, repository.getAllNetworkShares().size)
+    }
+
+    @Test
+    fun availabilityWrongPasswordIsOfflineAndCustomPortZeroIsUnknown() = withModel { model, main, repository ->
+        // A fake FTP server that answers the greeting, then refuses the login: a TCP-only
+        // check would call this share online; the authenticated probe must not.
+        val serverSocket = java.net.ServerSocket(0)
+        val serverThread = Thread {
+            try {
+                while (!serverSocket.isClosed) {
+                    val socket = serverSocket.accept()
+                    socket.use { conn ->
+                        val out = conn.getOutputStream()
+                        out.write("220 FakeFTP ready\r\n".toByteArray()); out.flush()
+                        val reader = conn.getInputStream().bufferedReader()
+                        reader.readLine()  // USER alice
+                        out.write("530 Login incorrect\r\n".toByteArray()); out.flush()
+                        runCatching { reader.readLine() }
+                    }
+                }
+            } catch (e: Exception) {
+                // socket closed at test end
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+        try {
+            val ftpId = repository.insertNetworkShare(
+                NetworkShareEntity(
+                    name = "fakeftp", protocol = "FTP", address = "127.0.0.1",
+                    port = serverSocket.localPort, username = "alice", password = "wrong",
+                    anonymous = false,
+                ),
+            ).toInt()
+            val ftpShare = repository.getAllNetworkShares().single { it.id == ftpId }
+            withContext(main) { model.testNetworkShare(ftpShare) }
+            waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+            val ftpStatus = repository.getAllNetworkShares().single { it.id == ftpId }.lastStatus
+            assertEquals("wrong password reads offline, not online", "unreachable", ftpStatus)
+            assertTrue("message: ${model.networkShareMessage}", model.networkShareMessage.orEmpty().contains("unreachable"))
+        } finally {
+            runCatching { serverSocket.close() }
+        }
+
+        val customId = repository.insertNetworkShare(
+            NetworkShareEntity(
+                name = "custom0", protocol = "CUSTOM", address = "127.0.0.1", port = 0,
+                anonymous = true,
+            ),
+        ).toInt()
+        val customShare = repository.getAllNetworkShares().single { it.id == customId }
+        withContext(main) {
+            model.dismissNetworkShareMessage()
+            model.testNetworkShare(customShare)
+        }
+        waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
+        val customStatus = repository.getAllNetworkShares().single { it.id == customId }.lastStatus
+        assertEquals("a port-0 CUSTOM share is unknown, never online", "unknown", customStatus)
+    }
+
+    // ---- harness ----
+
+    /** An in-memory [RemoteFsClient]; listings name direct children only, like the real ones. */
+    private class FakeFsClient(
+        val files: MutableMap<String, ByteArray> = mutableMapOf(),
+        val dirs: MutableSet<String> = mutableSetOf("/"),
+        /** Symlink path -> target path. Listings report the target path's length as the size. */
+        val links: MutableMap<String, String> = mutableMapOf(),
+    ) : RemoteFsClient {
+        var failMkdirPaths: Set<String> = emptySet()
+        var failDeletePaths: Set<String> = emptySet()
+
+        /** When set, downloads return only this many bytes (a leg that ends early without throwing). */
+        var truncateDownloadsTo: Int? = null
+
+        /** Parent whose first listing reports size 0 (an unknown-size listing), real sizes after. */
+        var zeroSizeFirstListOf: String? = null
+        private val zeroSizeConsumed = mutableSetOf<String>()
+
+        /** Invoked at the start of every download (the cancel-all-during-a-tree-copy hook). */
+        var onDownload: (() -> Unit)? = null
+
+        /** When true, listings report a link-to-folder with the directory flag set (SMB-style). */
+        var linkToDirReportsDirectory: Boolean = false
+
+        private fun resolveLink(path: String): String {
+            var current = path
+            var hops = 0
+            while (current in links && hops++ < 40) current = links.getValue(current)
+            return current
+        }
+
+        override suspend fun home(): String = "/"
+
+        override suspend fun list(path: String): List<SftpFile> {
+            val prefix = if (path == "/") "/" else "$path/"
+            val names = sortedSetOf<String>()
+            files.keys.forEach { key ->
+                val rest = key.removePrefix(prefix)
+                if (key.startsWith(prefix) && rest.isNotEmpty() && '/' !in rest) names += rest
+            }
+            dirs.forEach { dir ->
+                val rest = dir.removePrefix(prefix)
+                if (dir != path && dir.startsWith(prefix) && rest.isNotEmpty() && '/' !in rest) names += rest
+            }
+            links.keys.forEach { key ->
+                val rest = key.removePrefix(prefix)
+                if (key.startsWith(prefix) && rest.isNotEmpty() && '/' !in rest) names += rest
+            }
+            val unknownSizes = path == zeroSizeFirstListOf && zeroSizeConsumed.add(path)
+            return names.map { name ->
+                val child = prefix + name
+                val linkTarget = links[child]
+                val targetIsDirectory = linkTarget != null && resolveLink(child) in dirs
+                val isDirectory = if (linkTarget != null) linkToDirReportsDirectory && targetIsDirectory else child in dirs
+                SftpFile(
+                    name = name,
+                    isDirectory = isDirectory,
+                    size = when {
+                        linkTarget != null -> linkTarget.length.toLong()
+                        unknownSizes || isDirectory -> 0L
+                        else -> files[child]?.size?.toLong() ?: 0L
+                    },
+                    modDate = "",
+                    isSymbolicLink = linkTarget != null,
+                )
+            }
+        }
+
+        override suspend fun followedSize(path: String): Long? = files[resolveLink(path)]?.size?.toLong()
+
+        override suspend fun followedIsDirectory(path: String): Boolean? =
+            if (resolveLink(path) in dirs) true else if (resolveLink(path) in files) false else null
+
+        override suspend fun mkdir(path: String) {
+            if (path in failMkdirPaths) throw IOException("mkdir denied: $path")
+            dirs += path
+        }
+
+        override suspend fun rename(oldPath: String, newPath: String, isDirectory: Boolean) {
+            if (links.containsKey(oldPath)) {
+                links[newPath] = links.remove(oldPath)!!
+                return
+            }
+            if (isDirectory) {
+                val movedDirs = dirs.filter { it == oldPath || it.startsWith("$oldPath/") }
+                movedDirs.forEach { dirs.remove(it) }
+                movedDirs.forEach { dirs += newPath + it.removePrefix(oldPath) }
+                val movedFiles = files.keys.filter { it.startsWith("$oldPath/") }.toList()
+                movedFiles.forEach { files[newPath + it.removePrefix(oldPath)] = files.remove(it)!! }
+                val movedLinks = links.keys.filter { it.startsWith("$oldPath/") }.toList()
+                movedLinks.forEach { links[newPath + it.removePrefix(oldPath)] = links.remove(it)!! }
+            } else {
+                files[newPath] = files.remove(oldPath) ?: throw IOException("no such file: $oldPath")
+            }
+        }
+
+        override suspend fun delete(path: String, isDirectory: Boolean) {
+            if (path in failDeletePaths) throw IOException("delete denied: $path")
+            if (links.remove(path) != null) return  // unlinking a link never touches its target
+            if (isDirectory) {
+                // Like the real protocols, rmdir refuses a non-empty folder.
+                val nonEmpty = files.keys.any { it.startsWith("$path/") } ||
+                    dirs.any { it != path && it.startsWith("$path/") } ||
+                    links.keys.any { it.startsWith("$path/") }
+                if (nonEmpty) throw IOException("directory not empty: $path")
+                dirs.remove(path)
+            } else {
+                files.remove(path) ?: throw IOException("no such file: $path")
+            }
+        }
+
+        override suspend fun downloadTo(path: String, output: OutputStream, onProgress: ((Long, Long) -> Unit)?): Long {
+            onDownload?.invoke()
+            val bytes = files[resolveLink(path)] ?: throw IOException("no such file: $path")
+            val emitted = truncateDownloadsTo?.let { bytes.copyOf(it.coerceIn(0, bytes.size)) } ?: bytes
+            output.write(emitted)
+            output.flush()
+            onProgress?.invoke(emitted.size.toLong(), bytes.size.toLong())
+            return emitted.size.toLong()
+        }
+
+        override suspend fun uploadStream(path: String, input: InputStream, totalBytes: Long, onProgress: ((Long, Long) -> Unit)?) {
+            val landed = input.readBytes()
+            files[path] = landed
+            onProgress?.invoke(landed.size.toLong(), totalBytes)
+        }
+    }
+
+    private class IdleTransport : SshTransport {
+        override fun forgetCredentials(creds: SshCredentials) = Unit
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = ""
+        override suspend fun execStream(creds: SshCredentials, command: String, stdin: String?, onChunk: suspend (String) -> Unit): String = ""
+        override suspend fun testConnection(creds: SshCredentials): String? = null
+        override suspend fun openShell(creds: SshCredentials, cols: Int, rows: Int, onPhaseChange: ((String) -> Unit)?): TerminalSession =
+            error("no terminal is opened here")
+    }
+
+    private fun withModel(body: suspend (AppViewModel, CoroutineDispatcher, AppRepository) -> Unit) = runBlocking {
+        // Real time: AppViewModel does its database work on Dispatchers.IO.
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val db = AppDatabase.getDatabase(application)
+        val repository = AppRepository(db)
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val model = withContext(main) { AppViewModel(application, IdleTransport()) }
+            store.put("share-integrity", model)
+            // Let the first saved-share probe (3 s in) pass with an empty database, so the
+            // shares inserted below are only ever checked by the browse under test.
+            delay(3_500)
+            body(model, main, repository)
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+}

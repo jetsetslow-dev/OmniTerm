@@ -33,7 +33,13 @@ class FtpFsClient(
 
     private val lock = Mutex()
     private var ftp: FTPClient? = null
-    private val transferClients = java.util.concurrent.ConcurrentHashMap.newKeySet<FTPClient>()
+
+    // One pooled transfer connection, reused across calls on this instance until it fails (the
+    // login round-trips were most of a small transfer's cost). Serialized by [transferLock]:
+    // an FTP control channel cannot multiplex, so transfers on one client never overlapped
+    // safely anyway; separate client instances still transfer in parallel.
+    private val transferLock = Mutex()
+    @Volatile private var pooledTransferFtp: FTPClient? = null
 
     private fun connectLocked(): FTPClient {
         ftp?.let { existing ->
@@ -101,22 +107,35 @@ class FtpFsClient(
     }
 
     /**
-     * Transfers run on their own dedicated connection: FTP can't multiplex one control channel,
-     * so going through [withFtp]'s lock would park every directory listing behind a long
-     * download/upload. No retry either — the caller-owned streams are already partially
-     * written/consumed when a transfer dies, and re-running [block] would silently duplicate
-     * downloaded bytes or upload only the leftover tail.
+     * Transfers run on their own pooled connection, kept separate from [withFtp]'s control
+     * channel: FTP can't multiplex one control channel, so going through [withFtp]'s lock would
+     * park every directory listing behind a long download/upload. The pooled connection is
+     * reused across calls until it fails — a failed transfer tears it down and the next call
+     * redials. No retry either — the caller-owned streams are already partially written/consumed
+     * when a transfer dies, and re-running [block] would silently duplicate downloaded bytes or
+     * upload only the leftover tail.
      */
     private suspend fun <T> withTransferFtp(block: (FTPClient) -> T): T = withContext(Dispatchers.IO) {
-        val client = dial()
-        transferClients += client
-        try {
-            block(client)
-        } finally {
-            transferClients -= client
-            runCatching { if (client.isConnected) client.logout() }
-            runCatching { if (client.isConnected) client.disconnect() }
+        transferLock.withLock {
+            val client = pooledTransferFtp?.takeIf { existing ->
+                existing.isConnected && runCatching { existing.sendNoOp() }.getOrDefault(false)
+            } ?: dial().also { pooledTransferFtp = it }
+            try {
+                block(client)
+            } catch (e: Exception) {
+                teardownTransfer(client)
+                throw e
+            } catch (e: Error) {
+                teardownTransfer(client)
+                throw e
+            }
         }
+    }
+
+    private fun teardownTransfer(client: FTPClient) {
+        if (pooledTransferFtp === client) pooledTransferFtp = null
+        runCatching { if (client.isConnected) client.logout() }
+        runCatching { if (client.isConnected) client.disconnect() }
     }
 
     /** Fail with the server's own reply text instead of a boolean, so the UI can show a reason. */
@@ -139,6 +158,10 @@ class FtpFsClient(
                     size = if (f.isDirectory) 0L else f.size.coerceAtLeast(0L),
                     modDate = formatFsDate(modMillis),
                     modTimeSeconds = modMillis / 1000,
+                    // commons-net types a symlink as SYMBOLIC_LINK_TYPE (from MLSD's
+                    // OS.unix=symlink fact or a LIST 'l' permission string), so a link to a
+                    // folder still reports isDirectory == false here.
+                    isSymbolicLink = f.isSymbolicLink(),
                 )
             }
     }
@@ -152,10 +175,45 @@ class FtpFsClient(
     }
 
     override suspend fun delete(path: String, isDirectory: Boolean) {
-        withFtp {
-            if (isDirectory) it.check(it.removeDirectory(path), "rmdir")
-            else it.check(it.deleteFile(path), "delete")
+        withFtp { client ->
+            if (!isDirectory) {
+                // A file, or a symlink (the VM deletes links with isDirectory == false):
+                // DELE removes the link itself on servers that report symlinks via MLSD/LIST.
+                client.check(client.deleteFile(path), "delete")
+                return@withFtp
+            }
+            // Recursive folder delete: RMD refuses a non-empty directory, so walk the tree
+            // depth-first. A symlink child is unlinked with DELE, never descended into.
+            fun deleteTree(dirPath: String, depth: Int) {
+                if (depth > 40) throw IOException("Folder nesting too deep (>40) — aborting delete of \"$path\".")
+                val children = client.listFiles(dirPath.ifBlank { "/" })
+                    ?: throw IOException("FTP list failed: ${client.replyString?.trim()}")
+                for (child in children) {
+                    if (child.name == "." || child.name == "..") continue
+                    val childPath = if (dirPath.endsWith("/")) dirPath + child.name else "$dirPath/${child.name}"
+                    when {
+                        child.isSymbolicLink() -> client.check(client.deleteFile(childPath), "delete")
+                        child.isDirectory -> deleteTree(childPath, depth + 1)
+                        else -> client.check(client.deleteFile(childPath), "delete")
+                    }
+                }
+                client.check(client.removeDirectory(dirPath), "rmdir")
+            }
+            deleteTree(path, 0)
         }
+    }
+
+    /**
+     * The followed size via MLST where the server reports one for a link's target; null when it
+     * reports none (many servers answer MLST for a symlink with the link's own facts/size 0).
+     */
+    override suspend fun followedSize(path: String): Long? = withFtp { client ->
+        runCatching { client.mlistFile(path)?.size?.takeIf { it > 0L } }.getOrNull()
+    }
+
+    /** Whether MLST's entry for [path] is a directory; null when the server cannot say. */
+    override suspend fun followedIsDirectory(path: String): Boolean? = withFtp { client ->
+        runCatching { client.mlistFile(path)?.isDirectory }.getOrNull()
     }
 
     override suspend fun downloadTo(path: String, output: OutputStream, onProgress: ((Long, Long) -> Unit)?): Long =
@@ -179,9 +237,16 @@ class FtpFsClient(
 
     override fun close() {
         teardownLocked()
+        pooledTransferFtp?.let { client ->
+            pooledTransferFtp = null
+            runCatching { if (client.isConnected) client.logout() }
+            runCatching { if (client.isConnected) client.disconnect() }
+        }
     }
 
     override fun cancelActiveTransfers() {
-        transferClients.toList().forEach { client -> runCatching { client.disconnect() } }
+        // Disconnecting the pooled control socket unblocks the in-flight transfer's data
+        // stream; withTransferFtp then tears the pooled client down and the next call redials.
+        pooledTransferFtp?.let { client -> runCatching { client.disconnect() } }
     }
 }

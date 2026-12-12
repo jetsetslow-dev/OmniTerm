@@ -1,7 +1,10 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.ui.portAfterProtocolSwitch
+import com.jetsetslow.omniterm.ui.shareProfileOffered
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -33,5 +36,23 @@ class ShareProtocolPortTest {
     @Test
     fun `a protocol without a default leaves the port blank`() {
         assertEquals("", portAfterProtocolSwitch("445", oldDefault = 445, newDefault = 0))
+    }
+
+    /**
+     * The share editor's profile chips: an SSH key profile can only sign in to an SFTP share,
+     * so it is offered there and nowhere else (offering it for SMB saved a share that could
+     * only ever fail to sign in).
+     */
+    @Test
+    fun `key profiles are offered for SFTP shares only`() {
+        assertTrue(shareProfileOffered("key", "SFTP"))
+        assertTrue(shareProfileOffered("key", "sftp"))
+        assertFalse(shareProfileOffered("key", "SMB"))
+        assertFalse(shareProfileOffered("key", "FTP"))
+        assertFalse(shareProfileOffered("key", "WEBDAV"))
+        assertFalse(shareProfileOffered("Key", "SMB"))
+        assertTrue(shareProfileOffered("password", "SMB"))
+        assertTrue(shareProfileOffered("password", "SFTP"))
+        assertTrue(shareProfileOffered("password", "WEBDAV"))
     }
 }

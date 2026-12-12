@@ -78,6 +78,40 @@ class NetworkShareMessagesRobolectricTest {
     }
 
     @Test
+    fun aFailedScanSaveReportsFailureAndKeepsTheHit() = withModel { model, main ->
+        // A hit that cannot persist (no address): the caller must hear "failed" so the scan
+        // dialog stays open, the reason must reach the tab's message card, and the hit must
+        // not be dropped from the list as if it had saved.
+        val hit = NetworkShareScanHit(address = "", protocol = "FTP", port = 21)
+        var result: Boolean? = null
+        withContext(main) {
+            model.networkShareScanHits.add(hit)
+            model.addNetworkShareFromScan(hit) { result = it }
+        }
+        waitWhileOnMain(main) { result == null }
+        assertEquals("the dialog is told the save failed", false, result)
+        assertEquals("Address is required.", model.networkShareMessage)
+        assertTrue(model.networkShareMessageIsError)
+        assertEquals("the scan dialog's own line says the same", "Address is required.", model.networkShareScanStatus)
+        assertTrue("the hit stays listed for another attempt", hit in model.networkShareScanHits)
+    }
+
+    @Test
+    fun aSavedScanHitReportsSuccessToItsCaller() = withModel { model, main ->
+        val hit = NetworkShareScanHit(address = "192.0.2.12", protocol = "FTP", port = 21)
+        var result: Boolean? = null
+        withContext(main) {
+            model.networkShareScanHits.add(hit)
+            model.addNetworkShareFromScan(hit) { result = it }
+        }
+        waitWhileOnMain(main) { result == null }
+        assertEquals(true, result)
+        assertEquals("Saved FTP on 192.0.2.12:21.", model.networkShareMessage)
+        assertFalse(model.networkShareMessageIsError)
+        assertFalse("a saved hit leaves the list", hit in model.networkShareScanHits)
+    }
+
+    @Test
     fun theScanSubnetIsPrefilledOnceFromASavedShare() = withModel { model, main ->
         withContext(main) {
             model.prepareNetworkShareScan(
