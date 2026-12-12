@@ -25,7 +25,10 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * One request to run a grant, as it travels from a receiver to [AutomationJobService]: the grant
- * and its token's hash (never the token), and where the result goes.
+ * and its token's hash (never the token), where the result goes, and the grant's scope as it
+ * stood when the request was queued ([snapshotScriptId], [snapshotServerIds]) — a queued job
+ * runs that scope intersected with the grant as it stands at execution, so widening the grant
+ * after enqueue cannot widen a run already waiting (see AutomationRunner.runGrant).
  */
 data class AutomationRequest(
     val grantId: Int,
@@ -35,6 +38,9 @@ data class AutomationRequest(
     val replyPackage: String? = null,
     val replyAction: String? = null,
     val requestId: String? = null,
+    val snapshotScriptId: Int? = null,
+    /** The grant's host ids at enqueue, comma-joined as [Automation.parseServerIds] reads. */
+    val snapshotServerIds: String? = null,
 ) {
     fun toExtras(): PersistableBundle = PersistableBundle().apply {
         putInt(KEY_GRANT, grantId)
@@ -43,6 +49,8 @@ data class AutomationRequest(
         replyPackage?.let { putString(KEY_REPLY_PACKAGE, it) }
         replyAction?.let { putString(KEY_REPLY_ACTION, it) }
         requestId?.let { putString(KEY_REQUEST_ID, it) }
+        snapshotScriptId?.let { putInt(KEY_SNAP_SCRIPT, it) }
+        snapshotServerIds?.takeIf { it.isNotBlank() }?.let { putString(KEY_SNAP_SERVERS, it) }
     }
 
     companion object {
@@ -52,6 +60,8 @@ data class AutomationRequest(
         private const val KEY_REPLY_PACKAGE = "replyPackage"
         private const val KEY_REPLY_ACTION = "replyAction"
         private const val KEY_REQUEST_ID = "requestId"
+        private const val KEY_SNAP_SCRIPT = "snapScript"
+        private const val KEY_SNAP_SERVERS = "snapServers"
 
         fun from(extras: PersistableBundle): AutomationRequest? {
             val grantId = extras.getInt(KEY_GRANT, 0).takeIf { it > 0 } ?: return null
@@ -62,6 +72,8 @@ data class AutomationRequest(
                 replyPackage = extras.getString(KEY_REPLY_PACKAGE),
                 replyAction = extras.getString(KEY_REPLY_ACTION),
                 requestId = extras.getString(KEY_REQUEST_ID),
+                snapshotScriptId = extras.getInt(KEY_SNAP_SCRIPT, 0).takeIf { it > 0 },
+                snapshotServerIds = extras.getString(KEY_SNAP_SERVERS)?.takeIf { it.isNotBlank() },
             )
         }
     }
@@ -205,7 +217,7 @@ class AutomationJobService : RunJobService() {
             val transport = JschSshTransport()
             val result = try {
                 AutomationRunner(applicationContext, AutomationJobs.repository(applicationContext), transport)
-                    .run(request.grantId, request.tokenHash)
+                    .run(request.grantId, request.tokenHash, request.snapshotScriptId, request.snapshotServerIds)
             } catch (e: CancellationException) {
                 Automation.RunResult(emptyList(), getString(R.string.automation_stopped))
             } catch (e: Exception) {

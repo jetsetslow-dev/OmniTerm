@@ -1798,11 +1798,17 @@ internal val fleetPresetWindowsScripts: Map<String, String> = mapOf(
 /** The answer to "Keep sessions active in background?": "grant" or "not_now"; absent until asked. */
 internal const val KEEP_ALIVE_PROMPT_SETTING = "background_keep_alive_prompt"
 
+/** Where the fleet presets' OFF left each removed script's row id and its tokens/schedules, so ON can put them back (see reseedPresetScripts). Device-local: the ids name this phone's rows. */
+internal const val FLEET_PRESET_TOMBSTONES = "fleet_preset_tombstones"
+/** [FLEET_PRESET_TOMBSTONES] for the homelab presets. */
+internal const val HOMELAB_PRESET_TOMBSTONES = "homelab_preset_tombstones"
+
 internal val DEVICE_LOCAL_SETTINGS = setOf(
     "biometrics_enabled", "pin_failed_attempts", "pin_locked_until",
     PIN_LOCKOUT_ELAPSED_KEY, PIN_LOCKOUT_BOOT_KEY,
     Automation.SETTING_ENABLED,
     AlertRunbooks.COOLDOWN_SETTING,
+    FLEET_PRESET_TOMBSTONES, HOMELAB_PRESET_TOMBSTONES,
 ) + McpSettings.ALL
 
 /**
@@ -2203,6 +2209,8 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 val creds = runCatching { buildCredentials(removed) }.getOrNull()
                 unconfirmedTmuxEnds += endRemoteTmuxSessions(creds, tmuxToEnd)
+                // As in removeServer: its Terraform state dirs go while the host is still here.
+                terraformStateFailed += removeRemoteTerraformState(removed.id, removed.name)
                 if (creds != null) {
                     sshTransport.forgetCredentials(creds)
                     JschSftp.forgetCredentials(creds)
@@ -2436,6 +2444,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Deletes schedule [id]; a run of it in progress stops. */
     fun deleteFleetSchedule(id: Int) {
+        fleetScheduleRunNowBusy.remove(id)
         safeScope.launch {
             repository.deleteFleetSchedule(id)
             // With the schedule gone, its jobs go, in turn with the app start's reconcile.
@@ -2443,8 +2452,35 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Runs schedule [id] once now, in the background; its run shows in Fleet's history. */
-    fun runFleetScheduleNow(id: Int): FleetSchedules.RunNowOutcome = FleetSchedules.runNow(getApplication(), id)
+    /** Schedules whose Run now was accepted and whose run has not finished yet, by schedule id: their cards disable Run now. */
+    val fleetScheduleRunNowBusy = mutableStateMapOf<Int, Boolean>()
+
+    /**
+     * Runs schedule [id] once now, in the background; its run shows in Fleet's history. An
+     * accepted run marks the card busy until the run records its last run (or the schedule goes),
+     * so Run now cannot be tapped into a second job while the first is merely queued.
+     */
+    fun runFleetScheduleNow(id: Int): FleetSchedules.RunNowOutcome {
+        val outcome = FleetSchedules.runNow(getApplication(), id)
+        if (outcome == FleetSchedules.RunNowOutcome.STARTED) {
+            val before = fleetSchedules.value.firstOrNull { it.id == id }?.lastRunAt
+            fleetScheduleRunNowBusy[id] = true
+            safeScope.launch {
+                try {
+                    withTimeoutOrNull(Automation.RUN_TIMEOUT_MS + 60_000) {
+                        while (true) {
+                            val schedule = repository.fleetSchedule(id) ?: break
+                            if (!FleetSchedules.isRunning(id) && schedule.lastRunAt != before) break
+                            delay(200)
+                        }
+                    }
+                } finally {
+                    fleetScheduleRunNowBusy.remove(id)
+                }
+            }
+        }
+        return outcome
+    }
 
     var broadcastCommandText by mutableStateOf("")
     /**
@@ -2911,13 +2947,20 @@ class AppViewModel @JvmOverloads constructor(
     var servicesError by mutableStateOf<String?>(null); private set
     var serviceActionFeedback by mutableStateOf<String?>(null)
 
-    /** A privileged action waiting on the sudo check, and the name of the host it would run on. */
-    class PendingSudoAction(val hostName: String, val run: () -> Unit)
+    /** A privileged action waiting on the sudo check, and the name of the host it would run on. [onCancel], when set, runs instead of [run] when the check is abandoned (a confirmed Fleet run says so on its cards). */
+    class PendingSudoAction(val hostName: String, val run: () -> Unit, val onCancel: (() -> Unit)? = null)
 
     // Every privileged action (reboot, service control, Read with sudo, installs, SFTP sudo mode)
     // waits here for the user's say-so. Non-null while the SudoAuthDialog is shown; cleared on
     // confirm or cancel. The UI renders the check and calls confirm/cancel back.
     var pendingSudoAction by mutableStateOf<PendingSudoAction?>(null); private set
+
+    /** Why the last sudo Fleet run did not happen, shown over Broadcast's outputs until dismissed. */
+    var fleetSudoCancelledNotice by mutableStateOf<String?>(null); private set
+
+    fun dismissFleetSudoCancelledNotice() {
+        fleetSudoCancelledNotice = null
+    }
 
     var logs by mutableStateOf<List<SimLog>>(emptyList()); private set
     var logsLoading by mutableStateOf(false); private set
@@ -5153,12 +5196,15 @@ class AppViewModel @JvmOverloads constructor(
     fun confirmPendingSudoAction() {
         val action = pendingSudoAction
         pendingSudoAction = null
+        fleetSudoCancelledNotice = null
         action?.run?.invoke()
     }
 
-    /** Abandon the staged privileged action (user cancelled the auth prompt). */
+    /** Abandon the staged privileged action (user cancelled the auth prompt), saying so where the action staged it. */
     fun cancelPendingSudoAction() {
+        val action = pendingSudoAction
         pendingSudoAction = null
+        action?.onCancel?.invoke()
     }
 
     /** Reboot the selected host (sudo). Streams output; the connection drops as it goes down. */
@@ -7637,24 +7683,44 @@ class AppViewModel @JvmOverloads constructor(
         safeScope.launch {
             val all = repository.getAllServers()
             val remaining = all.filter { it.id !in ids }
-            var unconfirmed = false
+            val failures = mutableListOf<String>()
             all.filter { it.id in ids }.forEach { server ->
-                if (removeServer(server, endTmuxSessions, remaining)) unconfirmed = true
+                failures += removeServer(server, endTmuxSessions, remaining)
             }
-            if (unconfirmed) {
-                setConnectError(null,
-                    "Hosts deleted locally, but at least one remote tmux session could not be confirmed stopped.",
-                )
+            if (failures.isNotEmpty()) {
+                setConnectError(null, "Hosts deleted locally, but " + failures.distinct().joinToString("; ") + ".")
             }
         }
     }
 
     /**
-     * The work behind [deleteServer]. [remaining] are the hosts kept afterwards, which decide
-     * whether [server]'s trusted keys go. Returns true when a tmux session it was asked to end
-     * could not be confirmed stopped.
+     * Best-effort removal of the remote Terraform state of every config on control host
+     * [controlHostId], before the cascade takes their rows: [deleteTerraformConfig] removes the
+     * state dir (and, on success, the row), and a failure there is counted and swallowed — it
+     * must never keep the host itself from being deleted. Returns how many could not be removed.
      */
-    private suspend fun removeServer(server: ServerEntity, endTmuxSessions: Boolean, remaining: List<ServerEntity>): Boolean {
+    private suspend fun removeRemoteTerraformState(controlHostId: Int, hostName: String): Int {
+        var failed = 0
+        repository.getAllTerraformConfigs().filter { it.controlHostId == controlHostId }.forEach { config ->
+            try {
+                deleteTerraformConfig(config)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed++
+                android.util.Log.w("OmniTermHost", "Removing Terraform state for '${config.name}' from $hostName failed while its host was being deleted", e)
+            }
+        }
+        return failed
+    }
+
+    /**
+     * The work behind [deleteServer]. [remaining] are the hosts kept afterwards, which decide
+     * whether [server]'s trusted keys go. Returns what could not be cleaned up remotely (a tmux
+     * session it was asked to end, Terraform state dirs), for the caller to report after the
+     * local deletion that always happens regardless.
+     */
+    private suspend fun removeServer(server: ServerEntity, endTmuxSessions: Boolean, remaining: List<ServerEntity>): List<String> {
         val creds = runCatching { buildCredentials(server) }.getOrNull()
         val sessions = activeSessions.filter { it.serverId == server.id }
         val tmuxToEnd = if (endTmuxSessions) tmuxSessionsOnHosts(setOf(server.id)) else emptyList()
@@ -7666,6 +7732,9 @@ class AppViewModel @JvmOverloads constructor(
         repository.getAllPortForwards().filter { it.serverId == server.id }.forEach { tunnel ->
             stopTunnel(tunnel.id)
         }
+        // Its Terraform configs' state dirs go too, while the host row (and its credentials) are
+        // still here to reach them; the cascade below takes the config rows either way.
+        val terraformStateFailed = removeRemoteTerraformState(server.id, server.name)
         sessions.forEach(::cleanupSession)
         creds?.let {
             sshTransport.forgetCredentials(it)
@@ -8420,14 +8489,24 @@ class AppViewModel @JvmOverloads constructor(
         deleteQuickScript(preset)
     }
 
-    /** Enable/disable the homelab preset scripts. Disabling removes the (default) presets. */
+    /** Enable/disable the homelab preset scripts. Disabling removes the (default) presets, dormant tokens and schedules included (see [removePresetScripts]). */
     fun toggleHomelabPresets(enabled: Boolean) {
         homelabPresetsEnabled = enabled
         safeScope.launch {
-            repository.inTransaction {
-                repository.insertSetting("homelab_presets", enabled.toString())
-                if (enabled) reseedPresetScripts(homelabPresetScripts)
-                else removePresetScripts(homelabPresetScripts)
+            var rearm = emptyList<Int>()
+            alertStateMutex.withLock {
+                rearm = repository.inTransaction {
+                    repository.insertSetting("homelab_presets", enabled.toString())
+                    if (enabled) reseedPresetScripts(homelabPresetScripts, HOMELAB_PRESET_TOMBSTONES)
+                    else {
+                        removePresetScripts(homelabPresetScripts, HOMELAB_PRESET_TOMBSTONES)
+                        emptyList()
+                    }
+                }
+            }
+            rearm.forEach { scheduleId ->
+                repository.setFleetScheduleEnabled(scheduleId, true)
+                FleetSchedules.apply(getApplication(), repository, scheduleId)
             }
         }
     }
@@ -19679,11 +19758,15 @@ class AppViewModel @JvmOverloads constructor(
     /** Whether the run [runKey] is the one on Broadcast's cards, so a retry of it is made there. */
     fun isOnBroadcastCards(runKey: String): Boolean = historyRuns.containsKey(runKey)
 
-    /** Asks once, for [hosts], before [then] runs a Fleet command with sudo; the next run asks again. */
+    /** Asks once, for [hosts], before [then] runs a Fleet command with sudo; the next run asks again. Cancelling the check leaves a notice over the outputs, so a confirmed run is never silently dropped. */
     private fun askSudoForFleet(hosts: List<ServerEntity>, then: () -> Unit) {
         val app = getApplication<Application>()
         val named = hosts.take(SUDO_NAMED_HOSTS).joinToString(", ") { it.name } + if (hosts.size > SUDO_NAMED_HOSTS) ", …" else ""
-        pendingSudoAction = PendingSudoAction(app.resources.getQuantityString(R.plurals.broadcast_sudo_hosts, hosts.size, hosts.size, named), then)
+        fleetSudoCancelledNotice = null
+        pendingSudoAction = PendingSudoAction(
+            app.resources.getQuantityString(R.plurals.broadcast_sudo_hosts, hosts.size, hosts.size, named), then,
+            onCancel = { fleetSudoCancelledNotice = app.getString(R.string.fleet_sudo_run_cancelled) },
+        )
     }
 
     /** [run]'s next attempt on each host in [attempts] (by id, the attempt it is), as [run] ran. */

@@ -6,7 +6,15 @@ import com.jetsetslow.omniterm.data.ssh.TerminalSession
 
 /** Hosts that answer nothing: for ViewModel tests whose hosts only need to exist. */
 internal class QuietHosts : SshTransport {
-    override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = ""
+    /** Every one-shot command it was asked to run, in order. */
+    val commands = java.util.concurrent.CopyOnWriteArrayList<String>()
+    /** What `pwd` answers (a control host's home dir); blank, as an unreachable host's is. */
+    @Volatile var pwdReply = ""
+
+    override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+        commands.add(command)
+        return if (command == "pwd") pwdReply else ""
+    }
 
     override suspend fun execStream(
         creds: SshCredentials,

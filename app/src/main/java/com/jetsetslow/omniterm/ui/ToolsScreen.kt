@@ -1814,12 +1814,32 @@ private fun RuleCheckLines(
     }
 }
 
+/** A preset toggle-off dialog's text: [base], and — only when there are some — the tokens and schedules that use the family's scripts and what happens to them. */
+private fun presetOffMessage(confirm: ConfirmController, base: String, tokens: Int, schedules: Int): String {
+    if (tokens == 0 && schedules == 0) return base
+    val lines = listOfNotNull(
+        when (tokens) {
+            0 -> null
+            1 -> confirm.str(R.string.preset_off_token_one)
+            else -> confirm.str(R.string.preset_off_tokens_many, tokens)
+        },
+        when (schedules) {
+            0 -> null
+            1 -> confirm.str(R.string.preset_off_schedule_one)
+            else -> confirm.str(R.string.preset_off_schedules_many, schedules)
+        },
+        confirm.str(R.string.preset_off_restored),
+    )
+    return base + "\n\n" + lines.joinToString("\n")
+}
+
 // 7.2 CUSTOM SCRIPTS PORTAL PANEL
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun QuickScriptsToolView(viewModel: AppViewModel) {
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
+    val scope = rememberSafeCoroutineScope("ToolsScreen")
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
     var showCreateScriptSheet by remember { mutableStateOf(false) }
     // VM-held so the global swipe gesture can page between Quick scripts / Fleet commands.
@@ -1900,12 +1920,15 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                             viewModel.toggleHomelabPresets(true)
                                         }
                                     } else {
-                                        confirm.ask(
-                                            confirm.str(R.string.disable_preset_scripts),
-                                            confirm.str(R.string.this_removes_the_curated_preset_scripts),
-                                            confirmLabel = confirm.str(R.string.disable),
-                                        ) {
-                                            viewModel.toggleHomelabPresets(false)
+                                        scope.launch {
+                                            val (tokens, schedules) = viewModel.homelabPresetOffCounts()
+                                            confirm.ask(
+                                                confirm.str(R.string.disable_preset_scripts),
+                                                presetOffMessage(confirm, confirm.str(R.string.this_removes_the_curated_preset_scripts), tokens, schedules),
+                                                confirmLabel = confirm.str(R.string.disable),
+                                            ) {
+                                                viewModel.toggleHomelabPresets(false)
+                                            }
                                         }
                                     }
                                 },
@@ -1926,12 +1949,15 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                             viewModel.toggleFleetPresets(true)
                                         }
                                     } else {
-                                        confirm.ask(
-                                            confirm.str(R.string.disable_fleet_defaults),
-                                            confirm.str(R.string.this_removes_the_built_in_fleet),
-                                            confirmLabel = confirm.str(R.string.disable),
-                                        ) {
-                                            viewModel.toggleFleetPresets(false)
+                                        scope.launch {
+                                            val (tokens, schedules) = viewModel.fleetPresetOffCounts()
+                                            confirm.ask(
+                                                confirm.str(R.string.disable_fleet_defaults),
+                                                presetOffMessage(confirm, confirm.str(R.string.this_removes_the_built_in_fleet), tokens, schedules),
+                                                confirmLabel = confirm.str(R.string.disable),
+                                            ) {
+                                                viewModel.toggleFleetPresets(false)
+                                            }
                                         }
                                     }
                                 },

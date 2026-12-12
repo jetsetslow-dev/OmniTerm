@@ -734,7 +734,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                     stringResource(R.string.fleet_history),
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable { showRunHistory = true }.padding(vertical = 4.dp).testTag("fleet.history"),
+                    modifier = Modifier.minimumInteractiveComponentSize().clickable { showRunHistory = true }.padding(vertical = 4.dp).testTag("fleet.history"),
                 )
             if (viewModel.broadcastResults.isNotEmpty() && !viewModel.isBroadcastExecuting) {
                     val retryable = viewModel.broadcastRetryableIds.size
@@ -743,23 +743,33 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                             stringResource(R.string.broadcast_retry_failed, retryable),
                             fontSize = 11.sp,
                             color = OmniTheme.status.warn,
-                            modifier = Modifier.clickable { confirmRetryFailed() }.padding(vertical = 4.dp).testTag("fleet.broadcast.retry"),
+                            modifier = Modifier.minimumInteractiveComponentSize().clickable { confirmRetryFailed() }.padding(vertical = 4.dp).testTag("fleet.broadcast.retry"),
                         )
                     }
                     Text(
                         stringResource(R.string.broadcast_share_output),
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable { shareFleetReport(context, viewModel.broadcastReport()) }
+                        modifier = Modifier.minimumInteractiveComponentSize().clickable { shareFleetReport(context, viewModel.broadcastReport()) }
                             .padding(vertical = 4.dp).testTag("fleet.broadcast.share"),
                     )
                     Text(
                         stringResource(R.string.clear_outputs),
                         fontSize = 11.sp,
                         color = OmniTheme.status.error,
-                        modifier = Modifier.clickable { confirmClearOutputs = true }.padding(vertical = 4.dp),
+                        modifier = Modifier.minimumInteractiveComponentSize().clickable { confirmClearOutputs = true }.padding(vertical = 4.dp),
                     )
             }
+            }
+        }
+        // A sudo run cancelled at its check was confirmed and then dropped: say so here, where
+        // its outputs would have been (the check itself is already gone).
+        viewModel.fleetSudoCancelledNotice?.let { notice ->
+            OmniCard(modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("fleet.sudo.cancelled")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(notice, modifier = Modifier.weight(1f), fontSize = 12.sp, color = OmniTheme.status.error)
+                    TextButton(onClick = viewModel::dismissFleetSudoCancelledNotice) { Text(stringResource(R.string.dismiss)) }
+                }
             }
         }
         // With one host there is nothing to narrow down.
@@ -1071,7 +1081,7 @@ private fun BroadcastTargetPicker(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.clickable { showSaved = true }.testTag("broadcast.targets.saved"),
+                modifier = Modifier.minimumInteractiveComponentSize().clickable { showSaved = true }.testTag("broadcast.targets.saved"),
             )
         },
     )
@@ -1142,7 +1152,7 @@ internal fun FleetTargetPicker(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable {
+                    modifier = Modifier.minimumInteractiveComponentSize().clickable {
                         if (mode == FleetTargetMode.Servers) {
                             onTargetsChange(targets.copy(serverIds = onlineHosts(srvList).map { it.id }.toSet()))
                         } else {
@@ -1156,7 +1166,7 @@ internal fun FleetTargetPicker(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = OmniTheme.status.error,
-                modifier = Modifier.clickable {
+                modifier = Modifier.minimumInteractiveComponentSize().clickable {
                     onTargetsChange(targets.copy(serverIds = emptySet(), groups = emptySet(), tags = emptyList()))
                 }
             )

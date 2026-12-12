@@ -683,6 +683,10 @@ interface AutomationGrantDao {
     /** A token's editable scope: its name and the hosts it may run on. The token and its script stay. */
     @Query("UPDATE automation_grants SET serverIds = :serverIds, label = :label WHERE id = :id")
     suspend fun updateScope(id: Int, serverIds: String, label: String)
+
+    /** Points grant [id] at script [scriptId]; used only to re-point a token whose preset script was re-seeded under a new row id. */
+    @Query("UPDATE automation_grants SET scriptId = :scriptId WHERE id = :id")
+    suspend fun setScriptId(id: Int, scriptId: Int)
 }
 
 @Dao

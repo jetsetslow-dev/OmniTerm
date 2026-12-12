@@ -88,23 +88,26 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
         uniqueItems(schedules, key = { it.id }) { schedule ->
             FleetScheduleCard(
                 viewModel, schedule, scripts.firstOrNull { it.id == schedule.scriptId }, allHosts,
+                runNowBusy = viewModel.fleetScheduleRunNowBusy[schedule.id] == true,
+                runNowNotice = runNowNotices[schedule.id],
                 onRunNow = {
-                    notice = when (viewModel.runFleetScheduleNow(schedule.id)) {
+                    runNowNotices[schedule.id] = when (viewModel.runFleetScheduleNow(schedule.id)) {
                         FleetSchedules.RunNowOutcome.STARTED -> started
                         FleetSchedules.RunNowOutcome.ALREADY_RUNNING -> alreadyRunning
                         FleetSchedules.RunNowOutcome.REFUSED -> notStarted
                     }
                 },
-                onEdit = { editing = schedule },
+                onEdit = { viewModel.openFleetScheduleEditor(schedule) },
                 onDelete = { deleting = schedule },
             )
         }
     }
 
-    editing?.let { schedule ->
+    viewModel.fleetScheduleEditorDrafts.current?.let { draft ->
         FleetScheduleEditor(
-            viewModel, schedule, scripts.filter { it.availableForFleet || it.id == schedule.scriptId }, allHosts,
-            onDismiss = { editing = null },
+            viewModel, draft,
+            scripts.filter { it.availableForFleet || it.id == draft.initial.scriptId }, allHosts,
+            onDismiss = { viewModel.closeFleetScheduleEditor(draft) },
         )
     }
     deleting?.let { schedule ->
@@ -132,6 +135,8 @@ private fun FleetScheduleCard(
     schedule: FleetScheduleEntity,
     script: QuickScriptEntity?,
     allHosts: List<ServerEntity>,
+    runNowBusy: Boolean,
+    runNowNotice: String?,
     onRunNow: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -170,9 +175,14 @@ private fun FleetScheduleCard(
             )
         }
         Row {
-            TextButton(onClick = onRunNow, modifier = Modifier.testTag("$tag.run")) { Text(stringResource(R.string.fleet_schedule_run_now)) }
+            TextButton(onClick = onRunNow, enabled = !runNowBusy, modifier = Modifier.testTag("$tag.run")) { Text(stringResource(R.string.fleet_schedule_run_now)) }
             TextButton(onClick = onEdit, modifier = Modifier.testTag("$tag.edit")) { Text(stringResource(R.string.edit)) }
             TextButton(onClick = onDelete, modifier = Modifier.testTag("$tag.delete")) { Text(stringResource(R.string.delete)) }
+        }
+        if (runNowBusy) {
+            Text(stringResource(R.string.fleet_schedule_running), fontSize = 12.sp, color = OmniTheme.status.info, modifier = Modifier.testTag("$tag.running"))
+        } else if (runNowNotice != null) {
+            Text(runNowNotice, fontSize = 12.sp, color = OmniTheme.status.info, modifier = Modifier.testTag("$tag.notice"))
         }
         val lastAt = schedule.lastRunAt
         val lastOutcome = schedule.lastOutcome

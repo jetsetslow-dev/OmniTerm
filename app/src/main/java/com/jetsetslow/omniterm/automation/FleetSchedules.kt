@@ -22,6 +22,7 @@ import com.jetsetslow.omniterm.ui.FleetTargets
 import com.jetsetslow.omniterm.ui.fleetHosts
 import com.jetsetslow.omniterm.ui.NotificationLinks
 import com.jetsetslow.omniterm.ui.commandDangerHits
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -161,6 +162,20 @@ object FleetSchedules {
             .filter { it.id and ID_MASK.inv() == TIMER_BASE && it.id !in wanted }
             .forEach { job -> runCatching { scheduler.cancel(job.id) } }
         for (schedule in schedules) {
+            // A RUNNING marker no run in this process owns is a run a dead process left behind:
+            // end it as stopped, so the card does not claim a run is still going.
+            if (schedule.lastOutcome == UseOutcome.RUNNING && !isRunning(schedule.id)) {
+                try {
+                    repository.recordFleetScheduleRun(
+                        schedule.id, schedule.lastRunAt ?: now, UseOutcome.FAILED,
+                        context.getString(R.string.automation_stopped), schedule.lastRunKey,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Ending a stale running schedule failed", e)
+                }
+            }
             if (!schedule.enabled) {
                 if (schedule.nextRunAt != null) repository.setFleetScheduleNextRun(schedule.id, null)
                 continue
@@ -204,18 +219,34 @@ class FleetScheduleRunner(
             // pre-check): record the dropped attempt so the card says it did not start,
             // instead of looking accepted and vanished. The run in progress records its own
             // last run when it ends, overwriting this.
-            runCatching {
+            try {
                 repository.recordFleetScheduleRun(
                     scheduleId, clock(), UseOutcome.REFUSED,
                     context.getString(R.string.fleet_schedule_already_running), null,
                 )
-            }.onFailure { Log.w("OmniTermSchedule", "Saving the already-running attempt failed", it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("OmniTermSchedule", "Saving the already-running attempt failed", e)
+            }
             return null
         }
         val at = clock()
         val runKey = "schedule-" + java.util.UUID.randomUUID()
         var outcome: Pair<String, Automation.RunResult>? = null
         try {
+            // Say it started now, not only when it ends: a run the process does not survive then
+            // leaves this behind instead of the previous run's outcome, and [reconcile] ends a
+            // marker no live run here owns. The finally below overwrites it however the run ends.
+            try {
+                repository.recordFleetScheduleRun(
+                    scheduleId, at, UseOutcome.RUNNING, context.getString(R.string.fleet_schedule_running), null,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("OmniTermSchedule", "Saving the schedule's running marker failed", e)
+            }
             val result = runSchedule(schedule, runKey)
             outcome = when {
                 result.error != null && result.hosts.isEmpty() -> UseOutcome.REFUSED

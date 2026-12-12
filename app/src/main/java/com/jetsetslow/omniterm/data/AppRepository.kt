@@ -282,7 +282,18 @@ class AppRepository(private val db: AppDatabase) {
      * ever report "unknown" for a script that no longer exists. Fleet schedules that ran it
      * are switched off instead of deleted, keeping the row so its script-gone state explains
      * itself; left on, each would re-fire its refusal notification at every run time. */
-    suspend fun deleteScript(script: QuickScriptEntity) = db.withTransaction {
+    suspend fun deleteScript(script: QuickScriptEntity) = deleteScriptCascade(script, deleteGrants = true)
+
+    /**
+     * [deleteScript] without taking the script's automation grants: the preset toggles' OFF
+     * removes the row (and its script-check rules and runbook offers, and switches its schedules
+     * off) but keeps the tokens, dormant, so turning the presets back on — which re-seeds the
+     * script, under its old id where that is free — makes them work again instead of the toggle
+     * cycle having revoked every token a built-in script ever had.
+     */
+    suspend fun deleteScriptKeepingGrants(script: QuickScriptEntity) = deleteScriptCascade(script, deleteGrants = false)
+
+    private suspend fun deleteScriptCascade(script: QuickScriptEntity, deleteGrants: Boolean) = db.withTransaction {
         val doomedRules = db.alertRuleDao().getAllRules()
             .filter { it.metricName == HostChecks.SCRIPT_CHECK && ScriptChecks.scriptId(it) == script.id }
         val doomedRuleIds = doomedRules.map { it.id }.toSet()
@@ -752,6 +763,8 @@ data class HostDependentCounts(
     val alertRules: Int = 0,
     val savedTmuxSessions: Int = 0,
     val composeStacks: Int = 0,
+    val ansiblePlaybooks: Int = 0,
+    val terraformConfigs: Int = 0,
     val trustedHostKeys: Int = 0,
 )
 

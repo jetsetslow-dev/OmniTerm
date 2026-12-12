@@ -176,6 +176,31 @@ class FleetScheduleRobolectricTest {
     }
 
     @Test
+    fun aRunSaysRunningFromItsClaimUntilItRecordsItsResult() = withLab { hosts ->
+        hosts.replies[NAS] = "up 3 days\n"
+        val id = schedule(script("uptime"), FleetTargets(FleetTargetMode.Servers, serverIds = setOf(nasId)))
+        val gate = CompletableDeferred<Unit>()
+        hosts.held[NAS] = gate
+        val running = async(Dispatchers.IO) { FleetScheduleRunner(application, repository, hosts).run(id) }
+        withTimeout(10_000) { while (!FleetSchedules.isRunning(id)) delay(10) }
+        // Claimed: the card already says running, not the previous run's outcome.
+        withTimeout(10_000) { while (repository.fleetSchedule(id)!!.lastOutcome != UseOutcome.RUNNING) delay(10) }
+        gate.complete(Unit)
+        assertNotNull(withTimeout(10_000) { running.await() })
+        assertEquals("the finish overwrites the marker", UseOutcome.OK, repository.fleetSchedule(id)!!.lastOutcome)
+        hosts.held.clear()
+    }
+
+    @Test
+    fun reconcileEndsARunningMarkerNoLiveRunOwns() = withLab { _ ->
+        val id = schedule(script("uptime"), FleetTargets(FleetTargetMode.Servers, serverIds = setOf(nasId)))
+        // A run a dead process claimed and never finished (the app start's reconcile runs here).
+        repository.recordFleetScheduleRun(id, 1_700_000_000_000L, UseOutcome.RUNNING, "Running…", null)
+        FleetSchedules.reconcile(application, repository, 1_800_000_000_000L)
+        assertEquals(UseOutcome.FAILED, repository.fleetSchedule(id)!!.lastOutcome)
+    }
+
+    @Test
     fun aScheduleThatIsOnWaitsAsOneJobAcrossRestartsAndOneThatIsOffDoesNot() = withLab { _ ->
         val scheduler = application.getSystemService(JobScheduler::class.java)
         val now = 1_800_000_000_000L
