@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -46,6 +47,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -280,12 +282,28 @@ private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel,
     if (!srv.persistentSession) return
     val chrome = shellChromePalette()
     val checked = viewModel.tmuxControlModeFor(srv)
-    // The box and its label are one control (CheckboxRow); what control mode is, when to use it,
-    // and that it is experimental, on a tap of the "i".
-    CheckboxRow(
-        checked, { viewModel.rememberTmuxControlMode(srv, it) }, stringResource(R.string.attach_in_control_mode),
-        modifier = modifier, tag = CONTROL_MODE_ROW_TAG, fontSize = 11.sp, labelColor = chrome.text,
+    // One compact, card-like control (owner, 2026-12-12: reused under every host in the
+    // pickers, a full-size CheckboxRow per host made them unwieldy): the whole row toggles,
+    // the box is visual only, and what control mode is stays behind the "i".
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .heightIn(min = 40.dp)
+            .toggleable(value = checked, role = Role.Checkbox) { viewModel.rememberTmuxControlMode(srv, it) }
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag(CONTROL_MODE_ROW_TAG),
     ) {
+        Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            stringResource(R.string.attach_in_control_mode),
+            fontSize = 12.sp,
+            color = chrome.text,
+            modifier = Modifier.weight(1f),
+        )
         InfoHint(
             title = stringResource(R.string.control_mode_info_title),
             text = stringResource(R.string.control_mode_explanation),
@@ -1187,7 +1205,8 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
                                 )
                             }
                         }
-                        PersistentSessionOptions(srv, viewModel, Modifier.padding(start = 8.dp))
+                        // Indented to sit under this host's name, as part of its row.
+                        PersistentSessionOptions(srv, viewModel, Modifier.padding(start = 16.dp, top = 2.dp, bottom = 2.dp))
                     }
                 }
             }
