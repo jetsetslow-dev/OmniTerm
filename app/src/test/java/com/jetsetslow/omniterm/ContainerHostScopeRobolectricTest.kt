@@ -584,6 +584,11 @@ class ContainerHostScopeRobolectricTest {
         val first = CompletableDeferred<Pair<Boolean, String>>()
         model.deployWebFixture(a, first)
         waitWhileOnMain(main, 5_000) { !model.composeDeployRunning }
+        // The slot flips synchronously at the tap, but the deploy is only *sent* once the
+        // launched coroutine has run its shell check and intent write: wait for the send
+        // itself (the gated exec in the fake transport), or under load the counter below
+        // still reads 0 while the refusal itself lands correctly.
+        withTimeout(5_000) { while (transport.deployExecs.get() < 1) delay(10) }
 
         val second = CompletableDeferred<Pair<Boolean, String>>()
         withContext(main) {
