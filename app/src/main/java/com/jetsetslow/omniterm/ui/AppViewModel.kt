@@ -1839,13 +1839,38 @@ class AppViewModel @JvmOverloads constructor(
     var automationOutput by mutableStateOf("")
         private set
 
+    /**
+     * Whether the run-output dialog is up. It lives here, not in the screens, so the
+     * dialog survives rotation and section switches (both unmount the screen's own
+     * state) and keeps observing [automationBusy]/[automationOutput] when composed again.
+     */
+    var automationOutputVisible by mutableStateOf(false)
+        private set
+
+    fun showAutomationOutput() {
+        automationOutputVisible = true
+    }
+
+    fun hideAutomationOutput() {
+        automationOutputVisible = false
+    }
+
     /** Append a failure line to the automation run output (run methods own the rest). */
     fun appendAutomationOutput(text: String) {
         automationOutput += text
     }
 
+    /**
+     * Thrown by a run that lost [automationRunMutex], before it touches
+     * [automationBusy]/[automationOutput]: the winner owns that shared state, and
+     * catchers can tell "another run owns the output" from a run that really failed.
+     */
+    private class AutomationRunBusyException : IllegalStateException("An automation run is already in progress.")
+
     /** One automation run at a time: runs share the busy/output state and Terraform dirs. */
     private val automationRunMutex = Mutex()
+    /** The Terraform config whose run holds [automationRunMutex] now, if any (set under the lock, cleared in its finally). */
+    private var runningTerraformConfigId: Int? = null
     /** Fleet's run history, newest first (see [FleetRunHistory]). */
     val fleetRunHistory = repository.fleetRunsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val automationGrants = repository.automationGrantsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -11406,6 +11431,66 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
+     * Best-effort deletion, on [control] only, of Ansible run dirs older than an hour
+     * ([RemoteCommands.staleAnsibleRunDirs] carries the exact bounds): a run whose process
+     * died before its cleanup ran would otherwise leave inventory passwords and keys on
+     * the control host forever. Every failure here is swallowed — the run itself still
+     * fails loudly if the host is unreachable when it syncs its own files. Terraform has
+     * no analogue: its dir is persistent state, deleted only with its config.
+     */
+    private suspend fun sweepStaleAnsibleRunDirs(control: ServerEntity) {
+        try {
+            val home = executeSshCommand(control, "pwd").trim().lines().firstOrNull()?.trim().orEmpty()
+            if (home.startsWith("/")) {
+                executeSshCommand(control, RemoteCommands.staleAnsibleRunDirs("$home/.omniterm-ansible"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Best-effort: sweep failures never fail the run.
+        }
+    }
+
+    /**
+     * Start [run] in this view model's scope and stream it into the shared run dialog.
+     * The launch lives here, not in the launching screen: a composition scope dies when
+     * the section switches or the activity rotates, and cancelling mid-run would close
+     * the SSH channel (and its cleanup would delete the run dir under a surviving
+     * remote process). A run that loses [automationRunMutex] changes nothing — the
+     * winner owns [automationBusy]/[automationOutput] — and a failed run's message is
+     * appended only while no other run has taken the lock since.
+     */
+    private fun launchAutomationRun(failureFallback: String, run: suspend () -> String) {
+        automationOutputVisible = true
+        safeScope.launch {
+            try {
+                run()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AutomationRunBusyException) {
+                // Another run owns the dialog and its output; touching either would
+                // blank the winner's busy state and stream.
+            } catch (e: Exception) {
+                if (!automationRunMutex.isLocked) {
+                    appendAutomationOutput("\n" + (e.message ?: failureFallback))
+                }
+            }
+        }
+    }
+
+    /** Start [runAnsiblePlaybook] now, in view-model scope (see [launchAutomationRun]). */
+    fun runAnsiblePlaybookNow(playbookId: Int, checkMode: Boolean) =
+        launchAutomationRun("Run failed") { runAnsiblePlaybook(playbookId, checkMode) }
+
+    /** Start [runTerraformPlan] now, in view-model scope (see [launchAutomationRun]). */
+    fun runTerraformPlanNow(configId: Int) =
+        launchAutomationRun("Plan failed") { runTerraformPlan(configId) }
+
+    /** Start [applyTerraform] now, in view-model scope (see [launchAutomationRun]). */
+    fun applyTerraformNow(configId: Int) =
+        launchAutomationRun("Apply failed") { applyTerraform(configId) }
+
+    /**
      * Run playbook [playbookId] on its control host: sync playbook + generated inventory
      * (target credentials resolved now, into the run's 0600 temp dir only) and stream
      * `ansible-playbook` output into [automationOutput]. [checkMode] adds `--check --diff`.
@@ -11413,12 +11498,11 @@ class AppViewModel @JvmOverloads constructor(
      * Throws IllegalStateException with a readable message on setup failures.
      */
     suspend fun runAnsiblePlaybook(playbookId: Int, checkMode: Boolean): String {
+        // Only the lock holder touches the shared busy/output state: a loser that
+        // cleared them would blank the winner's dialog while its run continues.
+        if (!automationRunMutex.tryLock()) throw AutomationRunBusyException()
         automationBusy = true
         automationOutput = ""
-        if (!automationRunMutex.tryLock()) {
-            automationBusy = false
-            error("An automation run is already in progress.")
-        }
         try {
             val playbook = repository.getAnsiblePlaybook(playbookId)
                 ?: error("That playbook no longer exists.")
@@ -11483,6 +11567,9 @@ class AppViewModel @JvmOverloads constructor(
                     "connect to it from OmniTerm first so its key is trusted.\n"
             }
             val inventory = buildInventory(playbook.targetGroup, inventoryHosts)
+            // Before creating this run's dir: clear credential-bearing dirs an earlier
+            // process death orphaned on this control host (best-effort, never fatal).
+            sweepStaleAnsibleRunDirs(control)
             val dir = ".omniterm-ansible/run-${System.currentTimeMillis()}-${(10000..99999).random()}-$playbookId"
             var base: String? = null
             try {
@@ -11542,12 +11629,11 @@ class AppViewModel @JvmOverloads constructor(
      * a blank variables set removes the synced variables.tf rather than leaving stale defaults.
      */
     private suspend fun runTerraform(configId: Int, apply: Boolean): String {
+        // Only the lock holder touches the shared busy/output state (see runAnsiblePlaybook).
+        if (!automationRunMutex.tryLock()) throw AutomationRunBusyException()
         automationBusy = true
         automationOutput = ""
-        if (!automationRunMutex.tryLock()) {
-            automationBusy = false
-            error("An automation run is already in progress.")
-        }
+        runningTerraformConfigId = configId
         try {
             val config = repository.getTerraformConfig(configId)
                 ?: error("That Terraform config no longer exists.")
@@ -11596,6 +11682,7 @@ class AppViewModel @JvmOverloads constructor(
             }
         } finally {
             automationBusy = false
+            if (runningTerraformConfigId == configId) runningTerraformConfigId = null
             automationRunMutex.unlock()
         }
     }

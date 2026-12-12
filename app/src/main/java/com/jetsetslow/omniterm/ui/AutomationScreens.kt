@@ -111,6 +111,34 @@ private fun AutomationRunDialog(viewModel: AppViewModel, onClose: () -> Unit) {
     )
 }
 
+/**
+ * The visible trace of a run whose dialog was closed (or whose screen was left) while it
+ * continues in the view model: its title with a spinner, tappable to reopen the output.
+ * The dialog itself follows `viewModel.automationOutputVisible`, so it reappears after
+ * rotation or a section switch instead of stranding a still-running run.
+ */
+@Composable
+private fun AutomationBusyBanner(viewModel: AppViewModel) {
+    if (viewModel.automationBusy && !viewModel.automationOutputVisible) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { viewModel.showAutomationOutput() }
+                .padding(vertical = 4.dp)
+                .testTag("automation.run.banner"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(Modifier.height(18.dp))
+            Spacer(Modifier.padding(horizontal = 4.dp))
+            Text(
+                viewModel.automationRunTitle.ifBlank { stringResource(R.string.automation_running) },
+                fontSize = 13.sp,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
 /** A saved-host dropdown (control host pickers), in the Fleet schedules pattern. */
 @Composable
 private fun ControlHostPicker(
@@ -300,10 +328,10 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
     var editing by remember { mutableStateOf<AnsiblePlaybookEntity?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var confirmingRun by remember { mutableStateOf<Pair<AnsiblePlaybookEntity, Boolean>?>(null) }
-    var showOutput by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<AnsiblePlaybookEntity?>(null) }
 
     Column(Modifier.fillMaxSize()) {
+        AutomationBusyBanner(viewModel)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Button(
                 onClick = {
@@ -420,11 +448,9 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                 TextButton(
                     onClick = {
                         confirmingRun = null
-                        showOutput = true
-                        scope.launch {
-                            runCatching { viewModel.runAnsiblePlaybook(playbook.id, checkMode) }
-                                .onFailure { viewModel.appendAutomationOutput("\n" + (it.message ?: "Run failed")) }
-                        }
+                        // View-model scope, not this screen's: the run (and dialog) must
+                        // survive leaving this section or rotating the device.
+                        viewModel.runAnsiblePlaybookNow(playbook.id, checkMode)
                     },
                     enabled = targetCount > 0,
                     modifier = Modifier.testTag("automation.playbook.run.confirm"),
@@ -453,7 +479,7 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
             },
         )
     }
-    if (showOutput) AutomationRunDialog(viewModel) { showOutput = false }
+    if (viewModel.automationOutputVisible) AutomationRunDialog(viewModel) { viewModel.hideAutomationOutput() }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1158,10 +1184,10 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
     var editing by remember { mutableStateOf<TerraformConfigEntity?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var confirmingApply by remember { mutableStateOf<TerraformConfigEntity?>(null) }
-    var showOutput by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<TerraformConfigEntity?>(null) }
 
     Column(Modifier.fillMaxSize()) {
+        AutomationBusyBanner(viewModel)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Button(
                 onClick = {
@@ -1213,11 +1239,8 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                             }
                             TextButton(
                                 onClick = {
-                                    showOutput = true
-                                    scope.launch {
-                                        runCatching { viewModel.runTerraformPlan(config.id) }
-                                            .onFailure { viewModel.appendAutomationOutput("\n" + (it.message ?: "Plan failed")) }
-                                    }
+                                    // View-model scope, not this screen's (see the Ansible run button).
+                                    viewModel.runTerraformPlanNow(config.id)
                                 },
                                 enabled = !viewModel.automationBusy,
                                 modifier = Modifier.testTag("automation.terraform.plan.${config.id}"),
@@ -1276,11 +1299,7 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                 TextButton(
                     onClick = {
                         confirmingApply = null
-                        showOutput = true
-                        scope.launch {
-                            runCatching { viewModel.applyTerraform(config.id) }
-                                .onFailure { viewModel.appendAutomationOutput("\n" + (it.message ?: "Apply failed")) }
-                        }
+                        viewModel.applyTerraformNow(config.id)
                     },
                     modifier = Modifier.testTag("automation.terraform.apply.confirm"),
                 ) { Text(stringResource(R.string.automation_apply)) }
@@ -1308,7 +1327,7 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
             },
         )
     }
-    if (showOutput) AutomationRunDialog(viewModel) { showOutput = false }
+    if (viewModel.automationOutputVisible) AutomationRunDialog(viewModel) { viewModel.hideAutomationOutput() }
 }
 
 @Composable

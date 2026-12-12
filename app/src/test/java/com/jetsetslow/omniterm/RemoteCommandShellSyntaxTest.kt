@@ -69,6 +69,7 @@ class RemoteCommandShellSyntaxTest {
             "tmuxKillCommand" to RemoteCommands.tmuxKillCommand("0"),
             "tmuxAttachCommand(adopted)" to RemoteCommands.tmuxAttachCommand("main", adopted = true),
             "TMUX_LIST_SESSIONS" to RemoteCommands.TMUX_LIST_SESSIONS,
+            "staleAnsibleRunDirs(space in path)" to RemoteCommands.staleAnsibleRunDirs("/home/o'clock/.omniterm-ansible"),
         )
 
         HostTool.entries.forEach { tool ->

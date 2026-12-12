@@ -1609,6 +1609,26 @@ object RemoteCommands {
     fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
     /**
+     * Best-effort sweep of orphaned Ansible run dirs directly under [parentDir]
+     * (`<home>/.omniterm-ansible`): a run whose app process died before its in-process
+     * cleanup would otherwise leave credential-bearing dirs there forever. Bounds, all
+     * required at once: directly under [parentDir] (no recursion into anything else),
+     * a real directory (not a symlink) named `run-<digits>-<digits>-<digits>` (the
+     * runner's own naming), permission exactly 700 (what the runner creates), owned by
+     * the user the command runs as, and untouched for over an hour. Each candidate is
+     * re-checked against [parentDir] before removal, the command always ends in `true`,
+     * and a missing [parentDir] is silent — it must never fail the run that sweeps.
+     */
+    fun staleAnsibleRunDirs(parentDir: String): String {
+        val parent = shellQuote(parentDir)
+        return "find $parent -maxdepth 1 -type d -name 'run-[0-9]*-[0-9]*-[0-9]*' -mmin +60 -perm 700 " +
+            "-user \"\$(id -un)\" 2>/dev/null | " +
+            "while IFS= read -r ot_d; do " +
+            "case \"\$ot_d\" in $parent/run-[0-9]*-[0-9]*-[0-9]*) " +
+            "[ -d \"\$ot_d\" ] && [ ! -L \"\$ot_d\" ] && rm -rf -- \"\$ot_d\" ;; esac; done; true"
+    }
+
+    /**
      * Where a path typed into the SFTP address box should navigate to, or null when there is
      * nothing to go to.
      *
