@@ -5047,52 +5047,33 @@ fun SettingsToolView(viewModel: AppViewModel) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (hasExistingPin) {
-                        OutlinedTextField(
+                        PinEntryField(
                             value = pinSetupCurrentInput,
-                            onValueChange = {
-                                pinSetupCurrentInput = it.filter(Char::isDigit).take(8)
-                                pinSetupCurrentError = null
-                            },
-                            label = { Text(stringResource(R.string.current_pin)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            visualTransformation = PasswordVisualTransformation(),
+                            onValueChange = { pinSetupCurrentInput = it; pinSetupCurrentError = null },
+                            label = R.string.current_pin,
+                            modifier = Modifier.fillMaxWidth(),
+                            testTagValue = "settings.pinSetupCurrent",
                             isError = pinSetupCurrentError != null,
-                            supportingText = pinSetupCurrentError?.let { error ->
-                                { Text(error) }
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("settings.pinSetupCurrent")
+                            errorText = pinSetupCurrentError,
                         )
                     }
-                    OutlinedTextField(
+                    PinEntryField(
                         value = pinSetupInput,
-                        onValueChange = { pinSetupInput = it.filter(Char::isDigit).take(8) },
-                        label = { Text(stringResource(R.string.pin_4_8_digits)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        visualTransformation = PasswordVisualTransformation(),
+                        onValueChange = { pinSetupInput = it },
+                        label = R.string.pin_4_8_digits,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTagValue = "settings.pinSetup",
                         isError = pinSetupInput.isNotEmpty() && !pinLengthValid,
-                        supportingText = if (pinSetupInput.isNotEmpty() && !pinLengthValid) {
-                            { Text(stringResource(R.string.pin_setup_error)) }
-                        } else {
-                            null
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("settings.pinSetup")
+                        errorText = stringResource(R.string.pin_setup_error),
                     )
-                    OutlinedTextField(
+                    PinEntryField(
                         value = pinSetupConfirmInput,
-                        onValueChange = { pinSetupConfirmInput = it.filter(Char::isDigit).take(8) },
-                        label = { Text(stringResource(R.string.pin_setup_confirm_label)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        visualTransformation = PasswordVisualTransformation(),
+                        onValueChange = { pinSetupConfirmInput = it },
+                        label = R.string.pin_setup_confirm_label,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTagValue = "settings.pinSetupConfirm",
                         isError = pinMismatch,
-                        supportingText = if (pinMismatch) {
-                            { Text(stringResource(R.string.pin_mismatch_error)) }
-                        } else {
-                            null
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("settings.pinSetupConfirm")
+                        errorText = stringResource(R.string.pin_mismatch_error),
                     )
                 }
             },

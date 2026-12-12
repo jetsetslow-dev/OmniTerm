@@ -520,6 +520,18 @@ class AppRepository(private val db: AppDatabase) {
         db.appSettingDao().getAllSettingsFlow().map { list -> list.map(::decryptSetting) }
     suspend fun getAllSettings(): List<AppSettingEntity> = db.appSettingDao().getAllSettings().map(::decryptSetting)
     suspend fun getSetting(key: String): String? = db.appSettingDao().getSetting(key)?.let(::decryptSetting)?.value
+
+    /**
+     * The stored app PIN, keeping three cases apart that the decrypted-settings list cannot: no row
+     * ([AppPinRead.Absent]), a row that decrypts ([AppPinRead.Present]), and a row that exists but
+     * no longer decrypts ([AppPinRead.Unreadable], e.g. the Keystore key was lost). Other settings
+     * keep reading blank on failure; App Lock must not, or a lost key would silently turn it off.
+     */
+    suspend fun readAppPin(): AppPinRead {
+        val row = db.appSettingDao().getSetting("app_pin") ?: return AppPinRead.Absent
+        val decrypted = SecretStore.decrypt(row.value)
+        return if (decrypted.isNullOrBlank()) AppPinRead.Unreadable else AppPinRead.Present(decrypted)
+    }
     suspend fun insertSetting(key: String, value: String) =
         db.appSettingDao().insertSetting(encryptSetting(AppSettingEntity(key, value)))
     suspend fun deleteSetting(key: String) = db.appSettingDao().deleteSetting(key)
@@ -634,6 +646,13 @@ class AppRepository(private val db: AppDatabase) {
     companion object {
         private val secureSettingKeys = setOf("app_pin", AlertForwarding.SETTING_TOKEN)
     }
+}
+
+/** What [AppRepository.readAppPin] found for the stored app PIN (see its note). */
+sealed interface AppPinRead {
+    data object Absent : AppPinRead
+    data class Present(val pin: String) : AppPinRead
+    data object Unreadable : AppPinRead
 }
 
 /**

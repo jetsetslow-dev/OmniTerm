@@ -1440,12 +1440,75 @@ internal fun bracketedPastePayload(normalized: String, bracketed: Boolean): Stri
     return "\u001B[200~$body\u001B[201~$trailingEnters"
 }
 
-/** True while PIN entry is throttled after too many failures. */
+/** True while PIN entry is throttled after too many failures. Both times are elapsed-realtime. */
 internal fun isPinThrottled(lockedUntilMs: Long, nowMs: Long): Boolean = nowMs < lockedUntilMs
 
 /** Lockout deadline after a failed attempt: locks for [PIN_LOCKOUT_MS] at [PIN_MAX_ATTEMPTS]. */
 internal fun pinLockoutAfterFailure(failedAttempts: Int, nowMs: Long): Long =
     if (failedAttempts >= PIN_MAX_ATTEMPTS) nowMs + PIN_LOCKOUT_MS else 0L
+
+/** Stored lockout: an elapsed-realtime deadline and the boot it belongs to (mirrors AppLockGrace). */
+internal data class PinLockout(val elapsedDeadlineMs: Long, val bootCount: Int?)
+
+/** Setting key for [PinLockout.elapsedDeadlineMs]; device-local, never backed up. */
+internal const val PIN_LOCKOUT_ELAPSED_KEY = "pin_locked_until_elapsed_ms"
+
+/** Setting key for [PinLockout.bootCount] ("-1" when the phone reports no boot count). */
+internal const val PIN_LOCKOUT_BOOT_KEY = "pin_lockout_boot_count"
+
+/** The lockout a failure leaves, in elapsed-realtime terms for [bootCount]; null below the limit. */
+internal fun pinLockoutAfterFailure(failedAttempts: Int, elapsedNowMs: Long, bootCount: Int?): PinLockout? =
+    pinLockoutAfterFailure(failedAttempts, elapsedNowMs).takeIf { it > 0L }?.let { PinLockout(it, bootCount) }
+
+/**
+ * True while [lockout] still holds at [elapsedNowMs] in boot [bootCount]. A deadline from another
+ * boot (or one side reporting no boot count) cannot be recomputed in elapsed terms, so it lapses:
+ * the failed-attempt count still stands, so the next wrong PIN locks again at once. The wall clock
+ * plays no part, so moving it cannot shorten the lockout.
+ */
+internal fun isPinLockoutActive(lockout: PinLockout?, elapsedNowMs: Long, bootCount: Int?): Boolean {
+    if (lockout == null || lockout.elapsedDeadlineMs <= 0L) return false
+    if (lockout.bootCount != bootCount) return false
+    return elapsedNowMs < lockout.elapsedDeadlineMs
+}
+
+/** [PinLockout] from its stored setting values; null when no lockout is stored. */
+internal fun parsePinLockout(elapsedRaw: String?, bootRaw: String?): PinLockout? {
+    val deadline = elapsedRaw?.toLongOrNull()?.coerceAtLeast(0L) ?: return null
+    if (deadline <= 0L) return null
+    return PinLockout(deadline, bootRaw?.toIntOrNull()?.takeIf { it >= 0 })
+}
+
+/**
+ * One-time conversion of the legacy wall-clock deadline ([PIN_LOCKOUT_MS] at most): whatever wall
+ * time was left becomes that much elapsed time from now. A wall deadline already past (or rolled
+ * far ahead) can never leave more than the full lockout.
+ */
+internal fun migratedPinLockout(
+    legacyWallDeadlineMs: Long,
+    wallNowMs: Long,
+    elapsedNowMs: Long,
+    bootCount: Int?,
+): PinLockout? {
+    if (legacyWallDeadlineMs <= 0L) return null
+    val remaining = (legacyWallDeadlineMs - wallNowMs).coerceIn(0L, PIN_LOCKOUT_MS)
+    if (remaining <= 0L) return null
+    return PinLockout(elapsedNowMs + remaining, bootCount)
+}
+
+/** How App Lock stands for a stored PIN row: engaged only with a usable PIN, or fail-closed. */
+internal data class AppPinLockState(val lockEngaged: Boolean, val storageUnreadable: Boolean)
+
+/**
+ * Fail-closed reading of the stored PIN: [pinRowPresent] with a blank [pinValue] while App Lock is
+ * on means the row exists but could not be decrypted, so the lock stays on (unreadable) instead of
+ * reading as "no PIN, no lock".
+ */
+internal fun appPinLockState(lockEnabled: Boolean, pinRowPresent: Boolean, pinValue: String?): AppPinLockState {
+    val hasPin = !pinValue.isNullOrBlank()
+    val unreadable = lockEnabled && pinRowPresent && !hasPin
+    return AppPinLockState(lockEngaged = lockEnabled && (hasPin || unreadable), storageUnreadable = unreadable)
+}
 
 internal fun hashPinForStorage(pin: String): String {
     val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
@@ -1613,7 +1676,9 @@ internal const val KEEP_ALIVE_PROMPT_SETTING = "background_keep_alive_prompt"
 
 internal val DEVICE_LOCAL_SETTINGS = setOf(
     "biometrics_enabled", "pin_failed_attempts", "pin_locked_until",
+    PIN_LOCKOUT_ELAPSED_KEY, PIN_LOCKOUT_BOOT_KEY,
     Automation.SETTING_ENABLED,
+    AlertRunbooks.COOLDOWN_SETTING,
 ) + McpSettings.ALL
 
 /**
@@ -1678,7 +1743,10 @@ class AppViewModel @JvmOverloads constructor(
     // SECURITY PIN & APP LOCK STATE
     var savedPin by mutableStateOf<String?>(null)
     private var failedPinAttempts by mutableStateOf(0)
-    private var pinLockedUntilMs by mutableStateOf(0L)
+    private var pinLockout by mutableStateOf<PinLockout?>(null)
+    /** True when a stored PIN row exists but cannot be decrypted: App Lock stays on, fail-closed. */
+    var pinStorageUnreadable by mutableStateOf(false)
+        private set
     var isAppLockEnabled by mutableStateOf(false)
     var useBiometrics by mutableStateOf(false); private set
     private var appLockEngaged by mutableStateOf(false)
@@ -3925,17 +3993,29 @@ class AppViewModel @JvmOverloads constructor(
                 seedMissingDefaultAlertRules()
             }
             upgradeRetiredPresetScripts()
-            val pinVal = initial.find { it.key == "app_pin" }?.value
-            val hasPinLock =
-                !pinVal.isNullOrBlank() &&
-                    initial.find { it.key == "app_lock_enabled" }?.value == "true"
-            savedPin = pinVal
-            isAppLockEnabled = hasPinLock
+            // The PIN-specific read keeps "no PIN stored" apart from "stored but undecryptable":
+            // the latter keeps App Lock on (fail-closed) instead of reading as no lock at all.
+            val lockEnabled = initial.find { it.key == "app_lock_enabled" }?.value == "true"
+            val pinRead = repository.readAppPin()
+            val pinState = when (pinRead) {
+                AppPinRead.Absent -> appPinLockState(lockEnabled, pinRowPresent = false, pinValue = null)
+                is AppPinRead.Present -> appPinLockState(lockEnabled, pinRowPresent = true, pinValue = pinRead.pin)
+                AppPinRead.Unreadable -> appPinLockState(lockEnabled, pinRowPresent = true, pinValue = null)
+            }
+            savedPin = when (pinRead) {
+                is AppPinRead.Present -> pinRead.pin
+                AppPinRead.Unreadable -> ""
+                AppPinRead.Absent -> null
+            }
+            pinStorageUnreadable = pinState.storageUnreadable
+            isAppLockEnabled = pinState.lockEngaged
+            applyStoredPinThrottle(initial)
             appLockBackgroundTimeoutMs = normalizeAppLockBackgroundTimeout(
                 initial.find { it.key == "app_lock_grace_ms" }?.value?.toLongOrNull(),
             )
             useBiometrics =
-                hasPinLock && initial.find { it.key == "biometrics_enabled" }?.value == "true"
+                pinState.lockEngaged && !pinState.storageUnreadable &&
+                    initial.find { it.key == "biometrics_enabled" }?.value == "true"
             // The sticky battery broadcast can arrive before this database read. Apply the saved
             // preference to that cached sample now, rather than waiting for another OS broadcast
             // that may not arrive until the battery percentage changes.
@@ -3969,10 +4049,7 @@ class AppViewModel @JvmOverloads constructor(
                 // value a list read before the write landed still holds (SettingWrites).
                 val list = settingWrites.over(stored)
                 val pinVal = list.find { it.key == "app_pin" }?.value
-                failedPinAttempts = list.find { it.key == "pin_failed_attempts" }
-                    ?.value?.toIntOrNull()?.coerceIn(0, PIN_MAX_ATTEMPTS) ?: failedPinAttempts
-                pinLockedUntilMs = list.find { it.key == "pin_locked_until" }
-                    ?.value?.toLongOrNull()?.coerceAtLeast(0L) ?: pinLockedUntilMs
+                applyStoredPinThrottle(list)
                 val lockEnabled = list.find { it.key == "app_lock_enabled" }?.value == "true"
                 val bioEnabled = list.find { it.key == "biometrics_enabled" }?.value == "true"
                 val retentionVal = list.find { it.key == "metrics_retention" }?.value?.toIntOrNull() ?: 7
@@ -4057,14 +4134,15 @@ class AppViewModel @JvmOverloads constructor(
                     list.find { it.key == "backup_last_export_time" }?.value?.toLongOrNull() ?: 0L,
                 )
 
-                val hasPinLock = !pinVal.isNullOrBlank() && lockEnabled
+                val pinState = appPinLockState(lockEnabled, list.any { it.key == "app_pin" }, pinVal)
                 if (!placeholder) {
                     savedPin = pinVal
-                    isAppLockEnabled = hasPinLock
+                    pinStorageUnreadable = pinState.storageUnreadable
+                    isAppLockEnabled = pinState.lockEngaged
                     appLockBackgroundTimeoutMs = normalizeAppLockBackgroundTimeout(
                         list.find { it.key == "app_lock_grace_ms" }?.value?.toLongOrNull(),
                     )
-                    useBiometrics = hasPinLock && bioEnabled
+                    useBiometrics = pinState.lockEngaged && !pinState.storageUnreadable && bioEnabled
                 }
                 // Screenshot blocking defaults on until explicitly set; terminal and credential
                 // screens are sensitive even when the user has not configured an app lock.
@@ -6225,16 +6303,61 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // PIN LOCK & SECURITY LOGIC
-    private fun persistPinThrottle() {
-        safeScope.launch {
-            repository.insertSetting("pin_failed_attempts", failedPinAttempts.toString())
-            repository.insertSetting("pin_locked_until", pinLockedUntilMs.toString())
+    private val pinThrottledNow: Boolean
+        get() = isPinLockoutActive(
+            pinLockout,
+            appLockGrace.clock.elapsedRealtimeMs(),
+            appLockGrace.clock.bootCount(),
+        )
+
+    /** Failed attempts and lockout from a stored-settings [list], shared by both start-up reads. */
+    private fun applyStoredPinThrottle(list: List<AppSettingEntity>) {
+        failedPinAttempts = list.find { it.key == "pin_failed_attempts" }
+            ?.value?.toIntOrNull()?.coerceIn(0, PIN_MAX_ATTEMPTS) ?: failedPinAttempts
+        val elapsedRaw = list.find { it.key == PIN_LOCKOUT_ELAPSED_KEY }?.value
+        if (elapsedRaw != null) {
+            pinLockout = parsePinLockout(elapsedRaw, list.find { it.key == PIN_LOCKOUT_BOOT_KEY }?.value)
+            return
         }
+        // Legacy wall-clock deadline (before the elapsed-realtime lockout): convert what wall time
+        // was left and persist it in the new keys, once. No stored lockout keeps the in-memory one,
+        // whose own save may still be landing (SettingWrites supplies it above).
+        val legacy = list.find { it.key == "pin_locked_until" }?.value?.toLongOrNull() ?: 0L
+        if (legacy > 0L && pinLockout == null) {
+            pinLockout = migratedPinLockout(
+                legacyWallDeadlineMs = legacy,
+                wallNowMs = System.currentTimeMillis(),
+                elapsedNowMs = appLockGrace.clock.elapsedRealtimeMs(),
+                bootCount = appLockGrace.clock.bootCount(),
+            )
+            persistPinThrottle()
+        }
+    }
+
+    private fun persistPinThrottle() {
+        // Through saveSetting like every other setting: the SettingWrites overlay keeps these values
+        // on screen until their writes land, so a settings list read before them cannot resurrect
+        // the old count or deadline. The legacy key is cleared so an older build never revives it.
+        saveSetting("pin_failed_attempts", failedPinAttempts.toString())
+        saveSetting(PIN_LOCKOUT_ELAPSED_KEY, (pinLockout?.elapsedDeadlineMs ?: 0L).toString())
+        saveSetting(PIN_LOCKOUT_BOOT_KEY, (pinLockout?.bootCount ?: -1).toString())
+        saveSetting("pin_locked_until", "0")
     }
 
     private fun resetPinThrottle() {
         failedPinAttempts = 0
-        pinLockedUntilMs = 0L
+        pinLockout = null
+        persistPinThrottle()
+    }
+
+    /** One more wrong PIN: counts it, locks at the limit in elapsed terms, and persists both. */
+    private fun recordPinFailure() {
+        failedPinAttempts += 1
+        pinLockoutAfterFailure(
+            failedPinAttempts,
+            appLockGrace.clock.elapsedRealtimeMs(),
+            appLockGrace.clock.bootCount(),
+        )?.let { pinLockout = it }
         persistPinThrottle()
     }
 
@@ -6277,10 +6400,7 @@ class AppViewModel @JvmOverloads constructor(
             resetPinThrottle()
             drainPendingExternalLaunches()
         } else {
-            failedPinAttempts += 1
-            pinLockoutAfterFailure(failedPinAttempts, System.currentTimeMillis())
-                .takeIf { it > 0L }?.let { pinLockedUntilMs = it }
-            persistPinThrottle()
+            recordPinFailure()
             // Trigger 600ms red flashing state
             lockScreenError = if (failedPinAttempts >= PIN_MAX_ATTEMPTS) "Too many attempts — wait 30 seconds" else "Incorrect PIN — try again"
             dotsFlashRed = true
@@ -6300,16 +6420,13 @@ class AppViewModel @JvmOverloads constructor(
      * independently.
      */
     fun verifyPinForSensitiveAction(pin: String): String? {
-        val now = System.currentTimeMillis()
-        if (isPinThrottled(pinLockedUntilMs, now)) return "Too many attempts — wait a moment"
+        if (pinThrottledNow) return "Too many attempts — wait a moment"
         return if (verifyStoredPin(savedPin, pin)) {
             migratePinHashAfterSuccess(pin)
             resetPinThrottle()
             null
         } else {
-            failedPinAttempts += 1
-            pinLockoutAfterFailure(failedPinAttempts, now).takeIf { it > 0L }?.let { pinLockedUntilMs = it }
-            persistPinThrottle()
+            recordPinFailure()
             if (failedPinAttempts >= PIN_MAX_ATTEMPTS) "Too many attempts — wait 30 seconds" else "Incorrect PIN"
         }
     }
@@ -18271,15 +18388,48 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    fun savePinConfiguration(pin: String) {
+    /**
+     * Sets (or changes) the app PIN. Changing an existing PIN first verifies [currentPin] through
+     * the shared, throttled sensitive-action check, so holding the unlocked phone is not enough to
+     * take the lock over; the throttle resets only after that verification. Setting the first PIN
+     * (none stored) needs no current PIN. Returns the refusal to show, or null when saved.
+     */
+    fun savePinConfiguration(pin: String, currentPin: String? = null): String? {
+        if (pinStorageUnreadable) {
+            return "Stored PIN could not be read — reset it with your screen lock"
+        }
+        if (!savedPin.isNullOrBlank()) {
+            verifyPinForSensitiveAction(currentPin.orEmpty())?.let { return it }
+        }
         val stored = hashPinForStorage(pin)
         savedPin = stored
         isAppLockEnabled = true
         resetPinThrottle()
-        safeScope.launch {
-            repository.insertSetting("app_pin", stored)
-            repository.insertSetting("app_lock_enabled", "true")
-        }
+        saveSetting("app_pin", stored)
+        saveSetting("app_lock_enabled", "true")
+        return null
+    }
+
+    /**
+     * The one way past an unreadable stored PIN: after the phone's own screen-lock check passed
+     * (the lock screen's reset flow), store [newPin] in its place and open the app. Refused unless
+     * the stored PIN really is unreadable, so it cannot become a second way to change a known PIN.
+     */
+    fun replaceUnreadablePin(newPin: String): Boolean {
+        if (!pinStorageUnreadable || newPin.length !in 4..8) return false
+        val stored = hashPinForStorage(newPin)
+        savedPin = stored
+        pinStorageUnreadable = false
+        isAppLockEnabled = true
+        isAppLocked = false
+        appLockGrace.close()
+        currentPinInput = ""
+        lockScreenError = null
+        resetPinThrottle()
+        saveSetting("app_pin", stored)
+        saveSetting("app_lock_enabled", "true")
+        drainPendingExternalLaunches()
+        return true
     }
 
     fun saveAppLockToggle(enabled: Boolean) {

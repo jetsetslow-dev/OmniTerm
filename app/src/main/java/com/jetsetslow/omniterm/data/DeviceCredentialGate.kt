@@ -42,24 +42,54 @@ object DeviceCredentialGate {
     fun isAvailable(context: Context): Boolean =
         context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
 
-    /** Shows the system prompt; [onAuthenticated] runs only when the person unlocks it. */
-    fun authenticate(activity: AppCompatActivity, title: String, subtitle: String, onAuthenticated: () -> Unit) {
+    /**
+     * Shows the system prompt; [onAuthenticated] runs only when the person unlocks it. When the
+     * prompt cannot be shown at all [onUnavailable] runs, and when it ends without unlocking (a
+     * cancel, a cipher that does not open) [onError] runs with the system's message where there is
+     * one — mirroring [BiometricCryptoGate], so a dialog button never looks dead.
+     */
+    fun authenticate(
+        activity: AppCompatActivity,
+        title: String,
+        subtitle: String,
+        onAuthenticated: () -> Unit,
+        onUnavailable: () -> Unit = {},
+        onError: (String?) -> Unit = {},
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) {
+            onUnavailable()
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            promptWithBoundKey(activity, title, subtitle, onAuthenticated)
+            promptWithBoundKey(activity, title, subtitle, onAuthenticated, onUnavailable, onError)
         } else {
-            confirmCredential(activity, title, subtitle, onAuthenticated)
+            confirmCredential(activity, title, subtitle, onAuthenticated, onUnavailable, onError)
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
-    private fun promptWithBoundKey(activity: AppCompatActivity, title: String, subtitle: String, onAuthenticated: () -> Unit) {
-        val cipher = cipherOrNull() ?: return
+    private fun promptWithBoundKey(
+        activity: AppCompatActivity,
+        title: String,
+        subtitle: String,
+        onAuthenticated: () -> Unit,
+        onUnavailable: () -> Unit,
+        onError: (String?) -> Unit,
+    ) {
+        val cipher = cipherOrNull() ?: run {
+            onUnavailable()
+            return
+        }
         val prompt = BiometricPrompt(
             activity,
             ContextCompat.getMainExecutor(activity),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    if (opens(result.cryptoObject?.cipher)) onAuthenticated()
+                    if (opens(result.cryptoObject?.cipher)) onAuthenticated() else onError(null)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    onError(errString.toString())
                 }
             },
         )
@@ -72,25 +102,49 @@ object DeviceCredentialGate {
             .build()
         // A prompt already showing refuses a second one; the dialog's Unlock button asks again.
         runCatching { prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher)) }
+            .onFailure { onUnavailable() }
     }
 
-    private fun confirmCredential(activity: AppCompatActivity, title: String, subtitle: String, onAuthenticated: () -> Unit) {
+    private fun confirmCredential(
+        activity: AppCompatActivity,
+        title: String,
+        subtitle: String,
+        onAuthenticated: () -> Unit,
+        onUnavailable: () -> Unit,
+        onError: (String?) -> Unit,
+    ) {
         val intent = activity.getSystemService(KeyguardManager::class.java)
-            ?.createConfirmDeviceCredentialIntent(title, subtitle) ?: return
+            ?.createConfirmDeviceCredentialIntent(title, subtitle) ?: run {
+            onUnavailable()
+            return
+        }
         var launcher: ActivityResultLauncher<Intent>? = null
+        // The result may never come back (the activity is destroyed first): unregister on destroy
+        // rather than leaking this registration in the activity's registry for the next screen.
+        val destroyObserver = object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                launcher?.unregister()
+                launcher = null
+            }
+        }
+        activity.lifecycle.addObserver(destroyObserver)
         launcher = activity.activityResultRegistry.register(
             "omniterm.deviceCredential.${requests.incrementAndGet()}",
             ActivityResultContracts.StartActivityForResult(),
         ) { result ->
+            activity.lifecycle.removeObserver(destroyObserver)
             launcher?.unregister()
-            if (result.resultCode == Activity.RESULT_OK) onAuthenticated()
+            launcher = null
+            if (result.resultCode == Activity.RESULT_OK) onAuthenticated() else onError(null)
         }
         // No screen-lock screen to open (not seen on a phone): stay locked rather than end the app.
-        try {
-            launcher.launch(intent)
-        } catch (_: android.content.ActivityNotFoundException) {
-            launcher.unregister()
-        }
+        runCatching { launcher?.launch(intent) }
+            .onFailure {
+                activity.lifecycle.removeObserver(destroyObserver)
+                launcher?.unregister()
+                launcher = null
+                onUnavailable()
+            }
     }
 
     /** True when [cipher] works, which the Keystore allows only after the unlock its key needs. */

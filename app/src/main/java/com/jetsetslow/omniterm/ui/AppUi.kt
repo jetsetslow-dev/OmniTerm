@@ -603,6 +603,37 @@ internal fun BiometricPromptOnShow(
     }
 }
 
+/**
+ * One digit-only PIN entry field with an optional error, for the PIN setup, change and reset
+ * dialogs. [onValueChange] receives the filtered value (digits only, at most 8).
+ */
+@Composable
+internal fun PinEntryField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    @StringRes label: Int,
+    modifier: Modifier = Modifier,
+    testTagValue: String? = null,
+    isError: Boolean = false,
+    errorText: String? = null,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onValueChange(it.filter(Char::isDigit).take(8)) },
+        label = { Text(stringResource(label)) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+        visualTransformation = PasswordVisualTransformation(),
+        isError = isError,
+        supportingText = if (isError && errorText != null) {
+            { Text(errorText) }
+        } else {
+            null
+        },
+        singleLine = true,
+        modifier = if (testTagValue != null) modifier.testTag(testTagValue) else modifier,
+    )
+}
+
 /** The app PIN field of a confirmation dialog, with why the last PIN was refused beneath it. */
 @Composable
 internal fun AppPinField(pin: String, onPinChange: (String) -> Unit, error: String?) {
@@ -703,13 +734,20 @@ internal fun SensitiveActionDialog(
 
     val deviceLock = remember(key) { DeviceCredentialGate.isAvailable(context) }
     if (deviceLock) {
+        var deviceError by remember(key) { mutableStateOf<String?>(null) }
+        val unavailableText = stringResource(R.string.device_credential_unavailable)
+        val failedText = stringResource(R.string.authentication_failed)
         val askDevice = {
+            deviceError = null
             context.getActivity()?.let { activity ->
                 DeviceCredentialGate.authenticate(
                     activity,
                     activity.getString(biometricTitle),
                     question,
-                ) { onAuthenticated() }
+                    onAuthenticated = { onAuthenticated() },
+                    onUnavailable = { deviceError = unavailableText },
+                    onError = { message -> deviceError = message?.takeIf { it.isNotBlank() } ?: failedText },
+                )
             }
         }
         SafeLaunchedEffect(key) { askDevice() }
@@ -721,6 +759,9 @@ internal fun SensitiveActionDialog(
                     Text(question, fontSize = 14.sp)
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(R.string.use_your_screen_lock_to_continue), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    deviceError?.let {
+                        Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { askDevice() }) { Text(stringResource(R.string.unlock)) } },
@@ -1101,6 +1142,27 @@ fun PinLockGateway(viewModel: AppViewModel) {
     // only stops), so an entry-keyed effect would not re-fire and the user came back to a bare PIN
     // screen. Re-prompting is safe against loops — BiometricCryptoGate is single-flight and a
     // user-cancelled prompt leaves the Activity resumed, so no ON_RESUME follows it.
+    // An unreadable stored PIN (its Keystore key is gone) keeps App Lock on: no PIN entry can ever
+    // match, so the only way forward is the phone's own screen lock, then a fresh PIN.
+    var showPinReset by remember { mutableStateOf(false) }
+    val triggerPinReset: () -> Unit = {
+        context.getActivity()?.let { activity ->
+            DeviceCredentialGate.authenticate(
+                activity,
+                activity.getString(R.string.reset_pin_with_screen_lock),
+                activity.getString(R.string.authenticate_to_reset_pin),
+                onAuthenticated = { showPinReset = true },
+                onUnavailable = {
+                    viewModel.lockScreenError = activity.getString(R.string.device_credential_unavailable)
+                },
+                onError = { message ->
+                    viewModel.lockScreenError = message?.takeIf { it.isNotBlank() }
+                        ?: activity.getString(R.string.authentication_failed)
+                },
+            )
+        }
+    }
+
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, viewModel.useBiometrics) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -1132,40 +1194,110 @@ fun PinLockGateway(viewModel: AppViewModel) {
                 modifier = Modifier.padding(bottom = 8.dp)
             )
             Text(
-                text = viewModel.lockScreenError ?: "Enter PIN to unlock",
-                color = if (viewModel.lockScreenError != null) OmniBlackPane.status.error else OmniBlackPane.muted,
+                text = viewModel.lockScreenError
+                    ?: if (viewModel.pinStorageUnreadable) {
+                        stringResource(R.string.pin_storage_unreadable)
+                    } else {
+                        "Enter PIN to unlock"
+                    },
+                color = if (viewModel.lockScreenError != null || viewModel.pinStorageUnreadable) {
+                    OmniBlackPane.status.error
+                } else {
+                    OmniBlackPane.muted
+                },
                 fontSize = 16.sp,
                 modifier = Modifier.padding(bottom = 28.dp)
             )
 
-            // System keyboard PIN entry (no custom keypad).
-            OmniSecretField(
-                value = viewModel.currentPinInput,
-                onValueChange = { input ->
-                    viewModel.lockScreenError = null
-                    viewModel.currentPinInput = input
-                },
-                filter = { input -> input.filter { it.isDigit() }.take(8) },
-                label = { Text(stringResource(R.string.pin)) },
-                keyboardType = KeyboardType.NumberPassword,
-                imeAction = androidx.compose.ui.text.input.ImeAction.Done,
-                onImeAction = { viewModel.submitPinCode() },
-                colors = omniTextFieldColors(),
-                modifier = Modifier.fillMaxWidth(0.75f),
-            )
+            if (viewModel.pinStorageUnreadable) {
+                if (remember { DeviceCredentialGate.isAvailable(context) }) {
+                    Button(
+                        onClick = triggerPinReset,
+                        modifier = Modifier.fillMaxWidth(0.75f),
+                    ) { Text(stringResource(R.string.reset_pin_with_screen_lock)) }
+                } else {
+                    Text(
+                        stringResource(R.string.pin_reset_no_screen_lock),
+                        color = OmniBlackPane.muted,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(0.75f),
+                    )
+                }
+            } else {
+                // System keyboard PIN entry (no custom keypad).
+                OmniSecretField(
+                    value = viewModel.currentPinInput,
+                    onValueChange = { input ->
+                        viewModel.lockScreenError = null
+                        viewModel.currentPinInput = input
+                    },
+                    filter = { input -> input.filter { it.isDigit() }.take(8) },
+                    label = { Text(stringResource(R.string.pin)) },
+                    keyboardType = KeyboardType.NumberPassword,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                    onImeAction = { viewModel.submitPinCode() },
+                    colors = omniTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(0.75f),
+                )
 
-            Spacer(modifier = Modifier.height(20.dp))
-            Button(
-                onClick = { viewModel.submitPinCode() },
-                enabled = viewModel.currentPinInput.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth(0.75f),
-            ) { Text(stringResource(R.string.unlock)) }
+                Spacer(modifier = Modifier.height(20.dp))
+                Button(
+                    onClick = { viewModel.submitPinCode() },
+                    enabled = viewModel.currentPinInput.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(0.75f),
+                ) { Text(stringResource(R.string.unlock)) }
 
-            if (viewModel.useBiometrics) {
-                Spacer(modifier = Modifier.height(12.dp))
-                BiometricUnlockButton(onClick = triggerBiometric)
+                if (viewModel.useBiometrics) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    BiometricUnlockButton(onClick = triggerBiometric)
+                }
             }
         }
+    }
+
+    if (showPinReset) {
+        var newPin by remember { mutableStateOf("") }
+        var confirmPin by remember { mutableStateOf("") }
+        val newPinValid = newPin.length in 4..8
+        val pinMismatch = confirmPin.isNotEmpty() && confirmPin != newPin
+        AlertDialog(
+            onDismissRequest = { showPinReset = false },
+            title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PinEntryField(
+                        value = newPin,
+                        onValueChange = { newPin = it },
+                        label = R.string.pin_4_8_digits,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTagValue = "lock.reset.newPin",
+                        isError = newPin.isNotEmpty() && !newPinValid,
+                        errorText = stringResource(R.string.pin_setup_error),
+                    )
+                    PinEntryField(
+                        value = confirmPin,
+                        onValueChange = { confirmPin = it },
+                        label = R.string.pin_setup_confirm_label,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTagValue = "lock.reset.confirmPin",
+                        isError = pinMismatch,
+                        errorText = stringResource(R.string.pin_mismatch_error),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newPinValid && confirmPin == newPin,
+                    onClick = {
+                        if (viewModel.replaceUnreadablePin(newPin)) showPinReset = false
+                    },
+                ) { Text(stringResource(R.string.save_pin)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPinReset = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
     }
 }
 
