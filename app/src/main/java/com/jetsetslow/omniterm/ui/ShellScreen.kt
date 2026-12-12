@@ -132,6 +132,7 @@ import androidx.compose.ui.zIndex
 import androidx.compose.runtime.rememberUpdatedState
 import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
+import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.jumpHostFields
 import com.jetsetslow.omniterm.data.term.TermRow
@@ -1244,6 +1245,21 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
     val chrome = shellChromePalette()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
+    // An optional typed tmux name for the new session: blank keeps today's automatic name.
+    // Rotation-safe (not a secret); a refused name is explained here and nothing is created.
+    var sessionName by rememberSaveable { mutableStateOf("") }
+    var nameError by rememberSaveable { mutableStateOf<String?>(null) }
+    var attachOfferHostId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var checkingHostName by rememberSaveable { mutableStateOf<String?>(null) }
+    val blankProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.Blank)
+    val dashProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.LeadingDash)
+    val charsProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.InvalidCharacter)
+    fun problemText(problem: RemoteCommands.TmuxSessionNameProblem): String = when (problem) {
+        RemoteCommands.TmuxSessionNameProblem.Blank -> blankProblemText
+        RemoteCommands.TmuxSessionNameProblem.LeadingDash -> dashProblemText
+        RemoteCommands.TmuxSessionNameProblem.InvalidCharacter -> charsProblemText
+    }
+    val notPersistentText = stringResource(R.string.tmux_name_host_not_persistent)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.new_session_choose_host)) },
@@ -3406,6 +3422,7 @@ private fun PaneTerminalContent(
                 onDismissRequest = {
                     currentSession.copyOptionsOpen = false
                     currentSession.copyCaptureError = null
+                    currentSession.remoteClipboardError = null
                 },
                 properties = DialogProperties(usePlatformDefaultWidth = false),
             ) {

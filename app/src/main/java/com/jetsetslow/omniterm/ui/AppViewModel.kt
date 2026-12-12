@@ -174,15 +174,20 @@ private const val PROBE_ORDER_WAIT_MS = 5_000L
 private const val WIDGET_REFRESH_MIN_MS = 60_000L
 
 /**
- * The one bounded forwarding-retry slot persisted across process death (see forwardAlert):
- * the event being delivered, how many sends it has had, when its next retry is due, and how
- * its last send went. Deliveries are serialized (see deliverForwarding), so the slot holds
- * the one delivery in flight and a later event's turn comes after it — at most one delivery
- * is ever resumed after a restart, and never more sends than
- * [ALERT_FORWARD_RETRY_DELAYS_MS] allows. Device-local ([DEVICE_LOCAL_SETTINGS]): a pending
- * retry belongs to this phone's delivery, not to a restored backup's.
+ * The bounded forwarding queue persisted across process death (see forwardAlert): the
+ * deliveries waiting their turn and retrying, each with how many sends it has had, when its
+ * next retry is due, and how its last send went. Deliveries are serialized in this process
+ * (see deliverForwarding), and the queue — capped at [FORWARD_PENDING_CAP], oldest queued
+ * dropped past the cap and counted in the stored form — is what a restart resumes, never
+ * more sends per delivery than [ALERT_FORWARD_RETRY_DELAYS_MS] allows. Device-local
+ * ([DEVICE_LOCAL_SETTINGS]): a pending delivery belongs to this phone's sending, not to a
+ * restored backup's. The stored head entry keeps the original single-slot fields at the
+ * top level; later entries ride in its `queue` array, and `dropped` counts the overflow.
  */
 internal const val FORWARD_PENDING_SETTING = "alert_forward_pending"
+
+/** The most deliveries the persisted forwarding queue holds across a process death. */
+internal const val FORWARD_PENDING_CAP = 20
 
 /** The most a restored rule's trigger window may name: 30 days. Longer windows never fire. */
 private const val MAX_TRIGGER_WINDOW_MINUTES = 43_200L
@@ -195,6 +200,14 @@ private data class ForwardPendingState(
     val atMs: Long,
     val lastOutcome: AlertForwarding.Outcome?,
     val event: AlertForwarding.Event,
+    /** The forwarding url this entry was persisted against; a resume retargets anyway. */
+    val configUrl: String = "",
+)
+
+/** The persisted forwarding queue and how many of its entries overflow dropped. */
+private data class ForwardPendingQueue(
+    val entries: List<ForwardPendingState>,
+    val dropped: Int,
 )
 
 /** Waits before the second and third try of a forwarded alert the server did not take. */
@@ -1390,11 +1403,25 @@ internal fun remoteRefSourcePath(ref: RemoteFileRef): String =
     joinRemotePath(ref.dir, ref.encodedName ?: ref.name)
 
 /**
+ * Escape a PLAIN (typed/picked/decoded, non-listing) name segment for an encoded-segment
+ * endpoint (WebDAV): its literal `%` becomes `%25`, so the client's encoded-segment handling
+ * sends it back as the literal name (`discount%20sale.txt` stays that object, never the
+ * decoded `discount sale.txt`). Listing-derived segments never pass through here — they
+ * already ride in encoded form (encodedName).
+ */
+internal fun escapePercentForEncodedSegment(name: String): String = name.replace("%", "%25")
+
+/**
  * The operation path of a clipboard [ref] on a DESTINATION in [destDir]: the encoded segment
  * only when the destination protocol carries encoded segments (WebDAV), else the decoded name.
+ * A ref with no recorded encoded segment pasted to an encoded destination takes its plain
+ * name percent-escaped (provenance: it did not come from a listing of that destination).
  */
 internal fun remoteRefDestPath(ref: RemoteFileRef, destDir: String, destSegmentsEncoded: Boolean): String =
-    joinRemotePath(destDir, if (destSegmentsEncoded) ref.encodedName ?: ref.name else ref.name)
+    joinRemotePath(
+        destDir,
+        if (destSegmentsEncoded) ref.encodedName ?: escapePercentForEncodedSegment(ref.name) else ref.name,
+    )
 
 /**
  * How many files inside a folder paste already exist at the destination (and so will be
@@ -3088,8 +3115,8 @@ class AppViewModel @JvmOverloads constructor(
                 for (ref in folderRefs) {
                     val src = sourceClients.getOrPut("${ref.serverId}|${ref.shareId}") { clientForRef(ref) }
                     val counted = countNestedFileOverwrites(
-                        src, joinPath(ref.dir, ref.name),
-                        destClient, joinPath(destDir, ref.name),
+                        src, remoteRefSourcePath(ref),
+                        destClient, remoteRefDestPath(ref, destDir, destClient.pathSegmentsAreEncoded),
                     )
                     total += counted.count
                     truncated = truncated || counted.truncated
@@ -3397,7 +3424,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     internal suspend fun checkPersistedDeployIntent() {
         val intent = decodeDeployIntent(runCatching { repository.getSetting(DEPLOY_INTENT_SETTING) }.getOrNull()) ?: return
-        runCatching { repository.deleteSetting(DEPLOY_INTENT_SETTING) }
+        runCatching { clearSettingNow(DEPLOY_INTENT_SETTING) }
         val srv = runCatching { repository.getServerById(intent.serverId) }.getOrNull()
         val app = getApplication<Application>()
         val note = if (srv == null) {
@@ -4485,10 +4512,14 @@ class AppViewModel @JvmOverloads constructor(
 
     private fun noteSuccessfulSshSession() {
         val count = ++sshSuccessCount
-        safeScope.launch { repository.insertSetting("ssh_success_count", count.toString()) }
+        // Through saveSetting like every other setting: the write is registered in the jobs
+        // a restore drains (and epoch-guarded), so a count queued before a restore cannot
+        // land after it over the restored value. On the main dispatcher, which saveSetting
+        // requires; this runs on connect threads.
+        safeScope.launch { saveSetting("ssh_success_count", count.toString()) }
         if (count >= 3 && !reviewPromptShown) {
             reviewPromptShown = true
-            safeScope.launch { repository.insertSetting("review_prompt_shown", "true") }
+            safeScope.launch { saveSetting("review_prompt_shown", "true") }
             reviewPromptDue = true
         }
     }
@@ -7028,31 +7059,42 @@ class AppViewModel @JvmOverloads constructor(
      */
     private fun forwardAlert(event: AlertForwarding.Event) {
         val request = AlertForwarding.request(alertForwarding, event) ?: return
-        safeScope.launch(Dispatchers.IO) { deliverForwarding(event, attemptsDone = 0, firstRequest = request) }
+        safeScope.launch(Dispatchers.IO) {
+            // Persisted BEFORE waiting for the delivery mutex: an event queued behind an
+            // in-flight delivery survives a process death from this moment, instead of
+            // living only in a coroutine parked on the mutex. Past the cap the oldest
+            // queued entry is dropped, counted in the stored queue and surfaced here.
+            val (_, droppedNow) = enqueueForwardPending(event, alertForwarding)
+            if (droppedNow > 0) {
+                surfaceForwardDrop("$droppedNow queued alert(s) dropped because the forwarding queue was full")
+            }
+            deliverForwarding(event, attemptsDone = 0, firstRequest = request)
+        }
     }
 
     /**
      * Sends [event] (or resumes its sends after [attemptsDone] earlier ones), retrying a
      * retryable failure through [ALERT_FORWARD_RETRY_DELAYS_MS] as before. The delivery is
-     * persisted in the one bounded slot ([FORWARD_PENDING_SETTING]) before the first send and
-     * after every failed send (attempt count, next due time, last outcome), and cleared when
-     * it lands or finally fails — so process death mid-retry drops nothing silently: the next
-     * start surfaces the last outcome and resumes the remaining sends ([resumeForwardPending]).
-     * The one slot (deliberate, over a persisted multi-slot queue): deliveries are serialized
-     * on [forwardDeliveryMutex], so in this process later events queue behind the in-flight
-     * one and none is dropped; across a death only the in-flight delivery can be resumed, and
-     * persist/clear failures and drops are surfaced in [alertForwardStatus] rather than
+     * the head of the bounded persisted queue ([FORWARD_PENDING_SETTING]) before the first
+     * send and after every failed send (attempt count, next due time, last outcome), and
+     * leaves the queue when it lands or finally fails — so process death mid-retry, or
+     * mid-queue, drops nothing silently: the next start surfaces the last outcome and
+     * resumes every queued delivery in turn ([resumeForwardPending]). Persist/clear
+     * failures and queue-overflow drops are surfaced in [alertForwardStatus] rather than
      * silently losing a retry.
      */
     /**
-     * Serializes forwarding deliveries: the pending retry lives in ONE persisted slot
-     * ([FORWARD_PENDING_SETTING]), so two concurrent deliveries overwrote each other's slot
-     * and the first to finish cleared the second's pending retry away — a delivery process
-     * death then had nothing to resume. Whole deliveries (sends and retry waits included)
-     * run one at a time; later events queue behind earlier ones and each persists, sends
-     * and clears its own slot in turn.
+     * Serializes forwarding deliveries: the persisted queue holds every waiting delivery,
+     * so two concurrent deliveries can neither overwrite each other's pending retry nor
+     * clear it away — a death then resumes the whole queue, not only the in-flight head.
+     * Whole deliveries (sends and retry waits included) run one at a time under this
+     * mutex; the queue itself is read-modify-written under [forwardQueueMutex], always
+     * taken inside this one here and alone at enqueue, so the lock order cannot cycle.
      */
     private val forwardDeliveryMutex = Mutex()
+
+    /** Serializes read-modify-writes of the persisted forwarding queue. */
+    private val forwardQueueMutex = Mutex()
 
     private suspend fun deliverForwarding(
         event: AlertForwarding.Event,
@@ -7075,7 +7117,7 @@ class AppViewModel @JvmOverloads constructor(
         var persistProblem: String? = persistForwardPending(event, attemptsDone, System.currentTimeMillis(), outcome = null, configOverride = persistConfig)
         var outcome = AlertForwarding.send(
             firstRequest ?: AlertForwarding.request(alertForwarding, event) ?: run {
-                clearForwardPending()
+                removeForwardEntry(event)
                 surfaceForwardDrop("its forwarding settings no longer send it")
                 return
             },
@@ -7100,7 +7142,7 @@ class AppViewModel @JvmOverloads constructor(
                     // resumeForwardPending from the database). Stop, and say so, when the
                     // current settings send nothing for this event any more.
                     val retry = AlertForwarding.request(alertForwarding, event) ?: run {
-                        persistProblem = clearForwardPending() ?: persistProblem
+                        persistProblem = removeForwardEntry(event).first ?: persistProblem
                         surfaceForwardDrop("forwarding was switched off or retargeted while it waited to retry")
                         return
                     }
@@ -7109,10 +7151,15 @@ class AppViewModel @JvmOverloads constructor(
                 }
             }
         }
-        persistProblem = clearForwardPending() ?: persistProblem
-        val finalOutcome = persistProblem?.let { problem ->
-            outcome.copy(detail = listOf(outcome.detail, problem).filter { it.isNotBlank() }.joinToString(" "))
-        } ?: outcome
+        val (clearProblem, droppedSeen) = removeForwardEntry(event)
+        persistProblem = clearProblem ?: persistProblem
+        val notes = listOfNotNull(
+            persistProblem,
+            "$droppedSeen queued alert(s) were dropped because the forwarding queue was full".takeIf { droppedSeen > 0 },
+        )
+        val finalOutcome = if (notes.isEmpty()) outcome else outcome.copy(
+            detail = listOf(outcome.detail, *notes.toTypedArray()).filter { it.isNotBlank() }.joinToString(" "),
+        )
         withContext(Dispatchers.Main) { alertForwardStatus = System.currentTimeMillis() to finalOutcome }
     }
 
@@ -7132,10 +7179,50 @@ class AppViewModel @JvmOverloads constructor(
             "|" + event.host + "|" + event.rule + "|" + event.title).hashCode()
 
     /**
-     * Persists the one pending slot; null when it landed, else the words to surface: recording
-     * the retry must never lose the alert itself (the send goes on), but a death from here
-     * would have nothing to resume, and the settings screen's last-outcome line is where the
-     * user learns that instead of the log.
+     * Appends a fresh delivery to the persisted queue, before it waits its turn: the words
+     * to surface on a write failure, and how many queued entries this append dropped past
+     * [FORWARD_PENDING_CAP] (oldest queued first; the in-flight head is never the drop).
+     */
+    private suspend fun enqueueForwardPending(event: AlertForwarding.Event, config: AlertForwarding.Config): Pair<String?, Int> {
+        val state = ForwardPendingState(
+            patternHash = forwardPatternHash(config, event),
+            attemptsDone = 0,
+            nextAtMs = System.currentTimeMillis(),
+            atMs = System.currentTimeMillis(),
+            lastOutcome = null,
+            event = event,
+            configUrl = config.url,
+        )
+        return try {
+            var droppedNow = 0
+            forwardQueueMutex.withLock {
+                val queue = readForwardQueue()
+                val entries = queue.entries.toMutableList()
+                entries += state
+                var dropped = queue.dropped
+                while (entries.size > FORWARD_PENDING_CAP) {
+                    entries.removeAt(1)
+                    dropped++
+                    droppedNow++
+                }
+                writeForwardQueue(ForwardPendingQueue(entries, dropped))
+            }
+            null to droppedNow
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("OmniTermForward", "Persisting the queued forwarding delivery failed", e)
+            "Recording its retry failed (${e.message ?: "unknown error"}), so a restart will not resume this alert." to 0
+        }
+    }
+
+    /**
+     * Persists this delivery's own queue entry — matched by event, since enqueue order and
+     * delivery order can differ in flight; appended when its enqueue write had failed.
+     * Null when it landed, else the words to surface: recording the retry must never lose
+     * the alert itself (the send goes on), but a death from here would have nothing to
+     * resume, and the settings screen's last-outcome line is where the user learns that
+     * instead of the log.
      */
     private suspend fun persistForwardPending(
         event: AlertForwarding.Event,
@@ -7152,9 +7239,16 @@ class AppViewModel @JvmOverloads constructor(
             atMs = System.currentTimeMillis(),
             lastOutcome = outcome,
             event = event,
+            configUrl = config.url,
         )
         return try {
-            repository.insertSetting(FORWARD_PENDING_SETTING, encodeForwardPending(state, config.url))
+            forwardQueueMutex.withLock {
+                val queue = readForwardQueue()
+                val entries = queue.entries.toMutableList()
+                val index = entries.indexOfFirst { it.event == event }
+                if (index >= 0) entries[index] = state else entries += state
+                writeForwardQueue(ForwardPendingQueue(entries, queue.dropped))
+            }
             null
         } catch (e: CancellationException) {
             throw e
@@ -7164,25 +7258,58 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Clears the pending slot; null when it landed, else the words to surface (a stale slot would resend). */
-    private suspend fun clearForwardPending(): String? {
+    /**
+     * Removes [event]'s own queue entry (matched by event, as in [persistForwardPending]):
+     * the words to surface on a write failure (a stale entry would resend), and the
+     * overflow-drop count the queue carried, for the finishing delivery's status line.
+     */
+    private suspend fun removeForwardEntry(event: AlertForwarding.Event): Pair<String?, Int> {
         return try {
-            repository.insertSetting(FORWARD_PENDING_SETTING, "")
-            null
+            var droppedSeen = 0
+            forwardQueueMutex.withLock {
+                val queue = readForwardQueue()
+                droppedSeen = queue.dropped
+                val entries = queue.entries.toMutableList()
+                val index = entries.indexOfFirst { it.event == event }
+                if (index >= 0) entries.removeAt(index)
+                writeForwardQueue(ForwardPendingQueue(entries, queue.dropped))
+            }
+            null to droppedSeen
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            android.util.Log.w("OmniTermForward", "Clearing the forwarding retry failed", e)
-            "Clearing its finished retry failed (${e.message ?: "unknown error"}), so it may be sent again after a restart."
+            android.util.Log.w("OmniTermForward", "Clearing the finished forwarding delivery failed", e)
+            "Clearing its finished retry failed (${e.message ?: "unknown error"}), so it may be sent again after a restart." to 0
         }
     }
 
-    private fun encodeForwardPending(state: ForwardPendingState, configUrl: String): String {
+    /** The persisted queue as stored; an unreadable or absent value is an empty queue. Call under [forwardQueueMutex]. */
+    private suspend fun readForwardQueue(): ForwardPendingQueue =
+        decodeForwardQueue(repository.getSetting(FORWARD_PENDING_SETTING))
+
+    /** Stores [queue]; an empty queue stores "" exactly as the cleared single slot did. Call under [forwardQueueMutex]. */
+    private suspend fun writeForwardQueue(queue: ForwardPendingQueue) {
+        repository.insertSetting(FORWARD_PENDING_SETTING, if (queue.entries.isEmpty()) "" else encodeForwardQueue(queue))
+    }
+
+    /**
+     * The stored queue: the head entry's fields at the top level (the original single-slot
+     * shape, so a stored v1 value decodes as a one-entry queue and its head fields stay
+     * readable there), the entries behind it in `queue`, and the overflow count in `dropped`.
+     */
+    private fun encodeForwardQueue(queue: ForwardPendingQueue): String {
+        val head = forwardEntryJson(queue.entries.first())
+        head.put("queue", org.json.JSONArray(queue.entries.drop(1).map { forwardEntryJson(it) }))
+        head.put("dropped", queue.dropped)
+        return head.toString()
+    }
+
+    private fun forwardEntryJson(state: ForwardPendingState): org.json.JSONObject {
         val event = state.event
         return org.json.JSONObject()
             .put("v", 1)
             .put("pattern", state.patternHash)
-            .put("url", configUrl)
+            .put("url", state.configUrl)
             .put("attempts", state.attemptsDone)
             .put("nextAt", state.nextAtMs)
             .put("at", state.atMs)
@@ -7202,58 +7329,69 @@ class AppViewModel @JvmOverloads constructor(
                     .put("threshold", event.threshold.toDouble())
                     .put("timeMs", event.timeMs),
             )
-            .toString()
     }
 
-    private fun decodeForwardPending(stored: String?): ForwardPendingState? {
-        if (stored.isNullOrBlank()) return null
+    private fun decodeForwardQueue(stored: String?): ForwardPendingQueue {
+        if (stored.isNullOrBlank()) return ForwardPendingQueue(emptyList(), 0)
         return try {
             val root = org.json.JSONObject(stored)
-            if (root.optInt("v", 0) != 1) return null
-            val e = root.getJSONObject("event")
-            ForwardPendingState(
-                patternHash = root.optInt("pattern", 0),
-                attemptsDone = root.optInt("attempts", 0).coerceAtLeast(0),
-                nextAtMs = root.optLong("nextAt", 0L),
-                atMs = root.optLong("at", 0L),
-                lastOutcome = if (root.optBoolean("hasOutcome", false)) {
-                    AlertForwarding.Outcome(
-                        ok = root.optBoolean("lastOk", false),
-                        detail = root.optString("lastDetail", ""),
-                        status = root.optInt("lastStatus", -1).takeIf { it >= 0 },
-                    )
-                } else {
-                    null
-                },
-                event = AlertForwarding.Event(
-                    resolved = e.optBoolean("resolved", false),
-                    severity = e.optString("severity", ""),
-                    host = e.optString("host", ""),
-                    rule = e.optString("rule", ""),
-                    title = e.optString("title", ""),
-                    text = e.optString("text", ""),
-                    value = e.optDouble("value", 0.0).toFloat(),
-                    threshold = e.optDouble("threshold", 0.0).toFloat(),
-                    timeMs = e.optLong("timeMs", 0L),
-                ),
-            )
+            if (root.optInt("v", 0) != 1) return ForwardPendingQueue(emptyList(), 0)
+            val head = decodeForwardEntry(root) ?: return ForwardPendingQueue(emptyList(), 0)
+            val queuedArr = root.optJSONArray("queue")
+            val queued = (0 until (queuedArr?.length() ?: 0)).mapNotNull { decodeForwardEntry(queuedArr!!.getJSONObject(it)) }
+            ForwardPendingQueue(listOf(head) + queued, root.optInt("dropped", 0).coerceAtLeast(0))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            null
+            ForwardPendingQueue(emptyList(), 0)
         }
     }
 
+    private fun decodeForwardEntry(root: org.json.JSONObject): ForwardPendingState? {
+        if (root.optInt("v", 0) != 1) return null
+        val e = root.getJSONObject("event")
+        return ForwardPendingState(
+            patternHash = root.optInt("pattern", 0),
+            attemptsDone = root.optInt("attempts", 0).coerceAtLeast(0),
+            nextAtMs = root.optLong("nextAt", 0L),
+            atMs = root.optLong("at", 0L),
+            lastOutcome = if (root.optBoolean("hasOutcome", false)) {
+                AlertForwarding.Outcome(
+                    ok = root.optBoolean("lastOk", false),
+                    detail = root.optString("lastDetail", ""),
+                    status = root.optInt("lastStatus", -1).takeIf { it >= 0 },
+                )
+            } else {
+                null
+            },
+            event = AlertForwarding.Event(
+                resolved = e.optBoolean("resolved", false),
+                severity = e.optString("severity", ""),
+                host = e.optString("host", ""),
+                rule = e.optString("rule", ""),
+                title = e.optString("title", ""),
+                text = e.optString("text", ""),
+                value = e.optDouble("value", 0.0).toFloat(),
+                threshold = e.optDouble("threshold", 0.0).toFloat(),
+                timeMs = e.optLong("timeMs", 0L),
+            ),
+            configUrl = root.optString("url", ""),
+        )
+    }
+
     /**
-     * On a fresh start, surfaces a forwarding delivery a dead process left mid-retry (its last
-     * outcome in [alertForwardStatus], where the settings screen shows it) and resumes its
-     * remaining sends at their persisted due time. The retarget rule is the live path's (see
-     * deliverForwardingLocked): a pending retry goes to the CURRENT forwarding settings,
+     * On a fresh start, surfaces what a dead process left in the forwarding queue (the
+     * head's last outcome and any overflow drops, in [alertForwardStatus], where the
+     * settings screen shows them) and resumes every queued delivery in turn at its
+     * persisted due time. The retarget rule is the live path's (see
+     * deliverForwardingLocked): a pending send goes to the CURRENT forwarding settings,
      * re-read from the database here (the collector may not have loaded yet), never to the
      * target it was bound for before the death — only a send already in flight at the death
-     * finished to its original target, and it is the failed sends before it that left this
-     * pending retry. A switched-off or otherwise no-longer-sending current config drops the
-     * pending delivery, and the drop is surfaced in [alertForwardStatus] too.
+     * finished to its original target, and it is the failed sends before it that left these
+     * pending retries. The re-read happens AFTER each entry's wait, exactly as a live retry
+     * rebuilds its request after waiting, so a retarget during the resume wait is honoured
+     * by the first resumed send. A switched-off or otherwise no-longer-sending current
+     * config drops that entry, and the drop is surfaced in [alertForwardStatus] too.
      */
     private fun resumeForwardPending() {
         safeScope.launch(Dispatchers.IO) {
@@ -7264,28 +7402,37 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: Exception) {
                 null
             }
-            val pending = decodeForwardPending(stored) ?: return@launch
-            pending.lastOutcome?.let { outcome ->
-                withContext(Dispatchers.Main) { alertForwardStatus = pending.atMs to outcome }
+            val queue = decodeForwardQueue(stored)
+            val head = queue.entries.firstOrNull() ?: return@launch
+            head.lastOutcome?.let { outcome ->
+                withContext(Dispatchers.Main) { alertForwardStatus = head.atMs to outcome }
             }
-            val config = AlertForwarding.Config(
-                kind = repository.getSetting(AlertForwarding.SETTING_KIND)?.takeIf { it in AlertForwarding.KINDS } ?: AlertForwarding.KIND_OFF,
-                url = repository.getSetting(AlertForwarding.SETTING_URL).orEmpty(),
-                topic = repository.getSetting(AlertForwarding.SETTING_TOPIC).orEmpty(),
-                token = repository.getSetting(AlertForwarding.SETTING_TOKEN).orEmpty(),
-                includeResolved = repository.getSetting(AlertForwarding.SETTING_RESOLVED) != "false",
-            )
-            val request = AlertForwarding.request(config, pending.event)
-            if (request == null) {
-                clearForwardPending()
-                surfaceForwardDrop("forwarding is now off, retargeted, or no longer sends this alert")
-                return@launch
+            if (queue.dropped > 0) {
+                surfaceForwardDrop("${queue.dropped} queued alert(s) were dropped because the forwarding queue was full")
             }
-            val waitMs = (pending.nextAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
-            if (waitMs > 0) delay(waitMs)
-            deliverForwarding(pending.event, attemptsDone = pending.attemptsDone, firstRequest = request, persistConfig = config)
+            for (entry in queue.entries) {
+                val waitMs = (entry.nextAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                if (waitMs > 0) delay(waitMs)
+                val config = readAlertForwardingConfig()
+                val request = AlertForwarding.request(config, entry.event)
+                if (request == null) {
+                    removeForwardEntry(entry.event)
+                    surfaceForwardDrop("forwarding is now off, retargeted, or no longer sends this alert")
+                    continue
+                }
+                deliverForwarding(entry.event, attemptsDone = entry.attemptsDone, firstRequest = request, persistConfig = config)
+            }
         }
     }
+
+    /** The forwarding settings as the database holds them now (the resume path's fresh read). */
+    private suspend fun readAlertForwardingConfig(): AlertForwarding.Config = AlertForwarding.Config(
+        kind = repository.getSetting(AlertForwarding.SETTING_KIND)?.takeIf { it in AlertForwarding.KINDS } ?: AlertForwarding.KIND_OFF,
+        url = repository.getSetting(AlertForwarding.SETTING_URL).orEmpty(),
+        topic = repository.getSetting(AlertForwarding.SETTING_TOPIC).orEmpty(),
+        token = repository.getSetting(AlertForwarding.SETTING_TOKEN).orEmpty(),
+        includeResolved = repository.getSetting(AlertForwarding.SETTING_RESOLVED) != "false",
+    )
 
     fun saveAlertForwarding(config: AlertForwarding.Config) {
         val saved = config.copy(url = config.url.trim(), topic = config.topic.trim(), token = config.token.trim())
@@ -9683,7 +9830,7 @@ class AppViewModel @JvmOverloads constructor(
                     FleetSchedules.apply(getApplication(), repository, scheduleId)
                 }
             }
-        }
+        })
     }
 
     fun addFleetPreset(name: String, command: String) {
@@ -9722,7 +9869,7 @@ class AppViewModel @JvmOverloads constructor(
                     FleetSchedules.apply(getApplication(), repository, scheduleId)
                 }
             }
-        }
+        })
     }
 
     // ── Backup default-filtering ──────────────────────────────────────────────────────────────────
@@ -16894,8 +17041,11 @@ class AppViewModel @JvmOverloads constructor(
             }
             // Persist the intent before anything is sent: if the process dies mid-deploy, the
             // next launch consumes it, reads the stack back, and says the outcome unconfirmed.
+            // Awaited through persistSettingNow (still before the send, so the ordering this
+            // needs is unchanged), so the write is epoch-guarded like every saveSetting: a
+            // restore that discarded pending writes wins over it instead of vice versa.
             runCatching {
-                repository.insertSetting(
+                persistSettingNow(
                     DEPLOY_INTENT_SETTING,
                     encodeDeployIntent(srv.id, composeFilePath, project, System.currentTimeMillis()),
                 )
@@ -16975,7 +17125,7 @@ class AppViewModel @JvmOverloads constructor(
                 onResult(false, failure)
             } finally {
                 LongOperationNotifications.finish(getApplication(), operationId, operationSucceeded)
-                runCatching { repository.deleteSetting(DEPLOY_INTENT_SETTING) }
+                runCatching { clearSettingNow(DEPLOY_INTENT_SETTING) }
                 // The deployed file may declare different profiles now: the next verb re-resolves.
                 invalidateStackProfiles(srv.id, project)
                 composeDeployInFlight.remove(deployKey)
@@ -18942,9 +19092,27 @@ class AppViewModel @JvmOverloads constructor(
      */
     private fun shareEntryPath(file: SftpFile): String = joinPath(sharePath, file.encodedName ?: file.name)
 
+    /**
+     * A PLAIN name segment (typed in a dialog, picked from the device, or a decoded display
+     * name with no listing entry behind it) in the operation form [client] expects: for an
+     * encoded-segment endpoint (WebDAV) its literal `%` is escaped so the encoded handling
+     * sends the literal name, never a decoded lookalike. Listing-derived segments ride
+     * encoded via [shareEntryPath]/encodedName instead and never pass through here.
+     */
+    private fun plainSegmentFor(client: RemoteFsClient, name: String): String =
+        if (client.pathSegmentsAreEncoded) escapePercentForEncodedSegment(name) else name
+
+    /** [plainSegmentFor] by the browsed share's protocol, for call sites with no client yet. */
+    private fun plainBrowsedShareSegment(name: String): String =
+        if (browsingShare?.protocol.equals("WEBDAV", ignoreCase = true)) {
+            escapePercentForEncodedSegment(name)
+        } else {
+            name
+        }
+
     fun shareNavigateInto(name: String) {
         val entry = shareEntries.firstOrNull { it.name == name }
-        loadShareDir(if (entry != null) shareEntryPath(entry) else joinPath(sharePath, name))
+        loadShareDir(if (entry != null) shareEntryPath(entry) else joinPath(sharePath, plainBrowsedShareSegment(name)))
     }
 
     fun shareNavigateUp() {
@@ -18982,7 +19150,7 @@ class AppViewModel @JvmOverloads constructor(
         val trimmed = name.trim()
         if (trimmed.isBlank()) return
         entryNameError(trimmed)?.let { shareError = it; return }
-        shareMutate("Created folder \"$trimmed\"") { it.mkdir(joinPath(sharePath, trimmed)) }
+        shareMutate("Created folder \"$trimmed\"") { it.mkdir(joinPath(sharePath, plainSegmentFor(it, trimmed))) }
     }
 
     fun shareRename(file: SftpFile, newName: String) {
@@ -18992,7 +19160,7 @@ class AppViewModel @JvmOverloads constructor(
         // must never reach the protocol rename (WebDAV MOVE / SFTP rename would act on it).
         entryNameError(trimmed)?.let { shareError = it; return }
         shareMutate("Renamed to \"$trimmed\"") {
-            it.rename(shareEntryPath(file), joinPath(sharePath, trimmed), file.isDirectory)
+            it.rename(shareEntryPath(file), joinPath(sharePath, plainSegmentFor(it, trimmed)), file.isDirectory)
         }
     }
 
@@ -19008,7 +19176,7 @@ class AppViewModel @JvmOverloads constructor(
     fun shareDownload(remoteName: String, uri: android.net.Uri, context: android.content.Context) {
         val share = browsingShare ?: return
         val entry = shareEntries.firstOrNull { it.name == remoteName }
-        val remotePath = if (entry != null) shareEntryPath(entry) else joinPath(sharePath, remoteName)
+        val remotePath = if (entry != null) shareEntryPath(entry) else joinPath(sharePath, plainBrowsedShareSegment(remoteName))
         safeScope.launch {
             shareTransferRunning = true
             try {
@@ -19082,7 +19250,9 @@ class AppViewModel @JvmOverloads constructor(
                         break
                     }
                     val name = pickedUploadName(context, uri, index)
-                    val remotePath = joinPath(destDir, name)
+                    // A device-picked name is plain provenance: escape its literal % for an
+                    // encoded-segment destination so it lands as itself, not a decoded alias.
+                    val remotePath = joinPath(destDir, plainSegmentFor(transferClient, name))
                     val stagedPath = transferStagingPath(remotePath)
                     val transferId = addTransfer(-share.id, shareEndpointLabel(share), "Upload", name, remotePath, sourceUri = uri.toString())
                     activeTransferAborters[transferId] = { transferClient.cancelActiveTransfers() }
@@ -19373,6 +19543,9 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
         if (queue.isNotEmpty() && hits.size >= maxHits) truncated = true
+        // Directory-budget exhaustion with folders still queued is an early stop too: the
+        // results are partial exactly like the hit-cap and deadline stops above.
+        if (queue.isNotEmpty() && budget <= 0) truncated = true
         return ShareSearchWalk(hits, truncated)
     }
 
@@ -20246,7 +20419,7 @@ class AppViewModel @JvmOverloads constructor(
                 val orphanCandidates = listing.filter { !it.isDirectory && commitBackupMayBeFor(it.name, destName) }
                 val orphan = orphanCandidates.singleOrNull()
                 if (orphan != null) {
-                    val orphanPath = joinPath(parent, orphan.name)
+                    val orphanPath = joinPath(parent, orphan.encodedName ?: orphan.name)
                     try {
                         withContext(NonCancellable) { client.rename(orphanPath, destPath, false) }
                     } catch (e: CancellationException) {
@@ -20309,7 +20482,11 @@ class AppViewModel @JvmOverloads constructor(
         for (orphanPath in orphanCommitBackupPaths(dir, entries, System.currentTimeMillis(), activeCommitDestPaths)) {
             try {
                 client.delete(orphanPath, false)
-                removedOrphans += orphanPath.substringAfterLast('/')
+                // Track both forms: the path carries the operation (possibly encoded) segment,
+                // the listing/filtering below speaks in decoded entry names.
+                val segment = orphanPath.substringAfterLast('/')
+                removedOrphans += segment
+                entries.firstOrNull { (it.encodedName ?: it.name) == segment }?.let { removedOrphans += it.name }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -20324,13 +20501,13 @@ class AppViewModel @JvmOverloads constructor(
         for (entry in entries) {
             if (entry.name in removedOrphans) continue
             // Long destinations embed a TRUNCATED name in their backup: the disposition decides
-            // by the names actually present. DEST_PRESENT (exact, or the one longer prefixed
-            // name) keeps the backup listed — an aged one was deleted above as an orphan, a
-            // fresh one may still settle — and is NEVER renamed to the truncated embedded name.
-            // AMBIGUOUS_PREFIX / TRUNCATED_WITHOUT_MATCH likewise stay listed untouched: the
-            // backup remains visible (and unswept) for a human to judge, data never renamed
-            // onto a wrong name. Only a whole embedded name with its destination missing is
-            // renamed back.
+            // by the names actually present. DEST_PRESENT (exact embedded name only) keeps the
+            // backup listed here — an aged one was deleted above as an orphan, a fresh one may
+            // still settle — and is NEVER renamed. PREFIX_PRESENT_LEFT / AMBIGUOUS_PREFIX /
+            // TRUNCATED_WITHOUT_MATCH likewise stay listed untouched (visible in the listing,
+            // unswept) for a human to judge. Only a provably-whole embedded name (shorter than
+            // the budget, no present name carrying it as a strict prefix) with its destination
+            // missing is renamed back to that name.
             val disposition = commitBackupDisposition(entry.name, present)
             val destName = disposition?.destName
             if (disposition == null || entry.isDirectory ||
@@ -20340,7 +20517,11 @@ class AppViewModel @JvmOverloads constructor(
                 continue
             }
             try {
-                client.rename(joinPath(dir, entry.name), joinPath(dir, destName), false)
+                client.rename(
+                    joinPath(dir, entry.encodedName ?: entry.name),
+                    joinPath(dir, plainSegmentFor(client, destName)),
+                    false,
+                )
                 recovered += entry.copy(name = destName)
                 present += destName
             } catch (e: CancellationException) {
@@ -20416,7 +20597,13 @@ class AppViewModel @JvmOverloads constructor(
             val childSrc = joinPath(srcPath, entry.encodedName ?: entry.name)
             val childDest = joinPath(
                 destPath,
-                if (dest.pathSegmentsAreEncoded) entry.encodedName ?: entry.name else entry.name,
+                // No encodedName (the source listing carried none): the entry name is plain
+                // provenance, so its literal % is escaped for an encoded destination.
+                if (dest.pathSegmentsAreEncoded) {
+                    entry.encodedName ?: escapePercentForEncodedSegment(entry.name)
+                } else {
+                    entry.name
+                },
             )
             // A link-to-folder is reported and skipped (never descended into, never recreated);
             // a link-to-file falls through to the file copy below with the followed size.
@@ -20567,7 +20754,11 @@ class AppViewModel @JvmOverloads constructor(
                         val srcChild = joinPath(srcPath, entry.encodedName ?: entry.name)
                         val destChild = joinPath(
                             destPath,
-                            if (dest.pathSegmentsAreEncoded) destEntry.encodedName ?: entry.name else entry.name,
+                            if (dest.pathSegmentsAreEncoded) {
+                                destEntry.encodedName ?: escapePercentForEncodedSegment(entry.name)
+                            } else {
+                                entry.name
+                            },
                         )
                         count += countNestedCollecting(
                             src, srcChild,
@@ -22605,6 +22796,7 @@ class AppViewModel @JvmOverloads constructor(
                     srv?.let { host -> { sftpClientFor(host) } }
                 var reported = expected
                 var mismatchDetail: String? = null
+                var confirmationNote: String = ""
                 val confirmed: Boolean? = if (sudo && srv != null) {
                     // SFTP put can't write a protected path. Put a temp copy in a writable dir,
                     // verify it complete, then let root stage-then-commit it beside the destination
@@ -22708,7 +22900,7 @@ class AppViewModel @JvmOverloads constructor(
                     sftpError = "Save could not be confirmed: the destination could not be read back for comparison. " +
                         "Your edits are kept here — try saving again."
                 } else if (confirmed) {
-                    sftpStatus = "Saved \"${file.name}\"$tag — $expected bytes confirmed on remote"
+                    sftpStatus = "Saved \"${file.name}\"$tag — $expected bytes confirmed on remote$confirmationNote"
                     onSaved()
                 } else {
                     sftpError = "Save not confirmed: ${mismatchDetail ?: "remote shows $reported bytes, expected $expected"}. " +
@@ -26705,7 +26897,7 @@ class AppViewModel @JvmOverloads constructor(
      * not already pinned before), keep every pin now in the store — in particular pins a user
      * verified while the restore was running, which a wholesale [SshHostKeyTrust.replaceEntries]
      * of the pre-restore snapshot wiped — and re-add any pre-restore pin that has gone missing.
-     * Crash logs need no such care: their apply already merges by timestamp.
+     * Crash logs get the same care in [compensateCrashLogsAfterFailedRestore].
      */
     private fun compensateKnownHostsAfterFailedRestore(
         before: Map<String, String>,
@@ -26812,7 +27004,7 @@ class AppViewModel @JvmOverloads constructor(
         var importedScripts = 0
         var automationConfigLines: List<String> = emptyList()
         var restoredDevices = RestoredDevices()
-        var scriptIdsByKey: Map<Pair<String, String>, Int> = emptyMap()
+        var scriptIdsByKey: MutableMap<Pair<String, String>, Int> = mutableMapOf()
         var ruleIdMap = mutableMapOf<Int, Int>()
         var importedRules = 0
         var activeAlertIdMap = mutableMapOf<Int, Int>()
@@ -26843,6 +27035,7 @@ class AppViewModel @JvmOverloads constructor(
         var dedupedGrantLabels: List<String> = emptyList()
         var droppedGrantDescriptions: List<String> = emptyList()
         var assistantUnmappedHosts = 0
+        var omittedUnboundScheduleNames: List<String> = emptyList()
     }
 
     private fun serverSelected(state: BackupRestoreTxnState, o: org.json.JSONObject, index: Int): Boolean {
@@ -26974,6 +27167,7 @@ class AppViewModel @JvmOverloads constructor(
         val dedupedGrantLabels = state.dedupedGrantLabels
         val droppedGrantDescriptions = state.droppedGrantDescriptions
         val assistantUnmappedHosts = state.assistantUnmappedHosts
+        val omittedUnboundScheduleNames = state.omittedUnboundScheduleNames
         val skippedExistingKeys = state.skippedExistingKeys
         val skippedDivergentProfiles = state.skippedDivergentProfiles
         val skippedExistingScripts = state.skippedExistingScripts
@@ -27024,6 +27218,12 @@ class AppViewModel @JvmOverloads constructor(
                 add(
                     "The AI assistant's token refers to $assistantUnmappedHosts host(s) " +
                         "that were not restored, so they were left out",
+                )
+            }
+            if (omittedUnboundScheduleNames.isNotEmpty()) {
+                add(
+                    "Fleet schedule(s) not restored because their script was not restored: " +
+                        omittedUnboundScheduleNames.joinToString(", "),
                 )
             }
         }.joinToString(". ").let { if (it.isEmpty()) "" else " $it." }
@@ -27433,14 +27633,24 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun restoreBackupScripts(root: org.json.JSONObject, closedSelection: BackupSelection, state: BackupRestoreTxnState) {
         // Quick scripts (dedup by category + name). The same name with a different
         // command is skipped and named below; an identical script is a silent skip.
+        // This phone may hold DUPLICATE rows for one (category, name) — same name,
+        // different commands — so candidates are kept as a list and the divergence
+        // test may not collapse them to one arbitrary row (associateBy last-wins):
+        // the binding a rule, runbook, grant or schedule gets is recorded HERE,
+        // during this loop, as the row whose command matched the backup's (or the
+        // row this loop inserted), never recomputed later by lowest id, which can
+        // pick the wrong duplicate and run it unattended.
         val existingScriptsByKey = repository.getAllScripts()
-            .associateBy { it.category to it.name }
+            .groupBy { it.category to it.name }
+            .mapValues { (_, same) -> same.toMutableList() }
             .toMutableMap()
+        val knownScriptIds = existingScriptsByKey.values.flatten().mapTo(mutableSetOf()) { it.id }
+        state.scriptIdsByKey = mutableMapOf()
         state.skippedExistingScripts = mutableListOf<String>()
-        // (category, name) keys whose backup script was skipped for a different
-        // command already saved here: binding a rule, runbook, grant or schedule
-        // to that local script would silently point it at a script the backup
-        // never named, so restoredScriptId refuses these keys below.
+        // (category, name) keys whose backup script matched no saved command:
+        // binding a rule, runbook, grant or schedule to a local script would
+        // silently point it at a script the backup never named, so
+        // restoredScriptId refuses these keys below.
         state.divergentScriptKeys = mutableSetOf<Pair<String, String>>()
         val scriptArr = root.optJSONArray("quickScripts") ?: org.json.JSONArray()
         state.importedScripts = 0
@@ -27450,15 +27660,19 @@ class AppViewModel @JvmOverloads constructor(
             val category = o.optString("category", "General").ifBlank { "General" }
             val scriptKey = category to name
             if (name.isBlank()) continue
-            val existingScript = existingScriptsByKey[scriptKey]
-            if (existingScript != null) {
-                if (existingScript.command != o.optString("command")) {
-                    state.divergentScriptKeys.add(scriptKey)
-                    state.skippedExistingScripts.add(
-                        "Skipped script \"$name\": a script with this name but a different " +
-                            "command is already saved here, and is unchanged.",
-                    )
-                }
+            val candidates = existingScriptsByKey[scriptKey].orEmpty()
+            val matching = candidates.firstOrNull { it.command == o.optString("command") }
+            if (matching != null) {
+                state.scriptIdsByKey[scriptKey] = matching.id
+                continue
+            }
+            if (candidates.isNotEmpty()) {
+                state.divergentScriptKeys.add(scriptKey)
+                state.scriptIdsByKey.remove(scriptKey)
+                state.skippedExistingScripts.add(
+                    "Skipped script \"$name\": a script with this name but a different " +
+                        "command is already saved here, and is unchanged.",
+                )
                 continue
             }
             val insertedScript = QuickScriptEntity(
@@ -27473,7 +27687,14 @@ class AppViewModel @JvmOverloads constructor(
                 presetKey = o.optString("presetKey", "").ifBlank { null },
             )
             repository.insertScript(insertedScript)
-            existingScriptsByKey[scriptKey] = insertedScript
+            // The inserted row's id, recorded now: the one row this insert added
+            // (insertScript reports no id), so later sections bind to it directly.
+            val insertedRow = repository.getAllScripts().firstOrNull {
+                it.id !in knownScriptIds && it.category == category && it.name == name
+            } ?: insertedScript
+            knownScriptIds += insertedRow.id
+            existingScriptsByKey.getOrPut(scriptKey) { mutableListOf() } += insertedRow
+            if (insertedRow.id > 0) state.scriptIdsByKey[scriptKey] = insertedRow.id
             state.importedScripts++
         }
     }
@@ -27488,9 +27709,9 @@ class AppViewModel @JvmOverloads constructor(
         val ruleArr = root.optJSONArray("alertRules") ?: org.json.JSONArray()
         state.ruleIdMap = mutableMapOf<Int, Int>()
         // A rule names its scripts by category and name (see buildBackupJson); the
-        // scripts above are restored first, so look them up on this device now.
-        state.scriptIdsByKey = repository.getAllScripts()
-            .groupBy { it.category to it.name }.mapValues { (_, same) -> same.minOf { it.id } }
+        // bindings were recorded during the script loop above, by matching command,
+        // never recomputed here by lowest id (which picks the wrong duplicate when
+        // this phone holds same-name scripts with different commands).
         state.importedRules = 0
         for (i in 0 until if (closedSelection.alertRules) ruleArr.length() else 0) {
             val o = ruleArr.getJSONObject(i)
@@ -27955,13 +28176,16 @@ class AppViewModel @JvmOverloads constructor(
         }
 
         // Fleet's schedules, paused like automation; the phone's own schedule of a name wins.
+        // One whose script bound to nothing is left out and named in the report.
         if (closedSelection.automation) {
-            BackupFleetSchedules.restore(
+            val (schedules, omitted) = BackupFleetSchedules.restoreWithOmitted(
                 root.optJSONArray("fleetSchedules"),
                 { restoredScriptId(state, it) },
                 state.serverIdMap,
                 repository.fleetSchedules().map { it.name },
-            ).forEach { repository.saveFleetSchedule(it) }
+            )
+            state.omittedUnboundScheduleNames = omitted
+            schedules.forEach { repository.saveFleetSchedule(it) }
         }
     }
 
@@ -28006,8 +28230,11 @@ class AppViewModel @JvmOverloads constructor(
                         val root = org.json.JSONObject(plain)
                         validateBackupRoot(root)
                         val knownHostsBefore = SshHostKeyTrust.exportEntries()
-                        backupRestoreKnownHostsGate()
+                        // Both snapshots are the pre-restore state, taken before the gate
+                        // below: an entry recorded while the restore runs is a concurrent
+                        // extra, never part of either snapshot a failed apply compensates to.
                         val crashLogsBefore = CrashLog.all(getApplication())
+                        backupRestoreKnownHostsGate()
                         // The two stores outside the database, applied only after the commit below:
                         // writing them inside the transaction meant a process death before the commit
                         // left their files applied with the database rolled back (orphan pins for
