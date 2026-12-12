@@ -436,8 +436,10 @@ class HostCheckAlertsRobolectricTest {
 
     /**
      * An Image Updates rule counts the images whose registry digest the host never pulled, and the
-     * registries are asked once however often the host is polled; Containers → Images then shows
-     * that same check, and its button asks again only after 10 minutes.
+     * registries are asked once however often the host is polled (the rule path reuses a check up
+     * to 6 hours old). Containers → Images then shows that same check, but its button is a deliberate
+     * tap: it always asks again, however fresh the report is — the busy state while one runs is
+     * the only throttle.
      */
     @Test
     fun anImageWithANewerBuildOpensAnIncidentAndRegistriesAreAskedOnce() {
@@ -462,14 +464,47 @@ class HostCheckAlertsRobolectricTest {
                     delay(100)
                 }
             }
-            assertEquals("the registries were asked once", 1, host.registryChecks.get())
-            withContext(main) {
+            assertEquals("the rule check asked the registries once", 1, host.registryChecks.get())
+
+            // A manual tap is deliberate, so it forces a fresh check even though the rule's
+            // report is seconds old; a second tap, once the first has finished (the busy
+            // state is the only throttle), forces another.
+            val ruleCheckedAt = withContext(main) {
                 model.selectedServerId = hostId
                 assertEquals(1, model.imageUpdateReports.getValue(hostId).updates.size)
-                model.checkImageUpdates()
+                model.imageUpdateReports.getValue(hostId).checkedAt
             }
-            delay(500)
-            assertEquals("a check minutes old is not repeated", 1, host.registryChecks.get())
+            withContext(main) { model.checkImageUpdates() }
+            waitWhileOnMain(main, 15_000) {
+                model.imageUpdateReports[hostId]?.checkedAt == ruleCheckedAt || hostId in model.imageUpdatesChecking
+            }
+            val firstManualCheckedAt = withContext(main) {
+                assertEquals(1, model.imageUpdateReports.getValue(hostId).updates.size)
+                model.imageUpdateReports.getValue(hostId).checkedAt
+            }
+            assertEquals("a manual check always re-asks", 2, host.registryChecks.get())
+            assertTrue("the manual check replaced the rule's report", firstManualCheckedAt > ruleCheckedAt)
+
+            // Let the clock tick past that timestamp, so the next check's is strictly later.
+            delay(100)
+            withContext(main) { model.checkImageUpdates() }
+            waitWhileOnMain(main, 15_000) {
+                model.imageUpdateReports[hostId]?.checkedAt == firstManualCheckedAt || hostId in model.imageUpdatesChecking
+            }
+            val secondManualCheckedAt = withContext(main) { model.imageUpdateReports.getValue(hostId).checkedAt }
+            assertEquals("a second manual check re-asks again", 3, host.registryChecks.get())
+            assertTrue("the second manual check advanced the report", secondManualCheckedAt > firstManualCheckedAt)
+
+            // The automatic rule path still reuses that fresh report: polling the host again
+            // within its interval asks nothing more.
+            val polledAfterManual = host.metricsRuns.get()
+            withTimeout(15_000) {
+                while (host.metricsRuns.get() < polledAfterManual + 6) {
+                    withContext(main) { model.refreshServer(hostId) }
+                    delay(100)
+                }
+            }
+            assertEquals("the rule check reuses the fresh report within its interval", 3, host.registryChecks.get())
         }
     }
 
