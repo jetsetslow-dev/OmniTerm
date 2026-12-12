@@ -10,6 +10,7 @@ import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
+import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.FleetRunEntity
 import com.jetsetslow.omniterm.data.FleetRunHistory
@@ -19,9 +20,11 @@ import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.SshKeyEntity
 import com.jetsetslow.omniterm.data.StackRegistryEntity
 import com.jetsetslow.omniterm.data.UseOutcome
 import com.jetsetslow.omniterm.data.mcp.McpSettings
+import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BackupContents
 import com.jetsetslow.omniterm.ui.BackupHistory
@@ -425,6 +428,125 @@ class HistoryBackupRobolectricTest {
         assertTrue(backupTooLargeToRestore(json, envelope(20), encrypted = true, maxInputChars = 1_000, maxPlainBytes = 100, maxCiphertextBytes = 12) != null)
     }
 
+    @Test
+    fun wrongPassphraseRestoreChangesNothing() = withModel { model, main, repo, db ->
+        repo.insertServer(host("web"))
+        SshHostKeyTrust.replaceEntries(mapOf("web.lan|ssh-ed25519" to "AAAAbefore"))
+        val knownHostsBefore = SshHostKeyTrust.exportEntries()
+        val backup = export(model, main, BackupSelection())
+        val serversBefore = repo.getAllServers().map { it.name to it.host }
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "a-wrong-passphrase")
+        assertFalse(message, ok)
+        assertTrue(message, message.contains("Wrong passphrase"))
+        assertEquals(serversBefore, repo.getAllServers().map { it.name to it.host })
+        assertEquals(knownHostsBefore, SshHostKeyTrust.exportEntries())
+    }
+
+    @Test
+    fun truncatedBackupIsRefused() = withModel { model, main, repo, db ->
+        repo.insertServer(host("web"))
+        val backup = export(model, main, BackupSelection())
+
+        val (ok, message) = restoreResult(model, main, backup.dropLast(24), BackupSelection())
+        assertFalse(message, ok)
+        assertTrue(message, message.contains("incomplete"))
+        assertEquals(listOf("web"), repo.getAllServers().map { it.name })
+    }
+
+    @Test
+    fun newerSchemaIsRefused() = withModel { model, main, repo, db ->
+        val backup = JSONObject()
+            .put("format", "omniterm-backup")
+            .put("schema", 6)
+            .put("servers", JSONArray())
+            .toString()
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "")
+        assertFalse(message, ok)
+        assertTrue(message, message.contains("newer"))
+        assertTrue(repo.getAllServers().isEmpty())
+    }
+
+    /**
+     * A restore that fails after importing pinned host keys (here: a script entry that is not
+     * an object, failing in the scripts step that follows the host-key import) rolls the
+     * database back and compensates the external trust store, so neither keeps half the restore.
+     */
+    @Test
+    fun failedRestoreAfterKnownHostsImportCompensatesKnownHosts() = withModel { model, main, repo, db ->
+        SshHostKeyTrust.replaceEntries(mapOf("other.lan|ssh-ed25519" to "AAAAbefore"))
+        val knownHostsBefore = SshHostKeyTrust.exportEntries()
+        val backup = JSONObject()
+            .put("format", "omniterm-backup")
+            .put("schema", 5)
+            .put("servers", JSONArray().put(JSONObject()
+                .put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                .put("username", "admin").put("authType", "password")))
+            .put("knownHosts", JSONObject().put("web.lan|ssh-ed25519", "AAAAafter"))
+            .put("quickScripts", JSONArray().put("bogus"))
+            .toString()
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "")
+        assertFalse(message, ok)
+        assertEquals(emptyList<String>(), repo.getAllServers().map { it.name })
+        assertEquals(knownHostsBefore, SshHostKeyTrust.exportEntries())
+    }
+
+    @Test
+    fun keysForUnpickedHostsAreReportedSkipped() = withModel { model, main, repo, db ->
+        val pickedProfile = repo.insertProfile(
+            CredentialProfileEntity(profileName = "picked-profile", username = "admin", authType = "password", password = "pw-picked"),
+        ).toInt()
+        val unpickedProfile = repo.insertProfile(
+            CredentialProfileEntity(profileName = "unpicked-profile", username = "admin", authType = "password", password = "pw-unpicked"),
+        ).toInt()
+        repo.insertKey(SshKeyEntity(alias = "picked-key", keyType = "ED25519", privateKey = "picked-private", publicKey = "picked-public", fingerprint = "SHA256:picked"))
+        repo.insertKey(SshKeyEntity(alias = "unpicked-key", keyType = "ED25519", privateKey = "unpicked-private", publicKey = "unpicked-public", fingerprint = "SHA256:unpicked"))
+        val picked = repo.insertServer(
+            host("picked").copy(authType = "profile", authProfileId = pickedProfile, authKeyAlias = "picked-key"),
+        ).toInt()
+        repo.insertServer(
+            host("unpicked").copy(authType = "profile", authProfileId = unpickedProfile, authKeyAlias = "unpicked-key"),
+        )
+        val backup = export(model, main, BackupSelection())
+
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        val (ok, message) = restoreResult(
+            model, main, backup, BackupSelection(), selectedBackupServerIds = setOf(picked),
+        )
+        assertTrue(message, ok)
+        assertEquals(listOf("picked"), repo.getAllServers().map { it.name })
+        assertEquals(listOf("picked-key"), repo.getAllKeys().map { it.alias })
+        assertEquals(listOf("picked-profile"), repo.getAllProfiles().map { it.profileName })
+        assertTrue(message, message.contains("Skipped 1 key(s) not used by any restored host or share (unpicked-key)"))
+        assertTrue(message, message.contains("1 profile(s) not used by any restored host or share (unpicked-profile)"))
+    }
+
+    @Test
+    fun secondExportWhileRunningCallsBackWithFailure() = withModel { model, main, repo, db ->
+        repo.insertServer(host("web"))
+        val firstUri = Uri.parse("content://backup-fixture/second-export-first-${System.nanoTime()}.json")
+        val secondUri = Uri.parse("content://backup-fixture/second-export-second-${System.nanoTime()}.json")
+        shadowOf(application.contentResolver).registerOutputStream(firstUri, ByteArrayOutputStream())
+        shadowOf(application.contentResolver).registerOutputStream(secondUri, ByteArrayOutputStream())
+        val first = CompletableDeferred<Pair<Boolean, String>>()
+        val second = CompletableDeferred<Pair<Boolean, String>>()
+        // Both calls run back-to-back on the main dispatcher: the first sets the running
+        // flag synchronously, and its coroutine cannot run until this block yields the
+        // main thread — so the second call deterministically meets an export in flight.
+        withContext(main) {
+            model.exportBackup(firstUri, PASSPHRASE, application, BackupSelection()) { ok, message -> first.complete(ok to message) }
+            model.exportBackup(secondUri, PASSPHRASE, application, BackupSelection()) { ok, message -> second.complete(ok to message) }
+        }
+        val (secondOk, secondMessage) = withTimeout(20_000) { second.await() }
+        val (firstOk, firstMessage) = withTimeout(20_000) { first.await() }
+        assertTrue(firstMessage, firstOk)
+        assertFalse(secondMessage, secondOk)
+        assertTrue(secondMessage, secondMessage.contains("already running"))
+        waitWhileOnMain(main) { model.backupExportRunning }
+    }
+
     private suspend fun export(model: AppViewModel, main: CoroutineDispatcher, selection: BackupSelection): String {
         val uri = Uri.parse("content://backup-fixture/history-${System.nanoTime()}.json")
         val bytes = ByteArrayOutputStream()
@@ -444,12 +566,29 @@ class HistoryBackupRobolectricTest {
     }
 
     private suspend fun restore(model: AppViewModel, main: CoroutineDispatcher, backup: String, selection: BackupSelection): String {
-        val done = CompletableDeferred<Pair<Boolean, String>>()
-        withContext(main) { model.restoreEncryptedBackup(backup, PASSPHRASE, selection) { ok, message -> done.complete(ok to message) } }
-        val (ok, message) = withTimeout(20_000) { done.await() }
+        val (ok, message) = restoreResult(model, main, backup, selection)
         assertTrue(message, ok)
-        waitWhileOnMain(main) { model.backupRestoreRunning }
         return message
+    }
+
+    /** A restore's raw (success, message), for the refusals the success helper above cannot want. */
+    private suspend fun restoreResult(
+        model: AppViewModel,
+        main: CoroutineDispatcher,
+        backup: String,
+        selection: BackupSelection,
+        passphrase: String = PASSPHRASE,
+        selectedBackupServerIds: Set<Int>? = null,
+    ): Pair<Boolean, String> {
+        val done = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            model.restoreEncryptedBackup(backup, passphrase, selection, selectedBackupServerIds) { ok, message ->
+                done.complete(ok to message)
+            }
+        }
+        val result = withTimeout(20_000) { done.await() }
+        waitWhileOnMain(main) { model.backupRestoreRunning }
+        return result
     }
 
     private fun withModel(block: suspend (AppViewModel, CoroutineDispatcher, AppRepository, AppDatabase) -> Unit) = runBlocking {

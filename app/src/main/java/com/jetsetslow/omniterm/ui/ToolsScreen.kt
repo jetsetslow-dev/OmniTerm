@@ -3750,11 +3750,15 @@ fun BackupToolView(viewModel: AppViewModel) {
 
                     BackupSelectionFeedback(viewModel)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Export and restore are mutually exclusive (one mutex in the view
+                        // model): neither button starts while either operation runs, and the
+                        // busy row below names the one in flight.
                         Button(
                             onClick = {
                                 pendingExportSelection = exportSelection
                                 showExportSelectionDialog = true
                             },
+                            enabled = !viewModel.backupExportRunning && !viewModel.backupRestoreRunning,
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Filled.CloudUpload, contentDescription = stringResource(R.string.backup))
@@ -3766,7 +3770,7 @@ fun BackupToolView(viewModel: AppViewModel) {
                             onClick = {
                                 importBackupLauncher.launchOrTell(arrayOf("application/json", "*/*"), context)
                             },
-                            enabled = !importReading && !importInspecting && !viewModel.backupRestoreRunning,
+                            enabled = !importReading && !importInspecting && !viewModel.backupExportRunning && !viewModel.backupRestoreRunning,
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
                         ) {

@@ -2266,7 +2266,11 @@ class AppViewModel @JvmOverloads constructor(
     private val shareClientDialLock = Mutex()
     /** Invalidates a client that finishes dialing after its browser was closed or switched. */
     private var shareBrowserGeneration = 0L
-    /** Snapshot/transaction/compensation must be single-flight across restore requests. */
+    /**
+     * Snapshot/transaction/compensation must be single-flight across restore requests, and an
+     * export must never read while a restore commits (or the reverse): both take this mutex.
+     * Lock order where restore also takes alertStateMutex: this mutex first (see restore).
+     */
     private val backupRestoreMutex = Mutex()
     private var shareJob: Job? = null
     private var networkShareAvailabilityJob: Job? = null
@@ -19040,6 +19044,66 @@ class AppViewModel @JvmOverloads constructor(
         return importedProxmox
     }
 
+    /**
+     * Restores a backup's alert history (re-pointed at this phone's hosts, keeping the newest
+     * [alertHistoryLimit] afterwards) and returns how many rows were added. Extracted from the
+     * restore lambda, which is at the JVM's method-size limit.
+     */
+    private suspend fun restoreAlertHistory(
+        root: org.json.JSONObject,
+        serverIdMap: Map<Int, Int>,
+        deviceSubjects: Map<Int, Int>,
+        activeAlertIdMap: Map<Int, Int>,
+    ): Int {
+        val historyArr = root.optJSONArray("alertHistory") ?: org.json.JSONArray()
+        val existingHistory = repository.getAlertHistory()
+        val usedHistoryActiveIds = existingHistory.mapTo(mutableSetOf()) { it.activeAlertId }
+        val existingHistoryKeys = existingHistory.mapTo(mutableSetOf()) {
+            "${it.serverId}|${it.metricName}|${it.triggeredTime}|${it.historyTime}|${it.status}"
+        }
+        var nextSyntheticActiveId = -1
+        fun allocateHistoryActiveId(preferred: Int?): Int {
+            if (preferred != null && preferred !in usedHistoryActiveIds) {
+                usedHistoryActiveIds.add(preferred)
+                return preferred
+            }
+            while (nextSyntheticActiveId in usedHistoryActiveIds) nextSyntheticActiveId--
+            return nextSyntheticActiveId.also { usedHistoryActiveIds.add(it); nextSyntheticActiveId-- }
+        }
+        var importedHistory = 0
+        for (i in 0 until historyArr.length()) {
+            val o = historyArr.getJSONObject(i)
+            val mappedServerId = remapBackupServerId(o.optInt("serverId", 0), serverIdMap, deviceSubjects) ?: continue
+            val historyTime = o.optLong("historyTime", System.currentTimeMillis())
+            val triggeredTime = o.optLong("triggeredTime", historyTime)
+            val metricName = o.optString("metricName")
+            val status = o.optString("status", "acknowledged")
+            val historyKey = "$mappedServerId|$metricName|$triggeredTime|$historyTime|$status"
+            if (historyKey in existingHistoryKeys) continue
+            val sourceActiveId = o.optInt("activeAlertId", 0)
+            repository.insertAlertHistory(
+                AlertHistoryEntity(
+                    activeAlertId = allocateHistoryActiveId(activeAlertIdMap[sourceActiveId]),
+                    serverId = mappedServerId,
+                    serverName = repository.getServerById(mappedServerId)?.name ?: o.optString("serverName", "server"),
+                    metricName = metricName,
+                    currentValue = o.optDouble("currentValue", 0.0).toFloat(),
+                    thresholdValue = o.optDouble("thresholdValue", 0.0).toFloat(),
+                    severity = o.optString("severity", "WARNING"),
+                    triggeredTime = triggeredTime,
+                    historyTime = historyTime,
+                    status = status,
+                    pausedAt = o.optLong("pausedAt", 0L),
+                    resumedAt = o.optLong("resumedAt", 0L),
+                )
+            )
+            existingHistoryKeys.add(historyKey)
+            importedHistory++
+        }
+        repository.pruneAlertHistoryPerServer(alertHistoryLimit)
+        return importedHistory
+    }
+
     private fun backupContents(root: org.json.JSONObject): BackupContents {
         val settingsObj = root.optJSONObject("settings")
         return BackupContents(
@@ -19137,7 +19201,12 @@ class AppViewModel @JvmOverloads constructor(
             onResult(false, "Passphrase must be at least $BACKUP_PASSPHRASE_MIN_LENGTH characters for backups.")
             return
         }
-        if (backupExportRunning) return
+        // Fail fast, through the callback: returning silently here stranded the caller's
+        // pending passphrase in Compose state, with no visible reason nothing was written.
+        if (backupExportRunning) {
+            onResult(false, "A backup export is already running. Wait for it to finish and try again.")
+            return
+        }
         backupExportRunning = true
         safeScope.launch {
             val operationId = "backup-export-${UUID.randomUUID()}"
@@ -19150,6 +19219,13 @@ class AppViewModel @JvmOverloads constructor(
             var operationSucceeded = false
             var outcome = false to "Export failed."
             try {
+                // backupRestoreMutex for the whole read+build+write: a restore cannot commit
+                // underneath these reads, so the file is one snapshot rather than sections
+                // from different moments. A second export never reaches here (the running
+                // flag above fails it fast); an export started during a restore waits here
+                // and then reads the restored state. Lock order: this mutex alone here, and
+                // before alertStateMutex in restore (see there) — never the reverse order.
+                backupRestoreMutex.withLock {
                 val srvs = repository.getAllServers()
                 val keys = repository.getAllKeys()
                 val profiles = repository.getAllProfiles()
@@ -19196,6 +19272,7 @@ class AppViewModel @JvmOverloads constructor(
                             history = history,
                             fleetTargetSets = repository.fleetTargetSets(),
                         )
+                        written = backupContents(org.json.JSONObject(json))
                         val payload = if (encrypted) encryptBackupJson(json, passphrase) else json
                         // A file the restore would refuse is no backup: say so instead of writing it.
                         tooLarge = backupTooLargeToRestore(json, payload, encrypted)
@@ -19225,12 +19302,14 @@ class AppViewModel @JvmOverloads constructor(
                     }
                 }
                 operationSucceeded = ok
+                val counts = written ?: BackupContents()
                 val historyCounts = listOfNotNull(
-                    history.fleetRuns.size.takeIf { it > 0 }?.let { "$it Fleet run(s)" },
-                    history.monitoring.count { it.serverId in serverIdsForCount }.takeIf { it > 0 }?.let { "$it monitoring point(s)" },
-                    history.assistantCalls.size.takeIf { it > 0 }?.let { "$it AI assistant call(s)" },
+                    counts.fleetRuns.takeIf { it > 0 }?.let { "$it Fleet run(s)" },
+                    counts.monitoringPoints.takeIf { it > 0 }?.let { "$it monitoring point(s)" },
+                    counts.assistantCalls.takeIf { it > 0 }?.let { "$it AI assistant call(s)" },
                 ).joinToString("") { ", $it" }
-                outcome = ok to if (ok) "$mode backup written: ${if (closedSelection.servers) srvs.size else 0} servers, ${if (closedSelection.sshKeys) keys.size else 0} keys, ${if (closedSelection.credentialProfiles) profiles.size else 0} profiles, ${if (closedSelection.scripts) scriptsForCount.size else 0} scripts, ${if (closedSelection.alertRules) rulesForCount else 0} rules, ${if (closedSelection.alertHistory) historyForCount else 0} alert history, ${if (closedSelection.wolTargets) wolTargets.size else 0} WoL, ${if (closedSelection.networkShares) networkShares.size else 0} shares, ${if (closedSelection.portForwards) portForwardsForCount else 0} tunnels, ${if (closedSelection.settings) settings.size else 0} settings$historyCounts.$timestampWarning" else tooLarge ?: "Export failed."
+                outcome = ok to if (ok) "$mode backup written: ${counts.servers} servers, ${counts.sshKeys} keys, ${counts.credentialProfiles} profiles, ${counts.scripts} scripts, ${counts.alertRules} rules, ${counts.alertHistory} alert history, ${counts.wolTargets} WoL, ${counts.networkShares} shares, ${counts.portForwards} tunnels, ${counts.settings} settings$historyCounts.$timestampWarning" else tooLarge ?: "Export failed."
+                } // backupRestoreMutex
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 outcome = false to "Could not export backup: ${e.message ?: "The saved configuration could not be read."}"
@@ -19279,6 +19358,15 @@ class AppViewModel @JvmOverloads constructor(
                         val knownHostsBefore = SshHostKeyTrust.exportEntries()
                         val crashLogsBefore = CrashLog.all(getApplication())
                         try {
+                        // Lock order: backupRestoreMutex (outer, above) before alertStateMutex
+                        // (here) — the only place both are taken, and no alertStateMutex
+                        // holder takes backupRestoreMutex, so the order cannot cycle.
+                        // Decrypt/parse/validate above ran under backupRestoreMutex only, so
+                        // alert evaluation was not paused for them; it pauses only for this
+                        // commit, so a probe completing now cannot act on half-restored
+                        // rules/hosts. Nothing in the transaction takes alertStateMutex
+                        // itself (Mutex is not reentrant).
+                        alertStateMutex.withLock {
                         repository.inTransaction {
                         fun serverSelected(o: org.json.JSONObject, index: Int): Boolean {
                             if (selectedBackupServerIds == null) return true
@@ -19718,53 +19806,13 @@ class AppViewModel @JvmOverloads constructor(
                             importedActiveAlerts++
                         }
 
-                        // Alert history (re-point serverId; keep newest N after import).
-                        val historyArr = root.optJSONArray("alertHistory") ?: org.json.JSONArray()
-                        val existingHistory = repository.getAlertHistory()
-                        val usedHistoryActiveIds = existingHistory.mapTo(mutableSetOf()) { it.activeAlertId }
-                        val existingHistoryKeys = existingHistory.mapTo(mutableSetOf()) {
-                            "${it.serverId}|${it.metricName}|${it.triggeredTime}|${it.historyTime}|${it.status}"
+                        // Alert history (in a function of its own: the restore lambda is at
+                        // the JVM's method-size limit, and the alert lock below added to it).
+                        val importedHistory = if (closedSelection.alertHistory) {
+                            restoreAlertHistory(root, serverIdMap, restoredDevices.subjects, activeAlertIdMap)
+                        } else {
+                            0
                         }
-                        var nextSyntheticActiveId = -1
-                        fun allocateHistoryActiveId(preferred: Int?): Int {
-                            if (preferred != null && preferred !in usedHistoryActiveIds) {
-                                usedHistoryActiveIds.add(preferred)
-                                return preferred
-                            }
-                            while (nextSyntheticActiveId in usedHistoryActiveIds) nextSyntheticActiveId--
-                            return nextSyntheticActiveId.also { usedHistoryActiveIds.add(it); nextSyntheticActiveId-- }
-                        }
-                        var importedHistory = 0
-                        for (i in 0 until if (closedSelection.alertHistory) historyArr.length() else 0) {
-                            val o = historyArr.getJSONObject(i)
-                            val mappedServerId = remapBackupServerId(o.optInt("serverId", 0), serverIdMap, restoredDevices.subjects) ?: continue
-                            val historyTime = o.optLong("historyTime", System.currentTimeMillis())
-                            val triggeredTime = o.optLong("triggeredTime", historyTime)
-                            val metricName = o.optString("metricName")
-                            val status = o.optString("status", "acknowledged")
-                            val historyKey = "$mappedServerId|$metricName|$triggeredTime|$historyTime|$status"
-                            if (historyKey in existingHistoryKeys) continue
-                            val sourceActiveId = o.optInt("activeAlertId", 0)
-                            repository.insertAlertHistory(
-                                AlertHistoryEntity(
-                                    activeAlertId = allocateHistoryActiveId(activeAlertIdMap[sourceActiveId]),
-                                    serverId = mappedServerId,
-                                    serverName = repository.getServerById(mappedServerId)?.name ?: o.optString("serverName", "server"),
-                                    metricName = metricName,
-                                    currentValue = o.optDouble("currentValue", 0.0).toFloat(),
-                                    thresholdValue = o.optDouble("thresholdValue", 0.0).toFloat(),
-                                    severity = o.optString("severity", "WARNING"),
-                                    triggeredTime = triggeredTime,
-                                    historyTime = historyTime,
-                                    status = status,
-                                    pausedAt = o.optLong("pausedAt", 0L),
-                                    resumedAt = o.optLong("resumedAt", 0L),
-                                )
-                            )
-                            existingHistoryKeys.add(historyKey)
-                            importedHistory++
-                        }
-                        if (closedSelection.alertHistory) repository.pruneAlertHistoryPerServer(alertHistoryLimit)
 
                         // Wake-on-LAN targets (dedup by MAC).
                         val existingWol = repository.getAllWolTargets().map { it.macAddress.lowercase() }.toMutableSet()
