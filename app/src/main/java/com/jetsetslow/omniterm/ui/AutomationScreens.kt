@@ -15,9 +15,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -135,6 +134,38 @@ private fun ControlHostPicker(
     }
 }
 
+/** One secondary action in a playbook/terraform card's overflow menu. */
+private data class AutomationCardAction(
+    val label: String,
+    val testTag: String? = null,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)
+
+/** The ⋮ menu holding a card's secondary actions, so the row keeps name/host and the primary action only. */
+@Composable
+private fun AutomationCardOverflowMenu(actions: List<AutomationCardAction>, testTag: String) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }, modifier = Modifier.testTag(testTag)) {
+            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions))
+        }
+        OverflowDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            actions.forEach { action ->
+                DropdownMenuItem(
+                    text = { Text(action.label) },
+                    onClick = {
+                        open = false
+                        action.onClick()
+                    },
+                    enabled = action.enabled,
+                    modifier = action.testTag?.let { Modifier.testTag(it) } ?: Modifier,
+                )
+            }
+        }
+    }
+}
+
 /** Clears a stale control-host selection if that host was deleted while an editor is open. */
 @Composable
 private fun ClearStaleControlHostSelection(hosts: List<ServerEntity>, controlHostId: Int?, onClear: () -> Unit) {
@@ -217,18 +248,30 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                                 enabled = !viewModel.automationBusy,
                                 modifier = Modifier.testTag("automation.playbook.run.${playbook.id}"),
                             ) { Text(stringResource(R.string.automation_run)) }
-                            TextButton(
-                                onClick = { confirmingRun = playbook to true },
-                                enabled = !viewModel.automationBusy,
-                                modifier = Modifier.testTag("automation.playbook.check.${playbook.id}"),
-                            ) { Text(stringResource(R.string.automation_check_mode)) }
-                            IconButton(onClick = {
-                                editing = playbook
-                                showEditor = true
-                            }) { Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit)) }
-                            IconButton(onClick = { pendingDelete = playbook }) {
-                                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete))
-                            }
+                            AutomationCardOverflowMenu(
+                                testTag = "automation.playbook.actions.${playbook.id}",
+                                actions = listOf(
+                                    AutomationCardAction(
+                                        label = stringResource(R.string.automation_check_mode),
+                                        testTag = "automation.playbook.check.${playbook.id}",
+                                        enabled = !viewModel.automationBusy,
+                                        onClick = { confirmingRun = playbook to true },
+                                    ),
+                                    AutomationCardAction(
+                                        label = stringResource(R.string.edit),
+                                        testTag = "automation.playbook.edit.${playbook.id}",
+                                        onClick = {
+                                            editing = playbook
+                                            showEditor = true
+                                        },
+                                    ),
+                                    AutomationCardAction(
+                                        label = stringResource(R.string.delete),
+                                        testTag = "automation.playbook.delete.${playbook.id}",
+                                        onClick = { pendingDelete = playbook },
+                                    ),
+                                ),
+                            )
                         }
                     }
                 }
@@ -272,6 +315,7 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                                 .onFailure { viewModel.appendAutomationOutput("\n" + (it.message ?: "Run failed")) }
                         }
                     },
+                    enabled = targetCount > 0,
                     modifier = Modifier.testTag("automation.playbook.run.confirm"),
                 ) { Text(stringResource(R.string.automation_run)) }
             },
@@ -322,6 +366,7 @@ private fun AnsiblePlaybookEditorDialog(
     var rawText by remember(initial) { mutableStateOf(initial?.rawYaml ?: "") }
     var rawMode by remember(initial) { mutableStateOf(initial?.id?.let { parsed?.complete == false } ?: false) }
     var parseNote by remember(initial) { mutableStateOf(parsed?.complete == false) }
+    var pickingGroup by remember { mutableStateOf(false) }
 
     fun currentForm() = PlaybookForm(name, group, become, becomeUser, tasks.toList())
     val dirty = remember(name, controlHostId, group, become, becomeUser, tasks.toList(), rawText, rawMode) {
@@ -363,14 +408,44 @@ private fun AnsiblePlaybookEditorDialog(
                 AutomationNameField(name, { name = it }, "automation.playbook.name", enabled = !rawMode)
                 Text(stringResource(R.string.automation_control_host), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 ControlHostPicker(hosts, controlHostId, { controlHostId = it.id }, "automation.playbook.control")
-                OutlinedTextField(
-                    value = group,
-                    onValueChange = { group = it },
-                    label = { Text(stringResource(R.string.automation_target_group)) },
-                    singleLine = true,
-                    enabled = !rawMode,
-                    modifier = Modifier.fillMaxWidth().testTag("automation.playbook.group"),
-                )
+                Text(stringResource(R.string.automation_target_group), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Box {
+                    OutlinedButton(
+                        onClick = { pickingGroup = true },
+                        enabled = !rawMode,
+                        modifier = Modifier.fillMaxWidth().testTag("automation.playbook.group"),
+                    ) {
+                        Text(
+                            group.ifBlank { stringResource(R.string.automation_all_fleet_hosts) },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null)
+                    }
+                    OverflowDropdownMenu(expanded = pickingGroup && !rawMode, onDismissRequest = { pickingGroup = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.automation_all_fleet_hosts)) },
+                            onClick = {
+                                group = ""
+                                pickingGroup = false
+                            },
+                        )
+                        val targetGroups = (
+                            hosts.mapNotNull { it.groupName?.takeIf { candidate -> candidate.isNotBlank() } } +
+                                listOfNotNull(group.takeIf { it.isNotBlank() })
+                            ).distinct().sorted()
+                        targetGroups.forEach { candidate ->
+                            DropdownMenuItem(
+                                text = { Text(candidate) },
+                                onClick = {
+                                    group = candidate
+                                    pickingGroup = false
+                                },
+                            )
+                        }
+                    }
+                }
                 Text(
                     stringResource(R.string.automation_target_group_hint),
                     fontSize = 11.sp,
@@ -511,7 +586,9 @@ private fun AutomationNamedStateFields(
     onFirst: (String) -> Unit,
     stateValue: String,
     onState: (String) -> Unit,
+    validStates: Set<String>,
 ) {
+    var pickingState by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = firstValue,
         onValueChange = onFirst,
@@ -519,13 +596,29 @@ private fun AutomationNamedStateFields(
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
-    OutlinedTextField(
-        value = stateValue,
-        onValueChange = onState,
-        label = { Text(stringResource(R.string.automation_task_state)) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
+    Text(stringResource(R.string.automation_task_state), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+    Box {
+        OutlinedButton(onClick = { pickingState = true }, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                stateValue.ifBlank { stringResource(R.string.automation_task_state) },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null)
+        }
+        OverflowDropdownMenu(expanded = pickingState, onDismissRequest = { pickingState = false }) {
+            validStates.forEach { candidate ->
+                DropdownMenuItem(
+                    text = { Text(candidate) },
+                    onClick = {
+                        onState(candidate)
+                        pickingState = false
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -613,6 +706,7 @@ private fun TaskEditorRow(task: AnsibleTask, onChange: (AnsibleTask) -> Unit, on
                 onFirst = { onChange(task.copy(service = it)) },
                 stateValue = task.state,
                 onState = { onChange(task.copy(state = it)) },
+                validStates = SERVICE_STATES,
             )
             is AnsibleTask.PackageTask -> AutomationNamedStateFields(
                 firstValue = task.pkg,
@@ -620,6 +714,7 @@ private fun TaskEditorRow(task: AnsibleTask, onChange: (AnsibleTask) -> Unit, on
                 onFirst = { onChange(task.copy(pkg = it)) },
                 stateValue = task.state,
                 onState = { onChange(task.copy(state = it)) },
+                validStates = PACKAGE_STATES,
             )
         }
     }
@@ -709,18 +804,30 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                                 enabled = !viewModel.automationBusy,
                                 modifier = Modifier.testTag("automation.terraform.plan.${config.id}"),
                             ) { Text(stringResource(R.string.automation_plan)) }
-                            TextButton(
-                                onClick = { confirmingApply = config },
-                                enabled = !viewModel.automationBusy,
-                                modifier = Modifier.testTag("automation.terraform.apply.${config.id}"),
-                            ) { Text(stringResource(R.string.automation_apply)) }
-                            IconButton(onClick = {
-                                editing = config
-                                showEditor = true
-                            }) { Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit)) }
-                            IconButton(onClick = { pendingDelete = config }) {
-                                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete))
-                            }
+                            AutomationCardOverflowMenu(
+                                testTag = "automation.terraform.actions.${config.id}",
+                                actions = listOf(
+                                    AutomationCardAction(
+                                        label = stringResource(R.string.automation_apply),
+                                        testTag = "automation.terraform.apply.${config.id}",
+                                        enabled = !viewModel.automationBusy,
+                                        onClick = { confirmingApply = config },
+                                    ),
+                                    AutomationCardAction(
+                                        label = stringResource(R.string.edit),
+                                        testTag = "automation.terraform.edit.${config.id}",
+                                        onClick = {
+                                            editing = config
+                                            showEditor = true
+                                        },
+                                    ),
+                                    AutomationCardAction(
+                                        label = stringResource(R.string.delete),
+                                        testTag = "automation.terraform.delete.${config.id}",
+                                        onClick = { pendingDelete = config },
+                                    ),
+                                ),
+                            )
                         }
                     }
                 }

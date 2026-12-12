@@ -161,6 +161,7 @@
     <string name="automation_control_host">"Control host"</string>
     <string name="automation_pick_control_host">"Pick a control host"</string>
     <string name="automation_target_group">"Target group"</string>
+    <string name="automation_all_fleet_hosts">"All Fleet hosts"</string>
     <string name="automation_target_group_hint">"Blank targets every Fleet host. Hosts are reached from the control host, so tunnels/proxies that only this phone can use do not apply. Password sign-in needs sshpass on the control host, and each target's host key must already be pinned from this phone."</string>
     <string name="automation_become">"Run tasks with become (sudo)"</string>
     <string name="automation_become_user">"Become user"</string>
