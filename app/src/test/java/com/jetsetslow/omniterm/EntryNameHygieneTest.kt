@@ -41,4 +41,31 @@ class EntryNameHygieneTest {
         assertNull(entryNameError(""))
         assertNull(entryNameError("   "))
     }
+
+    @Test
+    fun `names over 255 utf-8 bytes are refused with the byte count, counted in bytes not chars`() {
+        // Exactly 255 bytes is the filesystem limit and stays valid.
+        val atLimit = "a".repeat(255)
+        assertTrue(isValidEntryName(atLimit))
+        assertNull(entryNameError(atLimit))
+
+        val overLimit = "a".repeat(256)
+        assertFalse(isValidEntryName(overLimit))
+        assertEquals(
+            "Names can't be longer than 255 bytes (this one is 256 bytes).",
+            entryNameError(overLimit),
+        )
+
+        // 128 CJK characters are 384 UTF-8 bytes: refused on bytes, with the byte count shown,
+        // even though the character count looks short.
+        val cjk = "你".repeat(128)
+        assertFalse(isValidEntryName(cjk))
+        assertEquals(
+            "Names can't be longer than 255 bytes (this one is 384 bytes).",
+            entryNameError(cjk),
+        )
+        // 85 CJK chars = 255 bytes exactly: valid.
+        assertTrue(isValidEntryName("你".repeat(85)))
+        assertNull(entryNameError("你".repeat(85)))
+    }
 }

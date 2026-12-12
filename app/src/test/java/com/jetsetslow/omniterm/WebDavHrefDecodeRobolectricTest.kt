@@ -24,6 +24,9 @@ class WebDavHrefDecodeRobolectricTest {
      * %20 is the space, %25 a literal percent, and %C3%A9 the two UTF-8 bytes of é. Decoding
      * with URLDecoder (form decoding) turned `a+b.txt` into `a b.txt`, so the listing showed —
      * and rename/delete/open acted on — the wrong name. The collection's own entry is filtered.
+     * Decoding is per segment: `%2F` stays inside its segment's name (`a%2Fb.txt` beside a
+     * plain `b.txt`), and a segment that is not valid UTF-8 (a Latin-1 href) keeps its raw
+     * encoded form instead of replacement characters.
      */
     @Test
     fun `propfind hrefs decode percent escapes only and keep plus literal`() {
@@ -40,6 +43,14 @@ class WebDavHrefDecodeRobolectricTest {
             response("/dav/a%20b.txt", collection = false, size = 2) +
             response("/dav/100%25.txt", collection = false, size = 3) +
             response("http://127.0.0.1/dav/caf%C3%A9", collection = false, size = 4) +
+            // %2F inside one segment is data, not a separator: whole-path decoding used to
+            // turn this entry into the nested path a/b.txt. Decoded per segment it is one
+            // entry named "a/b.txt", distinct from the plain b.txt beside it.
+            response("/dav/a%2Fb.txt", collection = false, size = 5) +
+            response("/dav/b.txt", collection = false, size = 6) +
+            // A Latin-1 href byte (0xE9 alone): strict UTF-8 refuses it, so the raw encoded
+            // segment is kept instead of U+FFFD replacement characters.
+            response("/dav/caf%E9.txt", collection = false, size = 7) +
             "</D:multistatus>"
         val xmlBytes = xml.toByteArray(Charsets.UTF_8)
 
@@ -82,7 +93,7 @@ class WebDavHrefDecodeRobolectricTest {
             val names = runBlocking { client.list("/dav") }.map { it.name }
             responder.join(5_000)
 
-            assertEquals(listOf("a+b.txt", "a b.txt", "100%.txt", "café"), names)
+            assertEquals(listOf("a+b.txt", "a b.txt", "100%.txt", "café", "a/b.txt", "b.txt", "caf%E9.txt"), names)
         }
     }
 }

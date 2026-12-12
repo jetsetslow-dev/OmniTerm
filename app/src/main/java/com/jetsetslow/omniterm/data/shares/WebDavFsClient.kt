@@ -6,6 +6,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.StringReader
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -205,8 +208,12 @@ class WebDavFsClient(
                     "getlastmodified" -> modified = parseHttpDate(parser.nextText().trim())
                 }
                 XmlPullParser.END_TAG -> if (tag == "response" && href.isNotBlank()) {
-                    val path = hrefToPath(href)
-                    entries.add(DavEntry(path, path.trimEnd('/').substringAfterLast('/'), isDir, size, modified))
+                    val segments = hrefSegments(href)
+                    val path = "/" + segments.joinToString("/")
+                    // The name is the last *segment*, not the text after the last '/': a segment
+                    // that contained %2F decodes to a '/' inside the name, and that slash must
+                    // not make the entry look like a nested child of a folder.
+                    entries.add(DavEntry(path, segments.lastOrNull().orEmpty(), isDir, size, modified))
                 }
             }
             event = parser.next()
@@ -214,38 +221,54 @@ class WebDavFsClient(
         return entries
     }
 
-    /** hrefs may be absolute URLs or server-relative, and are URL-encoded either way. */
-    private fun hrefToPath(href: String): String {
+    /**
+     * The decoded segments of [href]'s path: hrefs may be absolute URLs or server-relative, and
+     * are URL-encoded either way. Decoding is per segment, never over the whole path at once —
+     * a `%2F` inside a segment is data (a '/' *in that name*), not a separator, so whole-path
+     * decoding turned one flat entry `a%2Fb.txt` into the nested path `a/b.txt` and the listing
+     * then showed (and acted on) the wrong name — indistinguishable from a real folder `a`
+     * holding `b.txt`.
+     */
+    private fun hrefSegments(href: String): List<String> {
         val raw = if (href.startsWith("http://", true) || href.startsWith("https://", true)) {
             href.substringAfter("://").let { hostAndPath ->
                 val slash = hostAndPath.indexOf('/')
                 if (slash >= 0) hostAndPath.substring(slash) else "/"
             }
         } else href
-        return percentDecodePath(raw)
+        return raw.split('/').filter { it.isNotEmpty() }.map(::percentDecodeSegment)
     }
 
     /**
-     * Percent-decode a URL path (%XX bytes, read as UTF-8) without form decoding: in a path
-     * segment '+' is a literal plus, not a space — `URLDecoder.decode` would turn a file named
-     * `a+b.txt` into `a b.txt`, and the share would then open, rename and delete the wrong name.
-     * An invalid %XX escape is kept literally.
+     * Percent-decode one path segment (%XX bytes, read as strict UTF-8) without form decoding:
+     * in a segment '+' is a literal plus, not a space — `URLDecoder.decode` would turn a file
+     * named `a+b.txt` into `a b.txt`, and the share would then open, rename and delete the wrong
+     * name. An invalid %XX escape is kept literally. Bytes that are not valid UTF-8 (a Latin-1
+     * href from a non-conforming server) fall back to the raw encoded segment instead of the
+     * U+FFFD replacement characters a lossy decode would show and then act on.
      */
-    private fun percentDecodePath(raw: String): String {
-        val bytes = ByteArrayOutputStream(raw.length)
+    private fun percentDecodeSegment(segment: String): String {
+        val bytes = ByteArrayOutputStream(segment.length)
         var i = 0
-        while (i < raw.length) {
-            val escaped = if (raw[i] == '%' && i + 2 < raw.length) raw.substring(i + 1, i + 3).toIntOrNull(16) else null
+        while (i < segment.length) {
+            val escaped = if (segment[i] == '%' && i + 2 < segment.length) segment.substring(i + 1, i + 3).toIntOrNull(16) else null
             if (escaped != null) {
                 bytes.write(escaped)
                 i += 3
             } else {
-                val codePoint = Character.codePointAt(raw, i)
+                val codePoint = Character.codePointAt(segment, i)
                 bytes.write(String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8))
                 i += Character.charCount(codePoint)
             }
         }
-        return runCatching { String(bytes.toByteArray(), Charsets.UTF_8) }.getOrDefault(raw)
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return try {
+            decoder.decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
+        } catch (e: CharacterCodingException) {
+            segment
+        }
     }
 
     private fun parseHttpDate(value: String): Long =

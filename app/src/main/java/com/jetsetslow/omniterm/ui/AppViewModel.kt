@@ -69,11 +69,19 @@ import com.jetsetslow.omniterm.data.shares.RemoteFsClient
 import com.jetsetslow.omniterm.data.shares.ShareClients
 import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
+import com.jetsetslow.omniterm.data.shares.CappedByteArrayOutputStream
+import com.jetsetslow.omniterm.data.shares.CappedOutputStream
 import com.jetsetslow.omniterm.data.shares.TEXT_EDITOR_MAX_BYTES
+import com.jetsetslow.omniterm.data.decodeBookmarkPaths
+import com.jetsetslow.omniterm.data.encodeBookmarkPaths
 import com.jetsetslow.omniterm.data.shares.commitBackupDestName
+import com.jetsetslow.omniterm.data.shares.decodeUtf8Strict
 import com.jetsetslow.omniterm.data.shares.downloadTextForEditor
 import com.jetsetslow.omniterm.data.shares.isCommitBackupFor
+import com.jetsetslow.omniterm.data.shares.knownStagedFilePaths
+import com.jetsetslow.omniterm.data.shares.orphanCommitBackupPaths
 import com.jetsetslow.omniterm.data.shares.removeStagedFile
+import com.jetsetslow.omniterm.data.shares.stagedSiblingName
 import com.jetsetslow.omniterm.data.shares.staleStagedFilePaths
 import com.jetsetslow.omniterm.data.shares.sweepStaleStagedFiles
 import com.jetsetslow.omniterm.data.shares.textEditorOpenRefusal
@@ -487,6 +495,9 @@ private const val SFTP_TRANSFER_LOG_MAX = 50
 
 /** Sentinel message for user-cancelled transfers; the Transfers tab renders it as its own state. */
 const val TRANSFER_CANCELLED_MESSAGE = "Cancelled"
+
+/** Starts the message of a transfer the user cancelled only after its commit had already landed. */
+const val TRANSFER_CANCELLED_AFTER_LANDING_MESSAGE = "Cancelled after landing"
 
 /** Cap on recursive SFTP search hits so a broad pattern can't flood the UI. */
 private const val SFTP_SEARCH_MAX_HITS = 200
@@ -2456,6 +2467,18 @@ class AppViewModel @JvmOverloads constructor(
     // and works identically across SFTP/SMB/FTP/WebDAV without needing to interrupt blocking IO.
     private val cancelledTransferIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val activeTransferAborters = java.util.concurrent.ConcurrentHashMap<String, () -> Unit>()
+
+    /**
+     * Full paths of staging files this session created but could not confirm deleted (their
+     * discard ran while the network was gone or the server held the upload). The next listing of
+     * the folder sweeps them by name regardless of age ([sweepKnownStagedFiles]), and transfers
+     * that know their endpoint also retry in the background ([launchPendingStagedRetry]) — the
+     * one-hour janitor alone left a network-loss staging file in place for an hour.
+     */
+    private val pendingStagedCleanups = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Destination paths with a stage-commit in flight right now; a listing must not sweep their ".previous" backup mid-commit. */
+    private val activeCommitDestPaths = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** Thrown from a progress callback to abort the surrounding stream copy. */
     private class TransferCancelledException : RuntimeException("Transfer cancelled")
@@ -15279,6 +15302,163 @@ class AppViewModel @JvmOverloads constructor(
         return normalized
     }
 
+    /**
+     * The network-share editor's working copy, held by the ViewModel so typing into the editor
+     * survives rotation — the dialog's own `remember` fields died on every turn of the phone,
+     * taking a half-typed share (password included) with them. [password] lives only here, in
+     * memory: it survives rotation because the ViewModel does, it does not survive process death,
+     * and [dismissShareDialogDraft] / a successful save clear it. It is never put in
+     * saved-instance state; on save [persistNetworkShare] mints it into the credential-profile
+     * store exactly as the inline dialog password always was.
+     */
+    data class ShareDialogDraft(
+        val editingId: Int,
+        val name: String,
+        val protocol: String,
+        val address: String,
+        val portText: String,
+        val sharePath: String,
+        val workgroup: String,
+        val username: String,
+        val password: String,
+        val authProfileId: Int?,
+        val anonymous: Boolean,
+        val useHttps: Boolean,
+        val notes: String,
+        val tunnelId: Int?,
+        val tunnelHost: String,
+        val lastChecked: Long,
+        val lastStatus: String,
+    ) {
+        fun toEntity(defaultPort: (String) -> Int): NetworkShareEntity = NetworkShareEntity(
+            id = editingId,
+            name = name,
+            protocol = protocol,
+            address = address,
+            port = portText.toIntOrNull() ?: defaultPort(protocol),
+            sharePath = sharePath,
+            workgroup = workgroup,
+            username = username,
+            password = password,
+            authProfileId = authProfileId,
+            anonymous = anonymous,
+            useHttps = protocol == "WEBDAV" && useHttps,
+            notes = notes,
+            lastChecked = lastChecked,
+            lastStatus = lastStatus,
+            tunnelId = tunnelId,
+            tunnelHost = if (tunnelId != null) tunnelHost.trim() else "",
+        )
+
+        companion object {
+            fun from(initial: NetworkShareEntity?, defaultPort: (String) -> Int): ShareDialogDraft {
+                val protocol = initial?.protocol ?: "SMB"
+                return ShareDialogDraft(
+                    editingId = initial?.id ?: 0,
+                    name = initial?.name.orEmpty(),
+                    protocol = protocol,
+                    address = initial?.address.orEmpty(),
+                    portText = (initial?.port ?: defaultPort(protocol)).toString(),
+                    sharePath = initial?.sharePath.orEmpty(),
+                    workgroup = initial?.workgroup.orEmpty(),
+                    username = initial?.username.orEmpty(),
+                    password = initial?.password.orEmpty(),
+                    authProfileId = initial?.authProfileId,
+                    anonymous = initial?.anonymous ?: true,
+                    useHttps = initial?.useHttps ?: (protocol == "WEBDAV"),
+                    notes = initial?.notes.orEmpty(),
+                    tunnelId = initial?.tunnelId,
+                    tunnelHost = initial?.tunnelHost.orEmpty(),
+                    lastChecked = initial?.lastChecked ?: 0L,
+                    lastStatus = initial?.lastStatus ?: "unknown",
+                )
+            }
+        }
+    }
+
+    /** The share editor's draft while it is open; null between dialogs. See [ShareDialogDraft]. */
+    var shareDialogDraft by mutableStateOf<ShareDialogDraft?>(null); private set
+    var shareDialogSaving by mutableStateOf(false); private set
+    var shareDialogSaveError by mutableStateOf<String?>(null); private set
+
+    /** Seed a fresh editor draft from [initial] (an edit, a scan-configure, or null for Add). */
+    fun beginShareDialog(initial: NetworkShareEntity?) {
+        shareDialogSaveError = null
+        shareDialogDraft = ShareDialogDraft.from(initial, ::defaultNetworkSharePort)
+    }
+
+    fun updateShareDialogDraft(draft: ShareDialogDraft) {
+        shareDialogDraft = draft
+    }
+
+    /** Forget the editor draft (Cancel/dismiss, or after it saved): its password goes with it. */
+    fun dismissShareDialogDraft() {
+        shareDialogDraft = null
+        shareDialogSaveError = null
+    }
+
+    /**
+     * Persist the open editor draft, reporting through [onResult]. The dialog stays open until
+     * this answers: success clears the draft (and [onResult] true closes the dialog), while a
+     * refusal or failure leaves both dialog and draft untouched with [shareDialogSaveError] on
+     * screen, so the typed share — password included — is never lost to a failed save. The draft
+     * is snapshotted on the tap, so editing while the save runs cannot change what lands.
+     */
+    fun saveShareDialogDraft(onResult: (Boolean) -> Unit) {
+        if (shareDialogSaving || networkShareSaveInFlight) {
+            onResult(false)
+            return
+        }
+        val draft = shareDialogDraft
+        if (draft == null) {
+            onResult(false)
+            return
+        }
+        shareDialogSaving = true
+        networkShareSaveInFlight = true
+        shareDialogSaveError = null
+        safeScope.launch {
+            try {
+                val saved = persistSavedShare(draft.toEntity(::defaultNetworkSharePort)) { message ->
+                    shareDialogSaveError = message
+                    showNetworkShareMessage(message, isError = true)
+                }
+                if (saved != null) {
+                    shareDialogDraft = null
+                    onResult(true)
+                } else {
+                    onResult(false)
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val message = "Save failed: ${e.message ?: "unknown error"}"
+                shareDialogSaveError = message
+                showNetworkShareMessage(message, isError = true)
+                onResult(false)
+            } finally {
+                shareDialogSaving = false
+                networkShareSaveInFlight = false
+            }
+        }
+    }
+
+    /** Persist [share] and handle a route change on an edit; null (with [onInvalid] told why) when refused. */
+    private suspend fun persistSavedShare(share: NetworkShareEntity, onInvalid: (String) -> Unit): NetworkShareEntity? {
+        val previous = share.id.takeIf { it != 0 }?.let { id -> repository.getAllNetworkShares().firstOrNull { it.id == id } }
+        val saved = persistNetworkShare(share, onInvalid) ?: return null
+        showNetworkShareMessage("Saved ${saved.name}.")
+        if (previous != null && sharesRouteChanged(previous, saved)) {
+            // Nothing may keep using the previous route: a share whose tunnel was just picked
+            // must never stay connected directly, nor one whose tunnel was taken away keep it.
+            val stopped = leaveShareRoute(previous, ShareRoute.now(repository, previous))
+            if (stopped > 0) {
+                showNetworkShareMessage("Saved ${saved.name}. Its route changed: $stopped transfer(s) stopped. Start them again to use the new route.")
+            }
+            safeScope.launch(Dispatchers.IO) { recheckShares(listOf(saved)) }
+        }
+        return saved
+    }
+
     fun saveNetworkShare(share: NetworkShareEntity) {
         // Set synchronously on the tap, before launching: a double-tap cannot start a second
         // save (and a second profile mint) while the first is still in flight.
@@ -15974,9 +16154,14 @@ class AppViewModel @JvmOverloads constructor(
                 // ".previous" backup; rename it back so the visible file reappears in this listing.
                 val effectiveListing = recoverCommitBackups(client, target, listing)
                 if (browsingShare?.id != share.id) return@launch  // browser switched; discard.
+                // Staging this session already failed to remove (e.g. its network dropped) goes
+                // now, by name and regardless of age, before anything is published.
+                val knownSwept = sweepKnownStagedFiles(client, target, effectiveListing)
+                if (browsingShare?.id != share.id) return@launch  // browser switched; discard.
                 // The listing came over this route: the Files header's badge says so while it lasts.
                 LiveRoutes.record(LiveRoutes.share(share.id), LiveRoutes.BROWSER, shareClientRoute.tunnelId)
-                shareEntries = sortEntriesBy(effectiveListing, shareSortOption)
+                // Sorting a big listing is CPU work with per-entry allocations; it must not run on Main.
+                shareEntries = withContext(Dispatchers.IO) { sortEntriesBy(knownSwept, shareSortOption) }
                 sharePath = target
                 // A directory change ends any active selection — the names no longer apply here.
                 shareSelected.clear()
@@ -16138,10 +16323,10 @@ class AppViewModel @JvmOverloads constructor(
                         ok++
                         finishSftpTransfer(transferId, SftpTransferStatus.Success, totalBytes, totalBytes, "Uploaded")
                     } catch (e: CancellationException) {
-                        discardStagedFile(client, stagedPath)
+                        discardStagedFile(client, stagedPath) { shareFsClient(share) }
                         throw e
                     } catch (e: Exception) {
-                        discardStagedFile(client, stagedPath)
+                        discardStagedFile(client, stagedPath) { shareFsClient(share) }
                         val msg = e.message ?: "upload failed"
                         if (firstErr == null) firstErr = "$name: $msg"
                         finishSftpTransfer(transferId, SftpTransferStatus.Failure, message = msg)
@@ -16657,10 +16842,15 @@ class AppViewModel @JvmOverloads constructor(
                             bytes.size.toLong(),
                         )
                     }
+                    // Pre-verify the staged copy before committing it (mirroring
+                    // streamCopyBetween's destination check): a staged file that landed short
+                    // must refuse the commit here, while the original still stands, instead of
+                    // replacing it and only being noticed by the post-commit size check below.
+                    withContext(Dispatchers.IO) { verifyStagedSize(client, stagedPath, bytes.size.toLong()) }
                     withContext(Dispatchers.IO) { commitStagedRemoteFile(client, stagedPath, remotePath) }
                     committed = true
                 } finally {
-                    if (!committed) discardStagedFile(client, stagedPath)
+                    if (!committed) discardStagedFile(client, stagedPath) { shareFsClient(share) }
                 }
                 if (browsingShare?.id != share.id) return@launch
                 val parent = remotePath.substringBeforeLast('/', "/").ifBlank { "/" }
@@ -16779,6 +16969,11 @@ class AppViewModel @JvmOverloads constructor(
                     destShare != null -> shareFsClient(destShare)
                     else -> return@launch
                 }
+                // Fresh destination clients for background staging cleanup if a discard below
+                // cannot confirm while the network is down (see discardStagedFile).
+                val discardProvider: suspend () -> RemoteFsClient = {
+                    if (destShare != null) shareFsClient(destShare) else sftpClientFor(requireNotNull(destServer))
+                }
                 val recurse = crossPasteRecurseFolders
                 for (ref in refs) {
                     // Cancel-all stops the queue here, before the next item is started. The
@@ -16872,15 +17067,34 @@ class AppViewModel @JvmOverloads constructor(
                         // (the same check downloadToDevice makes after its download).
                         if (transferId in cancelledTransferIds) throw TransferCancelledException()
                         commitStagedRemoteFile(destClient, stagedDestPath, destPath)
-                        if (isMove) src.delete(srcPath, false)
-                        ok++
-                        copiedFiles++
-                        finishSftpTransfer(transferId, SftpTransferStatus.Success, copied, copied, "${if (isMove) "Moved" else "Copied"} $copied bytes to $destLabel")
+                        // Past the commit the destination stands. Removing the source of a move
+                        // is its own step: if it fails, the copy has landed and must say so —
+                        // and the staged path (already renamed onto the destination) must not
+                        // be discard-attempted as if nothing had committed.
+                        var sourceDeleteFailure: String? = null
+                        if (isMove) {
+                            try {
+                                src.delete(srcPath, false)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                sourceDeleteFailure = "Copied $copied bytes to $destLabel, but the original couldn't be removed: ${e.message ?: "delete failed"}"
+                            }
+                        }
+                        if (sourceDeleteFailure != null) {
+                            if (firstErr == null) firstErr = "${ref.name}: $sourceDeleteFailure"
+                            copiedFiles++
+                            finishSftpTransfer(transferId, SftpTransferStatus.Failure, copied, copied, sourceDeleteFailure)
+                        } else {
+                            ok++
+                            copiedFiles++
+                            finishSftpTransfer(transferId, SftpTransferStatus.Success, copied, copied, "${if (isMove) "Moved" else "Copied"} $copied bytes to $destLabel")
+                        }
                     } catch (e: CancellationException) {
-                        discardStagedFile(destClient, stagedDestPath)
+                        discardStagedFile(destClient, stagedDestPath, discardProvider)
                         throw e
                     } catch (e: Exception) {
-                        discardStagedFile(destClient, stagedDestPath)
+                        discardStagedFile(destClient, stagedDestPath, discardProvider)
                         val msg = e.message ?: "copy failed"
                         if (firstErr == null) firstErr = "${ref.name}: $msg"
                         finishSftpTransfer(transferId, SftpTransferStatus.Failure, message = msg)
@@ -17066,8 +17280,28 @@ class AppViewModel @JvmOverloads constructor(
      */
     private fun transferStagingPath(destPath: String): String {
         val parent = destPath.substringBeforeLast('/', "").ifBlank { "/" }
-        val name = destPath.substringAfterLast('/').take(80)
-        return joinPath(parent, ".$name.omniterm-part-${UUID.randomUUID()}")
+        // Byte-budgeted at a character boundary (stagedSiblingName): the full staging name,
+        // suffix included, stays within the 255-byte entry limit even for CJK dest names.
+        return joinPath(parent, stagedSiblingName(destPath.substringAfterLast('/')))
+    }
+
+    /**
+     * Hold a staged file to what was transferred, before any commit: the staged sibling must be
+     * listed and, when the protocol reports a size for it, that size must equal [expectedBytes] —
+     * the same check [streamCopyBetween] makes on its destination leg. A reported size of 0 for a
+     * nonempty stage means this protocol does not report sizes here (the post-commit
+     * re-verification in the editor saves remains the backstop); a missing staged entry or a
+     * mismatching nonzero size refuses the commit while the destination still stands.
+     * Internal as the seam for the pre-commit integrity tests.
+     */
+    internal suspend fun verifyStagedSize(client: RemoteFsClient, stagedPath: String, expectedBytes: Long) {
+        val parent = stagedPath.substringBeforeLast('/', "").ifBlank { "/" }
+        val stagedName = stagedPath.substringAfterLast('/')
+        val staged = client.list(parent).firstOrNull { it.name == stagedName }
+            ?: throw java.io.IOException("Staged copy \"$stagedName\" was not found at the destination before commit — nothing was committed.")
+        if (staged.size > 0L && staged.size != expectedBytes) {
+            throw java.io.IOException("Staged copy shows ${staged.size} bytes, expected $expectedBytes — nothing was committed.")
+        }
     }
 
     /**
@@ -17084,6 +17318,17 @@ class AppViewModel @JvmOverloads constructor(
      * never swallowed silently. Internal (not private) as the seam for commit-recovery tests.
      */
     internal suspend fun commitStagedRemoteFile(client: RemoteFsClient, stagedPath: String, destPath: String) {
+        // Record the in-flight commit so a concurrent listing never sweeps this destination's
+        // ".previous" backup as an orphan while the commit still owns it (see recoverCommitBackups).
+        activeCommitDestPaths.add(destPath)
+        try {
+            commitStagedRemoteFileInner(client, stagedPath, destPath)
+        } finally {
+            activeCommitDestPaths.remove(destPath)
+        }
+    }
+
+    private suspend fun commitStagedRemoteFileInner(client: RemoteFsClient, stagedPath: String, destPath: String) {
         val parent = destPath.substringBeforeLast('/', "").ifBlank { "/" }
         val destName = destPath.substringAfterLast('/')
         val listing = client.list(parent)
@@ -17136,16 +17381,33 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Restore commit backups in a just-loaded listing: where a ".previous" backup's destination
-     * is missing from [entries] (a commit died between its renames), rename the backup back to
-     * the visible name and substitute it in the returned listing. A backup whose destination is
-     * present, or whose restore rename fails, is left untouched — the janitor never sweeps it, so
+     * Reconcile commit backups in a just-loaded listing, both ways:
+     * - destination missing (a commit died between its renames): rename the ".previous" backup
+     *   back to the visible name and substitute it in the returned listing;
+     * - destination present (the commit landed, but deleting the backup afterwards failed or
+     *   the process died in between): the backup is an orphan that used to leak forever — the
+     *   janitor never sweeps backups and recovery only ran when the destination was missing.
+     *   Delete it at listing time when it is aged past the sweep guard and no commit for that
+     *   destination is active in this process ([orphanCommitBackupPaths]).
+     * A backup whose restore rename fails is left untouched — the janitor never sweeps it, so
      * it stays recoverable on the next load/commit. Internal as the seam for recovery tests.
      */
     internal suspend fun recoverCommitBackups(client: RemoteFsClient, dir: String, entries: List<SftpFile>): List<SftpFile> {
+        val removedOrphans = mutableSetOf<String>()
+        for (orphanPath in orphanCommitBackupPaths(dir, entries, System.currentTimeMillis(), activeCommitDestPaths)) {
+            try {
+                client.delete(orphanPath, false)
+                removedOrphans += orphanPath.substringAfterLast('/')
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Best-effort: an undeletable orphan stays for a later listing, never fails this one.
+            }
+        }
         val present = entries.mapTo(mutableSetOf<String>()) { it.name }
         val recovered = ArrayList<SftpFile>(entries.size)
         for (entry in entries) {
+            if (entry.name in removedOrphans) continue
             val destName = commitBackupDestName(entry.name)
             if (destName == null || entry.isDirectory || destName in present) {
                 recovered += entry
@@ -17471,7 +17733,9 @@ class AppViewModel @JvmOverloads constructor(
                 val target = (path ?: paneBPath.ifBlank { client.home() }).ifBlank { "/" }
                 val listing = client.list(target)
                 if (paneBServerId != srv.id) return@launch
-                paneBEntries = sortEntriesBy(listing, sftpSortOption)
+                val knownSwept = sweepKnownStagedFiles(client, target, listing)
+                if (paneBServerId != srv.id) return@launch
+                paneBEntries = withContext(Dispatchers.IO) { sortEntriesBy(knownSwept, sftpSortOption) }
                 paneBPath = target
             } catch (e: CancellationException) {
                 throw e
@@ -17579,23 +17843,36 @@ class AppViewModel @JvmOverloads constructor(
                 // ".previous" backup; rename it back so the visible file reappears in this listing.
                 val effectiveListing = recoverCommitBackups(client, target, listing)
                 if (selectedServerId != targetServerId) return@launch  // host changed; discard.
+                // Staging this session already failed to remove (its discard could not confirm
+                // while the network was gone) goes now, by name and regardless of age.
+                val knownSwept = sweepKnownStagedFiles(client, target, effectiveListing)
+                if (selectedServerId != targetServerId) return@launch  // host changed; discard.
                 // Navigating somewhere else invalidates the query/results; a same-path refresh
                 // (mkdir/delete/paste reloads) keeps the search bar as-is.
                 if (target != sftpPath) sftpSearchClear()
-                val entries = if (showSftpFolderSizes) {
-                    enrichSftpFolderSizes(srv, target, effectiveListing)
-                } else {
-                    effectiveListing
-                }
-                sftpEntries = sortSftpEntries(entries)
+                // Publish the listing first (sorted off Main): folder-size enrichment is a
+                // best-effort `du` pass over exec channels and must never gate the listing —
+                // on a slow host it used to hold the spinner for its whole deadline.
+                sftpEntries = withContext(Dispatchers.IO) { sortSftpEntries(knownSwept) }
                 sftpPath = target
                 sftpLoadedServerId = srv.id
                 sftpSessionPaths[srv.id] = target
                 // Drop any selection that no longer refers to entries in the new listing.
-                val names = effectiveListing.mapTo(HashSet()) { it.name }
+                val names = knownSwept.mapTo(HashSet()) { it.name }
                 sftpSelected.retainAll { it in names }
                 // Janitor: staging files a dead process left here are swept in the background.
                 sweepStaleStagedFilesAsync(client, target, listing) { selectedServerId == targetServerId }
+                if (showSftpFolderSizes) {
+                    // Enrichment lands on the already-published listing, and only if the user
+                    // is still looking at this exact folder on this exact host.
+                    val serverId = srv.id
+                    safeScope.launch {
+                        val enriched = enrichSftpFolderSizes(srv, target, knownSwept)
+                        if (selectedServerId == serverId && sftpPath == target) {
+                            sftpEntries = withContext(Dispatchers.IO) { sortSftpEntries(enriched) }
+                        }
+                    }
+                }
             } catch (e: CancellationException) {
                 // A newer navigation cancelled this one (common on high-latency hosts). This is not
                 // an error — swallow it so "StandaloneCoroutine was cancelled" never reaches the UI.
@@ -17696,6 +17973,24 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
+     * Parse `find -print0` search output: NUL-separated records of `<d|f>\t<path>`. Paths are
+     * never trimmed — a name may legitimately start or end with a space or contain a newline,
+     * which is exactly what the old newline-delimited, trimmed parsing destroyed. `find` emits
+     * the base dir itself when it matches the pattern; it is skipped. Internal as the seam for
+     * the search-parsing tests.
+     */
+    internal fun parseFindZeroHits(out: String, base: String): List<SftpSearchHit> =
+        out.split('\u0000').mapNotNull { record ->
+            val tab = record.indexOf('\t')
+            if (tab <= 0) {
+                null
+            } else {
+                val hitPath = record.substring(tab + 1)
+                if (hitPath.isEmpty() || hitPath == base) null else SftpSearchHit(hitPath, record.startsWith("d"))
+            }
+        }
+
+    /**
      * Recursive search: runs `find` under the current directory over an exec channel, so matching
      * happens host-side and only matching paths cross the wire. Without the wildcard toggle the
      * query becomes a case-insensitive substring (`*q*`); with it, the query is the glob verbatim.
@@ -17723,12 +18018,17 @@ class AppViewModel @JvmOverloads constructor(
             try {
                 val base = sftpPath.ifBlank { "/" }
                 val pattern = if (sftpSearchWildcard) q else "*$q*"
-                // Type-tag each hit ('d'/'f' + tab + path) so the UI can render folders distinctly;
-                // the while-read loop is POSIX sh, no GNU find -printf needed.
-                val script = "find ${shellQuote(base)} -iname ${shellQuote(pattern)} 2>/dev/null | " +
-                    "head -n ${SFTP_SEARCH_MAX_HITS + 1} | " +
-                    "while IFS= read -r p; do " +
-                    "if [ -d \"\$p\" ]; then printf 'd\\t%s\\n' \"\$p\"; else printf 'f\\t%s\\n' \"\$p\"; fi; " +
+                // NUL-delimited end to end (`find -print0`): names with spaces or newlines
+                // survive, unlike the old newline `read` loop, which also stripped leading and
+                // trailing whitespace from every name. Each hit is type-tagged ('d'/'f' + tab +
+                // path) so folders render distinctly; records are parsed on the NUL in
+                // parseFindZeroHits. `head -z` is GNU coreutils; the hosts this runs on are
+                // Linux/BSD-with-GNU-find environments, and a host without it fails the search
+                // loudly instead of silently returning mangled names.
+                val script = "find ${shellQuote(base)} -iname ${shellQuote(pattern)} -print0 2>/dev/null | " +
+                    "head -z -n ${SFTP_SEARCH_MAX_HITS + 1} | " +
+                    "while IFS= read -r -d '' p; do " +
+                    "if [ -d \"\$p\" ]; then printf 'd\\t%s\\0' \"\$p\"; else printf 'f\\t%s\\0' \"\$p\"; fi; " +
                     "done"
                 val out = if (sftpSudo)
                     executeSshCommand(srv, RemoteCommands.sudoShWrap(script, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword))
@@ -17736,16 +18036,7 @@ class AppViewModel @JvmOverloads constructor(
                     executeSshCommand(srv, script)
                 if (out.startsWith("SSH Error")) { sftpError = out; return@launch }
                 RemoteCommands.searchSudoFailure(out)?.let { sftpError = it; return@launch }
-                val hits = out.lineSequence()
-                    .mapNotNull { line ->
-                        val tab = line.indexOf('\t')
-                        if (tab <= 0) return@mapNotNull null
-                        val hitPath = line.substring(tab + 1).trim()
-                        // `find` emits the base dir itself when it matches the pattern; skip it.
-                        if (hitPath.isEmpty() || hitPath == base) return@mapNotNull null
-                        SftpSearchHit(hitPath, line.startsWith("d"))
-                    }
-                    .toList()
+                val hits = parseFindZeroHits(out, base)
                 sftpSearchTruncated = hits.size > SFTP_SEARCH_MAX_HITS
                 sftpSearchResults = hits.take(SFTP_SEARCH_MAX_HITS)
                 succeeded = true
@@ -18764,10 +19055,10 @@ class AppViewModel @JvmOverloads constructor(
                         ok++
                         finishSftpTransfer(transferId, SftpTransferStatus.Success, uploaded, uploaded, if (uploaded > 0L) "Uploaded $uploaded bytes" else "Uploaded")
                     } catch (e: CancellationException) {
-                        discardStagedFile(client, stagedPath)
+                        discardStagedFile(client, stagedPath) { sftpClientFor(srv) }
                         throw e
                     } catch (e: Exception) {
-                        discardStagedFile(client, stagedPath)
+                        discardStagedFile(client, stagedPath) { sftpClientFor(srv) }
                         val msg = e.message ?: "unknown error"
                         if (firstErr == null) firstErr = "$name: $msg"
                         finishSftpTransfer(transferId, SftpTransferStatus.Failure, message = msg)
@@ -18886,21 +19177,34 @@ class AppViewModel @JvmOverloads constructor(
         // A cancelled row reports as Failure with a fixed message the UI renders as "Cancelled";
         // it is never retryable (the user just asked for it to stop).
         val wasCancelled = cancelledTransferIds.remove(id)
+        // A cancel that landed after the commit but before this finish used to report plain
+        // Success: the file is on the server, so the row must not claim the transfer simply
+        // succeeded end-to-end either. It reports Failure with an explicit
+        // cancelled-after-landing message: the user asked to stop it, and it had already landed.
+        val cancelledAfterLanding = wasCancelled && status == SftpTransferStatus.Success
+        val effectiveStatus = if (cancelledAfterLanding) SftpTransferStatus.Failure else status
+        val effectiveMessage = when {
+            cancelledAfterLanding ->
+                "$TRANSFER_CANCELLED_AFTER_LANDING_MESSAGE — the file had already landed at the destination when the cancellation took effect" +
+                    if (message.isNotBlank()) " ($message)" else ""
+            wasCancelled && status == SftpTransferStatus.Failure -> TRANSFER_CANCELLED_MESSAGE
+            else -> message
+        }
         val index = sftpTransfers.indexOfFirst { it.id == id }
         if (index >= 0) {
             val current = sftpTransfers[index]
             sftpTransfers[index] = current.copy(
-                status = status,
+                status = effectiveStatus,
                 bytesTransferred = bytesTransferred ?: current.bytesTransferred,
                 totalBytes = totalBytes ?: current.totalBytes,
-                message = if (wasCancelled && status == SftpTransferStatus.Failure) TRANSFER_CANCELLED_MESSAGE else message,
-                retryable = !wasCancelled && status == SftpTransferStatus.Failure && current.direction == "Upload" && current.sourceUri != null,
+                message = effectiveMessage,
+                retryable = !wasCancelled && effectiveStatus == SftpTransferStatus.Failure && current.direction == "Upload" && current.sourceUri != null,
             )
         }
         LongOperationNotifications.finish(
             getApplication(),
             id,
-            status == SftpTransferStatus.Success,
+            effectiveStatus == SftpTransferStatus.Success,
             cancelled = wasCancelled,
         )
     }
@@ -18965,10 +19269,10 @@ class AppViewModel @JvmOverloads constructor(
                 share?.takeIf { browsingShare?.id == it.id }?.let { loadShareDir(sharePath, clearError = false) }
                 server?.let { refreshSftpIfStillViewing(it.id, item.remotePath.substringBeforeLast('/', "").ifBlank { "/" }) }
             } catch (e: CancellationException) {
-                discardStagedFile(client, stagedPath)
+                discardStagedFile(client, stagedPath, retryDiscardProvider)
                 throw e
             } catch (e: Exception) {
-                discardStagedFile(client, stagedPath)
+                discardStagedFile(client, stagedPath, retryDiscardProvider)
                 finishSftpTransfer(retryId, SftpTransferStatus.Failure, message = e.message ?: "Retry failed")
             } finally {
                 retryInFlightTransferIds.remove(item.id)
@@ -18982,9 +19286,96 @@ class AppViewModel @JvmOverloads constructor(
         withContext(NonCancellable + Dispatchers.IO) { runCatching { context.contentResolver.delete(uri, null, null) } }
     }
 
-    /** Removes an unfinished staged copy, so a failed transfer never leaves a partial file behind. */
-    private suspend fun discardStagedFile(client: RemoteFsClient, stagedPath: String) {
-        withContext(NonCancellable + Dispatchers.IO) { client.removeStagedFile(stagedPath) }
+    /**
+     * The waits between discard tries for a failed transfer: the short server-locked retries,
+     * then a tail long enough for a dropped network to come back (a Wi-Fi re-association is a
+     * few seconds), so the discard itself usually lands the deletion the moment the connection
+     * returns instead of leaving the staging file for a later sweep.
+     */
+    private val stagedDiscardRetryMs = listOf(250L, 500L, 1_000L, 2_000L, 4_000L, 8_000L)
+
+    /**
+     * Removes an unfinished staged copy, so a failed transfer never leaves a partial file behind.
+     * When the protocol cannot confirm the deletion (network gone, server still holding the
+     * aborted upload), the path is remembered in [pendingStagedCleanups]: the next listing of
+     * its folder sweeps it by name regardless of age ([sweepKnownStagedFiles]), and when
+     * [clientProvider] is given — a factory for a fresh client to the same endpoint — a
+     * background retry also keeps trying it with new connections until it lands or the session
+     * ends. Neither path may throw: a discard failure must never mask the transfer's own error.
+     */
+    private suspend fun discardStagedFile(
+        client: RemoteFsClient,
+        stagedPath: String,
+        clientProvider: (suspend () -> RemoteFsClient)? = null,
+    ) {
+        val confirmed = withContext(NonCancellable + Dispatchers.IO) {
+            client.removeStagedFile(stagedPath, stagedDiscardRetryMs)
+        }
+        if (!confirmed && pendingStagedCleanups.add(stagedPath)) {
+            clientProvider?.let { provider -> launchPendingStagedRetry(stagedPath, provider) }
+        }
+    }
+
+    /** Background cleanup for one unconfirmed staging path: fresh client per attempt, bounded. */
+    private fun launchPendingStagedRetry(stagedPath: String, provider: suspend () -> RemoteFsClient) {
+        safeScope.launch {
+            var attempt = 0
+            while (stagedPath in pendingStagedCleanups && attempt < 30) {
+                delay(1_000L shl minOf(attempt, 4))
+                attempt++
+                val client = runCatching { provider() }.getOrNull() ?: continue
+                try {
+                    if (client.removeStagedFile(stagedPath, listOf(250L, 500L))) {
+                        pendingStagedCleanups.remove(stagedPath)
+                        break
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Still unreachable or refused: the next attempt (or the next listing) retries.
+                } finally {
+                    withContext(NonCancellable + Dispatchers.IO) { runCatching { client.close() } }
+                }
+            }
+        }
+    }
+
+    /**
+     * Sweep this session's known-undeleted staging files out of a just-loaded listing of [dir]:
+     * names in [pendingStagedCleanups] that are present in [entries] are deleted now (regardless
+     * of age — the janitor's one-hour rule is for staging this session never knew about), and
+     * pending paths for this folder that are no longer listed are confirmed gone and dropped.
+     * Deleted names are removed from the returned listing. Best-effort per file: one undeletable
+     * staging file stays pending for the next listing and never fails this one.
+     * Internal as the seam for the staging-sweep tests.
+     */
+    internal suspend fun sweepKnownStagedFiles(client: RemoteFsClient, dir: String, entries: List<SftpFile>): List<SftpFile> {
+        if (pendingStagedCleanups.isEmpty()) return entries
+        fun parentOf(path: String): String = path.substringBeforeLast('/', "").ifBlank { "/" }
+        val targetDir = dir.ifBlank { "/" }
+        val knownNames = pendingStagedCleanups
+            .filter { parentOf(it) == targetDir }
+            .mapTo(HashSet()) { it.substringAfterLast('/') }
+        if (knownNames.isEmpty()) return entries
+        val deletedNames = mutableSetOf<String>()
+        for (path in knownStagedFilePaths(dir, entries, knownNames)) {
+            try {
+                client.delete(path, false)
+                pendingStagedCleanups.remove(path)
+                deletedNames += path.substringAfterLast('/')
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Keep it pending for the next listing / background retry.
+            }
+        }
+        // Pending paths in this folder that the listing no longer shows are gone — drop them so
+        // the registry cannot grow stale entries for files deleted by other means.
+        val presentNames = entries.mapTo(HashSet()) { it.name }
+        pendingStagedCleanups.removeAll { path ->
+            parentOf(path) == targetDir && path.substringAfterLast('/') !in presentNames
+        }
+        return if (deletedNames.isEmpty()) entries else entries.filterNot { it.name in deletedNames }
     }
 
     /**
@@ -19072,6 +19463,29 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
+     * Where a sudo editor save stages its content before root installs it: an unpredictable
+     * 0600 file created exclusively by `mktemp` in the *login's home* — never a predictable
+     * `/tmp/.omniterm_save_<millis>` name (another local user could pre-plant a symlink there
+     * and have the SFTP overwrite follow it onto a victim file, and two saves in the same
+     * millisecond collided). When `mktemp` is unavailable the fallback is still an unguessable
+     * UUID name in that same home, so unpredictability never depends on the tool existing. The
+     * name carries the ".omniterm-part-" marker, so a leaked stage is janitor-swept from a
+     * later home listing.
+     */
+    private suspend fun sudoSaveStagePath(srv: ServerEntity, client: JschSftp): String {
+        val homeDir = runCatching { client.home() }.getOrNull()?.trimEnd('/')?.ifEmpty { "/" }
+            ?: throw java.io.IOException("Save could not be staged safely: the login home could not be determined.")
+        val prefix = if (homeDir == "/") "/.omniterm-part-save-" else "$homeDir/.omniterm-part-save-"
+        val made = runCatching {
+            executeSshCommand(srv, "mktemp ${shellQuote(prefix + "XXXXXXXX")}")
+                .lineSequence()
+                .map { it.trim() }
+                .lastOrNull { it.startsWith(prefix) }
+        }.getOrNull()
+        return made ?: (prefix + UUID.randomUUID().toString())
+    }
+
+    /**
      * Save an edited file and confirm it persisted. The new content goes to a staging sibling
      * first and is committed over the destination only once complete (see
      * [commitStagedRemoteFile]), so a failed save leaves the original intact instead of destroying
@@ -19089,13 +19503,15 @@ class AppViewModel @JvmOverloads constructor(
             try {
                 val dest = edittingSftpFilePath.ifBlank { joinPath(sftpPath, file.name) }
                 val expected = content.toByteArray(Charsets.UTF_8).size.toLong()
+                val saveDiscardProvider: (suspend () -> RemoteFsClient)? =
+                    srv?.let { host -> { sftpClientFor(host) } }
                 val reported = if (sudo && srv != null) {
                     // SFTP put can't write a protected path. Put a temp copy in a writable dir,
                     // verify it complete, then let root stage-then-commit it beside the destination
                     // (RemoteCommands.sudoInstallFile, as a Fleet push does) and read the size back
                     // as root — the old direct sudo `cp -f` over dest destroyed the original when
                     // the copy failed part-way.
-                    val tmp = "/tmp/.omniterm_save_${System.currentTimeMillis()}"
+                    val tmp = sudoSaveStagePath(srv, client)
                     var installed = false
                     try {
                         val stagedSize = client.writeText(tmp, content)
@@ -19115,7 +19531,7 @@ class AppViewModel @JvmOverloads constructor(
                         installed = true
                         out.lineSequence().lastOrNull { it.trim().toLongOrNull() != null }?.trim()?.toLongOrNull() ?: -1L
                     } finally {
-                        if (!installed) discardStagedFile(client, tmp)
+                        if (!installed) discardStagedFile(client, tmp, saveDiscardProvider)
                     }
                 } else {
                     val stagedPath = transferStagingPath(dest)
@@ -19141,7 +19557,7 @@ class AppViewModel @JvmOverloads constructor(
                         }
                         landed?.size ?: throw java.io.IOException("Save could not be confirmed: \"$destName\" was not found at the destination after saving.")
                     } finally {
-                        if (!committed) discardStagedFile(client, stagedPath)
+                        if (!committed) discardStagedFile(client, stagedPath, saveDiscardProvider)
                     }
                 }
                 val tag = sudoTag()

@@ -924,14 +924,17 @@ object RemoteCommands {
      * root: a Fleet push to a folder the login may not write to. A [dest] that is a folder gets the
      * file inside it as [fileName]. The file is completed beside its destination and moved over it
      * in one step, so a failure never leaves half a file, and it takes the owner and permissions of
-     * the file it replaces. [stage] is removed either way.
+     * the file it replaces. [stage] is removed either way. The beside-destination temp carries the
+     * ".omniterm-part-" staging marker, so if the app or host dies mid-install the listing janitor
+     * (which sweeps only marked staging files) can reclaim it on a later visit instead of it
+     * sitting beside the destination forever.
      */
     fun sudoInstallFile(stage: String, dest: String, fileName: String): String =
         "s=${shellQuote(stage)}; d=${shellQuote(dest)}; trap 'rm -f -- \"\$s\"' EXIT; " +
             "if [ -d \"\$d\" ]; then d=\"\${d%/}/\"${shellQuote(fileName)}; fi; " +
             "p=\$(dirname \"\$d\"); " +
             "[ -d \"\$p\" ] || { echo \"$SUDO_PUSH_NO_FOLDER \$p\"; exit 3; }; " +
-            "t=\"\$p/.omniterm-push-\$\$.part\"; " +
+            "t=\"\$p/.omniterm-push-\$\$.omniterm-part-\$\$.part\"; " +
             "if [ -f \"\$d\" ]; then cp -p -- \"\$d\" \"\$t\" || { rm -f -- \"\$t\"; exit 4; }; fi; " +
             "{ cat -- \"\$s\" > \"\$t\" && mv -f -- \"\$t\" \"\$d\"; } || { rm -f -- \"\$t\"; exit 4; }; " +
             "printf '%s %s\\n' '$SUDO_PUSHED_MARKER' \"\$d\""
@@ -1167,6 +1170,163 @@ object RemoteCommands {
             else -> "echo 'Unsupported archive type' >&2; false"
         }
         return "cd ${shellQuote(dir)} && mkdir -p $destQuoted && $extract 2>&1"
+    }
+
+    /** One entry of an archive listing ([archiveListCommand] output, parsed by [parseArchiveList]). */
+    data class ArchiveEntry(val name: String, val isLink: Boolean = false)
+
+    /** Sentinels framing an [archiveListCommand]'s listing, so a failed listing is never read as an empty archive. */
+    const val ARCHIVE_LIST_BEGIN = "__OT_ARCHIVE_LIST_BEGIN__"
+    const val ARCHIVE_LIST_END = "__OT_ARCHIVE_LIST_END__"
+    const val ARCHIVE_LIST_FAILED = "__OT_ARCHIVE_LIST_FAILED__"
+
+    /** Prefix a listing line with this when the entry it came from is a symbolic/hard link. */
+    private const val ARCHIVE_LINK_PREFIX = "__OT_LINK__\t"
+
+    /**
+     * List [archiveName]'s entries (in [dir]) without extracting anything: names one per line,
+     * with any link entries also emitted as [ARCHIVE_LINK_PREFIX] lines. Framed by the
+     * [ARCHIVE_LIST_BEGIN]/[ARCHIVE_LIST_END] sentinels (or [ARCHIVE_LIST_FAILED] when no listing
+     * tool succeeds), so the caller can tell "empty archive" from "could not check this archive".
+     * Refusing to extract an unchecked archive is the point: an entry named `/etc/cron.d/x` or
+     * `../../x`, or a symlink entry a later entry writes through, must be seen here, before any
+     * bytes land — the extraction tools' own path handling varies by build.
+     */
+    fun archiveListCommand(dir: String, archiveName: String): String {
+        val a = shellQuote(archiveName)
+        val lower = archiveName.lowercase()
+        val links = "true"
+        val (names, linkLines) = when {
+            lower.endsWith(".zip") -> (
+                "(unzip -Z1 -- $a 2>/dev/null || unzip -l -- $a 2>/dev/null)" to
+                    "zipinfo -l -- $a 2>/dev/null | awk '/^l[rwx-]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}'"
+                )
+            // No `--` after tar's -f: the next token is taken as the archive file itself.
+            lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".tar.bz2") ||
+                lower.endsWith(".tbz2") || lower.endsWith(".tar.xz") || lower.endsWith(".txz") ||
+                lower.endsWith(".tar") -> (
+                "tar -tf $a 2>/dev/null" to
+                    "tar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}'"
+                )
+            lower.endsWith(".7z") -> sevenZipInvocation("l -slt $a", quiet = false) to links
+            lower.endsWith(".rar") -> (
+                "(unrar lb $a 2>/dev/null || bsdtar -tf $a 2>/dev/null)" to
+                    "bsdtar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}'"
+                )
+            else -> "false" to links
+        }
+        val script = "printf '%s\\n' '$ARCHIVE_LIST_BEGIN'; " +
+            "$names || { printf '%s\\n' '$ARCHIVE_LIST_FAILED'; exit 1; }; " +
+            "$linkLines; printf '%s\\n' '$ARCHIVE_LIST_END'"
+        return "cd ${shellQuote(dir)} && $script"
+    }
+
+    /**
+     * The entries in an [archiveListCommand] run's [output], or null when the listing failed (no
+     * end sentinel, or the failure sentinel): the caller must refuse extraction then, because an
+     * unchecked archive is exactly what this gate exists to stop.
+     */
+    fun parseArchiveList(archiveName: String, output: String): List<ArchiveEntry>? {
+        val lines = output.lineSequence().map { it.removeSuffix("\r") }.toList()
+        val begin = lines.indexOf(ARCHIVE_LIST_BEGIN)
+        val end = lines.indexOf(ARCHIVE_LIST_END)
+        if (begin < 0 || end < 0 || end < begin || ARCHIVE_LIST_FAILED in lines) return null
+        val body = lines.subList(begin + 1, end)
+        val lower = archiveName.lowercase()
+        return when {
+            lower.endsWith(".zip") -> parseZipListing(body)
+            lower.endsWith(".7z") -> parseSevenZipTechnicalListing(body)
+            else -> body.map { line ->
+                if (line.startsWith(ARCHIVE_LINK_PREFIX)) {
+                    ArchiveEntry(line.removePrefix(ARCHIVE_LINK_PREFIX).trim(), isLink = true)
+                } else {
+                    ArchiveEntry(line)
+                }
+            }
+        }
+    }
+
+    /** Zip listings: raw names from `unzip -Z1`, or the columnar `unzip -l` table when that is all the host's unzip prints. */
+    private fun parseZipListing(lines: List<String>): List<ArchiveEntry> {
+        val tableEntry = Regex("""^\s*\d+\s+\S+\s+\d+(?:\s+\d+%)?\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?:\s+[0-9a-fA-F]+)?\s+(.+)$""")
+        // The plainer `unzip -l` table (Length, Date, Time, Name — no Method/Size columns).
+        val plainTableEntry = Regex("""^\s*\d+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s+(.+)$""")
+        val fromTable = lines.mapNotNull { line ->
+            tableEntry.matchEntire(line)?.groupValues?.get(1)
+                ?: plainTableEntry.matchEntire(line)?.groupValues?.get(1)
+        }
+        val names = if (fromTable.isNotEmpty()) fromTable else lines.filterNot { it.startsWith(ARCHIVE_LINK_PREFIX) }
+        val links = lines.filter { it.startsWith(ARCHIVE_LINK_PREFIX) }
+            .map { ArchiveEntry(it.removePrefix(ARCHIVE_LINK_PREFIX).trim(), isLink = true) }
+        return names.map { ArchiveEntry(it) } + links
+    }
+
+    /**
+     * `7z l -slt` blocks: `Path = <name>` opens a block and `Folder = ` marks a real entry (the
+     * leading archive block — Path/Type/Physical Size — has no Folder line and is not an entry).
+     */
+    private fun parseSevenZipTechnicalListing(lines: List<String>): List<ArchiveEntry> {
+        val entries = mutableListOf<ArchiveEntry>()
+        var current: ArchiveEntry? = null
+        var sawFolder = false
+        fun flush() {
+            if (sawFolder) current?.let(entries::add)
+            current = null
+            sawFolder = false
+        }
+        for (line in lines) {
+            when {
+                line.startsWith("Path = ") -> {
+                    flush()
+                    current = ArchiveEntry(line.removePrefix("Path = "))
+                }
+                current == null -> Unit
+                line.startsWith("Folder = ") -> sawFolder = true
+                line.startsWith("Symbolic Link = ") -> {
+                    val value = line.removePrefix("Symbolic Link = ").trim()
+                    if (value.isNotEmpty() && value != "-" && !value.equals("No", ignoreCase = true)) {
+                        current = current?.copy(isLink = true)
+                    }
+                }
+                line.startsWith("Hard Link = ") -> {
+                    val value = line.removePrefix("Hard Link = ").trim()
+                    if (value.isNotEmpty() && value != "-") current = current?.copy(isLink = true)
+                }
+                line.startsWith("Attributes = ") -> {
+                    val value = line.removePrefix("Attributes = ").trim()
+                    if (value.any { it == 'l' || it == 'L' }) current = current?.copy(isLink = true)
+                }
+            }
+        }
+        flush()
+        return entries
+    }
+
+    /**
+     * Why [entries] must not be extracted, or null when every entry stays inside the destination
+     * folder: an entry that is a symbolic/hard link (a later entry could be written through it,
+     * outside the folder), an absolute entry (leading `/`, `\`, or a drive prefix), or an entry
+     * with a `..` segment. Entry names are judged on both separators: a backslash is a separator
+     * on every host this app drives over SSH/Windows-flavoured tools, and refusing it costs only
+     * exotic archives whose names contain literal backslashes next to dot segments.
+     */
+    fun archiveEntryRefusal(entries: List<ArchiveEntry>): String? {
+        // `C:\...` / `C:/...` / bare `C:` drive forms; compared on the raw name.
+        val drivePrefix = Regex("^[A-Za-z]:")
+        for (entry in entries) {
+            if (entry.isLink) {
+                return "contains a symbolic or hard link entry \"${entry.name}\""
+            }
+            val name = entry.name.trimEnd('\r')
+            if (name.isEmpty()) continue
+            if (name.startsWith("/") || name.startsWith("\\") || drivePrefix.containsMatchIn(name)) {
+                return "contains an absolute-path entry \"$name\""
+            }
+            if (name.split('/', '\\').any { it == ".." }) {
+                return "contains an entry that escapes the destination folder: \"$name\""
+            }
+        }
+        return null
     }
 
     /** True on the host when the resolved compose provider is podman-compose. */

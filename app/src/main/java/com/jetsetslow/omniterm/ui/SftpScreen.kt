@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.data.*
+import com.jetsetslow.omniterm.data.shares.MAX_ENTRY_NAME_BYTES
 import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import kotlinx.coroutines.delay
@@ -237,6 +238,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
             }
             Button(onClick = {
                 editingShare = null
+                viewModel.beginShareDialog(null)
                 showDialog = true
             }) {
                 Icon(Icons.Filled.Add, null)
@@ -291,6 +293,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                         },
                         onEdit = {
                             editingShare = share
+                            viewModel.beginShareDialog(share)
                             showDialog = true
                         },
                         onDelete = {
@@ -313,10 +316,26 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
             credentialProfiles = credentialProfiles,
             tunnels = savedTunnels,
             defaultPort = { viewModel.defaultNetworkSharePort(it) },
-            onDismiss = { showDialog = false },
+            onDismiss = {
+                // Dismissing forgets the ViewModel draft (password included); a rotation is
+                // not a dismiss and keeps it.
+                viewModel.dismissShareDialogDraft()
+                showDialog = false
+            },
             onSave = {
                 viewModel.saveNetworkShare(it)
                 showDialog = false
+            },
+            draft = viewModel.shareDialogDraft,
+            onDraftChange = viewModel::updateShareDialogDraft,
+            saving = viewModel.shareDialogSaving,
+            saveError = viewModel.shareDialogSaveError,
+            onSaveRequest = {
+                // The dialog stays open until the persist answers: success closes it (and the
+                // ViewModel has cleared the draft); failure leaves draft + dialog in place.
+                viewModel.saveShareDialogDraft { saved ->
+                    if (saved) showDialog = false
+                }
             },
         )
     }
@@ -332,6 +351,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
             },
             onConfigure = { hit ->
                 editingShare = shareDraftFromScan(hit, anonymous = hit.protocol != "SFTP")
+                viewModel.beginShareDialog(editingShare)
                 showScanDialog = false
                 showDialog = true
             },
@@ -1021,12 +1041,11 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
         val searchQuery = viewModel.shareSearchQuery.trim()
         val filterActive = viewModel.shareSearchActive && !viewModel.shareSearchRecursive &&
             !selectionMode && searchQuery.isNotEmpty()
+        // Remembered on the query: recompiling the glob on every recomposition otherwise.
+        val wildcardRegex = remember(searchQuery) { globToRegex(searchQuery) }
         val displayedFiles = when {
             !filterActive -> viewModel.shareEntries
-            viewModel.shareSearchWildcard -> {
-                val rx = globToRegex(searchQuery)
-                viewModel.shareEntries.filter { rx.matches(it.name) }
-            }
+            viewModel.shareSearchWildcard -> viewModel.shareEntries.filter { wildcardRegex.matches(it.name) }
             else -> viewModel.shareEntries.filter { it.name.contains(searchQuery, ignoreCase = true) }
         }
         val showRecursiveResults = viewModel.shareSearchActive && viewModel.shareSearchRecursive && !selectionMode
@@ -1718,7 +1737,7 @@ internal fun NetworkShareDialog(
                     problem = tunnelProblem,
                 )
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
-                (errorText ?: draftError?.takeIf { !fieldErrorShown })?.let {
+                (errorText ?: saveError ?: draftError?.takeIf { !fieldErrorShown })?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
                 }
             }
@@ -1726,9 +1745,16 @@ internal fun NetworkShareDialog(
         confirmButton = {
             // Keep Save disabled while the draft is invalid; the same computed draftError is shown
             // on the offending field above, so the reason is visible before Save is ever tapped.
-            Button(enabled = draftError == null, onClick = {
+            Button(enabled = draftError == null && !saving, onClick = {
                 draftError?.let {
                     errorText = it
+                    return@Button
+                }
+                if (onSaveRequest != null) {
+                    // Draft mode: the ViewModel persists its snapshot and answers through
+                    // onResult — the caller closes the dialog only on success, and a failure
+                    // leaves the dialog open with the draft (and [saveError]) intact.
+                    onSaveRequest()
                     return@Button
                 }
                 onSave(
@@ -1752,7 +1778,7 @@ internal fun NetworkShareDialog(
                         tunnelHost = if (tunnelId != null) tunnelHost.trim() else "",
                     )
                 )
-            }) { Text(stringResource(R.string.save)) }
+            }) { Text(if (saving) "Saving…" else stringResource(R.string.save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
@@ -1867,7 +1893,9 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     // Device files (picked here, or shared from another app) go into the current remote directory,
     // after asking about any same-named file they would replace.
     fun uploadFromDevice(uris: List<android.net.Uri>) {
-        confirmUploadOverwrites(confirm, context, uris, filesList.mapTo(mutableSetOf()) { it.name }) {
+        // The full listing, not the visible one: an overwrite warning blind to hidden dotfiles
+        // silently replaced them (rename/paste already check the full listing).
+        confirmUploadOverwrites(confirm, context, uris, viewModel.sftpEntries.mapTo(mutableSetOf()) { it.name }) {
             if (uris.size >= largeBatchFileThreshold) pendingLargeUploadUris = uris
             else viewModel.sftpUploadMany(uris, context)
         }
@@ -2451,12 +2479,11 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         val searchQuery = viewModel.sftpSearchQuery.trim()
         val filterActive = viewModel.sftpSearchActive && !viewModel.sftpSearchRecursive &&
             !selectionMode && searchQuery.isNotEmpty()
+        // Remembered on the query: recompiling the glob on every recomposition otherwise.
+        val wildcardRegex = remember(searchQuery) { globToRegex(searchQuery) }
         val displayedFiles = when {
             !filterActive -> filesList
-            viewModel.sftpSearchWildcard -> {
-                val rx = globToRegex(searchQuery)
-                filesList.filter { rx.matches(it.name) }
-            }
+            viewModel.sftpSearchWildcard -> filesList.filter { wildcardRegex.matches(it.name) }
             else -> filesList.filter { it.name.contains(searchQuery, ignoreCase = true) }
         }
         val searchResults = viewModel.sftpSearchResults
@@ -2737,9 +2764,11 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 TextButton(
                                     onClick = {
                                         selectedFileForOption = null
-                                        // Extraction unpacks into the current folder and silently
-                                        // replaces same-named files. The archive's contents aren't
-                                        // known without listing it, so warn about the risk itself.
+                                        // Extraction unpacks into a same-named subfolder of this
+                                        // folder (not into this folder itself), replacing only
+                                        // same-named files inside that subfolder; the ViewModel
+                                        // additionally lists the archive first and refuses unsafe
+                                        // entries before extracting anything.
                                         confirm.ask(
                                             confirm.str(R.string.extract_here_2),
                                             confirm.str(R.string.unpacks_into_this_folder_existing_files, file.name),
@@ -2979,7 +3008,8 @@ private fun SftpSplitHandle(onReset: () -> Unit, onDrag: (Float) -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(32.dp)
+            // 48.dp touch strip around the 4.dp drawn grip below (F11).
+            .height(48.dp)
             .semantics {
                 contentDescription = resizeLabel
                 customActions = listOf(
@@ -3872,17 +3902,24 @@ private fun conflictDetail(c: TransferConflict, nestedOverwrites: Int = 0): Stri
 /**
  * Whether [name] (trimmed) can be one entry's name in either file browser: never blank, never
  * a path separator ('/' or '\' — a backslash is a separator on the Windows-flavoured protocols
- * and must not smuggle a path into a rename), and never the dot segments "." or "..". Names
- * that merely start with a dot (".hidden", "...") stay valid.
+ * and must not smuggle a path into a rename), never the dot segments "." or "..", and never
+ * longer than [MAX_ENTRY_NAME_BYTES] UTF-8 *bytes* (the entry-name limit of the filesystems
+ * behind both browsers — counted in bytes, so a CJK name reaches it in a third of the
+ * characters). Names that merely start with a dot (".hidden", "...") stay valid.
  */
 internal fun isValidEntryName(name: String): Boolean {
     val trimmed = name.trim()
-    return trimmed.isNotEmpty() && trimmed != "." && trimmed != ".." && '/' !in trimmed && '\\' !in trimmed
+    return trimmed.isNotEmpty() && trimmed != "." && trimmed != ".." && '/' !in trimmed && '\\' !in trimmed &&
+        trimmed.toByteArray(Charsets.UTF_8).size <= MAX_ENTRY_NAME_BYTES
 }
 
 /** The inline error for [isValidEntryName], or null when the name is acceptable (blank included: the confirm button's disabled state covers it). */
 internal fun entryNameError(name: String): String? {
     if (name.isBlank() || isValidEntryName(name)) return null
+    val bytes = name.trim().toByteArray(Charsets.UTF_8).size
+    if (bytes > MAX_ENTRY_NAME_BYTES) {
+        return "Names can't be longer than $MAX_ENTRY_NAME_BYTES bytes (this one is $bytes bytes)."
+    }
     return "Names can't contain '/' or '\\', and can't be '.' or '..'."
 }
 

@@ -5,8 +5,12 @@ import com.jetsetslow.omniterm.data.SftpFile
 import com.jetsetslow.omniterm.data.ssh.JschSftp
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import java.io.Closeable
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -160,20 +164,29 @@ internal fun copyWithProgress(
 internal val STAGED_FILE_RETRY_MS = listOf(250L, 500L, 1_000L, 2_000L)
 
 /**
- * Removes the hidden staging file of an upload or copy that did not finish; never throws. A server
- * can still hold the aborted upload open for a moment after the phone gives up on it: a WebDAV
- * server then refuses the delete (423 Locked) and, once the upload ends, keeps what it had received.
- * So while the file is still listed, a refused delete is tried again after each of [retryDelaysMs].
- * A file that is not listed, or a folder that cannot be listed (the network is gone), ends it.
+ * Removes the hidden staging file of an upload or copy that did not finish; never throws. Returns
+ * true only when the file is confirmed gone (deleted here, or absent from a listing that answered).
+ *
+ * A server can still hold the aborted upload open for a moment after the phone gives up on it: a
+ * WebDAV server then refuses the delete (423 Locked) and, once the upload ends, keeps what it had
+ * received. And when the network itself dropped mid-transfer (the SMB network-loss case), neither
+ * the delete nor the confirming listing can answer until the connection comes back. So a refused
+ * delete — whether the file is still listed or the folder cannot be listed at all — is tried again
+ * after each of [retryDelaysMs] instead of giving up at the first unanswerable listing: the retry
+ * after the network returns is the one that lands. A caller that gets false must keep the path as
+ * known-pending (see the ViewModel's discard path) so a later listing or a background retry can
+ * still remove it; the one-hour janitor alone would leave it visible that long.
  */
-internal suspend fun RemoteFsClient.removeStagedFile(path: String, retryDelaysMs: List<Long> = STAGED_FILE_RETRY_MS) {
+internal suspend fun RemoteFsClient.removeStagedFile(path: String, retryDelaysMs: List<Long> = STAGED_FILE_RETRY_MS): Boolean {
     val parent = path.substringBeforeLast('/', "").ifEmpty { "/" }
     val name = path.substringAfterLast('/')
     for (wait in listOf(0L) + retryDelaysMs) {
         delay(wait)
-        if (runCatching { delete(path, false) }.isSuccess) return
-        if (runCatching { list(parent).any { it.name == name } }.getOrNull() != true) return
+        if (runCatching { delete(path, false) }.isSuccess) return true
+        // false = listed and absent (confirmed gone); true = still there; null = unlistable now.
+        if (runCatching { list(parent).any { it.name == name } }.getOrNull() == false) return true
     }
+    return false
 }
 
 /** Marker in every staged-transfer sibling name (".<dest>.omniterm-part-<uuid>"). */
@@ -181,6 +194,33 @@ internal const val STAGED_FILE_MARKER = ".omniterm-part-"
 
 /** How old a leaked staging file must be before a listing sweep may delete it. */
 internal const val STALE_STAGED_FILE_MS = 60 * 60 * 1000L
+
+/** The byte-length ceiling of one entry name on the filesystems these browsers talk to (ext4/NTFS/SMB: 255). */
+internal const val MAX_ENTRY_NAME_BYTES = 255
+
+/**
+ * The hidden staging sibling name for a file named [destName]: ".<destName>.omniterm-part-<uniqueId>".
+ * The total name never exceeds [MAX_ENTRY_NAME_BYTES] UTF-8 bytes: [destName] is truncated at a
+ * character boundary to fit the marker suffix, because a many-byte (e.g. CJK) name truncated by
+ * characters could still overflow a server's 255-byte component limit once the suffix is added and
+ * the transfer would fail on a name the user never typed.
+ */
+internal fun stagedSiblingName(destName: String, uniqueId: String = java.util.UUID.randomUUID().toString()): String {
+    val suffix = "$STAGED_FILE_MARKER$uniqueId"
+    val budget = MAX_ENTRY_NAME_BYTES - 1 - suffix.toByteArray(Charsets.UTF_8).size
+    val truncated = StringBuilder()
+    var usedBytes = 0
+    var index = 0
+    while (index < destName.length) {
+        val codePoint = destName.codePointAt(index)
+        val charBytes = String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8).size
+        if (usedBytes + charBytes > budget) break
+        truncated.appendCodePoint(codePoint)
+        usedBytes += charBytes
+        index += Character.charCount(codePoint)
+    }
+    return ".$truncated$suffix"
+}
 
 /**
  * The staging files among [entries] (already listed from [dir]) that a sweep may delete at
@@ -227,6 +267,62 @@ internal suspend fun RemoteFsClient.sweepStaleStagedFiles(dir: String, entries: 
     }
 }
 
+/**
+ * The staging files among [entries] (listed from [dir]) whose names are in [knownNames]: staging
+ * files this session itself created and already failed to remove (its discard ran while the
+ * network was gone). Unlike [staleStagedFilePaths] there is no age requirement — this session
+ * knows the transfer that made the file is over, so the next listing of its folder removes it
+ * promptly instead of leaving it until the one-hour janitor. Commit backups are still excluded.
+ */
+internal fun knownStagedFilePaths(dir: String, entries: List<SftpFile>, knownNames: Set<String>): List<String> {
+    if (knownNames.isEmpty()) return emptyList()
+    val parent = dir.ifBlank { "/" }
+    return entries
+        .filter { entry ->
+            !entry.isDirectory &&
+                entry.name in knownNames &&
+                STAGED_FILE_MARKER in entry.name &&
+                !isCommitBackupName(entry.name)
+        }
+        .map { entry -> if (parent == "/") "/${entry.name}" else "${parent.trimEnd('/')}/${entry.name}" }
+}
+
+/** How old an orphaned commit backup must be before a listing may delete it while its destination stands. */
+internal const val ORPHAN_COMMIT_BACKUP_SWEEP_MS = 60 * 1000L
+
+/**
+ * Commit backups among [entries] (listed from [dir]) that are provably orphaned: the destination
+ * they belong to is present in the same listing, so the backup is not the only copy of anything,
+ * no commit for that destination is active in this process ([activeDestPaths] holds full paths),
+ * and the backup is older than [maxAgeMs]. A backup whose destination is missing is never listed
+ * here — [recoverCommitBackups] renames that one back instead. An entry with no usable mtime (0)
+ * is kept, like the staging janitor: its age cannot be proved, and a fresh backup may still be
+ * the pre-commit copy of a commit this process has not finished recording.
+ */
+internal fun orphanCommitBackupPaths(
+    dir: String,
+    entries: List<SftpFile>,
+    nowMs: Long,
+    activeDestPaths: Set<String>,
+    maxAgeMs: Long = ORPHAN_COMMIT_BACKUP_SWEEP_MS,
+): List<String> {
+    val parent = dir.ifBlank { "/" }
+    val present = entries.mapTo(HashSet()) { it.name }
+    return entries
+        .filter { entry ->
+            if (entry.isDirectory || entry.modTimeSeconds <= 0L) {
+                false
+            } else {
+                val destName = commitBackupDestName(entry.name)
+                destName != null &&
+                    destName in present &&
+                    (if (parent == "/") "/$destName" else "${parent.trimEnd('/')}/$destName") !in activeDestPaths &&
+                    nowMs - entry.modTimeSeconds * 1000L > maxAgeMs
+            }
+        }
+        .map { entry -> if (parent == "/") "/${entry.name}" else "${parent.trimEnd('/')}/${entry.name}" }
+}
+
 // ── Commit backups: the pre-commit copy kept beside the destination ──────────────────────────
 // A stage-commit renames the destination aside to a staged sibling carrying ".previous"
 // (transferStagingPath("$dest.previous")), installs the staged file, then deletes the backup.
@@ -270,9 +366,32 @@ internal const val TEXT_EDITOR_MAX_BYTES: Long = 5L * 1024 * 1024
 internal const val EDITOR_BINARY_SCAN_BYTES = 8 * 1024
 
 /**
+ * Decode [bytes] as UTF-8 strictly: malformed input (a Latin-1 byte past the NUL scan window, a
+ * UTF-16BE BOM, an overlong form) throws instead of being silently replaced with U+FFFD the way
+ * `String(bytes, UTF_8)` does — that lossy decode is what let binary content open in the editor
+ * and then be written back corrupted on save. The refusal message matches [editorOpenRefusal]'s
+ * binary wording, so either guard reads the same on screen.
+ */
+internal fun decodeUtf8Strict(bytes: ByteArray): String {
+    val decoder = Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+    return try {
+        decoder.decode(ByteBuffer.wrap(bytes)).toString()
+    } catch (e: CharacterCodingException) {
+        throw IOException(
+            "This looks like a binary file, not text — it is not valid UTF-8, so refusing to open it in the editor.",
+            e,
+        )
+    }
+}
+
+/**
  * Why [bytes] must not be opened in the text editor, or null when they may: too many bytes for
- * the editor limit, or a NUL byte in the first chunk (binary content that a lossy UTF-8 decode
- * would corrupt on save). The decision is on the bytes actually read.
+ * the editor limit, a NUL byte in the first chunk, or bytes that are not valid UTF-8 at all
+ * (binary content a lossy decode would corrupt on save; the NUL scan alone misses e.g. a Latin-1
+ * or UTF-16 file whose first NUL sits past the scan window). The decision is on the bytes actually
+ * read.
  */
 internal fun editorOpenRefusal(bytes: ByteArray, limit: Long = TEXT_EDITOR_MAX_BYTES): String? {
     if (bytes.size.toLong() > limit) {
@@ -284,7 +403,12 @@ internal fun editorOpenRefusal(bytes: ByteArray, limit: Long = TEXT_EDITOR_MAX_B
             return "This looks like a binary file, not text — refusing to open it in the editor."
         }
     }
-    return null
+    return try {
+        decodeUtf8Strict(bytes)
+        null
+    } catch (e: IOException) {
+        e.message
+    }
 }
 
 /** [editorOpenRefusal] for text already decoded by a read path (the check is on its UTF-8 bytes). */
@@ -292,20 +416,23 @@ internal fun textEditorOpenRefusal(text: String, limit: Long = TEXT_EDITOR_MAX_B
     editorOpenRefusal(text.toByteArray(Charsets.UTF_8), limit)
 
 /**
- * An in-memory sink that aborts its writer the moment more than [limit] bytes arrive, so a
- * download for the editor stops instead of buffering a whole oversized file first. The refusal
- * message matches [editorOpenRefusal]'s too-large wording.
+ * A sink wrapper that aborts its writer the moment more than [limit] bytes arrive, so a download
+ * stops instead of buffering (or writing) a whole oversized file first. [tooLargeMessage] is the
+ * honest error for that surface — the editor's wording for the editor's sink, the preview's and
+ * open-with's for theirs — so a cap never reports another feature's limit.
  */
-internal class CappedByteArrayOutputStream(private val limit: Long) : OutputStream() {
-    private val delegate = java.io.ByteArrayOutputStream()
-
+internal class CappedOutputStream(
+    private val delegate: OutputStream,
+    private val limit: Long,
+    private val tooLargeMessage: String,
+) : OutputStream() {
     var size: Long = 0L
         private set
 
     private fun account(extra: Int) {
         size += extra
         if (size > limit) {
-            throw java.io.IOException("File is too large to edit in-app (over $limit bytes).")
+            throw IOException(tooLargeMessage)
         }
     }
 
@@ -322,6 +449,29 @@ internal class CappedByteArrayOutputStream(private val limit: Long) : OutputStre
     override fun flush() = delegate.flush()
 
     override fun close() = delegate.close()
+}
+
+/**
+ * An in-memory [CappedOutputStream]: aborts its writer past [limit] instead of buffering a whole
+ * oversized file first. The default refusal message matches [editorOpenRefusal]'s too-large
+ * wording; other surfaces pass their own.
+ */
+internal class CappedByteArrayOutputStream(
+    limit: Long,
+    tooLargeMessage: String = "File is too large to edit in-app (over $limit bytes).",
+) : OutputStream() {
+    private val delegate = java.io.ByteArrayOutputStream()
+    private val capped = CappedOutputStream(delegate, limit, tooLargeMessage)
+
+    val size: Long get() = capped.size
+
+    override fun write(b: Int) = capped.write(b)
+
+    override fun write(b: ByteArray, off: Int, len: Int) = capped.write(b, off, len)
+
+    override fun flush() = capped.flush()
+
+    override fun close() = capped.close()
 
     fun toByteArray(): ByteArray = delegate.toByteArray()
 }

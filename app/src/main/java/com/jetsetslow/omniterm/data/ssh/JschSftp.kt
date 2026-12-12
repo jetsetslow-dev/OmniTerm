@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm.data.ssh
 
 import com.jetsetslow.omniterm.data.SftpFile
 import com.jetsetslow.omniterm.data.shares.RemoteFsClient
+import com.jetsetslow.omniterm.data.shares.decodeUtf8Strict
 import com.jetsetslow.omniterm.data.shares.formatFsDate
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.SftpException
@@ -206,7 +207,8 @@ class JschSftp(
      * Callers that edit the result write it back over the original, so returning a silent prefix
      * would destroy the tail of the file on save. Reading one byte past the cap proves the file
      * is over it while still costing at most maxBytes + 1 bytes of memory, not the file size.
-     * Throws [IOException] when the file is larger than [maxBytes].
+     * Throws [IOException] when the file is larger than [maxBytes], and when the bytes are not
+     * valid UTF-8 (strict decode — a lossy one would corrupt binary content on a later save).
      */
     suspend fun readText(path: String, maxBytes: Int = 512 * 1024): String = withChannel(retryBlockOnStaleSession = true) { ch ->
         ch.get(path).use { input ->
@@ -223,7 +225,9 @@ class JschSftp(
             if (out.size() > cap) {
                 throw IOException("File is too large to read as text (over $cap bytes).")
             }
-            String(out.toByteArray(), Charsets.UTF_8)
+            // Strict: a lossy decode here would open binary/Latin-1/UTF-16 content in the editor
+            // and write it back corrupted on save. Invalid UTF-8 refuses as binary instead.
+            decodeUtf8Strict(out.toByteArray())
         }
     }
 

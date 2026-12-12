@@ -100,6 +100,52 @@ class EditorTruncationCommitRecoveryRobolectricTest {
     }
 
     @Test
+    fun listingDeletesAnAgedOrphanBackupWhoseDestinationStands() = withModel { model, _, _ ->
+        val nowSeconds = System.currentTimeMillis() / 1000L
+        // The commit landed (dest is present) but its post-install backup delete failed or the
+        // process died in between: recovery used to leave this orphan forever (janitor never
+        // sweeps backups; recovery only ran when the destination was missing).
+        val fake = CommitFake(mutableMapOf(dest to "new".toByteArray(), orphanBackup to "old".toByteArray()))
+        val entries = listOf(
+            SftpFile("note.txt", false, 3L, "", nowSeconds),
+            SftpFile(orphanBackup.substringAfterLast('/'), false, 3L, "", nowSeconds - 7_200L),
+        )
+        val recovered = model.recoverCommitBackups(fake, "/f", entries)
+        assertThat(recovered.map { it.name }).containsExactly("note.txt")
+        assertThat(fake.files.containsKey(orphanBackup)).isFalse()
+        assertThat(fake.files[dest]!!.decodeToString()).isEqualTo("new")
+
+        // A fresh backup is kept: it may belong to a commit still settling.
+        val freshFake = CommitFake(mutableMapOf(dest to "new".toByteArray(), orphanBackup to "old".toByteArray()))
+        val freshEntries = listOf(
+            SftpFile("note.txt", false, 3L, "", nowSeconds),
+            SftpFile(orphanBackup.substringAfterLast('/'), false, 3L, "", nowSeconds - 5L),
+        )
+        val kept = model.recoverCommitBackups(freshFake, "/f", freshEntries)
+        assertThat(kept.map { it.name }).containsExactly("note.txt", orphanBackup.substringAfterLast('/'))
+        assertThat(freshFake.files.containsKey(orphanBackup)).isTrue()
+    }
+
+    @Test
+    fun stagedSizePreVerifyRefusesAShortStagedCopyBeforeAnyCommit() = withModel { model, _, _ ->
+        // Staged copy landed short (3 of 5 bytes): the pre-commit check must refuse while the
+        // destination still stands — committing it would replace the original with a truncation.
+        val short = CommitFake(mutableMapOf(staged to "abc".toByteArray()))
+        val shortFailure = runCatching { model.verifyStagedSize(short, staged, expectedBytes = 5L) }.exceptionOrNull()
+        assertThat(shortFailure).isInstanceOf(IOException::class.java)
+        assertThat(shortFailure!!.message).contains("Staged copy shows 3 bytes, expected 5")
+        assertThat(short.files.containsKey(dest)).isFalse()
+
+        // A staged copy that matches its expected size passes, and a missing one refuses.
+        val exact = CommitFake(mutableMapOf(staged to "abcde".toByteArray()))
+        model.verifyStagedSize(exact, staged, expectedBytes = 5L)
+        val missing = CommitFake(mutableMapOf())
+        val missingFailure = runCatching { model.verifyStagedSize(missing, staged, expectedBytes = 5L) }.exceptionOrNull()
+        assertThat(missingFailure).isInstanceOf(IOException::class.java)
+        assertThat(missingFailure!!.message).contains("was not found at the destination before commit")
+    }
+
+    @Test
     fun failedInstallRestoresTheBackupAndSurfacesTheError() = withModel { model, _, _ ->
         val fake = CommitFake(mutableMapOf(dest to "old".toByteArray(), staged to "new".toByteArray()))
         fake.failInstall = true

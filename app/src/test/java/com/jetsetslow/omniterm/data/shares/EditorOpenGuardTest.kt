@@ -46,6 +46,38 @@ class EditorOpenGuardTest {
     }
 
     @Test
+    fun `invalid utf-8 past the nul scan window is refused as binary`() {
+        // Latin-1: a lone 0xE9 far past the 8 KiB NUL scan. The scan alone waved this through
+        // and String(bytes, UTF_8) substituted U+FFFD, corrupting the file on save.
+        val latin1 = ByteArray(EDITOR_BINARY_SCAN_BYTES + 64) { 'a'.code.toByte() }
+            .also { it[it.lastIndex] = 0xE9.toByte() }
+        assertTrue(editorOpenRefusal(latin1, limit = 1024 * 1024).orEmpty().contains("binary"))
+        assertTrue(runCatching { decodeUtf8Strict(latin1) }.exceptionOrNull() is IOException)
+
+        // UTF-16BE: BOM form refuses outright; a code unit past the scan window is caught by
+        // the strict decode (0xE9 is a truncated UTF-8 lead there) even though its NUL half
+        // sits outside the scanned prefix.
+        val utf16Bom = byteArrayOf(0xFE.toByte(), 0xFF.toByte(), 0x00, 'a'.code.toByte())
+        assertTrue(editorOpenRefusal(utf16Bom, limit = 1024).orEmpty().contains("binary"))
+        val utf16bePastScan = ByteArray(EDITOR_BINARY_SCAN_BYTES + 16) { 'a'.code.toByte() }
+            .also { it[it.lastIndex - 1] = 0x00; it[it.lastIndex] = 0xE9.toByte() }
+        assertTrue(editorOpenRefusal(utf16bePastScan, limit = 1024 * 1024).orEmpty().contains("binary"))
+
+        // A truncated multi-byte sequence is malformed too, not a replacement character.
+        val truncated = "euro: €".toByteArray(Charsets.UTF_8).copyOfRange(0, 8)
+        assertTrue(editorOpenRefusal(truncated, limit = 1024).orEmpty().contains("binary"))
+    }
+
+    @Test
+    fun `valid utf-8 including cjk round-trips through the strict decode`() {
+        val text = "你好，世界\n第二行 — café €\n"
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        assertNull(editorOpenRefusal(bytes, limit = 1024 * 1024))
+        assertEquals(text, decodeUtf8Strict(bytes))
+        assertNull(textEditorOpenRefusal(text, limit = 1024 * 1024))
+    }
+
+    @Test
     fun `the capped sink aborts the writer past the limit`() {
         val capped = CappedByteArrayOutputStream(limit = 4)
         capped.write(byteArrayOf(1, 2, 3))
@@ -94,6 +126,21 @@ class EditorOpenGuardTest {
         val binaryRefusal = runCatching { binary.downloadTextForEditor("/f/blob.bin", limit = 1024) }.exceptionOrNull()
         assertTrue("expected binary refusal, got $binaryRefusal", binaryRefusal is IOException)
         assertTrue(binaryRefusal?.message.orEmpty().contains("binary"))
+
+        // Latin-1 past the scan window and a CJK text file, through the same download path:
+        // the first is refused as binary, the second round-trips byte for byte.
+        val latin1 = ByteArray(EDITOR_BINARY_SCAN_BYTES + 32) { 'a'.code.toByte() }
+            .also { it[it.lastIndex] = 0xE9.toByte() }
+        val latin1Refusal = runCatching {
+            ServingClient("/f/latin1.txt", latin1).downloadTextForEditor("/f/latin1.txt", limit = 1024 * 1024)
+        }.exceptionOrNull()
+        assertTrue("expected binary refusal for Latin-1, got $latin1Refusal", latin1Refusal is IOException)
+        assertTrue(latin1Refusal?.message.orEmpty().contains("binary"))
+
+        val cjk = "你好，世界\n这是第二行。\n".toByteArray(Charsets.UTF_8)
+        val roundTripped = ServingClient("/f/cjk.txt", cjk).downloadTextForEditor("/f/cjk.txt", limit = 1024)
+        assertEquals(cjk.toList(), roundTripped.toList())
+        assertEquals("你好，世界\n这是第二行。\n", decodeUtf8Strict(roundTripped))
     }
 
     @Test

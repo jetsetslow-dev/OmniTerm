@@ -51,8 +51,19 @@ data class ShareRoute(val tunnelId: Int?, val tunnelHost: String = "", val owner
         suspend fun now(repository: AppRepository, share: NetworkShareEntity): ShareRoute {
             val tunnel = HostRoute.tunnelNow(repository, share.tunnelId) ?: return DIRECT
             TunnelManager.attach(repository)
-            return ShareRoute(tunnel, share.tunnelHost.trim(), TunnelOwner.share(share.name))
+            return forTunnel(share, tunnel)
         }
+
+        /**
+         * [share]'s route through tunnel [tunnelId] (or direct when null): the one construction
+         * every caller shares. Building a route by hand anywhere else drifts — a trimmed
+         * tunnelHost here but not there, an owner of `share("")` instead of the share's — and a
+         * drifted route no longer matches the pooled SFTP session a share opened over the real
+         * one, so evicting "the old route" (leaveShareRoute) silently misses it. Route-change
+         * handling therefore asks here for the old route instead of assembling a ShareRoute.
+         */
+        fun forTunnel(share: NetworkShareEntity, tunnelId: Int?): ShareRoute =
+            if (tunnelId == null) DIRECT else ShareRoute(tunnelId, share.tunnelHost.trim(), TunnelOwner.share(share.name))
 
         /** What [protocol]'s connections are to a tunnel: an SFTP share's are SSH, every other share's plain TCP. */
         fun use(protocol: String): TunnelUse =

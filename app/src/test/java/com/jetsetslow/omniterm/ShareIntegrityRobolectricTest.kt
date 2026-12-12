@@ -8,6 +8,9 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.SftpFile
+import com.jetsetslow.omniterm.data.RemoteCommands
+import com.jetsetslow.omniterm.data.decodeBookmarkPaths
+import com.jetsetslow.omniterm.data.encodeBookmarkPaths
 import com.jetsetslow.omniterm.data.shares.RemoteFsClient
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
@@ -16,6 +19,8 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.NestedOverwriteCount
 import com.jetsetslow.omniterm.ui.SftpTransferItem
 import com.jetsetslow.omniterm.ui.SftpTransferStatus
+import com.jetsetslow.omniterm.ui.TRANSFER_CANCELLED_AFTER_LANDING_MESSAGE
+import com.jetsetslow.omniterm.ui.TRANSFER_CANCELLED_MESSAGE
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -433,6 +438,193 @@ class ShareIntegrityRobolectricTest {
         waitWhileOnMain(main, 15_000) { model.networkShareMessage == null }
         val customStatus = repository.getAllNetworkShares().single { it.id == customId }.lastStatus
         assertEquals("a port-0 CUSTOM share is unknown, never online", "unknown", customStatus)
+    }
+
+    @Test
+    fun cancelAfterLandingReportsCancelledAfterLandingNotPlainSuccess() = withModel { model, main, _ ->
+        withContext(main) {
+            model.sftpTransfers.add(
+                SftpTransferItem(
+                    serverId = 7, serverName = "host", direction = "Upload", name = "f.txt",
+                    remotePath = "/f.txt", sourceUri = "content://test/f.txt",
+                ),
+            )
+            val item = model.sftpTransfers.single()
+            // The user cancels while the commit is landing; the transfer then finishes by
+            // committing successfully. That must not read as a plain Success.
+            model.cancelSftpTransfer(item.id)
+            model.finishSftpTransfer(item.id, SftpTransferStatus.Success, 5L, 5L, "Uploaded")
+            val landed = model.sftpTransfers.single()
+            assertEquals(SftpTransferStatus.Failure, landed.status)
+            assertTrue(
+                "cancelled-after-landing message: ${landed.message}",
+                landed.message.startsWith(TRANSFER_CANCELLED_AFTER_LANDING_MESSAGE) &&
+                    landed.message.contains("already landed"),
+            )
+            assertFalse("never retryable after the user cancelled it", landed.retryable)
+
+            // A cancel that lands before the failure still reports the plain Cancelled message.
+            model.sftpTransfers.clear()
+            model.sftpTransfers.add(item.copy(id = "second-row"))
+            model.cancelSftpTransfer("second-row")
+            model.finishSftpTransfer("second-row", SftpTransferStatus.Failure, message = "boom")
+            assertEquals(TRANSFER_CANCELLED_MESSAGE, model.sftpTransfers.single().message)
+        }
+    }
+
+    @Test
+    fun findZeroHitsKeepSpacesAndNewlinesInNames() = withModel { model, _, _ ->
+        // NUL-delimited records: leading/trailing spaces and an embedded newline survive —
+        // the old newline-split, trimmed parsing destroyed exactly those names.
+        val out = "d\t/home\u0000" +
+            "f\t/home/a file with spaces.txt\u0000" +
+            "d\t/home/dir with\nnewline\u0000" +
+            "f\t/home/ leading space.txt\u0000" +
+            "f\t/home/trailing space.txt \u0000"
+        val hits = model.parseFindZeroHits(out, base = "/home")
+        assertEquals(
+            listOf(
+                "/home/a file with spaces.txt",
+                "/home/dir with\nnewline",
+                "/home/ leading space.txt",
+                "/home/trailing space.txt ",
+            ),
+            hits.map { it.path },
+        )
+        assertEquals(listOf(false, true, false, false), hits.map { it.isDirectory })
+    }
+
+    @Test
+    fun bookmarkPathsRoundTripThroughJsonAndLegacyValuesStillLoad() {
+        // A path containing the old separator survives the JSON encoding untouched.
+        assertEquals(
+            listOf("/a|||b", "/c"),
+            decodeBookmarkPaths(encodeBookmarkPaths(listOf("/a|||b", "/c"))),
+        )
+        // Legacy "|||"-joined values (the only format older installs wrote) load as before,
+        // blanks dropped.
+        assertEquals(listOf("/x", "/y"), decodeBookmarkPaths("/x|||/y"))
+        assertEquals(listOf("/x", "/y"), decodeBookmarkPaths("/x||||||/y"))
+        // A legacy single path that merely starts with '[' is not JSON and falls back intact.
+        assertEquals(listOf("/[weird]"), decodeBookmarkPaths("/[weird]"))
+        assertEquals(emptyList<String>(), decodeBookmarkPaths(""))
+        assertEquals(emptyList<String>(), decodeBookmarkPaths(null))
+        assertEquals(emptyList<String>(), decodeBookmarkPaths(encodeBookmarkPaths(emptyList())))
+    }
+
+    @Test
+    fun archiveListingGateRefusesEscapesAndLinksAndAcceptsBenignListings() {
+        val begin = RemoteCommands.ARCHIVE_LIST_BEGIN
+        val end = RemoteCommands.ARCHIVE_LIST_END
+
+        // Benign zip (-Z1 names): accepted, every entry named.
+        val zipNames = RemoteCommands.parseArchiveList(
+            "x.zip",
+            "$begin\nfile.txt\ndir/\ndir/sub.txt\n$end\n",
+        )
+        assertEquals(listOf("file.txt", "dir/", "dir/sub.txt"), zipNames?.map { it.name })
+        assertEquals(null, RemoteCommands.archiveEntryRefusal(zipNames.orEmpty()))
+
+        // An empty archive lists successfully as empty — distinct from a failed listing.
+        assertEquals(
+            emptyList<RemoteCommands.ArchiveEntry>(),
+            RemoteCommands.parseArchiveList("x.zip", "$begin\n$end\n"),
+        )
+        assertEquals(null, RemoteCommands.parseArchiveList("x.zip", "$begin\n__OT_ARCHIVE_LIST_FAILED__\n"))
+        assertEquals(null, RemoteCommands.parseArchiveList("x.zip", "$begin\nfile.txt\n"))
+
+        // The columnar `unzip -l` fallback table parses to the same names, evil one included.
+        val zipTable = RemoteCommands.parseArchiveList(
+            "x.zip",
+            "$begin\n" +
+                "Archive:  x.zip\n" +
+                "  Length      Date    Time    Name\n" +
+                "---------  ---------- -----   ----\n" +
+                "        3  2026-12-12 11:48   a.txt\n" +
+                "      123  2026-12-12 11:49   ../evil.txt\n" +
+                "---------                     -------\n" +
+                "        3                     2 files\n" +
+                "$end\n",
+        )
+        assertEquals(listOf("a.txt", "../evil.txt"), zipTable?.map { it.name })
+        assertTrue(
+            "table escape refused: ${RemoteCommands.archiveEntryRefusal(zipTable.orEmpty())}",
+            RemoteCommands.archiveEntryRefusal(zipTable.orEmpty())?.contains("escapes") == true,
+        )
+
+        // Tar: a flagged link entry refuses extraction however benign the file names look.
+        val tarWithLink = RemoteCommands.parseArchiveList(
+            "x.tar.gz",
+            "$begin\nreal.txt\n__OT_LINK__\tlrwxrwxrwx u/g 4 2026-01-01 00:00 link -> /etc/passwd\n$end\n",
+        )
+        assertEquals(listOf(false, true), tarWithLink?.map { it.isLink })
+        assertTrue(RemoteCommands.archiveEntryRefusal(tarWithLink.orEmpty())?.contains("link") == true)
+
+        // 7z technical listing: a Symbolic Link marker flags its block's entry.
+        val sevenZip = RemoteCommands.parseArchiveList(
+            "x.7z",
+            "$begin\n" +
+                // The leading archive block is not an entry (no Folder line) and is dropped.
+                "Path = x.7z\nType = 7z\nPhysical Size = 999\n\n" +
+                "Path = good.txt\nFolder = -\nSize = 3\nAttributes = A\n\n" +
+                "Path = sneaky\nFolder = -\nSymbolic Link = /etc\nAttributes = A\n\n" +
+                "$end\n",
+        )
+        assertEquals(listOf("good.txt", "sneaky"), sevenZip?.map { it.name })
+        assertEquals(listOf(false, true), sevenZip?.map { it.isLink })
+        assertTrue(RemoteCommands.archiveEntryRefusal(sevenZip.orEmpty())?.contains("link") == true)
+
+        // The name rules directly: absolute (POSIX, backslash, drive) and dot-segment escapes.
+        fun refusal(name: String) = RemoteCommands.archiveEntryRefusal(listOf(RemoteCommands.ArchiveEntry(name)))
+        assertEquals(null, refusal("a/b/c.txt"))
+        assertTrue(refusal("/etc/passwd")?.contains("absolute") == true)
+        assertTrue(refusal("\\\\server\\share\\evil")?.contains("absolute") == true)
+        assertTrue(refusal("C:\\evil.txt")?.contains("absolute") == true)
+        assertTrue(refusal("../evil.txt")?.contains("escapes") == true)
+        assertTrue(refusal("a/../../evil.txt")?.contains("escapes") == true)
+        assertTrue(refusal("a\\..\\evil.txt")?.contains("escapes") == true)
+        assertTrue(refusal("..")?.contains("escapes") == true)
+        assertEquals(null, refusal("./file.txt"))
+        assertEquals(null, refusal(".../file.txt"))
+    }
+
+    @Test
+    fun shareDialogDraftSurvivesEditsAndAFailedSaveKeepsIt() = withModel { model, main, _ ->
+        // Seeded from the entity being edited, password included, held only in the ViewModel.
+        val editing = NetworkShareEntity(
+            id = 9, name = "media", protocol = "SMB", address = "", port = 445,
+            sharePath = "media", username = "alice", password = "pw-secret", anonymous = false,
+        )
+        withContext(main) {
+            model.beginShareDialog(editing)
+            val seeded = model.shareDialogDraft
+            assertEquals(9, seeded?.editingId)
+            assertEquals("pw-secret", seeded?.password)
+            // An edit round-trips through the draft holder (what rotation re-seeds from).
+            model.updateShareDialogDraft(seeded!!.copy(address = "nas.local", password = "pw-typed"))
+            assertEquals("nas.local", model.shareDialogDraft?.address)
+            assertEquals("pw-typed", model.shareDialogDraft?.password)
+        }
+        // A refused save (blank address after clearing it) leaves dialog and draft in place,
+        // with the reason recorded — the typed password is not lost to the failure.
+        withContext(main) {
+            model.updateShareDialogDraft(model.shareDialogDraft!!.copy(address = ""))
+        }
+        var saved: Boolean? = null
+        withContext(main) { model.saveShareDialogDraft { saved = it } }
+        waitWhileOnMain(main, 10_000) { model.shareDialogSaving }
+        withContext(main) {
+            assertEquals(false, saved)
+            assertEquals("pw-typed", model.shareDialogDraft?.password)
+            assertTrue(
+                "save error: ${model.shareDialogSaveError}",
+                model.shareDialogSaveError.orEmpty().contains("Address"),
+            )
+            // Dismiss forgets the draft entirely, password included.
+            model.dismissShareDialogDraft()
+            assertEquals(null, model.shareDialogDraft)
+            assertEquals(null, model.shareDialogSaveError)
+        }
     }
 
     // ---- harness ----

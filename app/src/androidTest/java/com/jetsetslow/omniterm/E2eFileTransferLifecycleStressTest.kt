@@ -244,12 +244,15 @@ class E2eFileTransferLifecycleStressTest {
             val labDir = (E2eArgs.get("omniterm_e2e_sftp_home") ?: "/home/${host.username}") + "/omniterm-e2e"
             vm.selectedServerId = host.id
             vm.loadSftp(labDir)
-            await("primary SFTP pane", 25_000) { !vm.sftpLoading && vm.sftpError.isNullOrBlank() }
+            // Await the path itself, not just the spinner: !sftpLoading is also true before the
+            // load job starts (and after a stale load), so it alone let the checks below read
+            // the previous folder's path — the dual-pane race that failed a rerun.
+            await("primary SFTP pane", 25_000) { !vm.sftpLoading && vm.sftpError.isNullOrBlank() && vm.sftpPath == labDir }
             val primaryPath = vm.sftpPath
             if (!vm.dualPaneEnabled) vm.toggleDualPane()
             vm.paneBSelectServer(host.id)
             vm.loadPaneB(labDir)
-            await("secondary SFTP pane", 25_000) { !vm.paneBLoading && vm.paneBError.isNullOrBlank() }
+            await("secondary SFTP pane", 25_000) { !vm.paneBLoading && vm.paneBError.isNullOrBlank() && vm.paneBPath == labDir }
             val nested = vm.paneBEntries.firstOrNull { it.isDirectory }
             if (nested != null) {
                 vm.paneBNavigateInto(nested.name)

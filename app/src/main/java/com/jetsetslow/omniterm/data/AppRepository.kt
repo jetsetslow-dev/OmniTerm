@@ -106,12 +106,14 @@ class AppRepository(private val db: AppDatabase) {
     /** What [deleteServerAndDependents] takes with [serverIds], counted for the delete dialog. */
     suspend fun dependentCounts(serverIds: Set<Int>): HostDependentCounts = HostDependentCounts(
         bookmarks = serverIds.sumOf { id ->
-            getSetting("sftp_bookmarks_$id").orEmpty().split("|||").count { it.isNotBlank() }
+            decodeBookmarkPaths(getSetting("sftp_bookmarks_$id")).size
         },
         tunnels = getAllPortForwards().count { it.serverId in serverIds },
         alertRules = getAllRules().count { it.serverId in serverIds },
         savedTmuxSessions = getPersistentSessions().count { it.serverId in serverIds },
         composeStacks = serverIds.sumOf { getStacksForServer(it).size },
+        ansiblePlaybooks = getAllAnsiblePlaybooks().count { it.controlHostId in serverIds },
+        terraformConfigs = getAllTerraformConfigs().count { it.controlHostId in serverIds },
     )
     suspend fun keepOnlyServers(keepServerIds: Set<Int>) {
         // Room expands an empty IN-list inconsistently across SQLite versions. A server ID is an
