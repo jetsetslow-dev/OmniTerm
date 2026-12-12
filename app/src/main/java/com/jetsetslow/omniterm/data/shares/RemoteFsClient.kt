@@ -158,3 +158,166 @@ internal suspend fun RemoteFsClient.removeStagedFile(path: String, retryDelaysMs
         if (runCatching { list(parent).any { it.name == name } }.getOrNull() != true) return
     }
 }
+
+/** Marker in every staged-transfer sibling name (".<dest>.omniterm-part-<uuid>"). */
+internal const val STAGED_FILE_MARKER = ".omniterm-part-"
+
+/** How old a leaked staging file must be before a listing sweep may delete it. */
+internal const val STALE_STAGED_FILE_MS = 60 * 60 * 1000L
+
+/**
+ * The staging files among [entries] (already listed from [dir]) that a sweep may delete at
+ * [nowMs]: regular files with the staging marker whose last-write time is more than [maxAgeMs]
+ * old. An active transfer keeps rewriting its staging file, so its mtime stays fresh; an entry
+ * with no usable mtime (0) is never touched, because its age cannot be proved.
+ *
+ * Commit backups (see [isCommitBackupName]) are NEVER swept, however old: after a process death
+ * between the two renames of a stage-commit, the backup may be the only copy of the file, and
+ * deleting it would destroy the user's data. Recovery renames it back (see the commit path in
+ * AppViewModel); the janitor must never be the thing that removes it.
+ */
+internal fun staleStagedFilePaths(
+    dir: String,
+    entries: List<SftpFile>,
+    nowMs: Long,
+    maxAgeMs: Long = STALE_STAGED_FILE_MS,
+): List<String> {
+    val parent = dir.ifBlank { "/" }
+    return entries
+        .filter { entry ->
+            !entry.isDirectory &&
+                STAGED_FILE_MARKER in entry.name &&
+                !isCommitBackupName(entry.name) &&
+                entry.modTimeSeconds > 0L &&
+                nowMs - entry.modTimeSeconds * 1000L > maxAgeMs
+        }
+        .map { entry -> if (parent == "/") "/${entry.name}" else "${parent.trimEnd('/')}/${entry.name}" }
+}
+
+/**
+ * Best-effort sweep of the stale staging files in [entries]: deletes each, ignoring every
+ * failure, and never throws — a sweep must not fail or delay the listing it rides along with.
+ */
+internal suspend fun RemoteFsClient.sweepStaleStagedFiles(dir: String, entries: List<SftpFile>, nowMs: Long = System.currentTimeMillis()) {
+    for (path in staleStagedFilePaths(dir, entries, nowMs)) {
+        try {
+            delete(path, false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Best-effort: one undeletable file never stops the rest, nor the listing.
+        }
+    }
+}
+
+// ── Commit backups: the pre-commit copy kept beside the destination ──────────────────────────
+// A stage-commit renames the destination aside to a staged sibling carrying ".previous"
+// (transferStagingPath("$dest.previous")), installs the staged file, then deletes the backup.
+// Both shapes that have existed are recognised:
+//   ".<dest>.previous.omniterm-part-<uuid>"   (current staging-path construction)
+//   ".<dest>.omniterm-part-<uuid>.previous"   (marker, then ".previous" suffix)
+
+private const val COMMIT_BACKUP_PREVIOUS = ".previous"
+
+/** True for a commit-backup sibling name (either shape above); such files are never swept. */
+internal fun isCommitBackupName(name: String): Boolean =
+    name.endsWith(COMMIT_BACKUP_PREVIOUS) && STAGED_FILE_MARKER in name ||
+        "$COMMIT_BACKUP_PREVIOUS$STAGED_FILE_MARKER" in name
+
+/**
+ * The destination name a commit backup belongs to, or null when [name] is not a backup for any
+ * file. Recognises both backup shapes above.
+ */
+internal fun commitBackupDestName(name: String): String? {
+    if (!name.startsWith(".")) return null
+    val previousMarker = "$COMMIT_BACKUP_PREVIOUS$STAGED_FILE_MARKER"
+    val previousIndex = name.indexOf(previousMarker)
+    if (previousIndex > 1) return name.substring(1, previousIndex)
+    if (name.endsWith(COMMIT_BACKUP_PREVIOUS)) {
+        val markerIndex = name.indexOf(STAGED_FILE_MARKER)
+        if (markerIndex > 1) return name.substring(1, markerIndex)
+    }
+    return null
+}
+
+/** True when [name] is the commit backup of the file named [destName]. */
+internal fun isCommitBackupFor(name: String, destName: String): Boolean =
+    commitBackupDestName(name) == destName
+
+// ── In-app text editor: one size limit and byte-accurate open guards for both browsers ────────
+
+/** The most bytes either file editor will open. Enforced on bytes actually read, never on a listing size. */
+internal const val TEXT_EDITOR_MAX_BYTES: Long = 5L * 1024 * 1024
+
+/** How many leading bytes are scanned for a NUL when deciding a file is binary, not text. */
+internal const val EDITOR_BINARY_SCAN_BYTES = 8 * 1024
+
+/**
+ * Why [bytes] must not be opened in the text editor, or null when they may: too many bytes for
+ * the editor limit, or a NUL byte in the first chunk (binary content that a lossy UTF-8 decode
+ * would corrupt on save). The decision is on the bytes actually read.
+ */
+internal fun editorOpenRefusal(bytes: ByteArray, limit: Long = TEXT_EDITOR_MAX_BYTES): String? {
+    if (bytes.size.toLong() > limit) {
+        return "File is too large to edit in-app (${bytes.size} bytes; limit $limit bytes)."
+    }
+    val scanLength = minOf(bytes.size, EDITOR_BINARY_SCAN_BYTES)
+    for (index in 0 until scanLength) {
+        if (bytes[index] == 0.toByte()) {
+            return "This looks like a binary file, not text — refusing to open it in the editor."
+        }
+    }
+    return null
+}
+
+/** [editorOpenRefusal] for text already decoded by a read path (the check is on its UTF-8 bytes). */
+internal fun textEditorOpenRefusal(text: String, limit: Long = TEXT_EDITOR_MAX_BYTES): String? =
+    editorOpenRefusal(text.toByteArray(Charsets.UTF_8), limit)
+
+/**
+ * An in-memory sink that aborts its writer the moment more than [limit] bytes arrive, so a
+ * download for the editor stops instead of buffering a whole oversized file first. The refusal
+ * message matches [editorOpenRefusal]'s too-large wording.
+ */
+internal class CappedByteArrayOutputStream(private val limit: Long) : OutputStream() {
+    private val delegate = java.io.ByteArrayOutputStream()
+
+    var size: Long = 0L
+        private set
+
+    private fun account(extra: Int) {
+        size += extra
+        if (size > limit) {
+            throw java.io.IOException("File is too large to edit in-app (over $limit bytes).")
+        }
+    }
+
+    override fun write(b: Int) {
+        account(1)
+        delegate.write(b)
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        account(len)
+        delegate.write(b, off, len)
+    }
+
+    override fun flush() = delegate.flush()
+
+    override fun close() = delegate.close()
+
+    fun toByteArray(): ByteArray = delegate.toByteArray()
+}
+
+/**
+ * Download [path] for the text editor, refusing (throwing) anything [editorOpenRefusal] rejects.
+ * Bytes are counted as they stream in and the download aborts past [limit]; a client that ignores
+ * the abort is still caught by the post-download check on the bytes actually received.
+ */
+internal suspend fun RemoteFsClient.downloadTextForEditor(path: String, limit: Long = TEXT_EDITOR_MAX_BYTES): ByteArray {
+    val capped = CappedByteArrayOutputStream(limit)
+    downloadTo(path, capped)
+    val bytes = capped.toByteArray()
+    editorOpenRefusal(bytes, limit)?.let { throw java.io.IOException(it) }
+    return bytes
+}

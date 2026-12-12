@@ -69,7 +69,14 @@ import com.jetsetslow.omniterm.data.shares.RemoteFsClient
 import com.jetsetslow.omniterm.data.shares.ShareClients
 import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.shares.ShareTunnelSockets
+import com.jetsetslow.omniterm.data.shares.TEXT_EDITOR_MAX_BYTES
+import com.jetsetslow.omniterm.data.shares.commitBackupDestName
+import com.jetsetslow.omniterm.data.shares.downloadTextForEditor
+import com.jetsetslow.omniterm.data.shares.isCommitBackupFor
 import com.jetsetslow.omniterm.data.shares.removeStagedFile
+import com.jetsetslow.omniterm.data.shares.staleStagedFilePaths
+import com.jetsetslow.omniterm.data.shares.sweepStaleStagedFiles
+import com.jetsetslow.omniterm.data.shares.textEditorOpenRefusal
 import com.jetsetslow.omniterm.data.ssh.INTERACTIVE_AUTH_CANCELLED
 import com.jetsetslow.omniterm.data.ssh.InteractiveAuth
 import com.jetsetslow.omniterm.data.ssh.InteractiveAuthRequest
@@ -419,6 +426,10 @@ const val TRANSFER_CANCELLED_MESSAGE = "Cancelled"
 
 /** Cap on recursive SFTP search hits so a broad pattern can't flood the UI. */
 private const val SFTP_SEARCH_MAX_HITS = 200
+
+/** Folder-size pass: directories sized per listing, and its overall deadline (see enrichSftpFolderSizes). */
+private const val FOLDER_SIZE_MAX_DIRS = 50
+private const val FOLDER_SIZE_ENRICH_TIMEOUT_MS = 15_000L
 
 /** How often saved network-share availability is refreshed while the app is alive. */
 private const val NETWORK_SHARE_PROBE_INTERVAL_MS = 60_000L
@@ -2200,16 +2211,42 @@ class AppViewModel @JvmOverloads constructor(
     fun cancelSftpTransfer(id: String) {
         if (sftpTransfers.any { it.id == id && it.status == SftpTransferStatus.InProgress }) {
             cancelledTransferIds.add(id)
-            activeTransferAborters[id]?.invoke()
+            activeTransferAborters[id]?.let(::launchTransferAborter)
         }
     }
 
     fun cancelAllRunningTransfers() {
+        // Invalidate every batch begun so far: batch loops check [isTransferBatchCancelled]
+        // before starting each next file, so queued files that have no transfer row yet stop
+        // instead of being created one by one after the cancel. Batches begun after this tap
+        // capture the new generation and run normally. Per-file cancel (above) is unchanged:
+        // cancelling one row still lets the rest of its batch continue.
+        transferBatchGeneration.incrementAndGet()
         sftpTransfers.filter { it.status == SftpTransferStatus.InProgress }
             .forEach {
                 cancelledTransferIds.add(it.id)
-                activeTransferAborters[it.id]?.invoke()
+                activeTransferAborters[it.id]?.let(::launchTransferAborter)
             }
+    }
+
+    /** The current cancel-all generation; see [cancelAllRunningTransfers]. */
+    private val transferBatchGeneration = java.util.concurrent.atomic.AtomicLong(0)
+    private val transferBatchGenerations = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    /** True when cancel-all was tapped after batch [batchId] began: its loop must stop. */
+    internal fun isTransferBatchCancelled(batchId: Long): Boolean {
+        val begunAt = transferBatchGenerations[batchId] ?: return false
+        return begunAt != transferBatchGeneration.get()
+    }
+
+    /**
+     * Runs a transfer aborter off the main thread. Aborters close streams/sockets and can block
+     * for a request timeout (SMB/FTP teardown used to freeze the UI for ~15 s on a cancel tap);
+     * the cancel flag above is set synchronously here, so the copy still stops at its next
+     * progress callback even before this runs.
+     */
+    private fun launchTransferAborter(aborter: () -> Unit) {
+        safeScope.launch(Dispatchers.IO) { runCatching { aborter() } }
     }
 
     /** Progress callback for [transferId] that also aborts the copy once a cancel is requested. */
@@ -13835,12 +13872,18 @@ class AppViewModel @JvmOverloads constructor(
                 val target = (path ?: sharePath.ifBlank { ShareClients.startPath(share, client) }).ifBlank { "/" }
                 val listing = client.list(target)
                 if (browsingShare?.id != share.id) return@launch  // browser switched; discard.
+                // A commit that died between its renames leaves the file only as a hidden
+                // ".previous" backup; rename it back so the visible file reappears in this listing.
+                val effectiveListing = recoverCommitBackups(client, target, listing)
+                if (browsingShare?.id != share.id) return@launch  // browser switched; discard.
                 // The listing came over this route: the Files header's badge says so while it lasts.
                 LiveRoutes.record(LiveRoutes.share(share.id), LiveRoutes.BROWSER, shareClientRoute.tunnelId)
-                shareEntries = sortEntriesBy(listing, shareSortOption)
+                shareEntries = sortEntriesBy(effectiveListing, shareSortOption)
                 sharePath = target
                 // A directory change ends any active selection — the names no longer apply here.
                 shareSelected.clear()
+                // Janitor: staging files a dead process left here are swept in the background.
+                sweepStaleStagedFilesAsync(client, target, listing) { browsingShare?.id == share.id }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -14648,7 +14691,13 @@ class AppViewModel @JvmOverloads constructor(
                         destClient.cancelActiveTransfers()
                     }
                     try {
-                        val copied = streamCopyBetween(src, srcPath, destClient, stagedDestPath, ref.size, transferId)
+                        val copied = streamCopyBetween(
+                            src, srcPath, destClient, stagedDestPath, linkExpectedSize, transferId,
+                            skipSourceRestateSizeCheck = linkSkipRestate,
+                        )
+                        // A cancelled leg can return short without throwing; never commit it
+                        // (the same check downloadToDevice makes after its download).
+                        if (transferId in cancelledTransferIds) throw TransferCancelledException()
                         commitStagedRemoteFile(destClient, stagedDestPath, destPath)
                         if (isMove) src.delete(srcPath, false)
                         ok++
@@ -15043,21 +15092,27 @@ class AppViewModel @JvmOverloads constructor(
                 val target = path ?: sftpPath.ifBlank { client.home() }
                 val listing = client.list(target)
                 if (selectedServerId != targetServerId) return@launch  // host changed; discard.
+                // A commit that died between its renames leaves the file only as a hidden
+                // ".previous" backup; rename it back so the visible file reappears in this listing.
+                val effectiveListing = recoverCommitBackups(client, target, listing)
+                if (selectedServerId != targetServerId) return@launch  // host changed; discard.
                 // Navigating somewhere else invalidates the query/results; a same-path refresh
                 // (mkdir/delete/paste reloads) keeps the search bar as-is.
                 if (target != sftpPath) sftpSearchClear()
                 val entries = if (showSftpFolderSizes) {
-                    enrichSftpFolderSizes(srv, target, listing)
+                    enrichSftpFolderSizes(srv, target, effectiveListing)
                 } else {
-                    listing
+                    effectiveListing
                 }
                 sftpEntries = sortSftpEntries(entries)
                 sftpPath = target
                 sftpLoadedServerId = srv.id
                 sftpSessionPaths[srv.id] = target
                 // Drop any selection that no longer refers to entries in the new listing.
-                val names = listing.mapTo(HashSet()) { it.name }
+                val names = effectiveListing.mapTo(HashSet()) { it.name }
                 sftpSelected.retainAll { it in names }
+                // Janitor: staging files a dead process left here are swept in the background.
+                sweepStaleStagedFilesAsync(client, target, listing) { selectedServerId == targetServerId }
             } catch (e: CancellationException) {
                 // A newer navigation cancelled this one (common on high-latency hosts). This is not
                 // an error — swallow it so "StandaloneCoroutine was cancelled" never reaches the UI.
@@ -15077,7 +15132,12 @@ class AppViewModel @JvmOverloads constructor(
         currentPath: String,
         listing: List<SftpFile>,
     ): List<SftpFile> {
-        val directories = listing.filter { it.isDirectory }
+        // Bounded whole-pass budget: at most this many directories per listing are sized (the
+        // rest keep their un-enriched size), and the exec below has an overall deadline, so a
+        // host with hundreds of slow/xmount-wedged folders cannot stall the first listing for
+        // minutes (50 × up to 20 s of per-directory `du` timeouts). On timeout the plain
+        // listing is published instead — the existing degradation path.
+        val directories = listing.filter { it.isDirectory }.take(FOLDER_SIZE_MAX_DIRS)
         if (directories.isEmpty() || !RemoteCommands.hasUnixShell(hostOs(srv))) return listing
 
         val paths = directories.map { joinPath(currentPath, it.name) }
@@ -15096,7 +15156,7 @@ class AppViewModel @JvmOverloads constructor(
             append("[ -n \"${'$'}b\" ] && printf '%s\\t%s\\n' \"${'$'}b\" \"${'$'}p\"; ")
             append("done")
         }
-        val out = executeSshCommand(srv, script)
+        val out = withTimeoutOrNull(FOLDER_SIZE_ENRICH_TIMEOUT_MS) { executeSshCommand(srv, script) } ?: return listing
         if (out.startsWith("SSH Error")) return listing
 
         val sizesByPath = out
@@ -16083,6 +16143,10 @@ class AppViewModel @JvmOverloads constructor(
             val batchId = beginTransferBatch(names.size)
             try {
                 for (name in names) {
+                    if (isTransferBatchCancelled(batchId)) {
+                        if (firstErr == null) firstErr = "Cancelled"
+                        break
+                    }
                     val remotePath = joinPath(remoteDir, name)
                     val transferId = addSftpTransfer(srv, "Download", name, remotePath)
                     activeTransferAborters[transferId] = { client.cancelActiveTransfers() }
@@ -16342,6 +16406,25 @@ class AppViewModel @JvmOverloads constructor(
     /** Removes an unfinished staged copy, so a failed transfer never leaves a partial file behind. */
     private suspend fun discardStagedFile(client: RemoteFsClient, stagedPath: String) {
         withContext(NonCancellable + Dispatchers.IO) { client.removeStagedFile(stagedPath) }
+    }
+
+    /**
+     * Best-effort janitor for staging files a dead process left in [dir]: a listing that already
+     * loaded [entries] hands them over, and any stale ".omniterm-part-" files among them are
+     * deleted in the background — never failing or delaying the listing, and only while [stillCurrent]
+     * (the same share/host is still browsed, so [client] is still its live connection). The
+     * common case (nothing stale) costs only the in-memory scan; no extra network call is made.
+     */
+    private fun sweepStaleStagedFilesAsync(
+        client: RemoteFsClient,
+        dir: String,
+        entries: List<SftpFile>,
+        stillCurrent: () -> Boolean,
+    ) {
+        if (staleStagedFilePaths(dir, entries, System.currentTimeMillis()).isEmpty()) return
+        safeScope.launch {
+            if (stillCurrent()) runCatching { client.sweepStaleStagedFiles(dir, entries) }
+        }
     }
 
     /** A picked device file's name for its remote copy; [index] keeps unnamed picks in one batch apart. */
