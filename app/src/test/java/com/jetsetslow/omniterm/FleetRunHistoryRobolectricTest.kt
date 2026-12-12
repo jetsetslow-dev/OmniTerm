@@ -345,8 +345,10 @@ class FleetRunHistoryRobolectricTest {
     private var piId = 0
     private lateinit var repository: AppRepository
 
+    // A run is saved when it starts, still running: these tests mean finished runs, so wait
+    // until none of the kept runs has a host still running.
     private suspend fun awaitRuns(count: Int): List<FleetRunSummary> = withTimeout(10_000) {
-        repository.fleetRunsFlow.first { it.size >= count }
+        repository.fleetRunsFlow.first { it.size >= count && it.none { run -> run.running > 0 } }
     }
 
     private fun withFleet(

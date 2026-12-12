@@ -22,8 +22,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.random.Random
 
 /**
  * One request to run a grant, as it travels from a receiver to [AutomationJobService]: the grant
@@ -74,8 +72,21 @@ object AutomationJobs {
     internal val scope = CrashGuard.scope("Automation", Dispatchers.IO)
 
     // Job ids are the app's own; a run's id only has to differ from the others still waiting.
+    // The counter is persisted before an id is handed out, so a job still waiting from a
+    // previous process is never replaced by a new run that happened to draw its id again
+    // (the old random start could). It wraps after 0xFFFF allocations; jobs are short-lived.
     private const val JOB_ID_BASE = 0x4F_4D_00_00
-    private val nextJobId = AtomicInteger(Random.nextInt(0, 0x8000))
+    private const val JOB_PREFS = "automation_jobs"
+    private const val KEY_NEXT_JOB_ID = "next_job_id"
+    private val jobIdLock = Any()
+
+    /** The next job id, advancing the persisted counter first. */
+    internal fun nextJobId(context: Context): Int = synchronized(jobIdLock) {
+        val prefs = context.applicationContext.getSharedPreferences(JOB_PREFS, Context.MODE_PRIVATE)
+        val next = prefs.getInt(KEY_NEXT_JOB_ID, 0) and 0xFFFF
+        prefs.edit().putInt(KEY_NEXT_JOB_ID, (next + 1) and 0xFFFF).commit()
+        JOB_ID_BASE + next
+    }
 
     fun repository(context: Context): AppRepository {
         // A background run follows the tunnels' Wi-Fi rule too, from what the app last saw.
@@ -90,7 +101,7 @@ object AutomationJobs {
      */
     fun schedule(context: Context, request: AutomationRequest): Boolean {
         val scheduler = context.getSystemService(JobScheduler::class.java) ?: return false
-        val id = JOB_ID_BASE + (nextJobId.getAndIncrement() and 0xFFFF)
+        val id = nextJobId(context)
         fun builder() = JobInfo.Builder(id, ComponentName(context, AutomationJobService::class.java)).setExtras(request.toExtras())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // Out of expedited quota, Android refuses the job rather than delaying it; run it as a plain job then.

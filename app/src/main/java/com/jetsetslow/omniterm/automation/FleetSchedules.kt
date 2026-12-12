@@ -80,14 +80,27 @@ object FleetSchedules {
             .getOrDefault(false)
     }
 
-    /** Runs [scheduleId] once, as soon as Android allows, leaving its timer as it is. */
-    fun runNow(context: Context, scheduleId: Int): Boolean {
-        val scheduler = scheduler(context) ?: return false
+    /** What a Run now did: started, turned away because the schedule is already running, or refused by Android. */
+    enum class RunNowOutcome { STARTED, ALREADY_RUNNING, REFUSED }
+
+    /**
+     * Runs [scheduleId] once, as soon as Android allows, leaving its timer as it is. Checked
+     * before scheduling: a schedule already running in this process is not scheduled again, so
+     * the caller can say so instead of mistaking Android's acceptance for a start. A run that
+     * starts between this check and the job counts as already running in the runner instead.
+     */
+    fun runNow(context: Context, scheduleId: Int): RunNowOutcome {
+        if (isRunning(scheduleId)) return RunNowOutcome.ALREADY_RUNNING
+        val scheduler = scheduler(context) ?: return RunNowOutcome.REFUSED
         val info = JobInfo.Builder(nowJobId(scheduleId), ComponentName(context, FleetScheduleJobService::class.java))
             .setExtras(PersistableBundle().apply { putInt(KEY_SCHEDULE, scheduleId); putBoolean(KEY_NOW, true) })
             .setOverrideDeadline(0)
             .build()
-        return runCatching { scheduler.schedule(info) == JobScheduler.RESULT_SUCCESS }.getOrDefault(false)
+        return if (runCatching { scheduler.schedule(info) == JobScheduler.RESULT_SUCCESS }.getOrDefault(false)) {
+            RunNowOutcome.STARTED
+        } else {
+            RunNowOutcome.REFUSED
+        }
     }
 
     /** Stops waiting for [scheduleId], and stops a run of it in progress. */
@@ -186,7 +199,19 @@ class FleetScheduleRunner(
     suspend fun run(scheduleId: Int, evenIfPaused: Boolean = true): Automation.RunResult? {
         val schedule = repository.fleetSchedule(scheduleId) ?: return null
         if (!schedule.enabled && !evenIfPaused) return null
-        if (!FleetSchedules.claim(scheduleId)) return null
+        if (!FleetSchedules.claim(scheduleId)) {
+            // Scheduled before the running run started (or a second Run now raced past the
+            // pre-check): record the dropped attempt so the card says it did not start,
+            // instead of looking accepted and vanished. The run in progress records its own
+            // last run when it ends, overwriting this.
+            runCatching {
+                repository.recordFleetScheduleRun(
+                    scheduleId, clock(), UseOutcome.REFUSED,
+                    context.getString(R.string.fleet_schedule_already_running), null,
+                )
+            }.onFailure { Log.w("OmniTermSchedule", "Saving the already-running attempt failed", it) }
+            return null
+        }
         val at = clock()
         val runKey = "schedule-" + java.util.UUID.randomUUID()
         var outcome: Pair<String, Automation.RunResult>? = null

@@ -1,7 +1,10 @@
 package com.jetsetslow.omniterm
 
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.automation.AutomationJobs
 import com.jetsetslow.omniterm.automation.AutomationReplies
 import com.jetsetslow.omniterm.automation.AutomationRequest
 import com.jetsetslow.omniterm.data.Automation
@@ -167,5 +170,22 @@ class AutomationRobolectricTest {
         assertEquals(request, AutomationRequest.from(extras))
         assertFalse("only the hash travels", extras.keySet().any { extras.getString(it)?.startsWith("omt_") == true })
         assertNull(AutomationRequest.from(android.os.PersistableBundle()))
+    }
+
+    @Test
+    fun automationJobIdsCountDeterministicallyFromThePersistedCounter() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("automation_jobs", Context.MODE_PRIVATE)
+        // A fresh install starts at the base, and the counter advances before each id is
+        // handed out: a later process continues it instead of redrawing a waiting job's id.
+        prefs.edit().clear().commit()
+        assertEquals(0x4F4D_0000, AutomationJobs.nextJobId(context))
+        assertEquals(0x4F4D_0001, AutomationJobs.nextJobId(context))
+        assertEquals(0x4F4D_0002, AutomationJobs.nextJobId(context))
+        assertEquals(3, prefs.getInt("next_job_id", -1))
+        // And it wraps within its own range rather than escaping into another job kind's.
+        prefs.edit().putInt("next_job_id", 0xFFFF).commit()
+        assertEquals(0x4F4D_FFFF, AutomationJobs.nextJobId(context))
+        assertEquals(0x4F4D_0000, AutomationJobs.nextJobId(context))
     }
 }

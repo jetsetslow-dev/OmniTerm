@@ -86,7 +86,13 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
         uniqueItems(schedules, key = { it.id }) { schedule ->
             FleetScheduleCard(
                 viewModel, schedule, scripts.firstOrNull { it.id == schedule.scriptId }, allHosts,
-                onRunNow = { notice = if (viewModel.runFleetScheduleNow(schedule.id)) started else notStarted },
+                onRunNow = {
+                    notice = when (viewModel.runFleetScheduleNow(schedule.id)) {
+                        FleetSchedules.RunNowOutcome.STARTED -> started
+                        FleetSchedules.RunNowOutcome.ALREADY_RUNNING -> alreadyRunning
+                        FleetSchedules.RunNowOutcome.REFUSED -> notStarted
+                    }
+                },
                 onEdit = { editing = schedule },
                 onDelete = { deleting = schedule },
             )
@@ -175,6 +181,19 @@ private fun FleetScheduleCard(
     }
 }
 
+/**
+ * What saving a schedule whose [targets] match no host right now should do: hosts picked by id
+ * that are gone will never come back under that id, so saving is blocked; a group or tag that
+ * matches nothing today may match later, so it only warns.
+ */
+internal enum class FleetScheduleZeroHosts { NONE, BLOCK_EXPLICIT, WARN_GROUP_OR_TAG }
+
+internal fun fleetScheduleZeroHosts(targets: FleetTargets, hostsNow: Int): FleetScheduleZeroHosts = when {
+    hostsNow > 0 || targets.isEmpty -> FleetScheduleZeroHosts.NONE
+    targets.mode == FleetTargetMode.Servers -> FleetScheduleZeroHosts.BLOCK_EXPLICIT
+    else -> FleetScheduleZeroHosts.WARN_GROUP_OR_TAG
+}
+
 /** When [schedule] runs, in a line: "Every 30 minutes", "Every day at 03:00", "Every Monday at 03:00". */
 @Composable
 internal fun scheduleTiming(schedule: FleetScheduleEntity): String {
@@ -247,7 +266,9 @@ private fun FleetScheduleEditor(
     val targetGroups = (allHosts.mapNotNull { it.groupName?.takeIf { group -> group.isNotBlank() } } + targets.groups)
         .distinct().sorted()
     val targetTags = (HostTags.all(allHosts) + targets.tags).distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
-    val canSave = name.isNotBlank() && script != null && problem == null && !targets.isEmpty && (!needsTime || minuteOfDay != null)
+    val zeroHosts = fleetScheduleZeroHosts(targets, hostsNow)
+    val canSave = name.isNotBlank() && script != null && problem == null && !targets.isEmpty &&
+        zeroHosts != FleetScheduleZeroHosts.BLOCK_EXPLICIT && (!needsTime || minuteOfDay != null)
 
     AlertDialog(
         onDismissRequest = { attemptDismiss() },
@@ -276,6 +297,21 @@ private fun FleetScheduleEditor(
                     fontSize = 12.sp,
                     modifier = Modifier.testTag("fleet.schedule.targets"),
                 )
+                if (zeroHosts == FleetScheduleZeroHosts.BLOCK_EXPLICIT) {
+                    Text(
+                        stringResource(R.string.fleet_schedule_no_hosts_blocked),
+                        fontSize = 12.sp,
+                        color = OmniTheme.status.error,
+                        modifier = Modifier.testTag("fleet.schedule.zero.blocked"),
+                    )
+                } else if (zeroHosts == FleetScheduleZeroHosts.WARN_GROUP_OR_TAG) {
+                    Text(
+                        stringResource(R.string.fleet_schedule_no_hosts_later),
+                        fontSize = 12.sp,
+                        color = OmniTheme.status.warn,
+                        modifier = Modifier.testTag("fleet.schedule.zero.warn"),
+                    )
+                }
                 // The same picker Broadcast uses, driven by this editor's own state: picking
                 // hosts for a schedule must not mean leaving for Broadcast and coming back
                 // (owner, 2026-12-12). Every fleet host is pickable here — the pick is

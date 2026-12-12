@@ -1383,6 +1383,7 @@
     <string name="run_in_tmux_explained">"Keeps each command running if its connection drops, and reconnects to collect the output. Each tmux session closes when its command ends."</string>
     <string name="run_without_tmux">"Run without tmux"</string>
     <string name="broadcast_skipped_offline">"Skipped while offline: %1$s"</string>
+    <string name="broadcast_unchecked_hosts">"Not checked against %1$s yet: %2$s. They are tried anyway, and the run there may fail if they do not match."</string>
     <string name="broadcast_drop_warning">"If a host's connection drops, its command may keep running there without OmniTerm. Turn on Run in tmux to reconnect to it."</string>
     <string name="broadcast_tmux_confirm">"Each host runs the command in tmux. If a connection drops, OmniTerm reconnects and collects the output."</string>
     <string name="broadcast_connection_lost">"Connection lost before the command finished. It may still be running on the host."</string>
@@ -2107,6 +2108,9 @@
     <string name="fleet_schedule_run_now">"Run now"</string>
     <string name="fleet_schedule_started">"Started. Its run shows in Broadcast → History."</string>
     <string name="fleet_schedule_not_started">"Android did not start the run. Try again in a moment."</string>
+    <string name="fleet_schedule_already_running">"Already running. This attempt did not start a second run."</string>
+    <string name="fleet_schedule_no_hosts_blocked">"None of the picked hosts exists now. Pick a host that is still here, or a group or tag."</string>
+    <string name="fleet_schedule_no_hosts_later">"No host matches this group or tag yet. It may match later, when a host joins it."</string>
     <string name="fleet_schedule_toggle_cd">"Run %1$s on schedule"</string>
     <string name="fleet_schedule_delete_title">"Delete schedule?"</string>
     <string name="fleet_schedule_delete_body">"“%1$s” stops running, and a run of it in progress stops too. Its earlier runs stay in the history."</string>
@@ -2120,6 +2124,7 @@
     <string name="external_run_failed_on">"Failed on %1$s."</string>
     <string name="external_run_nothing_ran">"Nothing ran."</string>
     <string name="external_run_cut_off">"OmniTerm was closed before this host finished."</string>
+    <string name="fleet_run_interrupted">"OmniTerm was closed before this host finished. A tmux session and output files may still be on this host; nothing was cleaned up remotely."</string>
     <string name="automation_grant_missing_script">"a deleted script"</string>
     <string name="automation_revoke">"Revoke"</string>
     <string name="automation_edit_token">"Edit token"</string>

@@ -141,9 +141,28 @@ class FleetScheduleRobolectricTest {
         hosts.held[NAS] = gate
         val first = async(Dispatchers.IO) { FleetScheduleRunner(application, repository, hosts).run(id) }
         withTimeout(10_000) { while (!FleetSchedules.isRunning(id)) delay(10) }
+        // Run now says so at once, and schedules nothing a second run could claim.
+        assertEquals(
+            "run-now while running",
+            FleetSchedules.RunNowOutcome.ALREADY_RUNNING,
+            FleetSchedules.runNow(application, id),
+        )
+        assertNull(
+            "no second job is queued",
+            application.getSystemService(JobScheduler::class.java).getPendingJob(FleetSchedules.nowJobId(id)),
+        )
         assertNull("a second start while it runs does nothing", FleetScheduleRunner(application, repository, hosts).run(id))
+        // The dropped attempt is recorded, not silently vanished; the running run's own
+        // record overwrites it when it ends (asserted by the OK below).
+        val dropped = repository.fleetSchedule(id)!!
+        assertEquals(UseOutcome.REFUSED, dropped.lastOutcome)
+        assertTrue(dropped.lastDetail, dropped.lastDetail.contains("Already running"))
         gate.complete(Unit)
         assertNotNull(withTimeout(10_000) { first.await() })
+        assertTrue(
+            "the finished run's own record overwrites the dropped attempt",
+            repository.fleetSchedule(id)!!.lastOutcome != UseOutcome.REFUSED,
+        )
         assertFalse(FleetSchedules.isRunning(id))
         hosts.held.clear()
         assertNotNull("once it is done it runs again", FleetScheduleRunner(application, repository, hosts).run(id))
@@ -175,7 +194,7 @@ class FleetScheduleRobolectricTest {
         assertEquals(25 * 60_000L, scheduler.getPendingJob(FleetSchedules.timerJobId(id))!!.minLatencyMillis)
 
         // Run now is a job of its own, and leaves the timer as it was.
-        assertTrue(FleetSchedules.runNow(application, id))
+        assertEquals(FleetSchedules.RunNowOutcome.STARTED, FleetSchedules.runNow(application, id))
         assertFalse(scheduler.getPendingJob(FleetSchedules.nowJobId(id))!!.isPersisted)
         assertNotNull(scheduler.getPendingJob(FleetSchedules.timerJobId(id)))
 

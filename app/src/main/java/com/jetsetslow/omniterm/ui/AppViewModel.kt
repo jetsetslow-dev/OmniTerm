@@ -2317,8 +2317,8 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Runs schedule [id] once now, in the background; its run shows in Fleet's history. False when Android refused. */
-    fun runFleetScheduleNow(id: Int): Boolean = FleetSchedules.runNow(getApplication(), id)
+    /** Runs schedule [id] once now, in the background; its run shows in Fleet's history. */
+    fun runFleetScheduleNow(id: Int): FleetSchedules.RunNowOutcome = FleetSchedules.runNow(getApplication(), id)
 
     var broadcastCommandText by mutableStateOf("")
     /**
@@ -4167,6 +4167,9 @@ class AppViewModel @JvmOverloads constructor(
                 repository.getPersistentSessions()
             }
         }
+        // A Fleet run of a previous process was cut off with it: end its still-running hosts
+        // in the history (report only; remote tmux sessions are never killed from here).
+        safeScope.launch { reconcileInterruptedFleetRuns() }
         safeScope.launch {
             withContext(Dispatchers.IO) { repository.getLastSampleTimes() }.forEach { noteSeen(it.serverId, it.lastAt) }
         }
@@ -18364,6 +18367,43 @@ class AppViewModel @JvmOverloads constructor(
         safeScope.launch { repository.endStaleLiveRuns(System.currentTimeMillis(), note) }
     }
 
+    /**
+     * Ends the hosts of this ViewModel's own kind of runs (Fleet, a retry, an alert's runbook
+     * through Broadcast) still saved as running: they were started by a previous process (or a
+     * previous, cleared ViewModel), so nothing will ever save their end. Report only, as the
+     * schedules' reconcile is: a tmux session the run left on a host may still be there, and
+     * is never killed from here. Runs on this ViewModel's cards are this process's own and
+     * are left alone, whatever their age. Called once, at start.
+     */
+    internal suspend fun reconcileInterruptedFleetRuns(now: Long = System.currentTimeMillis()) {
+        val note = getApplication<Application>().getString(R.string.fleet_run_interrupted)
+        val runs = try {
+            repository.fleetRunsForBackup()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            android.util.Log.w("OmniTermFleet", "Reading fleet runs to reconcile failed", e)
+            return
+        }
+        for ((run, hosts) in runs) {
+            if (run.source !in setOf(FleetRunHistory.SOURCE_FLEET, FleetRunHistory.SOURCE_RETRY, FleetRunHistory.SOURCE_RUNBOOK)) continue
+            if (run.runKey in historyRuns) continue
+            val stale = hosts.groupBy { it.serverId }.values
+                .mapNotNull { rows -> rows.maxByOrNull { it.attempt }?.takeIf { it.status == BroadcastStatus.Running.name } }
+                .map { it.serverId to it.attempt }
+                .toSet()
+            if (stale.isEmpty()) continue
+            val updated = hosts.map { host ->
+                if ((host.serverId to host.attempt) in stale) host.copy(status = BroadcastStatus.Failure.name, note = note) else host
+            }
+            try {
+                repository.recordFleetRun(run.copy(finishedAt = now), updated)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                android.util.Log.w("OmniTermFleet", "Ending an interrupted fleet run failed", e)
+            }
+        }
+    }
+
     /** The run Fleet's history should open, by its key: from a run's notification or a token's use. */
     var openFleetRunKey by mutableStateOf<String?>(null)
         private set
@@ -18506,17 +18546,33 @@ class AppViewModel @JvmOverloads constructor(
         safeScope.launch(Dispatchers.IO) { runCatching { file.delete() } }
     }
 
-    /** Pushes the picked file to [serverIds] (as the confirmation listed them), as a Fleet run. */
-    fun runFleetPush(serverIds: List<Int>) {
+    /**
+     * Pushes the picked file to [serverIds] (as the confirmation listed them), as a Fleet run.
+     * [frozenNames] are those hosts' names as the push dialog opened: a host deleted since is
+     * reported on its own card instead of vanishing from the run.
+     */
+    fun runFleetPush(serverIds: List<Int>, frozenNames: Map<Int, String> = emptyMap()) {
         val pick = fleetPushPick ?: return
         if (!FleetPush.validDestination(fleetPushDestination)) return
         val push = pick.copy(destination = fleetPushDestination.trim().ifEmpty { "~/" })
-        runFleetBroadcast(push.destination, serverIds, push = push, sudo = broadcastSudo)
+        runFleetBroadcast(push.destination, serverIds, push = push, sudo = broadcastSudo, frozenNames = frozenNames)
     }
     /** The runs whose cards are on screen, by run id. */
     private val historyRuns = linkedMapOf<String, PendingFleetRun>()
     /** The run each card belongs to: a retry takes over the cards it runs again. */
     private val broadcastCardRun = mutableMapOf<Int, String>()
+    /**
+     * Each host's broadcast output while it streams, appended to in place (not by copying the
+     * card's string per chunk) and published to the card at most every [BROADCAST_PUBLISH_MS];
+     * a trailing publish is scheduled so the last chunk still lands without another chunk.
+     * Main-confined, like every other write to [broadcastResults].
+     */
+    private val broadcastBuilders = mutableMapOf<Int, StringBuilder>()
+    /** Hosts whose buffered output has chunks its card has not shown yet. */
+    private val broadcastBuilderDirty = mutableSetOf<Int>()
+    private val broadcastBuilderTruncated = mutableMapOf<Int, Boolean>()
+    private val broadcastLastPublishAt = mutableMapOf<Int, Long>()
+    private val broadcastFlushJobs = mutableMapOf<Int, Job>()
     /** Hosts the app runs or follows again on their own, after the broadcast itself ended. */
     private val broadcastHostJobs = mutableMapOf<Int, Job>()
     /** Set by Stop, so cancelling ends the tmux runs on the hosts; leaving the app does not. */
@@ -18543,21 +18599,7 @@ class AppViewModel @JvmOverloads constructor(
             val hosts = broadcastResults.filter { broadcastCardRun[it.serverId] == run.runKey }.map { item ->
                 FleetRunHistory.host(item.serverId, item.serverName, item.status.name, item.note, item.output, item.truncated, item.attempt)
             }
-            FleetRunEntity(
-                runKey = run.runKey,
-                startedAt = run.startedAt,
-                finishedAt = now,
-                command = run.command,
-                scriptName = run.scriptName,
-                source = run.source,
-                pushedFile = run.pushedFile,
-                sudo = run.options.sudo,
-                inTmux = run.options.inTmux,
-                batchSize = run.options.batchSize,
-                stopOnFailure = run.options.stopOnFailure,
-                failurePercent = run.options.failurePercent,
-                timeoutMs = run.options.timeoutMs,
-            ) to hosts
+            pendingFleetRunEntity(run, now) to hosts
         }
         // A run a retry took every card from is saved already and is done with.
         historyRuns.values.removeAll { run -> run.runKey !in broadcastCardRun.values }
@@ -18575,11 +18617,56 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** [run] as its history row, finished at [finishedAt] (its start while still running). */
+    private fun pendingFleetRunEntity(run: PendingFleetRun, finishedAt: Long) = FleetRunEntity(
+        runKey = run.runKey,
+        startedAt = run.startedAt,
+        finishedAt = finishedAt,
+        command = run.command,
+        scriptName = run.scriptName,
+        source = run.source,
+        pushedFile = run.pushedFile,
+        sudo = run.options.sudo,
+        inTmux = run.options.inTmux,
+        batchSize = run.options.batchSize,
+        stopOnFailure = run.options.stopOnFailure,
+        failurePercent = run.options.failurePercent,
+        timeoutMs = run.options.timeoutMs,
+    )
+
+    /**
+     * Saves [run] in the history as it starts, its hosts running (its [missing] hosts not run,
+     * with why), as automation's runs are saved: if this process dies mid-run, the history
+     * still shows the run, and [reconcileInterruptedFleetRuns] ends its hosts at the next
+     * start. A failed save never ends the run itself.
+     */
+    private suspend fun persistFleetRunStart(
+        run: PendingFleetRun,
+        selected: List<ServerEntity>,
+        attempts: Map<Int, Int>,
+        missing: List<Pair<Int, String>>,
+    ) {
+        val removed = getApplication<Application>().getString(R.string.broadcast_host_removed)
+        val hosts = selected.map { srv ->
+            FleetRunHistory.host(srv.id, srv.name, BroadcastStatus.Running.name, null, "", truncated = false, attempt = attempts[srv.id] ?: 1)
+        } + missing.map { (id, name) ->
+            FleetRunHistory.host(id, name, BroadcastStatus.NotRun.name, removed, "", truncated = false, attempt = attempts[id] ?: 1)
+        }
+        try {
+            repository.recordFleetRun(pendingFleetRunEntity(run, run.startedAt), hosts)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            android.util.Log.w("OmniTermFleet", "Saving a started run to the history failed", e)
+        }
+    }
+
     /**
      * Executes [command] on the broadcast targets. When [resolvedIds] is given (the list the user
      * just confirmed in the dialog), exactly those hosts are hit — group/online membership is NOT
      * re-evaluated here, so the set can't drift between confirmation and execution. [paramValues]
-     * fill the command's `{{placeholders}}`, quoted for each host's own shell.
+     * fill the command's `{{placeholders}}`, quoted for each host's own shell. [frozenNames] are
+     * the confirmed hosts' names as that dialog listed them: a host gone by execution time is
+     * reported on its own card under that name, instead of vanishing from the run.
      */
     fun runFleetBroadcast(
         command: String,
@@ -18591,16 +18678,17 @@ class AppViewModel @JvmOverloads constructor(
         push: FleetPush? = null,
         // As root on each host, with that host's saved sudo password. Asks first, every time.
         sudo: Boolean = false,
+        frozenNames: Map<Int, String> = emptyMap(),
     ) {
         if (command.isBlank()) return
         if (isBroadcastExecuting) return
         if (!sudo) {
-            startFleetBroadcast(command, resolvedIds, paramValues, source, push, sudo = false)
+            startFleetBroadcast(command, resolvedIds, paramValues, source, push, sudo = false, frozenNames = frozenNames)
             return
         }
         // One answer covers this run's hosts; the next run with sudo asks again.
         val hosts = resolvedIds?.let { ids -> servers.value.filter { it.id in ids } } ?: fleetHosts(servers.value).filter { broadcastTargets.matches(it) }
-        askSudoForFleet(hosts) { startFleetBroadcast(command, resolvedIds, paramValues, source, push, sudo = true) }
+        askSudoForFleet(hosts) { startFleetBroadcast(command, resolvedIds, paramValues, source, push, sudo = true, frozenNames = frozenNames) }
     }
 
     private fun startFleetBroadcast(
@@ -18610,6 +18698,7 @@ class AppViewModel @JvmOverloads constructor(
         source: String,
         push: FleetPush?,
         sudo: Boolean,
+        frozenNames: Map<Int, String> = emptyMap(),
     ) {
         if (command.isBlank()) return
         if (isBroadcastExecuting) return
@@ -18655,13 +18744,19 @@ class AppViewModel @JvmOverloads constructor(
                 // Online hosts, and hosts with auto refresh off only when picked by name.
                 else -> fleetRunHosts(targets, fleetHosts(allServers))
             }
-            if (selected.isEmpty()) {
+            // Confirmed hosts that are gone by now (deleted, or left out of Fleet): named from
+            // the confirmation's own list, so each still gets a card saying it did not run.
+            val selectedIds = selected.mapTo(HashSet()) { it.id }
+            val missing = resolvedIds?.distinct().orEmpty()
+                .filter { it !in selectedIds }
+                .mapNotNull { id -> frozenNames[id]?.let { id to it } }
+            if (selected.isEmpty() && missing.isEmpty()) {
                 isBroadcastExecuting = false
                 return@launch
             }
             val run = PendingFleetRun(runId, System.currentTimeMillis(), cmd, scriptName, source, pushedFile = push?.fileName, options = options)
             historyRuns[runId] = run
-            runFleetHosts(run, selected, push, attempts = emptyMap())
+            runFleetHosts(run, selected, push, attempts = emptyMap(), missing = missing)
         }
     }
 
@@ -18711,6 +18806,9 @@ class AppViewModel @JvmOverloads constructor(
             }.awaitAll()
         }
         try {
+            // In the history from the start, running: a died process leaves this row behind
+            // for the next start's reconcile instead of nothing at all.
+            persistFleetRunStart(run, selected, attempts, missing)
             var failedSoFar = 0
             for ((index, batch) in batches.withIndex()) {
                 // A tmux run outlives a dropped connection, so it is not cut off at the plain
@@ -18868,6 +18966,8 @@ class AppViewModel @JvmOverloads constructor(
                     note = null,
                 )
             }
+            // The card's output is this message, not streamed chunks: keep its buffer in step.
+            syncBroadcastBuilderFromCard(srv.id)
         } catch (e: CancellationException) {
             client?.let { files -> staged?.let { discardStagedFile(files, it) } }
             throw e
@@ -18949,6 +19049,7 @@ class AppViewModel @JvmOverloads constructor(
                         note = app.getString(R.string.broadcast_tmux_gone),
                     )
                 }
+                syncBroadcastBuilderFromCard(srv.id)
                 cleanUpBroadcastTmux(creds, runId)
                 return
             }
@@ -19086,17 +19187,86 @@ class AppViewModel @JvmOverloads constructor(
      */
     private suspend fun appendBroadcastChunk(serverId: Int, chunk: String) {
         withContext(Dispatchers.Main.immediate) {
-            val index = broadcastResults.indexOfFirst { it.serverId == serverId }
-            if (index >= 0) {
-                val current = broadcastResults[index]
-                val appended = current.output + chunk
-                val truncated = current.truncated || appended.length > BROADCAST_OUTPUT_MAX_CHARS
-                broadcastResults[index] = current.copy(
-                    output = if (truncated) appended.takeLast(BROADCAST_OUTPUT_MAX_CHARS) else appended,
-                    truncated = truncated,
-                )
+            if (broadcastResults.none { it.serverId == serverId }) return@withContext
+            val builder = broadcastBuilders.getOrPut(serverId) { StringBuilder() }
+            builder.append(chunk)
+            broadcastBuilderDirty.add(serverId)
+            if (builder.length > BROADCAST_OUTPUT_MAX_CHARS) {
+                builder.delete(0, builder.length - BROADCAST_OUTPUT_MAX_CHARS)
+                broadcastBuilderTruncated[serverId] = true
+            }
+            val now = System.currentTimeMillis()
+            if (now - (broadcastLastPublishAt[serverId] ?: 0L) >= BROADCAST_PUBLISH_MS) {
+                publishBroadcastBuilder(serverId)
+            } else if (broadcastFlushJobs[serverId]?.isActive != true) {
+                // Trailing publish: the last chunk of a burst lands even if no chunk follows.
+                broadcastFlushJobs[serverId] = safeScope.launch {
+                    delay(BROADCAST_PUBLISH_MS)
+                    withContext(Dispatchers.Main.immediate) {
+                        broadcastFlushJobs.remove(serverId)
+                        publishBroadcastBuilder(serverId)
+                    }
+                }
             }
         }
+    }
+
+    /** Publishes [serverId]'s buffered output to its card, with the same cap as a chunk had. */
+    private fun publishBroadcastBuilder(serverId: Int) {
+        // Only chunks since the last publish are published: a card whose output was set
+        // directly (a push's done message) is never overwritten by its empty buffer.
+        if (!broadcastBuilderDirty.remove(serverId)) return
+        val builder = broadcastBuilders[serverId] ?: return
+        val index = broadcastResults.indexOfFirst { it.serverId == serverId }
+        if (index < 0) return
+        broadcastResults[index] = broadcastResults[index].copy(
+            output = builder.toString(),
+            truncated = broadcastBuilderTruncated[serverId] == true,
+        )
+        broadcastLastPublishAt[serverId] = System.currentTimeMillis()
+    }
+
+    /** Publishes [serverId]'s buffered output now, cancelling its trailing publish. */
+    private fun flushBroadcastOutput(serverId: Int) {
+        broadcastFlushJobs.remove(serverId)?.cancel()
+        publishBroadcastBuilder(serverId)
+    }
+
+    /** Publishes every host's buffered output now. */
+    private fun flushBroadcastOutputs() {
+        broadcastBuilders.keys.toList().forEach(::flushBroadcastOutput)
+    }
+
+    /** Starts [serverId]'s buffered output over, as its card starts over. */
+    private fun resetBroadcastBuilder(serverId: Int) {
+        broadcastFlushJobs.remove(serverId)?.cancel()
+        broadcastBuilders[serverId] = StringBuilder()
+        broadcastBuilderTruncated[serverId] = false
+        broadcastBuilderDirty.remove(serverId)
+        broadcastLastPublishAt[serverId] = 0L
+    }
+
+    /**
+     * Makes [serverId]'s buffer its card's current output, after the card's output was set
+     * directly (not streamed): later publishes continue from what the card shows.
+     */
+    private fun syncBroadcastBuilderFromCard(serverId: Int) {
+        broadcastFlushJobs.remove(serverId)?.cancel()
+        val card = broadcastResults.firstOrNull { it.serverId == serverId } ?: return
+        val builder = broadcastBuilders.getOrPut(serverId) { StringBuilder() }
+        builder.replace(0, builder.length, card.output)
+        broadcastBuilderTruncated[serverId] = card.truncated
+        broadcastBuilderDirty.remove(serverId)
+    }
+
+    /** Forgets every host's buffered output, as the cards go. */
+    private fun clearBroadcastBuilders() {
+        broadcastFlushJobs.values.forEach { it.cancel() }
+        broadcastFlushJobs.clear()
+        broadcastBuilders.clear()
+        broadcastBuilderTruncated.clear()
+        broadcastBuilderDirty.clear()
+        broadcastLastPublishAt.clear()
     }
 
     private fun updateBroadcastResult(serverId: Int, change: (BroadcastResultItem) -> BroadcastResultItem) {

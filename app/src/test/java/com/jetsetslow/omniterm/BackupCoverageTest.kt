@@ -243,6 +243,7 @@ class BackupCoverageTest {
         val OTHER_STORES = mapOf(
             "MainActivity.kt" to "the last crash, shown once at the next start; this phone's",
             "OmniTermApplication.kt" to "the crash recorder writes MainActivity's last crash (this phone's) and Crash history (CrashLog)",
+            "automation/AutomationJobs.kt" to "the next automation job id counter: this phone's allocation counter, persisted so a waiting job is never replaced by a new run; a restored phone starts its own",
             "data/CrashLog.kt" to "crash logs: the backup's opt-in Crash logs section",
             "data/ssh/SshHostKeyTrust.kt" to "trusted host keys: the backup's knownHosts, with the hosts",
             "data/tunnel/CurrentWifi.kt" to "the Wi-Fi this phone is on, for background checks; never sent anywhere (PRIVACY.md)",

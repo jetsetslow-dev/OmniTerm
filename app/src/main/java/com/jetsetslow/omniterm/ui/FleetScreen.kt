@@ -282,6 +282,9 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     var confirmClearOutputs by remember { mutableStateOf(false) }
     var showRunHistory by remember { mutableStateOf(false) }
     var showPush by remember { mutableStateOf(false) }
+    // The push's targets, frozen when its dialog opens (the tap that counts them): the dialog's
+    // count and the confirmation both use this list, never a re-resolved one.
+    var pushSnapshot by remember { mutableStateOf<List<ServerEntity>>(emptyList()) }
     // A run's notification, or a token's use, opens it in the history.
     SafeLaunchedEffect(viewModel.openFleetRunKey) { if (viewModel.openFleetRunKey != null) showRunHistory = true }
     var showPresetPicker by remember { mutableStateOf(false) }
@@ -403,6 +406,16 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
                         ),
                     )
                 }
+                if (unprobed.isNotEmpty() && mismatchedScript != null) {
+                    appendLine()
+                    appendLine(
+                        confirm.str(
+                            R.string.broadcast_unchecked_hosts,
+                            scriptTargetLabel(mismatchedScript),
+                            unprobed.joinToString(", ") { HostDisplay.name(it) },
+                        ),
+                    )
+                }
                 appendLine()
                 if (sudo) {
                     appendLine(confirm.str(R.string.broadcast_sudo_confirm))
@@ -418,7 +431,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             destructive = danger != null,
         ) {
             if (retry != null) onRetry(targets.map { it.id })
-            else viewModel.runFleetBroadcast(cmd, targets.map { it.id }, values, source = source, sudo = sudo)
+            else viewModel.runFleetBroadcast(cmd, targets.map { it.id }, values, source = source, sudo = sudo, frozenNames = targets.associate { it.id to HostDisplay.name(it) })
         }
     }
 
@@ -647,7 +660,13 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
         BroadcastRollingControls(viewModel)
         OutlinedButton(
             enabled = !viewModel.isBroadcastExecuting && selectedTargetCount > 0,
-            onClick = { dismissKeyboard(); showPush = true },
+            // Frozen here, at the tap that shows the dialog's count: what the dialog counts is
+            // what the confirmation lists and what execution is asked for.
+            onClick = {
+                dismissKeyboard()
+                pushSnapshot = viewModel.fleetRunHosts(viewModel.broadcastTargets, allHosts)
+                showPush = true
+            },
             modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.push"),
         ) {
             Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -658,14 +677,14 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     if (showPush) {
         FleetPushDialog(
             viewModel = viewModel,
-            targetCount = selectedTargetCount,
+            targetCount = pushSnapshot.size,
             onPush = {
                 val push = viewModel.fleetPushPick?.copy(destination = viewModel.fleetPushDestination.trim().ifEmpty { "~/" })
-                val targets = viewModel.fleetRunHosts(viewModel.broadcastTargets, allHosts)
-                if (push != null && targets.isNotEmpty()) confirmPush(push, targets)
+                if (push != null && pushSnapshot.isNotEmpty()) confirmPush(push, pushSnapshot)
             },
             onDismiss = {
                 showPush = false
+                pushSnapshot = emptyList()
                 viewModel.clearFleetPushPick()
             },
         )
