@@ -67,16 +67,31 @@ fun InfraScreen(viewModel: AppViewModel) {
             return@Column
         }
 
-        if (!typing) Row(
+        // Reload belongs to Containers (the Ansible/Terraform lists are live flows; reloading
+        // Docker there did nothing visible). While a load runs the button spins and stops.
+        if (!typing && viewModel.infraSection == INFRA_SECTION_CONTAINERS) Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(stringResource(R.string.infra_title, srv.name), fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono)
-            IconButton(onClick = {
-                if (viewModel.activeInfraTab == INFRA_TAB_KUBERNETES) viewModel.loadKubernetes(srv) else viewModel.loadDocker()
-            }) {
-                Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reload))
+            val refreshing = if (viewModel.activeInfraTab == INFRA_TAB_KUBERNETES) {
+                viewModel.isKubernetesLoading(srv)
+            } else {
+                viewModel.dockerLoading
+            }
+            IconButton(
+                onClick = {
+                    if (viewModel.activeInfraTab == INFRA_TAB_KUBERNETES) viewModel.loadKubernetes(srv) else viewModel.loadDocker()
+                },
+                enabled = !refreshing,
+                modifier = Modifier.testTag("infra.reload"),
+            ) {
+                if (refreshing) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.reload))
+                }
             }
         }
         if (!typing) Row(
@@ -1040,11 +1055,11 @@ private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
 
 /**
  * Containers → Images: when the host's images were last checked against their registries, how
- * many have an update, and the button that checks now (at most every 10 minutes).
+ * many have an update, and the button that checks again now. A tap always checks afresh;
+ * the button is busy while a check runs and enabled otherwise.
  */
 @Composable
 private fun ImageUpdatesHeader(viewModel: AppViewModel, report: ImageUpdates.Report?, checking: Boolean) {
-    val fresh = report != null && System.currentTimeMillis() - report.checkedAt < ImageUpdates.MANUAL_INTERVAL_MS
     OmniCard(modifier = Modifier.fillMaxWidth().testTag("images.updates")) {
         Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -1066,7 +1081,7 @@ private fun ImageUpdatesHeader(viewModel: AppViewModel, report: ImageUpdates.Rep
             OmniActionButton(
                 label = stringResource(R.string.image_updates_check),
                 onClick = viewModel::checkImageUpdates,
-                enabled = !checking && !fresh,
+                enabled = !checking,
                 small = true,
                 modifier = Modifier.testTag("images.updates.check"),
             )

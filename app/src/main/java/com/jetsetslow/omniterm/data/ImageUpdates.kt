@@ -11,14 +11,14 @@ import java.util.Locale
  * Docker Hub's pull limit. Nothing is pulled or changed.
  *
  * Read by the [HostChecks.IMAGE_UPDATES] alert rule at most every 6 hours per host, and on demand
- * under Containers → Images at most every 10 minutes.
+ * under Containers → Images whenever the user taps Check: a deliberate tap always checks, and
+ * the button being busy while one runs is the throttle against hammering registries.
  *
  * Credit: the HEAD-request digest comparison is how Watchtower (containrrr/watchtower) and Cup
  * (sergi0g/cup) check for updates without pulling; no code is taken from either.
  */
 object ImageUpdates {
     const val RULE_INTERVAL_MS = 6 * 3_600_000L
-    const val MANUAL_INTERVAL_MS = 10 * 60_000L
     /** Each registry request gives up after this long. */
     const val REQUEST_TIMEOUT_SEC = 20
     /** At most this many images are asked about per check, to be gentle with registries. */

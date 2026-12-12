@@ -4951,13 +4951,15 @@ class AppViewModel @JvmOverloads constructor(
     private val imageUpdateLocks = java.util.concurrent.ConcurrentHashMap<Int, Mutex>()
 
     /**
-     * [srv]'s image-update report, no older than [maxAgeMs]: the last one when it is that fresh,
-     * else a new check, one at a time per host. Null when the host could not be asked.
+     * [srv]'s image-update report, no older than [maxAgeMs] unless [force]: the last one when it
+     * is that fresh, else a new check, one at a time per host. Null when the host could not be
+     * asked. A manual tap forces a fresh check — the button is disabled while one runs, which
+     * is throttle enough for a deliberate tap; automatic (rule) checks stay throttled.
      */
-    private suspend fun imageUpdateReport(srv: ServerEntity, maxAgeMs: Long): ImageUpdates.Report? =
+    private suspend fun imageUpdateReport(srv: ServerEntity, maxAgeMs: Long, force: Boolean = false): ImageUpdates.Report? =
         imageUpdateLocks.computeIfAbsent(srv.id) { Mutex() }.withLock {
             val last = withContext(Dispatchers.Main) { imageUpdateReports[srv.id] }
-            if (last != null && System.currentTimeMillis() - last.checkedAt < maxAgeMs) return@withLock last
+            if (!force && last != null && System.currentTimeMillis() - last.checkedAt < maxAgeMs) return@withLock last
             withContext(Dispatchers.Main) { imageUpdatesChecking.add(srv.id) }
             try {
                 val app = getApplication<Application>()
@@ -4989,13 +4991,14 @@ class AppViewModel @JvmOverloads constructor(
         }
 
     /**
-     * Containers → Images: checks the selected host's images now, unless they were checked in
-     * the last 10 minutes; registries are asked no more often than that.
+     * Containers → Images: checks the selected host's images now. A tap is deliberate, so it
+     * always checks afresh (the button is busy while one runs); the 6-hour throttle applies
+     * only to the automatic rule check.
      */
     fun checkImageUpdates() {
         val srv = selectedServer ?: return
         if (srv.id in imageUpdatesChecking) return
-        safeScope.launch(Dispatchers.IO) { imageUpdateReport(srv, ImageUpdates.MANUAL_INTERVAL_MS) }
+        safeScope.launch(Dispatchers.IO) { imageUpdateReport(srv, 0L, force = true) }
     }
 
     /**
@@ -11577,6 +11580,9 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Loads the cluster [srv]'s tab shows: its contexts, namespaces and every list at once. */
+    /** Whether [srv]'s cluster/host Kubernetes load is running now (the reload button's spinner). */
+    fun isKubernetesLoading(srv: ServerEntity): Boolean = kubeLoading[kubeKey(srv.id)] == true
+
     fun loadKubernetes(srv: ServerEntity? = selectedServer) {
         srv ?: return
         val cluster = kubeCluster(srv.id)

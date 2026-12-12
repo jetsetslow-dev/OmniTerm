@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
+import com.jetsetslow.omniterm.data.ImageUpdates
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
@@ -247,6 +248,21 @@ class SavedSessionRemovalRobolectricTest {
         assertEquals(9, saved.scriptId)
         assertEquals(5L, saved.createdAt)
         assertEquals(null, saved.lastUsedAt)
+    }
+
+    @Test
+    fun aManualImageCheckAlwaysChecksAfresh() = withSavedSession { model, _, _, id ->
+        // Owner, 2026-12-12: after checking, the button stayed disabled with no say-so.
+        // A manual tap is deliberate: it checks again despite a fresh report (the button
+        // being busy while a check runs is the only throttle).
+        val before = System.currentTimeMillis() - 1_000
+        onMain {
+            model.selectedServerId = id
+            model.imageUpdateReports[id] = ImageUpdates.Report(before, emptyList(), null)
+            model.checkImageUpdates()
+        }
+        awaitTrue { (model.imageUpdateReports[id]?.checkedAt ?: 0) > before }
+        awaitTrue { id !in model.imageUpdatesChecking }
     }
 
     @Test
