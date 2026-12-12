@@ -13,7 +13,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -3765,11 +3765,13 @@ private fun StoredSecretField(
 fun AddServerSheet(
     viewModel: AppViewModel,
     serverToEdit: ServerEntity?,
-    // When set (and serverToEdit is null), this is a DUPLICATE: the form pre-fills from [prefillFrom]
-    // — including credentials — but the sheet stays in add-mode. Nothing is written until the user
-    // saves, the save goes through addServer() as a brand-new independent host, and the first-connect
-    // host-key trust gate is enforced (testedOkSignature starts null) exactly like any new host. This
-    // guarantees the copy shares no live state with its source.
+    // When set (and serverToEdit is null), this is a DUPLICATE: the form pre-fills the non-secret
+    // fields from [prefillFrom] — the source's passwords are deliberately NOT loaded (they must be
+    // retyped, so the reveal toggle can never expose a stored secret) — but the sheet stays in
+    // add-mode. Nothing is written until the user saves, the save goes through addServer() as a
+    // brand-new independent host, and the first-connect host-key trust gate is enforced
+    // (testedOkSignature starts null) exactly like any new host. This guarantees the copy shares
+    // no live state with its source.
     prefillFrom: ServerEntity? = null,
     // Address-only seed from a LAN scan result. Unlike [prefillFrom] this is NOT a host to copy —
     // it carries no credentials and no saved row, so the sheet stays an ordinary add form and every
@@ -3909,13 +3911,14 @@ fun AddServerSheet(
         selectedProfileId?.toString() ?: "", proxyType, proxyHost.trim(), proxyPort, proxyUser,
         effectiveProxyPassword(), proxyKeyAlias, tunnelId?.toString() ?: "", tunnelHost.trim(),
     ).joinToString("\u0000")
+    // Plain remember, never saveable: the signature contains the effective passwords.
     var testedOkSignature by remember {
         mutableStateOf(if (serverToEdit != null) connectionSignature() else null)
     }
 
     // Every problem in the draft, by tab: Save, Next and the tabs run this one check. A tab's problems
     // show once the user has left it, and every tab's once Save was pressed.
-    val problems = hostDraftProblems(name, host, port, user, authType, selectedProfileId, selectedKey, proxyType, proxyPort)
+    val problems = hostDraftProblems(name, host, port, user, authType, selectedProfileId, selectedKey, proxyType, proxyHost, proxyPort)
     var checkedTabs by remember { mutableStateOf(emptySet<Int>()) }
     // Why Test could not run; it goes once the problem is fixed.
     var testRefusal by remember { mutableStateOf<String?>(null) }
@@ -4035,7 +4038,7 @@ fun AddServerSheet(
                 persistentSession = persistentSession,
                 agentForwarding = agentForwarding,
                 proxy = "",
-                password = password,
+                password = if (authType == "password") password else null,
                 keyAlias = selectedKey,
                 profileId = selectedProfileId,
                 createProfile = saveProfile,
@@ -4665,14 +4668,24 @@ internal fun ActiveFilterChip(label: String, tag: String, onRemove: () -> Unit) 
  */
 @Composable
 internal fun BulkTriStateRow(label: String, detail: String?, value: Boolean?, onChange: (Boolean?) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    // One merged control: the row carries the tri-state semantics and the label merges into
+    // it, so TalkBack reads label and state as one stop. A plain semantics(mergeDescendants)
+    // on the row cannot do this alone — a parent cannot merge a merging (toggleable) child —
+    // so the drawn checkbox's own semantics are cleared, as in CheckboxRow's pattern.
+    val state = when (value) {
+        null -> ToggleableState.Indeterminate
+        true -> ToggleableState.On
+        false -> ToggleableState.Off
+    }
+    val cycle = { onChange(when (value) { null -> true; true -> false; false -> null }) }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.triStateToggleable(state = state, role = Role.Checkbox, onClick = cycle),
+    ) {
         TriStateCheckbox(
-            state = when (value) {
-                null -> ToggleableState.Indeterminate
-                true -> ToggleableState.On
-                false -> ToggleableState.Off
-            },
-            onClick = { onChange(when (value) { null -> true; true -> false; false -> null }) },
+            state = state,
+            onClick = cycle,
+            modifier = Modifier.clearAndSetSemantics {},
         )
         Column {
             Text(label)
