@@ -66,6 +66,7 @@ class TelemetryReliabilityRobolectricTest {
 
     private fun checkTelemetry(
         initialReply: String,
+        telemetryIntervalSeconds: Int? = null,
         check: suspend (AppViewModel, AppRepository, Int, MetricsTransport) -> Unit,
     ) = runBlocking {
         // Production database and probes use IO; keep these integration checks in bounded real time.
@@ -79,12 +80,19 @@ class TelemetryReliabilityRobolectricTest {
             val id = repository.insertServer(ServerEntity(
                 name = "Telemetry reliability fixture", host = "telemetry-fixture.invalid", username = "fixture",
                 // The fake SSH route is authoritative; this test must not open a real TCP socket.
-                proxyType = "http", proxyHost = "fixture-proxy.invalid",
+                // A complete proxy (host and port), so credential building accepts the fixture.
+                proxyType = "http", proxyHost = "fixture-proxy.invalid", proxyPort = 8080,
             )).toInt()
+            if (telemetryIntervalSeconds != null) {
+                repository.insertSetting("telemetry_interval", telemetryIntervalSeconds.toString())
+            }
             val transport = MetricsTransport(initialReply)
             val model = withContext(main) { AppViewModel(application, transport) }
             store.put("test", model)
             waitWhileOnMain(main, 10_000) { !model.probedServerIds.containsKey(id) }
+            if (telemetryIntervalSeconds != null) {
+                waitWhileOnMain(main, 10_000) { model.telemetryIntervalMs != telemetryIntervalSeconds * 1_000L }
+            }
             check(model, repository, id, transport)
         } finally {
             try {
@@ -96,10 +104,47 @@ class TelemetryReliabilityRobolectricTest {
         }
     }
 
+    @Test
+    fun stoppedActivityPausesProbingAndStartResumesIt() = checkTelemetry(
+        initialReply = validMetrics,
+        telemetryIntervalSeconds = 5,
+    ) { model, _, id, ssh ->
+        // A second automatic probe proves the loop is cycling at the short interval.
+        withTimeout(20_000) { while (ssh.metricsExecs.get() < 2) delay(10) }
+
+        // Backgrounded: no automatic probe runs across a whole interval.
+        model.setTelemetryProbingStopped(true)
+        delay(500)
+        val stoppedAt = ssh.metricsExecs.get()
+        delay(6_000)
+        assertTrue(
+            "Stopped must launch no probes; metrics execs went $stoppedAt -> ${ssh.metricsExecs.get()}",
+            ssh.metricsExecs.get() == stoppedAt,
+        )
+
+        // Manual refresh is user work, not the automatic loop: it still probes while stopped.
+        withContext(Dispatchers.Main) { model.refreshServer(id) }
+        withTimeout(10_000) { while (ssh.metricsExecs.get() <= stoppedAt) delay(10) }
+
+        // Started again: the stopped loop wakes on the flip instead of waiting out its
+        // interval, so a probe lands at once. (How many execs a cycle makes depends on how
+        // many fixture servers earlier tests left in the shared database, so cadence counts
+        // are not asserted; the single polling job is what keeps this to one loop.)
+        val resumedFrom = ssh.metricsExecs.get()
+        val flipAt = System.nanoTime()
+        model.setTelemetryProbingStopped(false)
+        withTimeout(10_000) { while (ssh.metricsExecs.get() <= resumedFrom) delay(10) }
+        val resumeMs = (System.nanoTime() - flipAt) / 1_000_000
+        assertTrue("Resume must probe promptly after the flip; took ${resumeMs}ms", resumeMs < 3_000)
+    }
+
     private class MetricsTransport(@Volatile var reply: String) : SshTransport {
         val failedMetrics = CompletableDeferred<Unit>()
+        /** Metrics execs only (the OS probe is not a telemetry sample): one per completed probe route. */
+        val metricsExecs = java.util.concurrent.atomic.AtomicInteger(0)
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             if (command == RemoteCommands.OS_PROBE) return "Linux"
+            metricsExecs.incrementAndGet()
             val result = reply
             if (result.startsWith("SSH Error")) failedMetrics.complete(Unit)
             return result

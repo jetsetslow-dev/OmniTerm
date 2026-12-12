@@ -3914,6 +3914,67 @@ class AppViewModel @JvmOverloads constructor(
     private val telemetryProbeMutexes = java.util.concurrent.ConcurrentHashMap<Int, Mutex>()
 
     /**
+     * True while no activity is started (the app is backgrounded): the telemetry loop then
+     * launches no SSH probes and stores no samples, but still offers the phone-side due checks
+     * (endpoint and device rounds) each cycle — only the probing inside the cycle is gated.
+     * Host-side checks and metric alerts get no fresh input while stopped, by construction:
+     * their input is the probe this pauses. Starts false, so a ViewModel built before the first
+     * onStart (and a test with no activity) probes as before until a real stop is observed.
+     * Flipped by [telemetryLifecycleCallbacks]; the loop wakes on the flip back to false instead
+     * of waiting out the interval, so probing resumes promptly on the next start.
+     */
+    private val telemetryProbingStopped = MutableStateFlow(false)
+
+    /** Activities started minus stopped; a stop is only observed once this falls back to zero. */
+    private val startedActivityCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val sawActivityStart = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private val telemetryLifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit
+        override fun onActivityStarted(activity: android.app.Activity) {
+            sawActivityStart.set(true)
+            startedActivityCount.incrementAndGet()
+            setTelemetryProbingStopped(false)
+        }
+        override fun onActivityResumed(activity: android.app.Activity) = Unit
+        override fun onActivityPaused(activity: android.app.Activity) = Unit
+        override fun onActivityStopped(activity: android.app.Activity) {
+            if (startedActivityCount.decrementAndGet() <= 0 && sawActivityStart.get()) {
+                setTelemetryProbingStopped(true)
+            }
+        }
+        override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) = Unit
+        override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+    }
+
+    /**
+     * Pauses ([stopped] true) or resumes automatic telemetry probing. Pausing cancels probes
+     * already in flight (their cancellation branch restores the pre-probe reachability, and the
+     * resume re-probes at once); resuming only flips the flag — the running loop wakes on it, so
+     * no second loop is started and [startTelemetryPolling]'s cancel-then-launch stays the only
+     * place a polling job is replaced. Manual refresh never reads this flag.
+     */
+    internal fun setTelemetryProbingStopped(stopped: Boolean) {
+        if (telemetryProbingStopped.getAndUpdate { stopped } == stopped) return
+        if (stopped) {
+            activeProbes.values.forEach { it.cancel() }
+            activeProbes.clear()
+        }
+    }
+
+    /** Launches one probe for [srv] unless one is already running for it (see [probeServer]). */
+    private fun launchTelemetryProbeIfIdle(srv: ServerEntity) {
+        // Deliberately owned by safeScope rather than launched as a child of pollingJob:
+        // `pollingJob.cancel()` in startTelemetryPolling would otherwise cancel every probe on
+        // each restart no matter what the pruning does, which is exactly the starvation the
+        // comment there describes. Duplicate work is prevented by telemetryProbeMutexes inside
+        // probeServer and by the isActive guard here.
+        if (activeProbes[srv.id]?.isActive != true) {
+            activeProbes[srv.id] = safeScope.launch(Dispatchers.IO) { probeServer(srv) }
+        }
+    }
+
+    /**
      * Telemetry writes coalesce here instead of one transaction per host per cycle: samples
      * accumulate and flush in one batchInsert at 32 rows, or when the oldest pending sample
      * is older than [telemetryIntervalMs] (checked on each new sample, so a quiet fleet still
@@ -4095,6 +4156,9 @@ class AppViewModel @JvmOverloads constructor(
         }
         // Load settings, security configs, generate examples
         loadSecuritySettings()
+        // Telemetry probing pauses while the app is backgrounded (see telemetryProbingStopped);
+        // unregistered again in onCleared.
+        getApplication<Application>().registerActivityLifecycleCallbacks(telemetryLifecycleCallbacks)
         startTelemetryPolling()
         startNetworkShareAvailabilityProbe()
 
@@ -4138,6 +4202,7 @@ class AppViewModel @JvmOverloads constructor(
             hostKeyApprovalQueue.removeFirst().deferred.complete(false)
         }
         super.onCleared()
+        runCatching { getApplication<Application>().unregisterActivityLifecycleCallbacks(telemetryLifecycleCallbacks) }
         runCatching { getApplication<Application>().unregisterReceiver(batteryReceiver) }
         stopPing()
         stopTraceroute()
@@ -4546,6 +4611,21 @@ class AppViewModel @JvmOverloads constructor(
                 val currentServers = repository.getAllServers()
                 if (currentServers.isEmpty()) { startDeviceChecks(); delay(deviceCheckIntervalMs()); continue }
 
+                // Backgrounded: no SSH probes and no stored samples, but the phone-side due
+                // checks (endpoint and device rounds) keep their own pace — they are due-gated
+                // inside their rounds and read everything they need from the database, so only
+                // the probing in this cycle is skipped. Waking on the flag flip back makes the
+                // next start probe at once; waking on the timeout re-offers the due rounds.
+                // The daily prune and the widget refresh below also wait for the return.
+                if (telemetryProbingStopped.value) {
+                    startEndpointChecks()
+                    startDeviceChecks()
+                    withTimeoutOrNull(telemetryIntervalMs.coerceAtLeast(1_000L)) {
+                        telemetryProbingStopped.first { !it }
+                    }
+                    continue
+                }
+
                 // Mark the cycle start so the UI countdown timers can sync to the real cadence.
                 withContext(Dispatchers.Main) { lastTelemetryStartMs = System.currentTimeMillis() }
 
@@ -4558,15 +4638,7 @@ class AppViewModel @JvmOverloads constructor(
                         markHostChecksSkipped(srv)
                         continue
                     }
-                    if (activeProbes[srv.id]?.isActive != true) {
-                        // Deliberately owned by safeScope rather than launched as a child of
-                        // pollingJob: `pollingJob.cancel()` above would otherwise cancel every probe
-                        // on each restart no matter what the pruning does, which is exactly the
-                        // starvation described there.
-                        activeProbes[srv.id] = safeScope.launch(Dispatchers.IO) {
-                            probeServer(srv)
-                        }
-                    }
+                    launchTelemetryProbeIfIdle(srv)
                 }
 
                 startEndpointChecks()
@@ -6313,6 +6385,9 @@ class AppViewModel @JvmOverloads constructor(
                 val list = repository.getAllServers().filter { it.autoRefresh }
                 markChecking(list)
                 startTelemetryPolling() // Restart polling immediately
+                // A pull is manual work, so it probes even while the lifecycle pause holds the
+                // automatic loop back — without lifting that pause for later cycles.
+                if (telemetryProbingStopped.value) list.forEach { launchTelemetryProbeIfIdle(it) }
                 // Wait for this pull's probes to actually reach a verdict. The old code span a
                 // fixed 1.2s spinner and walked away while the probes were still in flight, so a
                 // pull that ended in failure reported nothing at all -- and a host marked
