@@ -108,3 +108,25 @@ fun ScriptPickerDialog(
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
     )
 }
+
+/**
+ * A [ScriptPickerDialog] over [scripts] sorted by name (then id), for callers that only need the
+ * picked script's id: [onPickScriptId] runs with it, then [onDismiss] — also on dismiss, and
+ * when nothing was picked.
+ */
+@Composable
+internal fun SortedScriptPickerDialog(
+    title: String,
+    scripts: List<QuickScriptEntity>,
+    emptyText: String,
+    onPickScriptId: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ScriptPickerDialog(
+        title = title,
+        scripts = scripts.sortedWith(compareBy<QuickScriptEntity> { it.name.lowercase() }.thenBy { it.id }),
+        emptyText = emptyText,
+        onPick = { picked -> picked?.let { onPickScriptId(it.id) }; onDismiss() },
+        onDismiss = onDismiss,
+    )
+}

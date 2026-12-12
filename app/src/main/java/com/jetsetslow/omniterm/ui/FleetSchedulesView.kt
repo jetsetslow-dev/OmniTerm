@@ -437,11 +437,11 @@ private fun FleetScheduleEditor(
         dismissButton = { TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) } },
     )
     if (pickingScript) {
-        ScriptPickerDialog(
+        SortedScriptPickerDialog(
             title = stringResource(R.string.automation_pick_script),
-            scripts = scripts.sortedWith(compareBy<QuickScriptEntity> { it.name.lowercase() }.thenBy { it.id }),
+            scripts = scripts,
             emptyText = stringResource(R.string.no_scripts_saved_yet),
-            onPick = { picked -> picked?.let { scriptId = it.id }; pickingScript = false },
+            onPickScriptId = { scriptId = it },
             onDismiss = { pickingScript = false },
         )
     }

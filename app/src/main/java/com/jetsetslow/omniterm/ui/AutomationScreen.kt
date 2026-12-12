@@ -382,11 +382,11 @@ private fun NewTokenDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
     if (picking) {
-        ScriptPickerDialog(
+        SortedScriptPickerDialog(
             title = stringResource(R.string.automation_pick_script),
-            scripts = scripts.sortedWith(compareBy<QuickScriptEntity> { it.name.lowercase() }.thenBy { it.id }),
+            scripts = scripts,
             emptyText = stringResource(R.string.no_scripts_saved_yet),
-            onPick = { picked -> picked?.let { scriptId = it.id }; picking = false },
+            onPickScriptId = { scriptId = it },
             onDismiss = { picking = false },
         )
     }
