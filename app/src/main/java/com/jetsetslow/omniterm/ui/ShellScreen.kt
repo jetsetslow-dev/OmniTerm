@@ -803,7 +803,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         dismiss()
                                         actionSession?.terminalOptionsRequestGeneration++
                                     },
-                                    modifier = Modifier.semantics { contentDescription = "Open terminal options" },
+                                    modifier = Modifier.semantics { contentDescription = openOptionsDesc },
                                 )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(if (viewModel.isKeepScreenOnEnabled) R.string.term_menu_keep_on else R.string.term_menu_keep_off)) },
@@ -1047,7 +1047,7 @@ private fun rememberSessionAgeClock(active: Boolean): Long =
  * background session, resume a saved tmux session, or deliberately create a fresh terminal.
  */
 @Composable
-private fun TerminalOpenPicker(
+internal fun TerminalOpenPicker(
     viewModel: AppViewModel,
     currentSession: ShellSession?,
     modifier: Modifier = Modifier,
@@ -1067,6 +1067,7 @@ private fun TerminalOpenPicker(
     // Session ages are minute-resolution, so re-read the clock once a minute while the menu is
     // open rather than recomposing the whole switcher on every frame.
     val ageNowMs = rememberSessionAgeClock(expanded)
+    val openSessionCd = stringResource(R.string.open_or_switch_terminal_session)
 
     Box(modifier) {
         Text(stringResource(R.string.open),
@@ -1081,10 +1082,11 @@ private fun TerminalOpenPicker(
                 .minimumInteractiveComponentSize()
                 .clickable(enabled = !viewModel.isTerminalConnecting) { expanded = true }
                 .background(scheme.primaryContainer, RoundedCornerShape(6.dp))
-                .heightIn(min = 34.dp)
-                .wrapContentHeight(Alignment.CenterVertically)
-                .padding(horizontal = 7.dp, vertical = 6.dp)
-                .semantics { contentDescription = "Open or switch terminal session" },
+                // No wrapContentHeight: it resets the min-height constraint, defeating this
+                // floor. Symmetric vertical padding centres the label instead.
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 7.dp, vertical = 17.dp)
+                .semantics { contentDescription = openSessionCd },
         )
         OverflowDropdownMenu(
             expanded = expanded,
@@ -2262,7 +2264,6 @@ private fun PaneTerminalContent(
     val measurer = rememberTextMeasurer()
     // Copy-dialog state lives on the session (see ShellSession.copyOptionsOpen): rotation must
     // not vanish a dialog/copy the user is in the middle of.
-    val copyScope = rememberSafeCoroutineScope("ShellScreen")
     // At pane level, not inside the copy dialog: the clipboard write runs in this scope, and
     // dismissing the dialog must not cancel it before it lands.
     val copyWithConfirmation = rememberCopyWithConfirmation()
@@ -3817,7 +3818,7 @@ private fun TerminalToggleRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -3825,7 +3826,11 @@ private fun TerminalToggleRow(
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
     }
 }
 
@@ -4421,6 +4426,9 @@ private fun KeyCap(
     val haptics = LocalHapticFeedback.current
     val currentOnClick by rememberUpdatedState(onClick)
     val scope = rememberSafeCoroutineScope("ShellScreen")
+    val latchedCd = stringResource(R.string.key_latched)
+    val armedCd = stringResource(R.string.key_armed)
+    val latchHoldCd = stringResource(R.string.latch_hold_action)
     // Measured (see OmniActionButton): minimumInteractiveComponentSize does not enlarge
     // layout bounds, so the 48.dp floor is real layout here — this outer box is the
     // clickable, and the drawn 34.dp cap sits centred inside it (below).
@@ -4474,11 +4482,11 @@ private fun KeyCap(
             .then(
                 if (latched || active || onAccessibilityLatch != null) {
                     Modifier.semantics {
-                        if (latched) stateDescription = "latched"
-                        else if (active) stateDescription = "armed"
+                        if (latched) stateDescription = latchedCd
+                        else if (active) stateDescription = armedCd
                         if (onAccessibilityLatch != null) {
                             customActions = listOf(
-                                CustomAccessibilityAction("Latch/Hold") {
+                                CustomAccessibilityAction(latchHoldCd) {
                                     onAccessibilityLatch()
                                     true
                                 },

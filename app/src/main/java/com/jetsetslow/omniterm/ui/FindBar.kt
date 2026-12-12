@@ -50,9 +50,14 @@ internal fun FindFieldRow(
     searching: Boolean = false,
 ) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        FindBarInput(query, onQuery, "Find", Modifier.weight(1f), fieldModifier, onSearch)
+        FindBarInput(query, onQuery, stringResource(R.string.find_hint), Modifier.weight(1f), fieldModifier, onSearch)
         Spacer(Modifier.width(6.dp))
-        val countLabel = if (query.isEmpty() || searching) "" else if (matchCount == 0) "0/0" else "${currentIndex + 1}/$matchCount"
+        val countLabel = when {
+            searching && query.isNotEmpty() -> stringResource(R.string.code_find_searching)
+            query.isEmpty() || searching -> ""
+            matchCount == 0 -> "0/0"
+            else -> "${currentIndex + 1}/$matchCount"
+        }
         Text(countLabel, fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
         IconButton(onClick = onPrev, enabled = matchCount > 0 && !searching) {
             Icon(Icons.Filled.ArrowUpward, contentDescription = stringResource(R.string.previous_match), modifier = Modifier.width(18.dp))

@@ -2693,9 +2693,11 @@ fun ServersMainView(viewModel: AppViewModel) {
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                             if (viewModel.isMultiSelectMode) {
+                                                // Decorative: the card's combinedClickable toggles bulk selection.
                                                 Checkbox(
                                                     checked = viewModel.selectedServerIdsForBulk.contains(server.id),
-                                                    onCheckedChange = { viewModel.toggleBulkSelectServer(server.id) }
+                                                    onCheckedChange = null,
+                                                    modifier = Modifier.clearAndSetSemantics {},
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
                                             }
@@ -4406,11 +4408,15 @@ fun AddServerSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable { authType = type }
+                                        .selectable(selected = authType == type, role = Role.RadioButton) { authType = type }
                                         .padding(end = 8.dp)
                                         .testTag("addHost.auth.$type"),
                                 ) {
-                                    RadioButton(selected = authType == type, onClick = { authType = type })
+                                    RadioButton(
+                                        selected = authType == type,
+                                        onClick = null,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
                                     Text(stringResource(label))
                                 }
                             }

@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.ui.HiKind
 import com.jetsetslow.omniterm.ui.HighlightPalette
 import com.jetsetslow.omniterm.ui.clampHighlightLimit
 import com.jetsetslow.omniterm.ui.CodeFindKey
+import com.jetsetslow.omniterm.ui.CodeFindWorker
 import com.jetsetslow.omniterm.ui.CodeFindResult
 import com.jetsetslow.omniterm.ui.acceptCodeFindResult
 import com.jetsetslow.omniterm.ui.codeFindPublication
@@ -22,15 +23,22 @@ import com.jetsetslow.omniterm.ui.largeEditorWindowEnd
 import com.jetsetslow.omniterm.ui.spliceCodeReplacement
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Pure-logic tests for the shared CodeEditor's find and go-to-line helpers. */
 class CodeEditorTest {
@@ -154,6 +162,31 @@ class CodeEditorTest {
         assertTrue(atLimit.spanStyles.isNotEmpty())
         assertTrue(overLimit.spanStyles.isEmpty())
         assertEquals(large + "x", overLimit.text)
+    }
+
+    @Test
+    fun highlightTransformationCachesItsLastResultByTextAndPalette() {
+        val palette = HighlightPalette(Color.Gray, Color.Green, Color.Yellow, Color.Cyan, Color.Magenta)
+        val otherPalette = HighlightPalette(Color.Red, Color.Green, Color.Yellow, Color.Cyan, Color.Magenta)
+        val transformation = CodeHighlightTransformation(CodeLanguage.YAML, palette, 100_000)
+        val input = AnnotatedString("key: value # comment\n")
+
+        val first = transformation.filter(input)
+        // Unchanged input returns the identical object: no SpanStyle ranges are rebuilt.
+        // (The allocation saving itself wants a device profile; same-instance is the JVM proof.)
+        assertSame(first, transformation.filter(AnnotatedString("key: value # comment\n")))
+        assertSame(first, transformation.filter(input))
+
+        val changed = transformation.filter(AnnotatedString("key: other\n"))
+        assertNotSame(first, changed)
+        assertSame(changed, transformation.filter(AnnotatedString("key: other\n")))
+
+        // A different palette is a different transformation (the editor remembers it that way)
+        // and colours the same text differently rather than serving the cached spans.
+        val recoloured = CodeHighlightTransformation(CodeLanguage.YAML, otherPalette, 100_000)
+            .filter(AnnotatedString("key: value # comment\n"))
+        assertNotSame(first, recoloured)
+        assertTrue(recoloured.text.spanStyles != first.text.spanStyles)
     }
 
     @Test
@@ -356,6 +389,75 @@ class CodeEditorTest {
         val elapsedMs = (System.nanoTime() - started) / 1_000_000
         assertNull("a timed-out replace-all splices nothing", replaced)
         assertTrue("bounded by the timeout, took ${elapsedMs}ms", elapsedMs < 10_000)
+    }
+
+    // The gate leak: a find cancelled while still queued behind a running task never runs
+    // its callable, so the permit must come back from FutureTask.done() — exactly once —
+    // or no find ever runs again. Replace-all must share the gate meanwhile: while the
+    // queued find holds it, replace-all is refused at once, never queued behind the worker.
+    @Test
+    fun cancelledQueuedFindReleasesTheGateAndReplaceAllSharesIt() = runBlocking {
+        // Start from a free worker/gate even if a catastrophic test ran just before.
+        val idleDeadline = System.nanoTime() + 30_000L * 1_000_000
+        var idle: CodeFindResult? = null
+        while (System.nanoTime() < idleDeadline && idle == null) {
+            idle = computeCodeFindMatches(
+                generation = 99, text = "Foo foo", query = "foo",
+                caseSensitive = false, useRegex = false, timeoutMs = 2_000,
+            )
+        }
+        assertEquals(CodeFindResult(99, listOf(0 to 3, 4 to 7), invalid = false), idle)
+
+        val occupied = CountDownLatch(1)
+        val releaseLatch = CountDownLatch(1)
+        CodeFindWorker.executor.execute {
+            occupied.countDown()
+            releaseLatch.await(15, TimeUnit.SECONDS)
+        }
+        try {
+            assertTrue("latch task reached the worker", occupied.await(5, TimeUnit.SECONDS))
+            val queued = async {
+                computeCodeFindMatches(
+                    generation = 1, text = "Foo foo", query = "foo",
+                    caseSensitive = false, useRegex = false, timeoutMs = 10_000,
+                )
+            }
+            val gateDeadline = System.nanoTime() + 5_000L * 1_000_000
+            while (CodeFindWorker.gate.availablePermits() != 0 && System.nanoTime() < gateDeadline) {
+                delay(10)
+            }
+            assertEquals("queued find holds the gate", 0, CodeFindWorker.gate.availablePermits())
+
+            val replaceStarted = System.nanoTime()
+            val replacedWhileBusy = computeCodeReplaceAll(
+                "foo bar foo", "foo", "baz",
+                caseSensitive = false, useRegex = false, timeoutMs = 10_000,
+            )
+            val replaceElapsedMs = (System.nanoTime() - replaceStarted) / 1_000_000
+            assertNull("replace-all behind the gate is refused, not queued", replacedWhileBusy)
+            assertTrue("refused at once, took ${replaceElapsedMs}ms", replaceElapsedMs < 5_000)
+
+            queued.cancel()
+            try {
+                queued.await()
+                fail("a cancelled find must not deliver a result")
+            } catch (expected: CancellationException) {
+                // expected
+            }
+            assertEquals(
+                "done() hands the permit back for a task that never ran",
+                1, CodeFindWorker.gate.availablePermits(),
+            )
+        } finally {
+            releaseLatch.countDown()
+        }
+        // The latch is gone and the gate is free: a later find completes normally.
+        val result = computeCodeFindMatches(
+            generation = 2, text = "Foo foo", query = "foo",
+            caseSensitive = false, useRegex = false, timeoutMs = 5_000,
+        )
+        assertEquals(CodeFindResult(2, listOf(0 to 3, 4 to 7), invalid = false), result)
+        assertEquals(1, CodeFindWorker.gate.availablePermits())
     }
 
     @Test

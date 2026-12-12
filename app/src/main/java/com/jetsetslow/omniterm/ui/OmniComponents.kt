@@ -306,10 +306,13 @@ fun UpdatedAgoText(
     intervalMs: Long? = null,
 ) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    SafeLaunchedEffect(lastStartMs) {
-        while (true) {
-            now = System.currentTimeMillis()
-            kotlinx.coroutines.delay(1_000)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    SafeLaunchedEffect(lastStartMs, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now = System.currentTimeMillis()
+                kotlinx.coroutines.delay(1_000)
+            }
         }
     }
     val secs = ((now - lastStartMs).coerceAtLeast(0) / 1000).toInt()
@@ -690,7 +693,9 @@ fun OmniAppBar(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                .testTag("appbar.wordmark")
                 .minimumInteractiveComponentSize()
+                .heightIn(min = 48.dp)
                 .clickable(onClickLabel = stringResource(R.string.servers_home)) { onHome() }
                 .padding(4.dp),
         ) {
@@ -755,7 +760,12 @@ fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNaviga
             Column(
                 Modifier
                     .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp) // a11y touch-target floor
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp) // a11y touch-target floor
+                    .semantics(mergeDescendants = true) {
+                        if (item.contentDescription != item.label) {
+                            contentDescription = item.contentDescription
+                        }
+                    }
                     .selectable(selected = active, role = Role.Tab) { onNavigate(item.key) }
                     .padding(top = 6.dp, bottom = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -836,9 +846,10 @@ fun OmniLandscapeNav(
     ) {
         Box(
             Modifier
+                .testTag("rail.home")
                 .fillMaxWidth()
                 .minimumInteractiveComponentSize()
-                .height(40.dp)
+                .heightIn(min = 48.dp)
                 .clickable(onClickLabel = stringResource(R.string.servers_home)) { onHome() },
             contentAlignment = Alignment.Center,
         ) {
@@ -854,10 +865,11 @@ fun OmniLandscapeNav(
             val active = isActive(item.key)
             OmniRailItem(
                 label = item.label,
-                description = item.label,
+                description = item.contentDescription,
                 icon = item.icon,
                 color = if (active) selected else MaterialTheme.colorScheme.onSurfaceVariant,
                 marker = if (active) selected else null,
+                selected = active,
                 onClick = { onNavigate(item.key) },
             )
         }
@@ -871,7 +883,7 @@ fun OmniLandscapeNav(
         )
         OmniRailItem(
             label = stringResource(R.string.alerts),
-            description = if (alertCount > 0) "Open alerts popup, $alertCount active" else stringResource(R.string.open_alerts_popup),
+            description = if (alertCount > 0) stringResource(R.string.open_alerts_popup_active, alertCount) else stringResource(R.string.open_alerts_popup),
             icon = Icons.Filled.Notifications,
             color = if (alertCount > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
             badge = alertCount,
@@ -898,14 +910,23 @@ private fun OmniRailItem(
     onClick: () -> Unit,
     marker: Color? = null,
     badge: Int = 0,
+    selected: Boolean? = null,
 ) {
+    // One merged node: the merge sits outside the interaction, so the description, the label
+    // text and (for a destination) the Tab role + selected state land on a single stop.
+    // A semantics block placed after clickable instead left a second, action-less node.
+    val interaction = if (selected != null) {
+        Modifier.selectable(selected = selected, role = Role.Tab, onClick = onClick)
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
     Column(
         Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .clickable { onClick() }
-            .drawBehind { if (marker != null) drawRect(marker, size = Size(3.dp.toPx(), size.height)) }
-            .semantics(mergeDescendants = true) { contentDescription = description },
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) { contentDescription = description }
+            .then(interaction)
+            .drawBehind { if (marker != null) drawRect(marker, size = Size(3.dp.toPx(), size.height)) },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -1123,9 +1144,11 @@ fun HostPickerDialog(
                             Text(stringResource(R.string.select_all_2),
                                 fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.minimumInteractiveComponentSize()
+                                // No wrapContentHeight here: it resets the min-height
+                                // constraint, defeating the 48dp floor it sits inside.
+                                modifier = Modifier.heightIn(min = 48.dp)
                                     .clickable(onClickLabel = stringResource(R.string.select_all_2)) { onSelectAll() }
-                                    .padding(4.dp),
+                                    .padding(horizontal = 8.dp, vertical = 16.dp),
                             )
                         }
                         if (onClear != null) {
@@ -1133,9 +1156,9 @@ fun HostPickerDialog(
                             Text(stringResource(R.string.clear),
                                 fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                 color = OmniTheme.status.error,
-                                modifier = Modifier.minimumInteractiveComponentSize()
+                                modifier = Modifier.heightIn(min = 48.dp)
                                     .clickable(onClickLabel = stringResource(R.string.clear)) { onClear() }
-                                    .padding(4.dp),
+                                    .padding(horizontal = 8.dp, vertical = 16.dp),
                             )
                         }
                     }

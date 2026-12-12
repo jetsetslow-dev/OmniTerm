@@ -48,7 +48,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -86,7 +85,9 @@ import com.jetsetslow.omniterm.R
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Reusable monospace code editor with a line-number gutter and a collapsible find / find-and-replace
@@ -167,7 +168,7 @@ fun CodeEditor(
     var matchesKey by remember { mutableStateOf<CodeFindKey?>(null) }
     var searchTimedOut by remember { mutableStateOf(false) }
     var replaceAllRunning by remember { mutableStateOf(false) }
-    val editorScope = rememberCoroutineScope()
+    val editorScope = rememberSafeCoroutineScope("CodeEditor")
     val findTimedOutText = stringResource(R.string.code_find_timed_out)
     val findKey = CodeFindKey(value, query, caseSensitive, useRegex)
     val searching = matchesKey != findKey
@@ -507,7 +508,9 @@ fun FullScreenCodeEditor(
      */
     preview: (@Composable () -> Unit)? = null,
 ) {
-    androidx.activity.compose.BackHandler(enabled = true) { onClose() }
+    // While a save is in flight Back is consumed but ignored (leaving would strand the save's
+    // outcome); the top-bar close is disabled the same way below.
+    androidx.activity.compose.BackHandler(enabled = true) { if (!saving) onClose() }
 
     androidx.compose.material3.Surface(
         modifier = modifier.fillMaxSize(),
@@ -520,6 +523,7 @@ fun FullScreenCodeEditor(
                         title = title + if (dirty) " •" else "",
                         closeDescription = stringResource(R.string.close_editor),
                         onClose = onClose,
+                        closeEnabled = !saving,
                         subtitle = subtitle,
                         subtitleColor = subtitleColor,
                         action = topBarAction,
@@ -1030,16 +1034,67 @@ internal const val CODE_REPLACE_ALL_TIMEOUT_MS = 2_000L
  * keystroke could strand a Default worker forever, starving PIN verify, terminal find and
  * everything else on that pool. Here the expendable thread is the only casualty.
  *
- * [gate] admits one computation at a time and is released by the worker thread itself when
- * its callable actually exits, not when the waiter times out: while an abandoned
- * computation still occupies the thread, new computations are skipped (reported as a
- * timed-out search) instead of queueing — so at most one abandoned computation/thread ever
- * accumulates, and a later normal find runs as soon as the stuck one ends.
+ * [gate] admits one computation at a time (find and replace-all alike) and is released exactly
+ * once: when its callable actually exits, not when the waiter times out — and, for a task
+ * cancelled before it ever starts, from `FutureTask.done()`. While an abandoned computation
+ * still occupies the thread, new computations are skipped (reported as a timed-out search)
+ * instead of queueing — so at most one abandoned computation/thread ever accumulates, and a
+ * later normal find runs as soon as the stuck one ends.
  */
-private object CodeFindWorker {
+internal object CodeFindWorker {
     val gate = Semaphore(1)
     val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "omniterm-code-find").apply { isDaemon = true }
+    }
+
+    /**
+     * Submits [work] without ever queueing behind a computation that still holds the gate:
+     * returns null at once when the gate is taken. The permit is released exactly once. A task
+     * cancelled while it is still queued behind a running one never runs its callable, so a
+     * release in the callable's `finally` would lose the permit forever; [GatedFutureTask.done]
+     * covers that case. A task cancelled while running is different: `FutureTask` transitions
+     * state and fires `done()` from the cancelling thread while an interrupt-ignoring regex is
+     * still occupying the worker, so `done()` must not release then — `run()`'s `finally`
+     * releases when the callable actually exits, keeping one abandoned computation the maximum.
+     */
+    fun <T> submitGated(work: Callable<T>): FutureTask<T>? {
+        if (!gate.tryAcquire()) return null
+        val task = GatedFutureTask(work) { gate.release() }
+        return try {
+            executor.execute(task)
+            task
+        } catch (e: RuntimeException) {
+            task.cancel(false)
+            task.releaseOnce()
+            throw e
+        }
+    }
+
+    /** A [FutureTask] that hands its gate permit back exactly once, queued or running. */
+    class GatedFutureTask<T>(
+        work: Callable<T>,
+        private val releaseGate: () -> Unit,
+    ) : FutureTask<T>(work) {
+        private val started = AtomicBoolean(false)
+        private val released = AtomicBoolean(false)
+
+        override fun run() {
+            started.set(true)
+            try {
+                super.run()
+            } finally {
+                releaseOnce()
+            }
+        }
+
+        override fun done() {
+            // Cancelled before run(): the callable (and its finally) will never execute.
+            if (!started.get()) releaseOnce()
+        }
+
+        fun releaseOnce() {
+            if (released.compareAndSet(false, true)) releaseGate()
+        }
     }
 }
 
@@ -1060,14 +1115,9 @@ internal suspend fun computeCodeFindMatches(
     timeoutMs: Long = CODE_FIND_TIMEOUT_MS,
 ): CodeFindResult? {
     if (query.isEmpty()) return CodeFindResult(generation, emptyList(), invalid = false)
-    if (!CodeFindWorker.gate.tryAcquire()) return null
-    val future = CodeFindWorker.executor.submit(Callable {
-        try {
-            findMatches(text, query, caseSensitive, useRegex)
-        } finally {
-            CodeFindWorker.gate.release()
-        }
-    })
+    val future = CodeFindWorker.submitGated(Callable {
+        findMatches(text, query, caseSensitive, useRegex)
+    }) ?: return null
     try {
         val matches = withTimeoutOrNull(timeoutMs) {
             withContext(Dispatchers.IO) {
@@ -1109,10 +1159,11 @@ internal fun replaceAllMatches(
     }
 
 /**
- * [replaceAllMatches] on the same dedicated worker, bounded by [timeoutMs]: null when the
- * bound passes (the caller splices nothing and says so), the pattern's own throw when it
- * does not compile. A catastrophic pattern therefore cannot hang Replace-all on Main — or
- * anywhere else — forever.
+ * [replaceAllMatches] on the same dedicated worker and through the same gate as find, bounded
+ * by [timeoutMs]: null when the bound passes or the gate is already held (the caller splices
+ * nothing and says so; never queued behind a catastrophic find), the pattern's own throw when
+ * it does not compile. A catastrophic pattern therefore cannot hang Replace-all on Main — or
+ * anywhere else — forever, nor occupy the sole worker thread while a find waits.
  */
 internal suspend fun computeCodeReplaceAll(
     text: String,
@@ -1122,9 +1173,9 @@ internal suspend fun computeCodeReplaceAll(
     useRegex: Boolean,
     timeoutMs: Long = CODE_REPLACE_ALL_TIMEOUT_MS,
 ): String? {
-    val future = CodeFindWorker.executor.submit(Callable {
+    val future = CodeFindWorker.submitGated(Callable {
         replaceAllMatches(text, query, replacement, caseSensitive, useRegex)
-    })
+    }) ?: return null
     try {
         val replaced = withTimeoutOrNull(timeoutMs) {
             withContext(Dispatchers.IO) {
@@ -1192,6 +1243,7 @@ internal fun FullScreenTopBar(
     subtitle: String? = null,
     subtitleColor: androidx.compose.ui.graphics.Color? = null,
     action: @Composable (() -> Unit)? = null,
+    closeEnabled: Boolean = true,
 ) {
     Row(
         modifier = Modifier
@@ -1201,7 +1253,7 @@ internal fun FullScreenTopBar(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onClose) {
+        IconButton(onClick = onClose, enabled = closeEnabled) {
             Icon(Icons.Filled.Close, contentDescription = closeDescription)
         }
         Column(modifier = Modifier.weight(1f)) {

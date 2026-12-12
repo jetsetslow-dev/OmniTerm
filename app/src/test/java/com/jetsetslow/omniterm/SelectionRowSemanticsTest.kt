@@ -17,7 +17,9 @@ import org.junit.Test
  * semantics test only covers the screens someone remembered to write.
  */
 class SelectionRowSemanticsTest {
-    private val toggleCall = Regex("""\b(RadioButton|Checkbox)\s*\(""")
+    private val toggleCall = Regex("""\b(RadioButton|Checkbox|Switch)\s*\(""")
+    private val containerCall = Regex("""\b(Row|Column|Box)\s*\(""")
+    private val clickableModifier = Regex("""\.(clickable|selectable|toggleable|combinedClickable)\s*\(""")
 
     @Test
     fun decorativeInnerTogglesAreClearedOfSemantics() {
@@ -44,6 +46,48 @@ class SelectionRowSemanticsTest {
     }
 
     /**
+     * A clickable/selectable/toggleable row must not host a *live* inner toggle either: the row
+     * and its RadioButton/Checkbox/Switch would be two stops that both flip the same state (the
+     * live form the round-1 scan missed because it only looked at decorative `= null` inners).
+     * Heuristic source scan: a Row/Column/Box whose call text carries a clickable-family
+     * modifier may contain a toggle only when that toggle is decorative (`onClick`/
+     * `onCheckedChange = null`) and cleared of semantics. A toggle in a plain row (the switch
+     * is the only control, carrying its own label) is not this pattern and is not flagged.
+     */
+    @Test
+    fun clickableRowsDoNotHostLiveInnerToggles() {
+        val sources = mainSources()
+        val offenders = mutableListOf<String>()
+        sources.walkTopDown().filter { it.extension == "kt" }.forEach { file ->
+            val source = file.readText()
+            val relative = file.relativeTo(sources).path
+            containerCall.findAll(source).forEach { container ->
+                val call = callText(source, container.range.last) ?: return@forEach
+                if (!clickableModifier.containsMatchIn(call)) return@forEach
+                toggleCall.findAll(call).forEach { inner ->
+                    val innerCall = callText(call, inner.range.last) ?: return@forEach
+                    val handlerNull = if (inner.value.startsWith("RadioButton")) {
+                        "onClick = null" in innerCall
+                    } else {
+                        "onCheckedChange = null" in innerCall
+                    }
+                    val cleared = "clearAndSetSemantics" in innerCall
+                    if (!handlerNull || !cleared) {
+                        val line = source.substring(0, container.range.first + inner.range.first).count { it == '\n' } + 1
+                        offenders += "$relative:$line: ${inner.value.trim()} handlerNull=$handlerNull cleared=$cleared"
+                    }
+                }
+            }
+        }
+
+        assertWithMessage(
+            "Clickable rows hosting a live (or uncleared decorative) inner toggle — make the row " +
+                "selectable/toggleable with its role and state, and the inner toggle decorative:\n  " +
+                offenders.distinct().joinToString("\n  "),
+        ).that(offenders.distinct()).isEmpty()
+    }
+
+    /**
      * The sensitive-action dialogs cap and scroll their question text (font scale 2 must not
      * push the PIN field or buttons off a small screen). Device proof belongs to the device
      * leg; this pins the source pattern so it is not quietly dropped.
@@ -65,6 +109,10 @@ class SelectionRowSemanticsTest {
             .that(appLock.contains(capped)).isTrue()
         assertWithMessage("SensitiveActionDialog's question column must be capped and scrollable")
             .that(sensitive.contains(capped)).isTrue()
+        // Both branches (device credential and no-screen-lock) cap the question; the
+        // no-screen-lock branch used to put it uncapped in the dialog title.
+        assertWithMessage("SensitiveActionDialog must cap its question in both branches")
+            .that(sensitive.split(capped).size - 1).isAtLeast(2)
     }
 
     private fun mainSources(): File = generateSequence(File("").absoluteFile) { it.parentFile }

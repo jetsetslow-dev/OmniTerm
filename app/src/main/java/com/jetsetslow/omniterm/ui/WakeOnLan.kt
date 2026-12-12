@@ -35,9 +35,20 @@ internal object WakeOnLan {
         return ByteArray(6) { digits.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }
 
-    /** The stored form of a SecureOn password: twelve lowercase hex digits, or null for none. */
+    private val HEX_DIGITS = "0123456789abcdef".toCharArray()
+
+    /** The stored form of a SecureOn password: twelve lowercase hex digits, or null for none.
+     * Hand-encoded: `String.format` without an explicit locale can localise the digits. */
     fun normalizeSecureOn(password: String?): String? =
-        secureOnBytes(password)?.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        secureOnBytes(password)?.let { bytes ->
+            val out = CharArray(bytes.size * 2)
+            bytes.forEachIndexed { index, byte ->
+                val value = byte.toInt() and 0xFF
+                out[index * 2] = HEX_DIGITS[value ushr 4]
+                out[index * 2 + 1] = HEX_DIGITS[value and 0x0F]
+            }
+            String(out)
+        }
 
     /** The magic packet for [mac] — 6×0xFF, the MAC 16 times, then the SecureOn password when
      *  one is set — or null when the MAC, or a non-blank password, is invalid. */

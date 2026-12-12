@@ -957,10 +957,32 @@ class CodeHighlightTransformation(
 ) : VisualTransformation {
     private val highlighter = IncrementalHighlighter(lang)
 
+    // The last result, keyed by (text, palette): filter() runs on every keystroke and
+    // recomposition, and rebuilding every SpanStyle range each time allocated a fresh
+    // token-sized list for a buffer that usually has not changed. The palette is a
+    // constructor property, so a palette change arrives as a new transformation instance
+    // (the editor remembers it by palette); the key still names it explicitly.
+    private var cachedText: String? = null
+    private var cachedPalette: HighlightPalette? = null
+    private var cachedResult: TransformedText? = null
+
     override fun filter(text: AnnotatedString): TransformedText {
         if (lang == CodeLanguage.NONE || maxChars <= 0 || text.length > maxChars) {
+            cachedText = null
+            cachedPalette = null
+            cachedResult = null
             return TransformedText(text, OffsetMapping.Identity)
         }
-        return TransformedText(highlightedText(text.text, highlighter.tokens(text.text), palette), OffsetMapping.Identity)
+        val source = text.text
+        val cached = cachedResult
+        if (cached != null && cachedText == source && cachedPalette == palette) return cached
+        val result = TransformedText(
+            highlightedText(source, highlighter.tokens(source), palette),
+            OffsetMapping.Identity,
+        )
+        cachedText = source
+        cachedPalette = palette
+        cachedResult = result
+        return result
     }
 }

@@ -2,24 +2,46 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.AutomationBusyBanner
+import com.jetsetslow.omniterm.ui.HostPickerDialog
 import com.jetsetslow.omniterm.ui.OmniActionButton
+import com.jetsetslow.omniterm.ui.OmniAppBar
+import com.jetsetslow.omniterm.ui.OmniBottomNav
+import com.jetsetslow.omniterm.ui.OmniLandscapeNav
+import com.jetsetslow.omniterm.ui.OmniNavItem
+import com.jetsetslow.omniterm.ui.Screen
 import com.jetsetslow.omniterm.ui.ShellSession
+import com.jetsetslow.omniterm.ui.TerminalOpenPicker
+import com.jetsetslow.omniterm.ui.UpdatedAgoText
 import com.jetsetslow.omniterm.ui.TerminalInputQueue
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.TerminalTypingBanner
@@ -173,5 +195,120 @@ class UiFixesSemanticsRobolectricTest {
         // The #8 measurement: minimumInteractiveComponentSize floors, as laid out.
         compose.onNodeWithTag("cta.small").assertHeightIsAtLeast(48.dp)
         compose.onNodeWithTag("cta.full").assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun appBarWordmarkAndRailHomeAndTabsMeetThe48dpFloor() {
+        skipOnAarch64()
+        val items = listOf(
+            OmniNavItem(Screen.Servers, "Servers", Icons.Filled.Dns),
+            OmniNavItem(Screen.Infra, "Infra", Icons.Filled.Layers, "Containers"),
+        )
+        compose.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                Column {
+                    OmniAppBar(
+                        alertCount = 0, keepScreenOn = false,
+                        onHome = {}, onAlerts = {}, onToggleKeepScreenOn = {},
+                    )
+                    OmniLandscapeNav(
+                        items = items,
+                        isActive = { it == Screen.Infra },
+                        onNavigate = {},
+                        alertCount = 0, keepScreenOn = false, showFreePlan = false,
+                        onHome = {}, onAlerts = {}, onToggleKeepScreenOn = {}, onUnlock = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("appbar.wordmark").assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithTag("rail.home").assertHeightIsAtLeast(48.dp)
+        // The rail destination is one merged Tab stop hearing its full name, not "Infra".
+        assertEquals(
+            1,
+            compose.onAllNodesWithContentDescription("Containers").fetchSemanticsNodes().size,
+        )
+        compose.onNodeWithContentDescription("Containers")
+            .assertIsSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun bottomNavInfraUsesShortLabelWithFullDescription() {
+        skipOnAarch64()
+        val items = listOf(
+            OmniNavItem(Screen.Servers, "Servers", Icons.Filled.Dns),
+            OmniNavItem(Screen.Infra, "Infra", Icons.Filled.Layers, "Containers"),
+        )
+        compose.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                OmniBottomNav(items = items, isActive = { it == Screen.Infra }, onNavigate = {})
+            }
+        }
+        assertEquals(
+            1,
+            compose.onAllNodesWithContentDescription("Containers").fetchSemanticsNodes().size,
+        )
+        compose.onNodeWithContentDescription("Containers")
+            .assertIsSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        assertEquals(1, compose.onAllNodesWithText("Infra").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun hostPickerAllClearTextsMeetThe48dpFloor() {
+        skipOnAarch64()
+        compose.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                HostPickerDialog(
+                    title = "Hosts",
+                    servers = listOf(
+                        ServerEntity(id = 1, name = "one", host = "one.invalid", username = "u"),
+                        ServerEntity(id = 2, name = "two", host = "two.invalid", username = "u"),
+                    ),
+                    selectedIds = setOf(1),
+                    onToggle = {},
+                    singleSelect = false,
+                    allHostsOption = true,
+                    isSelectable = { true },
+                    onSelectAll = {},
+                    onClear = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Select all").assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithText("Clear").assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun shellSessionOpenMeetsThe48dpFloor() = withModel { model, _, _ ->
+        compose.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
+                    TerminalOpenPicker(model, null, Modifier.width(80.dp))
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Open or switch terminal session")
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun updatedAgoTextKeepsTickingWhileStarted() {
+        skipOnAarch64()
+        val lastStart = System.currentTimeMillis() - 4_000L
+        compose.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                UpdatedAgoText(lastStart)
+            }
+        }
+        // The 1-second lifecycle-scoped tick advances the label in the foreground.
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Updated 6 s ago").fetchSemanticsNodes().isNotEmpty()
+        }
     }
 }
