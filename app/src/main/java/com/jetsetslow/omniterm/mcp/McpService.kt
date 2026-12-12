@@ -145,6 +145,7 @@ class McpService : Service() {
     /** Follows the settings: a new token or host list applies at once, a new port or tunnel restarts. */
     private fun watchSettings(): Job = scope.launch {
         var applied: McpConfig? = null
+        var listenFailed = false
         repository.settingsFlow
             .map { rows -> McpConfig.from(rows.associate { it.key to it.value }) }
             .distinctUntilChanged()
@@ -156,7 +157,9 @@ class McpService : Service() {
                 }
                 val previous = applied
                 applied = next
-                if (previous == null || next.port != previous.port) listen(next)
+                // A failed bind (the port was in use) is retried on the next settings change, when
+                // the port may have freed, instead of waiting for a port change or a restart.
+                if (previous == null || next.port != previous.port || listenFailed) listenFailed = !listen(next)
                 if (previous == null || next.port != previous.port ||
                     next.tunnelHostId != previous.tunnelHostId || next.tunnelPort != previous.tunnelPort
                 ) {
@@ -165,7 +168,8 @@ class McpService : Service() {
             }
     }
 
-    private fun listen(next: McpConfig) {
+    /** Listens on [next]'s port; true when it bound, false when the port stayed in use. */
+    private fun listen(next: McpConfig): Boolean {
         server?.stop()
         val fresh = McpHttpServer(
             tokenHash = { config.tokenHash },
@@ -174,11 +178,13 @@ class McpService : Service() {
             onError = { Log.w(TAG, "An MCP request failed inside OmniTerm", it) },
         )
         server = fresh
-        try {
+        return try {
             val port = fresh.start(next.port)
             publish(_state.value.copy(running = true, port = port, problem = null))
+            true
         } catch (e: Exception) {
             publish(_state.value.copy(running = false, port = null, problem = getString(R.string.mcp_port_busy, next.port)))
+            false
         }
     }
 

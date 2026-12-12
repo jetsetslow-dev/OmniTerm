@@ -146,8 +146,7 @@ class McpHttpServer(
 
     private fun authorised(header: String?): Boolean {
         val expected = tokenHash() ?: return false
-        val token = header?.takeIf { it.regionMatches(0, "Bearer ", 0, 7, ignoreCase = true) }?.substring(7)?.trim()
-            ?: return false
+        val token = bearerToken(header) ?: return false
         val sent = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
         val want = expected.chunked(2).mapNotNull { it.toIntOrNull(16)?.toByte() }.toByteArray()
         return want.size == sent.size && MessageDigest.isEqual(sent, want)
@@ -281,6 +280,23 @@ class McpHttpServer(
             415 to "Unsupported Media Type", 431 to "Request Header Fields Too Large", 501 to "Not Implemented",
             503 to "Service Unavailable",
         )
+
+        /** The token in a Bearer Authorization header, or null when [header] is not one with a token in it. */
+        internal fun bearerToken(header: String?): String? =
+            header?.takeIf { it.regionMatches(0, "Bearer ", 0, 7, ignoreCase = true) }?.substring(7)?.trim()
+                ?.takeIf { it.isNotEmpty() }
+
+        /**
+         * The SHA-256 (hex) of the token in a Bearer Authorization header, or null when there is none.
+         * Only the hash is threaded into a call (see McpCaller): [authorised] has already checked the
+         * token itself against the settings, and the tools re-check this hash after approval, in case
+         * the token was rotated or revoked while the user was deciding.
+         */
+        internal fun bearerTokenHash(header: String?): String? =
+            bearerToken(header)?.let { token ->
+                MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it) }
+            }
 
         /** The name in a Host header: `[::1]:8080` gives `::1`, `localhost:8080` gives `localhost`. */
         internal fun hostName(host: String): String {

@@ -63,6 +63,8 @@ class AppMcpBackend(
 
     override suspend fun anyCommandAllowed(): Boolean = config().anyCommand
 
+    override suspend fun currentTokenHash(): String? = config().let { if (it.enabled) it.tokenHash else null }
+
     override suspend fun containers(server: ServerEntity): Result<List<SimContainer>> {
         val raw = try {
             transport.exec(HostCredentials.build(repository, server, posixShell = true), RemoteCommands.DOCKER_PS)
@@ -83,7 +85,14 @@ class AppMcpBackend(
     override fun dangerHits(command: String): List<String> = commandDangerHits(command)
 
     override suspend fun run(script: QuickScriptEntity, servers: List<ServerEntity>, values: Map<String, String>?, by: String): Automation.RunResult {
-        val (inFleet, skipped) = AutomationRunner.inFleetOnly(context, servers)
+        // Defense in depth behind the tools' post-approval re-check: a host no longer shared with
+        // assistants is left out here too, each saying so in the run and its history.
+        val sharedIds = config().hostIds
+        val (scoped, unshared) = servers.partition { it.id in sharedIds }
+        val (inFleet, fleetSkipped) = AutomationRunner.inFleetOnly(context, scoped)
+        val skipped = fleetSkipped + unshared.map {
+            Automation.HostResult(it.id, it.name, exit = null, output = "", note = context.getString(R.string.mcp_run_skipped_not_shared), skipped = true)
+        }
         return AutomationRunner(context, repository, transport, runTimeoutMs = McpSettings.RUN_TIMEOUT_MS)
             .runScript(script, inFleet, values, FleetRunHistory.SOURCE_MCP, config().notify, by, skipped = skipped)
     }

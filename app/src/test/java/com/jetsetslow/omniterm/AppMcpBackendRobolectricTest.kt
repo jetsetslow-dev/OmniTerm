@@ -9,6 +9,7 @@ import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.McpCallEntity
+import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.mcp.McpSettings
@@ -124,5 +125,30 @@ class AppMcpBackendRobolectricTest {
         assertThat(repository.mcpCallsFlow.first().map { it.tool }).containsExactly("t5", "t4", "t3").inOrder()
         repository.clearMcpCalls()
         assertThat(repository.mcpCallsFlow.first()).isEmpty()
+    }
+
+    @Test
+    fun theCurrentTokenHashFollowsTheSettingsAndUnsharedHostsNeverRun() = runBlocking {
+        val repository = AppRepository(AppDatabase.getDatabase(app))
+        val a = repository.insertServer(ServerEntity(name = "a", host = "10.0.0.1", username = "u")).toInt()
+        val b = repository.insertServer(ServerEntity(name = "b", host = "10.0.0.2", username = "u")).toInt()
+        var config = McpConfig(enabled = true, tokenHash = "a".repeat(64), hostIds = setOf(a))
+        val ssh = NoSsh()
+        val backend = AppMcpBackend(app, repository, ssh) { config }
+
+        assertThat(backend.currentTokenHash()).isEqualTo("a".repeat(64))
+        config = config.copy(enabled = false)
+        assertWithMessage("turning AI access off revokes a run waiting for approval").that(backend.currentTokenHash()).isNull()
+        config = config.copy(enabled = true, tokenHash = null)
+        assertThat(backend.currentTokenHash()).isNull()
+        config = config.copy(tokenHash = "b".repeat(64))
+
+        val script = QuickScriptEntity(id = 5, emoji = "", name = "Uptime", command = "uptime", color = "cyan")
+        val result = backend.run(script, listOf(repository.getServerById(a)!!, repository.getServerById(b)!!), null, "test")
+        val unshared = result.hosts.single { it.serverId == b }
+        assertWithMessage("a host no longer shared is skipped at execution too, saying so").that(unshared.skipped).isTrue()
+        assertThat(unshared.note).isEqualTo(app.getString(R.string.mcp_run_skipped_not_shared))
+        assertThat(result.hosts.single { it.serverId == a }.skipped).isFalse()
+        assertWithMessage("only the shared host is contacted (its OS probe, which NoSsh refuses)").that(ssh.commands).hasSize(1)
     }
 }

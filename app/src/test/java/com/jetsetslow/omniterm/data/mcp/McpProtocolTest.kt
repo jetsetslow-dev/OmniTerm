@@ -15,6 +15,7 @@ import org.junit.Test
 /** The JSON-RPC side of the MCP server: both protocol eras, their errors, and tool calls. */
 class McpProtocolTest {
     private val calls = mutableListOf<Triple<String, String, Boolean>>()
+    private val callerTokenHashes = mutableListOf<String?>()
 
     private val echo = McpTool(
         name = "echo", title = "Echo", description = "Says it back",
@@ -38,7 +39,10 @@ class McpProtocolTest {
         serverName = "omniterm", serverTitle = "OmniTerm", serverVersion = "9.9",
         instructions = "Be careful",
         tools = { listOf(refuses, echo, crashes) },
-        onCall = { caller, tool, result -> calls += Triple(caller.clientName, tool, result.isError) },
+        onCall = { caller, tool, result ->
+            calls += Triple(caller.clientName, tool, result.isError)
+            callerTokenHashes += caller.tokenHash
+        },
     )
 
     private fun meta(extra: String = "") =
@@ -253,6 +257,25 @@ class McpProtocolTest {
         )
         assertThat(argsStatus).isEqualTo(400)
         assertThat(errorCode(args)).isEqualTo(Mcp.INVALID_PARAMS)
+    }
+
+    @Test
+    fun theCallerCarriesTheHashOfTheTokenItAuthenticatedWith() {
+        val token = "omt_threaded-token-0123456789"
+        val expected = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(token.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        send(
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"},${meta()}}}""",
+            modernHeaders("tools/call", "echo") + ("authorization" to "Bearer $token"),
+        )
+        assertWithMessage("only the hash is threaded, never the token").that(callerTokenHashes).containsExactly(expected)
+        assertThat(callerTokenHashes.single()).doesNotContain(token)
+
+        send(
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"},${meta()}}}""",
+            modernHeaders("tools/call", "echo"),
+        )
+        assertWithMessage("no Authorization header means no auth context").that(callerTokenHashes.last()).isNull()
     }
 
     @Test

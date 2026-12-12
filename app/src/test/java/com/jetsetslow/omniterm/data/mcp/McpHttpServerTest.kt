@@ -203,6 +203,15 @@ class McpHttpServerTest {
     }
 
     @Test
+    fun theBearerTokenHashIsTheHashOfThePresentedToken() {
+        assertThat(McpHttpServer.bearerTokenHash("Bearer $token")).isEqualTo(hash)
+        assertThat(McpHttpServer.bearerTokenHash("bearer $token")).isEqualTo(hash)
+        assertThat(McpHttpServer.bearerTokenHash(null)).isNull()
+        assertThat(McpHttpServer.bearerTokenHash("Basic $token")).isNull()
+        assertThat(McpHttpServer.bearerTokenHash("Bearer ")).isNull()
+    }
+
+    @Test
     fun hostAndOriginParsing() {
         assertThat(McpHttpServer.hostName("[::1]:8080")).isEqualTo("::1")
         assertThat(McpHttpServer.hostName("LocalHost:1")).isEqualTo("localhost")

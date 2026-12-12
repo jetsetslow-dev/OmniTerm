@@ -41,6 +41,13 @@ interface McpBackend {
     suspend fun scripts(): List<QuickScriptEntity>
     /** Whether the user lets assistants ask for any command, not only saved scripts. */
     suspend fun anyCommandAllowed(): Boolean
+    /**
+     * The SHA-256 (hex) of the token assistants must present now, or null when the token was
+     * revoked or the server is off. Only the hash is ever asked for, never the token. A run that
+     * authenticated with a different hash is refused, so rotating the token while it waits for
+     * approval still stops it.
+     */
+    suspend fun currentTokenHash(): String?
     /** The host's containers, or the reason they could not be listed. */
     suspend fun containers(server: ServerEntity): Result<List<SimContainer>>
     /** Asks on the phone; false when the user says no or does not answer in time. */
@@ -219,7 +226,7 @@ class McpTools(private val backend: McpBackend) {
         known.firstOrNull { it.default.isEmpty() && values[it.name].isNullOrEmpty() }?.let {
             throw McpToolError("${script.name} needs a value for ${it.name}")
         }
-        execute(script, hostsFor(args), values, caller, script.name, shown = ScriptParams.preview(script.command, values))
+        execute(script, hostsFor(args), values, caller, script.name, shown = ScriptParams.preview(script.command, values), requiresAnyCommand = false)
     }
 
     private val runCommand = McpTool(
@@ -243,7 +250,7 @@ class McpTools(private val backend: McpBackend) {
         if (command.length > MAX_COMMAND_CHARS) throw McpToolError("command is longer than $MAX_COMMAND_CHARS characters")
         val script = QuickScriptEntity(emoji = "", name = "Command from ${caller.clientName}", command = command, color = "cyan")
         // A typed command is not a template: braces in it are the shell's, not values to fill.
-        execute(script, hostsFor(args), values = null, caller, command, shown = command)
+        execute(script, hostsFor(args), values = null, caller, command, shown = command, requiresAnyCommand = true)
     }
 
     private suspend fun execute(
@@ -253,38 +260,65 @@ class McpTools(private val backend: McpBackend) {
         caller: McpCaller,
         action: String,
         shown: String,
+        requiresAnyCommand: Boolean,
     ): McpToolResult {
         val approved = backend.approve(
             McpApprovalRequest(caller.clientName, action, hosts.map { it.name }, shown, backend.dangerHits(shown)),
         )
         if (!approved) throw McpToolError("The OmniTerm user did not approve this run, so nothing ran")
-        val result = backend.run(script, hosts, values, caller.clientName)
-        result.error?.let { throw McpToolError(it) }
-        val rows = buildJsonArray {
-            result.hosts.forEach { h ->
-                add(
-                    buildJsonObject {
-                        put("host_id", h.serverId)
-                        put("name", h.name)
-                        put("ran", h.exit != null)
-                        put("exit", h.exit)
-                        put("output", tail(h.output))
-                        put("note", h.note)
-                    },
-                )
-            }
+        // The user may have changed the settings while deciding (the wait is up to two minutes):
+        // re-resolve this call's authorization now, before anything runs. The token must still be
+        // the one the call authenticated with (null here only for a direct caller with no auth
+        // context threaded through), a typed command must still be allowed, and each approved host
+        // must still be shared; the fresh host rows are the ones that run.
+        val authenticated = caller.tokenHash
+        if (authenticated != null && backend.currentTokenHash() != authenticated) {
+            throw McpToolError("OmniTerm's AI access changed while this run waited for approval, so nothing ran")
         }
+        if (requiresAnyCommand && !backend.anyCommandAllowed()) {
+            throw McpToolError("The OmniTerm user has not allowed any command; use run_script")
+        }
+        val sharedNow = backend.exposedHosts().associateBy { it.id }
+        val stillShared = hosts.mapNotNull { sharedNow[it.id] }
+        val dropped = hosts.filter { it.id !in sharedNow }
+        if (stillShared.isEmpty()) {
+            throw McpToolError(
+                "Nothing ran: ${dropped.joinToString(", ") { it.name }} " +
+                    "${if (dropped.size == 1) "is" else "are"} no longer shared with AI assistants",
+            )
+        }
+        val result = backend.run(script, stillShared, values, caller.clientName)
+        result.error?.let { throw McpToolError(it) }
+        val droppedNote = dropped.takeIf { it.isNotEmpty() }?.let {
+            "Not run (no longer shared with AI assistants): ${it.joinToString(", ") { srv -> srv.name }}"
+        }
+        val rows = buildJsonArray {
+            result.hosts.forEach { h -> add(runHostRow(h.serverId, h.name, h.exit != null, h.exit, tail(h.output), h.note)) }
+            dropped.forEach { srv -> add(runHostRow(srv.id, srv.name, false, null, "", NOT_SHARED_NOTE)) }
+        }
+        val baseText = result.combinedOutput().ifBlank { result.errorMessage ?: "Done; no output." }
         return McpToolResult(
-            text = result.combinedOutput().ifBlank { result.errorMessage ?: "Done; no output." },
+            text = droppedNote?.let { "$baseText\n$it" } ?: baseText,
             structured = buildJsonObject {
                 put("succeeded", result.succeeded)
                 put("hosts", rows)
             },
             isError = !result.succeeded,
             runKey = result.runKey,
-            detail = result.useDetail(),
+            detail = droppedNote?.let { listOf(result.useDetail(), it).filter { s -> s.isNotEmpty() }.joinToString("; ") }
+                ?: result.useDetail(),
         )
     }
+
+    private fun runHostRow(hostId: Int, name: String, ran: Boolean, exit: Int?, output: String, note: String?) =
+        buildJsonObject {
+            put("host_id", hostId)
+            put("name", name)
+            put("ran", ran)
+            put("exit", exit)
+            put("output", output)
+            put("note", note)
+        }
 
     private suspend fun host(id: Int): ServerEntity =
         backend.exposedHosts().find { it.id == id } ?: throw McpToolError("No shared host has id $id; call list_hosts")
@@ -316,6 +350,7 @@ class McpTools(private val backend: McpBackend) {
         const val MAX_COMMAND_CHARS = 8_000
         const val HOST_OUTPUT_CHARS = 16_000
         private const val NO_HOSTS = "The OmniTerm user has not shared any hosts with AI assistants."
+        private const val NOT_SHARED_NOTE = "Not run: no longer shared with AI assistants"
 
         private fun JsonObject.optionalInt(key: String): Int? = when (val v = this[key]) {
             null -> null

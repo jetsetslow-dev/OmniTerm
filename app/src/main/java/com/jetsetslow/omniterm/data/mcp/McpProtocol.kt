@@ -63,8 +63,14 @@ object Mcp {
     val json = Json { explicitNulls = false }
 }
 
-/** Who is calling, as far as the request says: the client's own name, for the record of calls. */
-data class McpCaller(val clientName: String)
+/**
+ * Who is calling, as far as the request says: the client's own name, for the record of calls.
+ * [tokenHash] is the SHA-256 (hex) of the bearer token the call authenticated with, as the HTTP
+ * side checked it, or null when no Authorization header was threaded through (a direct caller);
+ * the run tools re-check it after approval, so rotating or revoking the token while a run waits
+ * for the user still stops that run. Only the hash travels, never the token.
+ */
+data class McpCaller(val clientName: String, val tokenHash: String? = null)
 
 /**
  * What a tool returns: text for the model, the same as JSON when the tool has an output shape. For
@@ -280,7 +286,7 @@ class McpHandler(
             (it["title"] as? JsonPrimitive)?.contentOrNull ?: (it["name"] as? JsonPrimitive)?.contentOrNull
         } ?: headers["user-agent"]
         val clean = name.orEmpty().filter { !it.isISOControl() }.trim().take(Mcp.CLIENT_NAME_CHARS)
-        return McpCaller(clean.ifEmpty { "Unnamed client" })
+        return McpCaller(clean.ifEmpty { "Unnamed client" }, McpHttpServer.bearerTokenHash(headers["authorization"]))
     }
 
     private fun ok(id: JsonElement, result: JsonObject) = McpReply(
