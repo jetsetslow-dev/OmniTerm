@@ -40,7 +40,7 @@ import com.jetsetslow.omniterm.ui.theme.OmniFonts
 /**
  * Tools → Automation: whether other apps may run scripts, the tokens that let them, and how to use
  * one. The switch applies at once; a new token needs App Lock or the phone's screen lock and is
- * shown only once.
+ * shown only once, as does widening an existing token's hosts (narrowing or renaming one never does).
  */
 @Composable
 fun AutomationToolView(viewModel: AppViewModel) {
@@ -62,6 +62,22 @@ fun AutomationToolView(viewModel: AppViewModel) {
                 switchTag = "automation.enabled",
             ) {
                 Text(stringResource(R.string.automation_rules), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            viewModel.automationGrantScopeNotice?.let { notice ->
+                OmniCard(modifier = Modifier.fillMaxWidth().testTag("automation.edit.notice")) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            notice,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 12.sp,
+                            color = OmniTheme.status.error,
+                        )
+                        TextButton(onClick = viewModel::dismissAutomationGrantScopeNotice) {
+                            Text(stringResource(R.string.dismiss))
+                        }
+                    }
+                }
             }
 
             SettingsCardHeader(stringResource(R.string.automation_tokens), "", OmniTheme.status.info)
@@ -129,6 +145,21 @@ fun AutomationToolView(viewModel: AppViewModel) {
         EditTokenDialog(
             viewModel, grant, scripts, servers,
             onDismiss = { editing = null },
+        )
+    }
+    viewModel.pendingAutomationGrantScope?.let { pending ->
+        val scriptName = scripts.find { it.id == grants.find { it.id == pending.grantId }?.scriptId }?.name
+            ?: stringResource(R.string.automation_grant_missing_script)
+        SensitiveActionDialog(
+            viewModel = viewModel,
+            key = "automation.widen.${pending.generation}",
+            title = R.string.automation_widen_authenticate,
+            question = stringResource(R.string.automation_widen_question, scriptName, hostNames(pending.serverIds, servers)),
+            biometricSubtitle = R.string.confirm_it_s_you,
+            noScreenLockText = R.string.automation_widen_no_screen_lock,
+            onCancel = viewModel::cancelPendingAutomationGrantScope,
+            onAuthenticated = viewModel::confirmPendingAutomationGrantScope,
+            confirmTag = "automation.edit.widen.confirm",
         )
     }
 }
@@ -221,6 +252,8 @@ private const val USES_MORE = 50
  * Changes an existing token's scope — its name and the hosts it may run on — in place, so
  * whoever holds the token keeps working on the new hosts (owner, 2026-12-12). The script it
  * runs does not change here: revoking and making a new token is the path to a different script.
+ * Adding a host asks for App Lock or the screen lock again (the ViewModel stages that check);
+ * narrowing, keeping the same hosts, or only renaming applies at once.
  */
 @Composable
 private fun EditTokenDialog(

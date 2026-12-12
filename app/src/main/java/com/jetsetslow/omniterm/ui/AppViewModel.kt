@@ -19951,14 +19951,92 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
+     * A widening scope save waiting on re-authentication: the hosts it would move grant
+     * [grantId] to ([serverIds], [label]), the stored hosts it was judged widening against
+     * ([storedServerIds], re-read at save time), and a [generation] so each staging asks afresh.
+     */
+    class PendingAutomationGrantScope(
+        val grantId: Int,
+        val serverIds: List<Int>,
+        val label: String,
+        val storedServerIds: List<Int>,
+        val generation: Int,
+    )
+
+    // Mirrors the sudo check's staging (see pendingSudoAction): a widening save waits here for
+    // the Automation screen's SensitiveActionDialog, which checks App Lock when it is on, else
+    // the phone's own screen lock, else asks plainly. Non-null while that dialog is shown;
+    // cleared on confirm or cancel. Nothing is written while a widening waits here.
+    var pendingAutomationGrantScope by mutableStateOf<PendingAutomationGrantScope?>(null); private set
+    private var automationGrantScopeGeneration = 0
+
+    /** Why the last widening save did not happen, shown on the Automation screen until dismissed. */
+    var automationGrantScopeNotice by mutableStateOf<String?>(null); private set
+
+    fun dismissAutomationGrantScopeNotice() {
+        automationGrantScopeNotice = null
+    }
+
+    /**
      * Changes grant [id]'s scope — the hosts its token may run on, and its name — in place:
      * whoever holds the token keeps working, on the new hosts (owner, 2026-12-12: editing a
      * token's scope instead of revoking it and starting from scratch). The script it runs and
-     * the token itself do not change; widening needs no re-authentication, as changing a
-     * grant's notification on the same card never did.
+     * the token itself do not change. Narrowing, an equal host set and a label-only change
+     * apply at once; a widening (a host the stored grant does not already have, judged against
+     * the grant re-read inside the save, never the edit dialog's copy) waits in
+     * [pendingAutomationGrantScope] for re-authentication and is not written until it succeeds.
      */
     fun updateAutomationGrantScope(id: Int, serverIds: List<Int>, label: String) {
-        safeScope.launch { repository.updateAutomationGrantScope(id, serverIds, label) }
+        safeScope.launch {
+            when (val result = repository.saveAutomationGrantScope(id, serverIds, label)) {
+                AutomationGrantScopeSave.Applied -> automationGrantScopeNotice = null
+                is AutomationGrantScopeSave.NeedsReauthentication -> {
+                    automationGrantScopeNotice = null
+                    pendingAutomationGrantScope = PendingAutomationGrantScope(
+                        grantId = id,
+                        serverIds = serverIds.distinct(),
+                        label = label.trim(),
+                        storedServerIds = result.storedServerIds,
+                        generation = ++automationGrantScopeGeneration,
+                    )
+                }
+                AutomationGrantScopeSave.Missing -> {
+                    automationGrantScopeNotice = getApplication<Application>().getString(R.string.automation_scope_missing)
+                }
+                AutomationGrantScopeSave.ChangedSinceAuthentication -> {
+                    automationGrantScopeNotice = getApplication<Application>().getString(R.string.automation_scope_changed)
+                }
+            }
+        }
+    }
+
+    /** Apply the staged widening (called by the UI after successful re-authentication). */
+    fun confirmPendingAutomationGrantScope() {
+        val pending = pendingAutomationGrantScope ?: return
+        pendingAutomationGrantScope = null
+        safeScope.launch {
+            when (repository.saveAutomationGrantScope(
+                pending.grantId, pending.serverIds, pending.label, pending.storedServerIds,
+            )) {
+                AutomationGrantScopeSave.Applied -> automationGrantScopeNotice = null
+                AutomationGrantScopeSave.ChangedSinceAuthentication -> {
+                    automationGrantScopeNotice = getApplication<Application>().getString(R.string.automation_scope_changed)
+                }
+                AutomationGrantScopeSave.Missing -> {
+                    automationGrantScopeNotice = getApplication<Application>().getString(R.string.automation_scope_missing)
+                }
+                is AutomationGrantScopeSave.NeedsReauthentication -> {
+                    automationGrantScopeNotice = getApplication<Application>().getString(R.string.automation_scope_changed)
+                }
+            }
+        }
+    }
+
+    /** Abandon the staged widening, leaving the stored scope untouched, and say so on the Automation screen. */
+    fun cancelPendingAutomationGrantScope() {
+        if (pendingAutomationGrantScope == null) return
+        pendingAutomationGrantScope = null
+        automationGrantScopeNotice = getApplication<Application>().getString(R.string.automation_widen_cancelled)
     }
 
     /** Grant [grantId]'s uses, newest first. */

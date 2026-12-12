@@ -2142,6 +2142,12 @@
     <string name="automation_make_question">"Make a token that runs %1$s on %2$s?"</string>
     <string name="automation_authenticate">"Authenticate to make a token"</string>
     <string name="automation_no_screen_lock">"This phone has no screen lock, so OmniTerm cannot check it is you. Anyone holding the phone could make a token."</string>
+    <string name="automation_widen_question">"Allow this token to run %1$s on %2$s?"</string>
+    <string name="automation_widen_authenticate">"Authenticate to widen this token"</string>
+    <string name="automation_widen_no_screen_lock">"This phone has no screen lock, so OmniTerm cannot check it is you. Anyone holding the phone could widen a token."</string>
+    <string name="automation_widen_cancelled">"Token scope was not widened because authentication was cancelled or failed."</string>
+    <string name="automation_scope_changed">"This token\'s scope changed since authentication, so it was not widened. Open Edit token and try again."</string>
+    <string name="automation_scope_missing">"This token no longer exists, so its scope was not changed."</string>
     <string name="automation_token_title">"Your new token"</string>
     <string name="automation_token_once">"Copy it now. OmniTerm shows it only this once and keeps only a fingerprint of it. Anyone who has it can run this script on these hosts, so give it only to the app that needs it."</string>
     <string name="automation_token_copied">"Token copied. The clipboard is cleared in a minute."</string>

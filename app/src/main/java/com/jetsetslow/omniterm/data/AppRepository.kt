@@ -286,9 +286,40 @@ class AppRepository(private val db: AppDatabase) {
     }
     suspend fun markAutomationGrantUsed(id: Int, at: Long) = db.automationGrantDao().markUsed(id, at)
     suspend fun setAutomationGrantNotify(id: Int, notify: String) = db.automationGrantDao().setNotify(id, RunNotify.of(notify))
-    /** Retargets grant [id] (its hosts and name) without revoking it: the token itself is unchanged. */
-    suspend fun updateAutomationGrantScope(id: Int, serverIds: List<Int>, label: String) =
-        db.automationGrantDao().updateScope(id, Automation.joinServerIds(serverIds), label.trim())
+    /**
+     * Retargets grant [id] (its hosts and name) without revoking it: the token itself and the
+     * script it runs are unchanged, only the DAO's scope columns move.
+     *
+     * The stored grant is re-read inside this transaction, never trusted from a dialog that
+     * opened earlier, so a concurrent edit between dialog and save cannot smuggle a widening
+     * past the re-authentication check. Widening means [serverIds] names a host the stored
+     * grant does not already have; a label change plays no part, so narrowing, an equal host
+     * set and a label-only change are not widening. A fresh save
+     * ([authenticatedForStoredServerIds] null) applies a non-widening change at once and
+     * answers [AutomationGrantScopeSave.NeedsReauthentication] for a widening one without
+     * writing. An authenticated save applies only while the stored hosts are still the ones
+     * the prompt was staged against, and otherwise answers
+     * [AutomationGrantScopeSave.ChangedSinceAuthentication] without writing.
+     */
+    suspend fun saveAutomationGrantScope(
+        id: Int,
+        serverIds: List<Int>,
+        label: String,
+        authenticatedForStoredServerIds: Collection<Int>? = null,
+    ): AutomationGrantScopeSave = db.withTransaction {
+        val dao = db.automationGrantDao()
+        val stored = dao.byId(id) ?: return@withTransaction AutomationGrantScopeSave.Missing
+        val storedServerIds = Automation.parseServerIds(stored.serverIds)
+        if (authenticatedForStoredServerIds != null) {
+            if (storedServerIds.toSet() != authenticatedForStoredServerIds.toSet()) {
+                return@withTransaction AutomationGrantScopeSave.ChangedSinceAuthentication
+            }
+        } else if (automationGrantScopeWidens(storedServerIds, serverIds)) {
+            return@withTransaction AutomationGrantScopeSave.NeedsReauthentication(storedServerIds)
+        }
+        dao.updateScope(id, Automation.joinServerIds(serverIds), label.trim())
+        AutomationGrantScopeSave.Applied
+    }
     suspend fun getAutomationGrants(): List<AutomationGrantEntity> = db.automationGrantDao().all()
 
     fun automationUsesFlow(grantId: Int): Flow<List<AutomationUseEntity>> = db.automationUseDao().usesFlow(grantId)
@@ -679,3 +710,30 @@ data class HostDependentCounts(
     val composeStacks: Int = 0,
     val trustedHostKeys: Int = 0,
 )
+
+/**
+ * Whether saving [newServerIds] over [storedServerIds] widens an automation grant's scope:
+ * the new set names a host the stored set does not have. Duplicates and order do not matter,
+ * and a label is not part of a scope's hosts, so a subset, an equal set and a label-only
+ * change never widen.
+ */
+internal fun automationGrantScopeWidens(storedServerIds: Collection<Int>, newServerIds: Collection<Int>): Boolean =
+    newServerIds.toSet() - storedServerIds.toSet() != emptySet<Int>()
+
+/** What [AppRepository.saveAutomationGrantScope] did (see its note). */
+sealed interface AutomationGrantScopeSave {
+    /** The scope was written. */
+    data object Applied : AutomationGrantScopeSave
+
+    /** No grant with that id any more; nothing was written. */
+    data object Missing : AutomationGrantScopeSave
+
+    /** The stored hosts moved since re-authentication was staged; nothing was written. */
+    data object ChangedSinceAuthentication : AutomationGrantScopeSave
+
+    /**
+     * The save widens the scope against the stored hosts ([storedServerIds], the baseline an
+     * authenticated retry must still match); nothing was written until the user re-authenticates.
+     */
+    data class NeedsReauthentication(val storedServerIds: List<Int>) : AutomationGrantScopeSave
+}

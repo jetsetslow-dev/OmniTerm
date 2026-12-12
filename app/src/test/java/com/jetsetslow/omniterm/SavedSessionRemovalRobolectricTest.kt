@@ -440,9 +440,14 @@ class SavedSessionRemovalRobolectricTest {
     @Test
     fun editingATokensScopeKeepsTheTokenAndItsScript() = withSavedSession(
         before = { repository ->
+            // The grant starts on the fixture host itself, so the edit below renames it on the
+            // same hosts and applies at once; moving it to a host it does not have is a widening
+            // and now waits for re-authentication (AutomationGrantScopeReauthRobolectricTest).
+            // (A hard-coded "1" only meant this host while the fixture id happened to be 1.)
+            val fixtureId = repository.getAllServers().single().id
             repository.insertAutomationGrant(
                 AutomationGrantEntity(
-                    scriptId = 9, serverIds = "1", tokenHash = "hash", label = "Old name", createdAt = 5,
+                    scriptId = 9, serverIds = fixtureId.toString(), tokenHash = "hash", label = "Old name", createdAt = 5,
                 ),
             )
         },
