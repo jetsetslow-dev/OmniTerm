@@ -1,10 +1,15 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.AnsibleTask
+import com.jetsetslow.omniterm.data.PlaybookForm
+import com.jetsetslow.omniterm.data.TfVariable
+import com.jetsetslow.omniterm.data.generatePlaybookYaml
 import com.jetsetslow.omniterm.ui.TaskProblem
+import com.jetsetslow.omniterm.ui.ansibleEffectivePlaybookName
 import com.jetsetslow.omniterm.ui.ansibleTasksProblems
 import com.jetsetslow.omniterm.ui.automationTargetMatchesGroup
 import com.jetsetslow.omniterm.ui.isValidTerraformVarName
+import com.jetsetslow.omniterm.ui.terraformBlankNameVarRows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -47,6 +52,39 @@ class AutomationEditorProblemsTest {
         for (invalid in listOf("1region", "my-var", "my var", "var.name", "region!", "")) {
             assertFalse(invalid, isValidTerraformVarName(invalid))
         }
+    }
+
+    @Test
+    fun raw_mode_counts_the_yaml_name_not_the_disabled_field() {
+        // A new playbook written raw-first: the (disabled) name field is still blank,
+        // the YAML names the play — validation must count the YAML, as the save does,
+        // or the playbook could never be saved.
+        val rawYaml = generatePlaybookYaml(
+            PlaybookForm(name = "From the YAML", group = "", tasks = listOf(AnsibleTask.Shell("t", "true"))),
+        )
+        assertEquals("From the YAML", ansibleEffectivePlaybookName(rawMode = true, stateName = "", rawText = rawYaml))
+        // A YAML with no play name is still nameless, however the field reads.
+        assertEquals("", ansibleEffectivePlaybookName(rawMode = true, stateName = "Stale field", rawText = "- hosts: all\n"))
+        // Visual mode keeps counting the form's own field.
+        assertEquals("Form name", ansibleEffectivePlaybookName(rawMode = false, stateName = "Form name", rawText = rawYaml))
+        assertEquals("", ansibleEffectivePlaybookName(rawMode = false, stateName = "", rawText = rawYaml))
+    }
+
+    @Test
+    fun blank_terraform_variable_names_are_problems_with_or_without_a_default() {
+        // Generation drops blank-named rows, so every one must count in the editor —
+        // including a row carrying no default, which used to vanish silently on save.
+        assertEquals(
+            listOf(true, false, true, false),
+            terraformBlankNameVarRows(
+                listOf(
+                    TfVariable("", ""),
+                    TfVariable("region", ""),
+                    TfVariable("  ", "eu-west-1"),
+                    TfVariable(" zone ", "eu-west-1"),
+                ),
+            ),
+        )
     }
 
     @Test

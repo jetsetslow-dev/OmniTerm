@@ -20,6 +20,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -88,21 +89,51 @@ class AutomationRunBusyRaceRobolectricTest {
             assertTrue("refused: $refusal", refusal is IllegalStateException)
             assertEquals("An automation run is already in progress.", refusal?.message)
 
-            // And so does the entry point the buttons use.
+            // And so does the entry point the buttons use — with the winner's dialog
+            // closed (its banner showing), a refused second attempt must not reopen
+            // it or touch the winner's stream: it says so on its own notice instead.
+            withContext(main) {
+                model.hideAutomationOutput()
+                assertFalse(model.automationOutputVisible)
+            }
             withContext(main) { model.runTerraformPlanNow(playbookId) }
             withContext(main) { } // flush main's queue past the rival launch task
 
             withContext(main) {
                 assertTrue("the winner is still busy", model.automationBusy)
                 assertEquals("the winner's stream is untouched", "first chunk\n", model.automationOutput)
+                assertFalse("the loser must not reopen the winner's dialog", model.automationOutputVisible)
+                assertEquals(
+                    "the refused attempt is said, not swallowed",
+                    application.getString(R.string.automation_run_already_running),
+                    model.automationAlreadyRunningNotice,
+                )
+            }
+
+            // Deleting the running playbook is refused the same way, by id.
+            val deleteRefusal = runCatching {
+                model.deleteAnsiblePlaybook(
+                    AnsiblePlaybookEntity(id = playbookId, name = "Race Playbook", controlHostId = hostId, rawYaml = ""),
+                )
+            }.exceptionOrNull()
+            assertTrue("delete refused: $deleteRefusal", deleteRefusal is IllegalStateException)
+            assertEquals(
+                "'Race Playbook' is running. Wait for the run to finish, then delete it.",
+                deleteRefusal?.message,
+            )
+            withContext(main) {
+                assertEquals(playbookId, model.runningAnsiblePlaybookId)
             }
 
             transport.release.complete(Unit)
             waitWhileOnMain(main, 10_000) { model.automationBusy }
             withContext(main) {
                 assertFalse(model.automationBusy)
-                assertTrue(model.automationOutputVisible)
+                assertNull(model.runningAnsiblePlaybookId)
+                assertFalse("finishing does not reopen a dialog the user closed", model.automationOutputVisible)
                 assertTrue(model.automationOutput.contains("last chunk"))
+                model.dismissAutomationAlreadyRunningNotice()
+                assertNull(model.automationAlreadyRunningNotice)
             }
         } finally {
             if (!transport.release.isCompleted) transport.release.complete(Unit)

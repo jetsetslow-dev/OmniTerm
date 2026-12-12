@@ -248,6 +248,31 @@ class AutomationGrantScopeReauthRobolectricTest {
         repositoryStored(f, grantId, Automation.joinServerIds(listOf(f.a, f.c)), "Concurrent name")
     }
 
+    @Test
+    fun aSecondWideningWhileOneIsPendingDoesNotOverwriteIt() = withFixture { f ->
+        val grantId = f.newGrant(listOf(f.a))
+        onMain { f.model.updateAutomationGrantScope(grantId, listOf(f.a, f.b), " Wider ") }
+        awaitCleared { f.model.pendingAutomationGrantScope == null }
+        val first = checkNotNull(f.model.pendingAutomationGrantScope) { "the first widening must stage" }
+
+        // A second widening save lands while the first still waits on its prompt.
+        onMain { f.model.updateAutomationGrantScope(grantId, listOf(f.a, f.c), "Second") }
+        awaitCleared { f.model.automationGrantScopeNotice == null }
+
+        // The refusal is said plainly, and the first staging is untouched: still the
+        // same generation, hosts and label the prompt is asking about.
+        assertEquals(appString(R.string.automation_scope_changed), f.model.automationGrantScopeNotice)
+        val pending = checkNotNull(f.model.pendingAutomationGrantScope) { "the first staging must survive" }
+        assertEquals(first.generation, pending.generation)
+        assertEquals(setOf(f.a, f.b), pending.serverIds.toSet())
+        assertEquals("Wider", pending.label)
+        repositoryStored(f, grantId, Automation.joinServerIds(listOf(f.a)), "Old name")
+
+        // And the first widening is still confirmable, exactly as staged.
+        onMain { f.model.confirmPendingAutomationGrantScope() }
+        awaitStored(f.repository, grantId, Automation.joinServerIds(listOf(f.a, f.b)), "Wider")
+    }
+
     private suspend fun repositoryStored(f: Fixture, grantId: Int, serverIds: String, label: String) {
         val saved = checkNotNull(f.repository.automationGrantById(grantId))
         assertEquals(serverIds, saved.serverIds)

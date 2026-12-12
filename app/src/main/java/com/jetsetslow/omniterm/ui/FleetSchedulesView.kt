@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,7 +45,6 @@ import com.jetsetslow.omniterm.data.FleetScheduleEntity
 import com.jetsetslow.omniterm.data.HostTags
 import com.jetsetslow.omniterm.data.FleetScheduleTiming
 import com.jetsetslow.omniterm.data.QuickScriptEntity
-import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.UnattendedScripts
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
@@ -61,9 +61,9 @@ import java.util.Locale
 internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEntity>) {
     val schedules by viewModel.fleetSchedules.collectAsStateWithLifecycle()
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<FleetScheduleEntity?>(null) }
     var deleting by remember { mutableStateOf<FleetScheduleEntity?>(null) }
-    var notice by remember { mutableStateOf<String?>(null) }
+    // Each card's own Run now outcome, said on the card it belongs to (not one notice at the list top).
+    val runNowNotices = remember { mutableStateMapOf<Int, String>() }
     val started = stringResource(R.string.fleet_schedule_started)
     val notStarted = stringResource(R.string.fleet_schedule_not_started)
     val alreadyRunning = stringResource(R.string.fleet_schedule_already_running)
@@ -73,13 +73,16 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.fleet_schedules_intro), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedButton(
-                    onClick = { editing = FleetScheduleEntity(name = "", scriptId = 0, mode = viewModel.broadcastTargets.mode.name) },
+                    onClick = {
+                        viewModel.openFleetScheduleEditor(
+                            FleetScheduleEntity(name = "", scriptId = 0, mode = viewModel.broadcastTargets.mode.name),
+                        )
+                    },
                     modifier = Modifier.testTag("fleet.schedules.new"),
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null)
                     Text(stringResource(R.string.fleet_schedule_new))
                 }
-                notice?.let { Text(it, fontSize = 12.sp, color = OmniTheme.status.info, modifier = Modifier.testTag("fleet.schedules.notice")) }
                 if (schedules.isEmpty()) {
                     Text(stringResource(R.string.fleet_schedules_empty), fontSize = 12.sp, modifier = Modifier.testTag("fleet.schedules.empty"))
                 }
@@ -235,32 +238,29 @@ private fun dayName(day: Int, short: Boolean): String {
 @Composable
 private fun FleetScheduleEditor(
     viewModel: AppViewModel,
-    initial: FleetScheduleEntity,
+    draft: FleetScheduleDraft,
     scripts: List<QuickScriptEntity>,
     allHosts: List<ServerEntity>,
     onDismiss: () -> Unit,
 ) {
     val sets by viewModel.fleetTargetSets.collectAsStateWithLifecycle()
-    var name by remember { mutableStateOf(initial.name) }
-    var scriptId by remember { mutableStateOf(initial.scriptId) }
-    var targets by remember {
-        mutableStateOf(if (initial.id == 0) viewModel.broadcastTargets else FleetTargets.of(initial))
-    }
-    var repeat by remember { mutableStateOf(initial.repeat) }
-    var everyMinutes by remember { mutableStateOf(initial.everyMinutes) }
-    var timeText by remember { mutableStateOf(FleetScheduleTiming.formatTime(initial.minuteOfDay)) }
-    var dayOfWeek by remember { mutableStateOf(initial.dayOfWeek) }
-    var notify by remember { mutableStateOf(RunNotify.of(initial.notify)) }
+    // Every field below is the draft's own state (see FleetScheduleDraft): rotation
+    // rebuilds this editor around the same unsaved picks instead of seeding afresh.
+    var name by draft.nameState
+    var scriptId by draft.scriptIdState
+    var targets by draft.targetsState
+    var repeat by draft.repeatState
+    var everyMinutes by draft.everyMinutesState
+    var timeText by draft.timeTextState
+    var dayOfWeek by draft.dayOfWeekState
+    var notify by draft.notifyState
     var pickingScript by remember { mutableStateOf(false) }
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
-    val seedTargets = if (initial.id == 0) viewModel.broadcastTargets else FleetTargets.of(initial)
-    val dirty = name != initial.name || scriptId != initial.scriptId || targets != seedTargets ||
-        repeat != initial.repeat || everyMinutes != initial.everyMinutes ||
-        timeText != FleetScheduleTiming.formatTime(initial.minuteOfDay) ||
-        dayOfWeek != initial.dayOfWeek || notify != RunNotify.of(initial.notify)
+    val dirty = draft.isDirty()
     val discardSubject = stringResource(R.string.discard_subject_schedule)
     fun attemptDismiss() {
+        if (draft.saving) return
         if (dirty) {
             confirm.askDiscardUnsavedEdits(discardSubject) { onDismiss() }
         } else {
@@ -269,7 +269,10 @@ private fun FleetScheduleEditor(
     }
 
     val script = scripts.firstOrNull { it.id == scriptId }
-    val problem = script?.let { UnattendedScripts.problem(it, commandDangerHits(it.command), UnattendedScripts.Runner.SCHEDULE) }
+    // Remembered on the script: the danger scan otherwise reruns on every recomposition.
+    val problem = remember(script) {
+        script?.let { UnattendedScripts.problem(it, commandDangerHits(it.command), UnattendedScripts.Runner.SCHEDULE) }
+    }
     val minuteOfDay = FleetScheduleTiming.parseTime(timeText)
     val needsTime = repeat != FleetScheduleTiming.EVERY
     val hostsNow = allHosts.count(targets::matches)
@@ -284,9 +287,12 @@ private fun FleetScheduleEditor(
 
     AlertDialog(
         onDismissRequest = { attemptDismiss() },
-        title = { Text(stringResource(if (initial.id == 0) R.string.fleet_schedule_new else R.string.fleet_schedule_edit_title)) },
+        title = { Text(stringResource(if (draft.entityId == 0) R.string.fleet_schedule_new else R.string.fleet_schedule_edit_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScrollWithIndicators(rememberScrollState())) {
+                draft.errorText?.let {
+                    Text(it, fontSize = 12.sp, color = OmniTheme.status.error, modifier = Modifier.testTag("fleet.schedule.save.error"))
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(FleetTargets.MAX_NAME) },
@@ -428,25 +434,31 @@ private fun FleetScheduleEditor(
         confirmButton = {
             TextButton(
                 onClick = {
-                    viewModel.saveFleetSchedule(
-                        initial.copy(
+                    // In view-model scope: success drops the draft itself, so this
+                    // editor needs no dismiss call of its own from here.
+                    viewModel.saveFleetScheduleDraft(
+                        draft,
+                        draft.initial.copy(
                             name = name,
                             scriptId = scriptId,
                             repeat = repeat,
                             everyMinutes = everyMinutes,
-                            minuteOfDay = minuteOfDay ?: initial.minuteOfDay,
+                            minuteOfDay = minuteOfDay ?: draft.initial.minuteOfDay,
                             dayOfWeek = dayOfWeek,
                             notify = notify,
                         ),
                         targets,
                     )
-                    onDismiss()
                 },
-                enabled = canSave,
+                enabled = canSave && !draft.saving,
                 modifier = Modifier.testTag("fleet.schedule.save"),
-            ) { Text(stringResource(R.string.save)) }
+            ) { Text(stringResource(if (draft.saving) R.string.saving else R.string.save)) }
         },
-        dismissButton = { TextButton(onClick = { attemptDismiss() }) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = {
+            TextButton(onClick = { attemptDismiss() }, enabled = !draft.saving) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
     )
     if (pickingScript) {
         SortedScriptPickerDialog(

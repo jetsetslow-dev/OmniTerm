@@ -37,6 +37,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -44,7 +45,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,6 +53,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,16 +72,19 @@ import com.jetsetslow.omniterm.data.TfVariable
 import com.jetsetslow.omniterm.data.generatePlaybookYaml
 import com.jetsetslow.omniterm.data.generateVariablesTf
 import com.jetsetslow.omniterm.data.parsePlaybookYaml
-import com.jetsetslow.omniterm.data.parseVariablesTf
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 // ── Shared bits ──
 
-/** The run output dialog: busy spinner while streaming, then the captured output to read/close. */
+/**
+ * The run output dialog: busy spinner while streaming, then the captured output to read/close.
+ * Rendered once by InfraScreen (all of its sections), not by the views that start a run.
+ */
 @Composable
-private fun AutomationRunDialog(viewModel: AppViewModel, onClose: () -> Unit) {
+internal fun AutomationRunDialog(viewModel: AppViewModel, onClose: () -> Unit) {
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(viewModel.automationRunTitle) },
@@ -90,19 +97,16 @@ private fun AutomationRunDialog(viewModel: AppViewModel, onClose: () -> Unit) {
                         Text(stringResource(R.string.automation_running), fontSize = 13.sp)
                     }
                 }
-                Column(
-                    Modifier
+                // StreamOutputBox tail-follows as output arrives (unless scrolled up
+                // to read), like every other streamed-output surface.
+                StreamOutputBox(
+                    text = viewModel.automationOutput,
+                    modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 340.dp)
-                        .verticalScrollWithIndicators(rememberScrollState())
                         .testTag("automation.run.output"),
-                ) {
-                    Text(
-                        viewModel.automationOutput.ifBlank { "…" },
-                        fontFamily = OmniFonts.mono,
-                        fontSize = 11.sp,
-                    )
-                }
+                    placeholder = "…",
+                )
             }
         },
         confirmButton = {
@@ -118,12 +122,19 @@ private fun AutomationRunDialog(viewModel: AppViewModel, onClose: () -> Unit) {
  * rotation or a section switch instead of stranding a still-running run.
  */
 @Composable
-private fun AutomationBusyBanner(viewModel: AppViewModel) {
+internal fun AutomationBusyBanner(viewModel: AppViewModel) {
     if (viewModel.automationBusy && !viewModel.automationOutputVisible) {
+        val bannerTitle = viewModel.automationRunTitle.ifBlank { stringResource(R.string.automation_running) }
         Row(
             Modifier
                 .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .heightIn(min = 48.dp)
                 .clickable { viewModel.showAutomationOutput() }
+                .semantics {
+                    role = Role.Button
+                    contentDescription = bannerTitle
+                }
                 .padding(vertical = 4.dp)
                 .testTag("automation.run.banner"),
             verticalAlignment = Alignment.CenterVertically,
@@ -131,10 +142,31 @@ private fun AutomationBusyBanner(viewModel: AppViewModel) {
             CircularProgressIndicator(Modifier.height(18.dp))
             Spacer(Modifier.padding(horizontal = 4.dp))
             Text(
-                viewModel.automationRunTitle.ifBlank { stringResource(R.string.automation_running) },
+                bannerTitle,
                 fontSize = 13.sp,
                 modifier = Modifier.weight(1f),
             )
+        }
+    }
+}
+
+/** A refused second run attempt's notice, on its own — never inside the winner's dialog. */
+@Composable
+private fun AutomationAlreadyRunningNotice(viewModel: AppViewModel) {
+    viewModel.automationAlreadyRunningNotice?.let { notice ->
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                notice,
+                fontSize = 13.sp,
+                color = OmniTheme.status.warn,
+                modifier = Modifier.weight(1f).testTag("automation.run.alreadyRunning"),
+            )
+            TextButton(onClick = viewModel::dismissAutomationAlreadyRunningNotice) {
+                Text(stringResource(R.string.dismiss))
+            }
         }
     }
 }
@@ -325,18 +357,19 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
     val scope = rememberSafeCoroutineScope("Automation")
-    var editing by remember { mutableStateOf<AnsiblePlaybookEntity?>(null) }
-    var showEditor by remember { mutableStateOf(false) }
     var confirmingRun by remember { mutableStateOf<Pair<AnsiblePlaybookEntity, Boolean>?>(null) }
     var pendingDelete by remember { mutableStateOf<AnsiblePlaybookEntity?>(null) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    val deleteFailedText = stringResource(R.string.automation_delete_failed)
 
     Column(Modifier.fillMaxSize()) {
-        AutomationBusyBanner(viewModel)
+        AutomationAlreadyRunningNotice(viewModel)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Button(
                 onClick = {
-                    editing = AnsiblePlaybookEntity(name = "", controlHostId = host.id, rawYaml = "")
-                    showEditor = true
+                    viewModel.openAnsiblePlaybookEditor(
+                        AnsiblePlaybookEntity(name = "", controlHostId = host.id, rawYaml = ""),
+                    )
                 },
                 modifier = Modifier.testTag("automation.playbook.add"),
             ) {
@@ -364,8 +397,7 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                editing = playbook
-                                showEditor = true
+                                viewModel.openAnsiblePlaybookEditor(playbook)
                             }
                             .testTag("automation.playbook.${playbook.id}"),
                     ) {
@@ -399,15 +431,16 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
                                     AutomationCardAction(
                                         label = stringResource(R.string.edit),
                                         testTag = "automation.playbook.edit.${playbook.id}",
-                                        onClick = {
-                                            editing = playbook
-                                            showEditor = true
-                                        },
+                                        onClick = { viewModel.openAnsiblePlaybookEditor(playbook) },
                                     ),
                                     AutomationCardAction(
                                         label = stringResource(R.string.delete),
                                         testTag = "automation.playbook.delete.${playbook.id}",
-                                        onClick = { pendingDelete = playbook },
+                                        enabled = viewModel.runningAnsiblePlaybookId != playbook.id,
+                                        onClick = {
+                                            deleteError = null
+                                            pendingDelete = playbook
+                                        },
                                     ),
                                 ),
                             )
@@ -418,12 +451,12 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
         }
     }
 
-    if (showEditor) {
+    viewModel.ansiblePlaybookEditorDrafts.current?.let { draft ->
         AnsiblePlaybookEditorDialog(
             viewModel = viewModel,
-            initial = editing,
+            draft = draft,
             hosts = hosts,
-            onDismiss = { showEditor = false },
+            onDismiss = { viewModel.closeAnsiblePlaybookEditor(draft) },
         )
     }
     confirmingRun?.let { (playbook, checkMode) ->
@@ -465,11 +498,31 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(stringResource(R.string.automation_delete_confirm, playbook.name)) },
+            text = deleteError?.let { message ->
+                {
+                    Text(
+                        message,
+                        fontSize = 13.sp,
+                        color = OmniTheme.status.error,
+                        modifier = Modifier.testTag("automation.playbook.delete.error"),
+                    )
+                }
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        pendingDelete = null
-                        scope.launch { viewModel.deleteAnsiblePlaybook(playbook) }
+                        scope.launch {
+                            try {
+                                viewModel.deleteAnsiblePlaybook(playbook)
+                                pendingDelete = null
+                                deleteError = null
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // A refusal (its run is in flight) stays in this dialog.
+                                deleteError = e.message ?: deleteFailedText
+                            }
+                        }
                     },
                     modifier = Modifier.testTag("automation.playbook.delete.confirm"),
                 ) { Text(stringResource(R.string.delete)) }
@@ -479,47 +532,38 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
             },
         )
     }
-    if (viewModel.automationOutputVisible) AutomationRunDialog(viewModel) { viewModel.hideAutomationOutput() }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AnsiblePlaybookEditorDialog(
     viewModel: AppViewModel,
-    initial: AnsiblePlaybookEntity?,
+    draft: AnsiblePlaybookDraft,
     hosts: List<ServerEntity>,
     onDismiss: () -> Unit,
 ) {
-    val scope = rememberSafeCoroutineScope("Automation")
-    val parsed = remember(initial) { initial?.let { parsePlaybookYaml(it.rawYaml) } }
-    var name by remember(initial) { mutableStateOf(initial?.name ?: parsed?.form?.name ?: "") }
-    var controlHostId by remember(initial) { mutableStateOf<Int?>(initial?.controlHostId?.takeIf { it > 0 }) }
-    var group by remember(initial) { mutableStateOf(parsed?.form?.group ?: "") }
-    var become by remember(initial) { mutableStateOf(parsed?.form?.become ?: false) }
-    var becomeUser by remember(initial) { mutableStateOf(parsed?.form?.becomeUser ?: "") }
-    val tasks = remember(initial) {
-        mutableStateListOf<AnsibleTask>().apply { addAll(parsed?.form?.tasks.orEmpty()) }
-    }
-    var rawText by remember(initial) { mutableStateOf(initial?.rawYaml ?: "") }
-    var rawMode by remember(initial) { mutableStateOf(initial?.id?.takeIf { it > 0 }?.let { parsed?.complete == false } ?: false) }
-    var parseNote by remember(initial) { mutableStateOf(initial?.id?.takeIf { it > 0 }?.let { parsed?.complete == false } ?: false) }
+    // Every field below is the draft's own state (see AnsiblePlaybookDraft): rotation
+    // rebuilds this dialog around the same draft instead of starting it empty.
+    var name by draft.nameState
+    var controlHostId by draft.controlHostIdState
+    var group by draft.groupState
+    var become by draft.becomeState
+    var becomeUser by draft.becomeUserState
+    val tasks = draft.tasks
+    var rawText by draft.rawTextState
+    var rawMode by draft.rawModeState
+    var parseNote by draft.parseNoteState
     var pickingGroup by remember { mutableStateOf(false) }
-    var saving by remember(initial) { mutableStateOf(false) }
-    var errorText by remember(initial) { mutableStateOf<String?>(null) }
-    var saveAttempted by remember(initial) { mutableStateOf(false) }
-    var focusNewTaskIndex by remember(initial) { mutableStateOf(-1) }
+    var saving by draft.savingState
+    var errorText by draft.errorTextState
+    var saveAttempted by draft.saveAttemptedState
+    var focusNewTaskIndex by draft.focusNewTaskIndexState
     val newTaskBringIntoView = remember { BringIntoViewRequester() }
-    var activeTab by remember(initial) { mutableStateOf(0) }
-    // One expanded flag per task, moved with its task on reorder. Existing tasks start collapsed,
-    // unless they already have problems; a task added here starts expanded (see Add task below).
-    val expandedTasks = remember(initial) {
-        mutableStateListOf<Boolean>().apply {
-            addAll(ansibleTasksProblems(parsed?.form?.tasks.orEmpty()).map { it.isNotEmpty() })
-        }
-    }
+    var activeTab by draft.activeTabState
+    val expandedTasks = draft.expandedTasks
     val moduleConfirm = rememberConfirm()
     val fullScreenEditorHost = LocalFullScreenEditorHost.current
-    var rawFullScreen by remember(initial) { mutableStateOf(false) }
+    var rawFullScreen by draft.rawFullscreenState
     DismissFullScreenEditorOnDispose(fullScreenEditorHost) { rawFullScreen }
 
     fun currentForm() = PlaybookForm(name, group, become, becomeUser, tasks.toList())
@@ -532,10 +576,16 @@ private fun AnsiblePlaybookEditorDialog(
         if (to in 0..expandedTasks.size) expandedTasks.add(to, movedExpanded)
         focusNewTaskIndex = -1
     }
-    val hasChanges = rememberEditorChanges {
-        listOf(name, controlHostId, group, become, becomeUser, tasks.toList(), rawText, rawMode)
-    }
+    // The draft remembers what it opened from, so the discard question still diffs
+    // against the saved values after a rotation, not against mid-edit ones.
+    val hasChanges: () -> Boolean = { draft.hasChanges() }
     ClearStaleControlHostSelection(hosts, controlHostId) { controlHostId = null }
+    // In raw mode the YAML's own name is the name a save would store (the name field
+    // is disabled there), so validation counts that name — a new playbook written
+    // raw-first has a blank disabled field but a named YAML, and must be saveable.
+    val effectiveName = remember(rawMode, rawText, name) {
+        ansibleEffectivePlaybookName(rawMode, name, rawText)
+    }
     // Problems follow the host editor: nothing is marked until Save is pressed
     // (saveAttempted), then every problem shows at once and clears as it is fixed.
     // In raw mode only the name/control-host problems apply, as before the shell swap.
@@ -543,10 +593,9 @@ private fun AnsiblePlaybookEditorDialog(
     val controlRequiredText = stringResource(R.string.automation_control_host_required)
     val becomeUserRequiredText = stringResource(R.string.automation_become_user_required)
     val noTasksText = stringResource(R.string.automation_no_tasks)
-    val saveFailedText = stringResource(R.string.automation_save_failed)
     val allTaskProblems = ansibleTasksProblems(tasks.toList())
     // Problems per tab (0 Setup, 1 Tasks), marked only once a save was attempted, as in slice 3.
-    val setupProblemCount = (if (name.isBlank()) 1 else 0) +
+    val setupProblemCount = (if (effectiveName.isBlank()) 1 else 0) +
         (if (controlHostId == null) 1 else 0) +
         if (!rawMode && become && becomeUser.isBlank()) 1 else 0
     val tasksProblemCount = (if (!rawMode && tasks.isEmpty()) 1 else 0) +
@@ -557,7 +606,7 @@ private fun AnsiblePlaybookEditorDialog(
     }
     val playbookYamlTitle = stringResource(R.string.automation_playbook_yaml)
     val levelProblems = buildList<String> {
-        if (name.isBlank()) add(nameRequiredText)
+        if (effectiveName.isBlank()) add(nameRequiredText)
         if (controlHostId == null) add(controlRequiredText)
         if (!rawMode) {
             if (become && becomeUser.isBlank()) add(becomeUserRequiredText)
@@ -589,20 +638,14 @@ private fun AnsiblePlaybookEditorDialog(
             name to group
         }
         val yaml = if (rawMode) rawText else generatePlaybookYaml(currentForm())
-        saving = true
-        scope.launch {
-            val result = runCatching {
-                viewModel.saveAnsiblePlaybook(initial?.id?.takeIf { it > 0 }, saveName, hostId, saveGroup, yaml)
-            }
-            saving = false
-            result.onSuccess { onDismiss() }
-                .onFailure { errorText = it.message ?: saveFailedText }
-        }
+        // In view-model scope (see launchAnsiblePlaybookSave): this screen's scope
+        // would cancel the write on rotation, mid-save.
+        viewModel.launchAnsiblePlaybookSave(draft, saveName, hostId, saveGroup, yaml)
     }
 
     EditorDialog(
         title = stringResource(
-            if (initial?.id?.let { it > 0 } == true) R.string.automation_edit_playbook else R.string.automation_new_playbook,
+            if (draft.entityId > 0) R.string.automation_edit_playbook else R.string.automation_new_playbook,
         ),
         hasChanges = hasChanges,
         saving = saving,
@@ -678,7 +721,7 @@ private fun AnsiblePlaybookEditorDialog(
                 }
                 if (rawMode) {
                     AutomationNameAndControlFields(
-                        name = name, onNameChange = { name = it }, nameEnabled = false,
+                        name = effectiveName, onNameChange = { name = it }, nameEnabled = false,
                         controlHostId = controlHostId, onControlPick = { controlHostId = it.id },
                         hosts = hosts, testTagPrefix = "automation.playbook",
                         saveAttempted = saveAttempted,
@@ -914,6 +957,15 @@ private fun AutomationNamedStateFields(
  */
 internal fun automationTargetMatchesGroup(targetGroup: String, groupName: String?): Boolean =
     targetGroup.isBlank() || targetGroup == "all" || groupName == targetGroup
+
+/**
+ * The name a playbook save would store, as the editor's validation counts it: in raw
+ * mode the YAML is authoritative (the name field is disabled there, and a new
+ * playbook written raw-first never filled it), so its parsed name is the name;
+ * in visual mode it is the form's field.
+ */
+internal fun ansibleEffectivePlaybookName(rawMode: Boolean, stateName: String, rawText: String): String =
+    if (rawMode) parsePlaybookYaml(rawText).form.name else stateName
 
 /** One field of a visual task that cannot be saved as it stands. */
 internal enum class TaskProblem { NAME, DUPLICATE_NAME, COMMAND, DEST, CONTENT, FIRST, STATE }
@@ -1206,6 +1258,14 @@ private val TERRAFORM_VAR_NAME = Regex("""^[A-Za-z_][A-Za-z0-9_]*$""")
 
 internal fun isValidTerraformVarName(name: String): Boolean = TERRAFORM_VAR_NAME.matches(name)
 
+/**
+ * Which variable rows carry no (trimmed) name: every such row is a problem, default
+ * or not — generation drops blank-named rows, so a row must be named or removed in
+ * the editor rather than vanishing on save unreported.
+ */
+internal fun terraformBlankNameVarRows(variables: List<TfVariable>): List<Boolean> =
+    variables.map { it.name.isBlank() }
+
 @Composable
 fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
     val allConfigs by viewModel.terraformConfigs.collectAsStateWithLifecycle()
@@ -1214,18 +1274,19 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
     val scope = rememberSafeCoroutineScope("Automation")
-    var editing by remember { mutableStateOf<TerraformConfigEntity?>(null) }
-    var showEditor by remember { mutableStateOf(false) }
     var confirmingApply by remember { mutableStateOf<TerraformConfigEntity?>(null) }
     var pendingDelete by remember { mutableStateOf<TerraformConfigEntity?>(null) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    val deleteFailedText = stringResource(R.string.automation_delete_failed)
 
     Column(Modifier.fillMaxSize()) {
-        AutomationBusyBanner(viewModel)
+        AutomationAlreadyRunningNotice(viewModel)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Button(
                 onClick = {
-                    editing = TerraformConfigEntity(name = "", controlHostId = host.id, mainTf = "")
-                    showEditor = true
+                    viewModel.openTerraformConfigEditor(
+                        TerraformConfigEntity(name = "", controlHostId = host.id, mainTf = ""),
+                    )
                 },
                 modifier = Modifier.testTag("automation.terraform.add"),
             ) {
@@ -1253,8 +1314,7 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                editing = config
-                                showEditor = true
+                                viewModel.openTerraformConfigEditor(config)
                             }
                             .testTag("automation.terraform.${config.id}"),
                     ) {
@@ -1290,15 +1350,16 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                                     AutomationCardAction(
                                         label = stringResource(R.string.edit),
                                         testTag = "automation.terraform.edit.${config.id}",
-                                        onClick = {
-                                            editing = config
-                                            showEditor = true
-                                        },
+                                        onClick = { viewModel.openTerraformConfigEditor(config) },
                                     ),
                                     AutomationCardAction(
                                         label = stringResource(R.string.delete),
                                         testTag = "automation.terraform.delete.${config.id}",
-                                        onClick = { pendingDelete = config },
+                                        enabled = viewModel.runningTerraformConfigId != config.id,
+                                        onClick = {
+                                            deleteError = null
+                                            pendingDelete = config
+                                        },
                                     ),
                                 ),
                             )
@@ -1309,12 +1370,12 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
         }
     }
 
-    if (showEditor) {
+    viewModel.terraformConfigEditorDrafts.current?.let { draft ->
         TerraformConfigEditorDialog(
             viewModel = viewModel,
-            initial = editing,
+            draft = draft,
             hosts = hosts,
-            onDismiss = { showEditor = false },
+            onDismiss = { viewModel.closeTerraformConfigEditor(draft) },
         )
     }
     confirmingApply?.let { config ->
@@ -1346,11 +1407,32 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(stringResource(R.string.automation_delete_confirm, config.name)) },
+            text = deleteError?.let { message ->
+                {
+                    Text(
+                        message,
+                        fontSize = 13.sp,
+                        color = OmniTheme.status.error,
+                        modifier = Modifier.testTag("automation.terraform.delete.error"),
+                    )
+                }
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        pendingDelete = null
-                        scope.launch { viewModel.deleteTerraformConfig(config) }
+                        scope.launch {
+                            try {
+                                viewModel.deleteTerraformConfig(config)
+                                pendingDelete = null
+                                deleteError = null
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // A refusal (its run is in flight, or its remote state
+                                // could not be removed) stays in this dialog.
+                                deleteError = e.message ?: deleteFailedText
+                            }
+                        }
                     },
                     modifier = Modifier.testTag("automation.terraform.delete.confirm"),
                 ) { Text(stringResource(R.string.delete)) }
@@ -1360,51 +1442,46 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
             },
         )
     }
-    if (viewModel.automationOutputVisible) AutomationRunDialog(viewModel) { viewModel.hideAutomationOutput() }
 }
 
 @Composable
 private fun TerraformConfigEditorDialog(
     viewModel: AppViewModel,
-    initial: TerraformConfigEntity?,
+    draft: TerraformConfigDraft,
     hosts: List<ServerEntity>,
     onDismiss: () -> Unit,
 ) {
-    val scope = rememberSafeCoroutineScope("Automation")
-    var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
-    var controlHostId by remember(initial) { mutableStateOf<Int?>(initial?.controlHostId?.takeIf { it > 0 }) }
-    var mainTf by remember(initial) { mutableStateOf(initial?.mainTf ?: "") }
-    val variables = remember(initial) {
-        mutableStateListOf<TfVariable>().apply { addAll(parseVariablesTf(initial?.variablesTf ?: "")) }
-    }
-    var saving by remember(initial) { mutableStateOf(false) }
-    var errorText by remember(initial) { mutableStateOf<String?>(null) }
-    var saveAttempted by remember(initial) { mutableStateOf(false) }
-    var activeTab by remember(initial) { mutableStateOf(0) }
+    // Every field below is the draft's own state (see TerraformConfigDraft), as in
+    // the playbook editor: rotation rebuilds this dialog around the same draft.
+    var name by draft.nameState
+    var controlHostId by draft.controlHostIdState
+    var mainTf by draft.mainTfState
+    val variables = draft.variables
+    var saving by draft.savingState
+    var errorText by draft.errorTextState
+    var saveAttempted by draft.saveAttemptedState
+    var activeTab by draft.activeTabState
     val fullScreenEditorHost = LocalFullScreenEditorHost.current
-    var mainTfFullScreen by remember(initial) { mutableStateOf(false) }
+    var mainTfFullScreen by draft.mainTfFullscreenState
     DismissFullScreenEditorOnDispose(fullScreenEditorHost) { mainTfFullScreen }
-    val hasChanges = rememberEditorChanges {
-        listOf(name, controlHostId, mainTf, variables.toList())
-    }
+    val hasChanges: () -> Boolean = { draft.hasChanges() }
     ClearStaleControlHostSelection(hosts, controlHostId) { controlHostId = null }
     // Problems follow the host editor: nothing is marked until Save is pressed
     // (saveAttempted), then every problem shows at once and clears as it is fixed.
     val nameRequiredText = stringResource(R.string.automation_name_required)
     val controlRequiredText = stringResource(R.string.automation_control_host_required)
     val mainTfRequiredText = stringResource(R.string.automation_main_tf_required)
-    val saveFailedText = stringResource(R.string.automation_save_failed)
     val duplicateVarText = stringResource(R.string.automation_duplicate_variables)
     val blankVarNameText = stringResource(R.string.automation_var_name_required)
     val invalidVarNameText = stringResource(R.string.automation_var_name_invalid)
     val trimmedVarNames = variables.map { it.name.trim() }
     val varNameCounts = trimmedVarNames.filter { it.isNotEmpty() }.groupingBy { it }.eachCount()
     val duplicateVarRows = trimmedVarNames.map { it.isNotEmpty() && (varNameCounts[it] ?: 0) > 1 }
-    val blankNameVarRows = variables.mapIndexed { index, variable ->
-        trimmedVarNames[index].isEmpty() && variable.defaultValue.isNotBlank()
-    }
-    // A blank name is only a problem with a default (handled above); a name Terraform's own
-    // identifier rule rejects is a problem whatever it carries.
+    // A blank name is a problem in its own right, default or not: generation drops
+    // blank-named rows, so counting only rows that carry a default would let a row
+    // vanish on save without ever being reported.
+    val blankNameVarRows = terraformBlankNameVarRows(variables)
+    // A name Terraform's own identifier rule rejects is a problem whatever it carries.
     val invalidVarNameRows = trimmedVarNames.map { it.isNotEmpty() && !isValidTerraformVarName(it) }
     val varProblemRows = duplicateVarRows.indices.count {
         duplicateVarRows[it] || blankNameVarRows[it] || invalidVarNameRows[it]
@@ -1423,8 +1500,8 @@ private fun TerraformConfigEditorDialog(
         blankVarNameText.takeIf { blankNameVarRows.any { it } },
         invalidVarNameText.takeIf { invalidVarNameRows.any { it } },
     ).joinToString(" ").takeIf { it.isNotBlank() }
-    val hostChanged = initial?.id?.let { it > 0 } == true && controlHostId != null &&
-        controlHostId != initial.controlHostId
+    val hostChanged = draft.entityId > 0 && controlHostId != null &&
+        controlHostId != draft.initial?.controlHostId
     // Problems per tab (0 Config, 1 main.tf, 2 Variables), marked only after a save attempt.
     val configProblemCount = (if (name.isBlank()) 1 else 0) + (if (controlHostId == null) 1 else 0)
     val mainTfProblemCount = if (mainTf.isBlank()) 1 else 0
@@ -1453,23 +1530,16 @@ private fun TerraformConfigEditorDialog(
             return
         }
         val hostId = controlHostId ?: return
-        saving = true
-        scope.launch {
-            val result = runCatching {
-                viewModel.saveTerraformConfig(
-                    initial?.id?.takeIf { it > 0 }, name, hostId, mainTf,
-                    generateVariablesTf(variables.toList()),
-                )
-            }
-            saving = false
-            result.onSuccess { onDismiss() }
-                .onFailure { errorText = it.message ?: saveFailedText }
-        }
+        // In view-model scope (see launchTerraformConfigSave), as the playbook save.
+        viewModel.launchTerraformConfigSave(
+            draft, name, hostId, mainTf,
+            generateVariablesTf(variables.toList()),
+        )
     }
 
     EditorDialog(
         title = stringResource(
-            if (initial?.id?.let { it > 0 } == true) R.string.automation_edit_terraform else R.string.automation_new_terraform,
+            if (draft.entityId > 0) R.string.automation_edit_terraform else R.string.automation_new_terraform,
         ),
         hasChanges = hasChanges,
         saving = saving,

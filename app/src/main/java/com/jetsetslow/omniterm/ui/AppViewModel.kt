@@ -2115,6 +2115,51 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
+     * Why a second run attempt did not start, shown until dismissed. Set only by the
+     * refused attempt itself (see `launchAutomationRun`): the winner's output, busy
+     * state and dialog visibility are never touched by a loser.
+     */
+    var automationAlreadyRunningNotice by mutableStateOf<String?>(null)
+        private set
+
+    fun dismissAutomationAlreadyRunningNotice() {
+        automationAlreadyRunningNotice = null
+    }
+
+    /**
+     * The automation editors' drafts, held here so rotation rebuilds the screen around
+     * the same unsaved work instead of discarding it (see [KeyedEditorDraftSlot]).
+     * Cleared when their editor saves or is dismissed; process death loses them, as
+     * with every in-memory draft — accepted, and never persisted.
+     */
+    val ansiblePlaybookEditorDrafts = KeyedEditorDraftSlot<AnsiblePlaybookDraft> { it.key }
+    val terraformConfigEditorDrafts = KeyedEditorDraftSlot<TerraformConfigDraft> { it.key }
+    val fleetScheduleEditorDrafts = KeyedEditorDraftSlot<FleetScheduleDraft> { it.key }
+
+    /** Opens [initial]'s playbook editor draft, keeping the edits already open for it. */
+    fun openAnsiblePlaybookEditor(initial: AnsiblePlaybookEntity): AnsiblePlaybookDraft =
+        ansiblePlaybookEditorDrafts.open(ansiblePlaybookDraftKey(initial)) { AnsiblePlaybookDraft(initial) }
+
+    fun closeAnsiblePlaybookEditor(draft: AnsiblePlaybookDraft) = ansiblePlaybookEditorDrafts.close(draft)
+
+    /** Opens [initial]'s Terraform editor draft, keeping the edits already open for it. */
+    fun openTerraformConfigEditor(initial: TerraformConfigEntity): TerraformConfigDraft =
+        terraformConfigEditorDrafts.open(terraformConfigDraftKey(initial)) { TerraformConfigDraft(initial) }
+
+    fun closeTerraformConfigEditor(draft: TerraformConfigDraft) = terraformConfigEditorDrafts.close(draft)
+
+    /** Opens [initial]'s schedule editor draft, keeping the edits already open for it. */
+    fun openFleetScheduleEditor(initial: FleetScheduleEntity): FleetScheduleDraft =
+        fleetScheduleEditorDrafts.open(fleetScheduleDraftKey(initial)) {
+            FleetScheduleDraft(
+                initial,
+                if (initial.id == 0) broadcastTargets else FleetTargets.of(initial),
+            )
+        }
+
+    fun closeFleetScheduleEditor(draft: FleetScheduleDraft) = fleetScheduleEditorDrafts.close(draft)
+
+    /**
      * Thrown by a run that lost [automationRunMutex], before it touches
      * [automationBusy]/[automationOutput]: the winner owns that shared state, and
      * catchers can tell "another run owns the output" from a run that really failed.
@@ -2124,7 +2169,12 @@ class AppViewModel @JvmOverloads constructor(
     /** One automation run at a time: runs share the busy/output state and Terraform dirs. */
     private val automationRunMutex = Mutex()
     /** The Terraform config whose run holds [automationRunMutex] now, if any (set under the lock, cleared in its finally). */
-    private var runningTerraformConfigId: Int? = null
+    var runningTerraformConfigId by mutableStateOf<Int?>(null)
+        private set
+
+    /** The playbook whose run holds [automationRunMutex] now, if any (set under the lock, cleared in its finally). */
+    var runningAnsiblePlaybookId by mutableStateOf<Int?>(null)
+        private set
     /** Fleet's run history, newest first (see [FleetRunHistory]). */
     val fleetRunHistory = repository.fleetRunsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val automationGrants = repository.automationGrantsFlow.stateIn(safeScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -2421,28 +2471,62 @@ class AppViewModel @JvmOverloads constructor(
      * Saves [schedule], new or edited, on [targets], and sets its next run. An edit keeps how the
      * last run went; nothing is saved without a name or a target.
      */
-    internal fun saveFleetSchedule(schedule: FleetScheduleEntity, targets: FleetTargets) {
+    internal fun saveFleetSchedule(
+        schedule: FleetScheduleEntity,
+        targets: FleetTargets,
+        onSaved: () -> Unit = {},
+        onFailed: (Throwable) -> Unit = { throw it },
+    ) {
         val name = schedule.name.trim().take(FleetTargets.MAX_NAME)
         if (name.isEmpty() || targets.isEmpty) return
         safeScope.launch {
-            val now = System.currentTimeMillis()
-            val previous = schedule.id.takeIf { it > 0 }?.let { repository.fleetSchedule(it) }
-            val picks = targets.toSet(name)
-            val id = repository.saveFleetSchedule(
-                schedule.copy(
-                    name = name,
-                    mode = picks.mode, serverIds = picks.serverIds, groups = picks.groups, tags = picks.tags, allTags = picks.allTags,
-                    notify = RunNotify.of(schedule.notify),
-                    createdAt = previous?.createdAt ?: now,
-                    nextRunAt = previous?.nextRunAt,
-                    lastRunAt = previous?.lastRunAt,
-                    lastOutcome = previous?.lastOutcome,
-                    lastDetail = previous?.lastDetail.orEmpty(),
-                    lastRunKey = previous?.lastRunKey,
-                ),
-            )
-            FleetSchedules.apply(getApplication(), repository, id, now)
+            try {
+                val now = System.currentTimeMillis()
+                val previous = schedule.id.takeIf { it > 0 }?.let { repository.fleetSchedule(it) }
+                val picks = targets.toSet(name)
+                val id = repository.saveFleetSchedule(
+                    schedule.copy(
+                        name = name,
+                        mode = picks.mode, serverIds = picks.serverIds, groups = picks.groups, tags = picks.tags, allTags = picks.allTags,
+                        notify = RunNotify.of(schedule.notify),
+                        createdAt = previous?.createdAt ?: now,
+                        nextRunAt = previous?.nextRunAt,
+                        lastRunAt = previous?.lastRunAt,
+                        lastOutcome = previous?.lastOutcome,
+                        lastDetail = previous?.lastDetail.orEmpty(),
+                        lastRunKey = previous?.lastRunKey,
+                    ),
+                )
+                FleetSchedules.apply(getApplication(), repository, id, now)
+                onSaved()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onFailed(e)
+            }
         }
+    }
+
+    /**
+     * Saves the schedule editor's [draft] in this view model's scope (like a run, the
+     * save must not die with the composing screen): success drops the draft, failure
+     * leaves it open with its error showing, ready to retry.
+     */
+    fun saveFleetScheduleDraft(draft: FleetScheduleDraft, schedule: FleetScheduleEntity, targets: FleetTargets) {
+        if (draft.saving || schedule.name.isBlank() || targets.isEmpty) return
+        draft.saving = true
+        draft.errorText = null
+        saveFleetSchedule(
+            schedule, targets,
+            onSaved = {
+                draft.saving = false
+                fleetScheduleEditorDrafts.close(draft)
+            },
+            onFailed = {
+                draft.saving = false
+                draft.errorText = getApplication<Application>().getString(R.string.automation_save_failed)
+            },
+        )
     }
 
     fun setFleetScheduleEnabled(id: Int, enabled: Boolean) {
@@ -13010,8 +13094,44 @@ class AppViewModel @JvmOverloads constructor(
         )
     }
 
-    suspend fun deleteAnsiblePlaybook(playbook: AnsiblePlaybookEntity) =
+    /**
+     * Saves [draft]'s playbook in this view model's scope, not the composing screen's:
+     * a rotation must not cancel the write halfway. Success drops the draft; failure
+     * leaves it open (still held in its slot) with the reason showing, ready to retry.
+     */
+    fun launchAnsiblePlaybookSave(
+        draft: AnsiblePlaybookDraft,
+        saveName: String,
+        controlHostId: Int,
+        targetGroup: String,
+        rawYaml: String,
+    ) {
+        if (draft.saving) return
+        draft.saving = true
+        draft.errorText = null
+        safeScope.launch {
+            try {
+                saveAnsiblePlaybook(draft.entityId.takeIf { it > 0 }, saveName, controlHostId, targetGroup, rawYaml)
+                draft.saving = false
+                ansiblePlaybookEditorDrafts.close(draft)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                draft.saving = false
+                draft.errorText = e.message
+                    ?: getApplication<Application>().getString(R.string.automation_save_failed)
+            }
+        }
+    }
+
+    suspend fun deleteAnsiblePlaybook(playbook: AnsiblePlaybookEntity) {
+        // Refuse while this playbook's own run is in flight (its sync/run dir is in
+        // use), as Terraform deletion already does: callers surface the thrown message.
+        check(runningAnsiblePlaybookId != playbook.id) {
+            "'${playbook.name}' is running. Wait for the run to finish, then delete it."
+        }
         repository.deleteAnsiblePlaybook(playbook)
+    }
 
     suspend fun saveTerraformConfig(
         existingId: Int?,
@@ -13034,6 +13154,36 @@ class AppViewModel @JvmOverloads constructor(
                 updatedAt = now,
             ),
         )
+    }
+
+    /**
+     * Saves [draft]'s config in this view model's scope, not the composing screen's,
+     * as [launchAnsiblePlaybookSave] does: success drops the draft, failure leaves it
+     * open with the reason showing, ready to retry.
+     */
+    fun launchTerraformConfigSave(
+        draft: TerraformConfigDraft,
+        saveName: String,
+        controlHostId: Int,
+        mainTf: String,
+        variablesTf: String,
+    ) {
+        if (draft.saving) return
+        draft.saving = true
+        draft.errorText = null
+        safeScope.launch {
+            try {
+                saveTerraformConfig(draft.entityId.takeIf { it > 0 }, saveName, controlHostId, mainTf, variablesTf)
+                draft.saving = false
+                terraformConfigEditorDrafts.close(draft)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                draft.saving = false
+                draft.errorText = e.message
+                    ?: getApplication<Application>().getString(R.string.automation_save_failed)
+            }
+        }
     }
 
     suspend fun deleteTerraformConfig(config: TerraformConfigEntity) {
@@ -13186,7 +13336,10 @@ class AppViewModel @JvmOverloads constructor(
                 throw e
             } catch (e: AutomationRunBusyException) {
                 // Another run owns the dialog and its output; touching either would
-                // blank the winner's busy state and stream.
+                // blank the winner's busy state and stream. Say so on its own notice
+                // instead — the attempt must not vanish silently.
+                automationAlreadyRunningNotice =
+                    getApplication<Application>().getString(R.string.automation_run_already_running)
             } catch (e: Exception) {
                 if (!automationRunMutex.isLocked) {
                     appendAutomationOutput("\n" + (e.message ?: failureFallback))
@@ -13220,6 +13373,9 @@ class AppViewModel @JvmOverloads constructor(
         if (!automationRunMutex.tryLock()) throw AutomationRunBusyException()
         automationBusy = true
         automationOutput = ""
+        automationOutputVisible = true
+        automationAlreadyRunningNotice = null
+        runningAnsiblePlaybookId = playbookId
         try {
             val playbook = repository.getAnsiblePlaybook(playbookId)
                 ?: error("That playbook no longer exists.")
@@ -13329,6 +13485,7 @@ class AppViewModel @JvmOverloads constructor(
             }
         } finally {
             automationBusy = false
+            if (runningAnsiblePlaybookId == playbookId) runningAnsiblePlaybookId = null
             automationRunMutex.unlock()
         }
     }
@@ -13350,6 +13507,8 @@ class AppViewModel @JvmOverloads constructor(
         if (!automationRunMutex.tryLock()) throw AutomationRunBusyException()
         automationBusy = true
         automationOutput = ""
+        automationOutputVisible = true
+        automationAlreadyRunningNotice = null
         runningTerraformConfigId = configId
         try {
             val config = repository.getTerraformConfig(configId)
@@ -21484,11 +21643,55 @@ class AppViewModel @JvmOverloads constructor(
     fun automationProblem(script: QuickScriptEntity?): String? =
         UnattendedScripts.problem(script, script?.let { commandDangerHits(it.command) }.orEmpty(), UnattendedScripts.Runner.AUTOMATION)
 
+    /** The new-token dialog's draft, held across rotation until the token is made or it is dismissed. */
+    val automationNewTokenDrafts = KeyedEditorDraftSlot<AutomationNewTokenDraft> { it.key }
+
+    /** The edit-token dialog's draft, held across rotation (and across leaving this screen mid-save). */
+    val automationEditTokenDrafts = KeyedEditorDraftSlot<AutomationEditTokenDraft> { it.key }
+
+    fun openAutomationNewToken(): AutomationNewTokenDraft =
+        automationNewTokenDrafts.open(AutomationNewTokenDraft.KEY) { AutomationNewTokenDraft() }
+
+    fun closeAutomationNewToken(draft: AutomationNewTokenDraft) = automationNewTokenDrafts.close(draft)
+
+    /** Opens [grant]'s edit-token draft, keeping the edits already open for it. */
+    fun openAutomationEditToken(grant: AutomationGrantEntity): AutomationEditTokenDraft =
+        automationEditTokenDrafts.open("automation:edit-token:${grant.id}") { AutomationEditTokenDraft(grant) }
+
+    fun closeAutomationEditToken(draft: AutomationEditTokenDraft) = automationEditTokenDrafts.close(draft)
+
     /**
-     * Makes a token that runs [scriptId] on [serverIds] and hands it to [onCreated], the only time
-     * it is ever shown: only its hash is kept.
+     * A freshly made token, shown once and then dropped on Done. Held here, in memory
+     * only — never `rememberSaveable` and never persisted: a secret must not land in
+     * saved-instance state or on disk, and process death losing it is accepted.
      */
-    fun createAutomationGrant(scriptId: Int, serverIds: List<Int>, label: String, onCreated: (String) -> Unit) {
+    var automationShownOnceToken by mutableStateOf<String?>(null)
+        private set
+
+    fun clearAutomationShownOnceToken() {
+        automationShownOnceToken = null
+    }
+
+    /** How a grant-scope save ended, reported to its caller (the edit dialog) once it is known. */
+    enum class AutomationGrantScopeOutcome {
+        Applied,
+        NeedsReauthentication,
+        RefusedAlreadyPending,
+        Missing,
+        ChangedSinceAuthentication,
+    }
+
+    /**
+     * Makes a token that runs [scriptId] on [serverIds], puts it in
+     * [automationShownOnceToken] for its one showing, and hands it to [onCreated]: only
+     * its hash is kept. Making it also drops the new-token draft it was made from.
+     */
+    fun createAutomationGrant(
+        scriptId: Int,
+        serverIds: List<Int>,
+        label: String,
+        onCreated: (String) -> Unit = {},
+    ) {
         val token = Automation.newToken()
         safeScope.launch {
             repository.insertAutomationGrant(
@@ -21500,7 +21703,11 @@ class AppViewModel @JvmOverloads constructor(
                     createdAt = System.currentTimeMillis(),
                 ),
             )
-            withContext(Dispatchers.Main) { onCreated(token) }
+            withContext(Dispatchers.Main) {
+                automationShownOnceToken = token
+                automationNewTokenDrafts.close()
+                onCreated(token)
+            }
         }
     }
 
@@ -21544,25 +21751,65 @@ class AppViewModel @JvmOverloads constructor(
      * the grant re-read inside the save, never the edit dialog's copy) waits in
      * [pendingAutomationGrantScope] for re-authentication and is not written until it succeeds.
      */
-    fun updateAutomationGrantScope(id: Int, serverIds: List<Int>, label: String) {
+    fun updateAutomationGrantScope(
+        id: Int,
+        serverIds: List<Int>,
+        label: String,
+        onOutcome: ((AutomationGrantScopeOutcome) -> Unit)? = null,
+    ) {
+        // The edit dialog stays open in its saving state until the outcome below is
+        // known: applied and staged-for-reauthentication close its draft (the
+        // re-authentication prompt then takes over, as before), every refusal leaves
+        // it open with the reason showing. The draft is this view model's, so leaving
+        // the screen mid-save loses neither it nor a staging that lands meanwhile.
+        val draft = automationEditTokenDrafts.current?.takeIf { it.grantId == id }
+        draft?.saving = true
+        draft?.errorText = null
         safeScope.launch {
             when (val result = repository.saveAutomationGrantScope(id, serverIds, label)) {
-                AutomationGrantScopeSave.Applied -> automationGrantScopeNotice = null
-                is AutomationGrantScopeSave.NeedsReauthentication -> {
+                AutomationGrantScopeSave.Applied -> {
                     automationGrantScopeNotice = null
-                    pendingAutomationGrantScope = PendingAutomationGrantScope(
-                        grantId = id,
-                        serverIds = serverIds.distinct(),
-                        label = label.trim(),
-                        storedServerIds = result.storedServerIds,
-                        generation = ++automationGrantScopeGeneration,
-                    )
+                    draft?.saving = false
+                    draft?.let { automationEditTokenDrafts.close(it) }
+                    onOutcome?.invoke(AutomationGrantScopeOutcome.Applied)
+                }
+                is AutomationGrantScopeSave.NeedsReauthentication -> {
+                    if (pendingAutomationGrantScope == null) {
+                        automationGrantScopeNotice = null
+                        pendingAutomationGrantScope = PendingAutomationGrantScope(
+                            grantId = id,
+                            serverIds = serverIds.distinct(),
+                            label = label.trim(),
+                            storedServerIds = result.storedServerIds,
+                            generation = ++automationGrantScopeGeneration,
+                        )
+                        draft?.saving = false
+                        draft?.let { automationEditTokenDrafts.close(it) }
+                        onOutcome?.invoke(AutomationGrantScopeOutcome.NeedsReauthentication)
+                    } else {
+                        // A widening is already staged and waiting on its prompt:
+                        // refuse this one instead of silently overwriting that
+                        // staging — the first stays confirmable, untouched.
+                        val notice = getApplication<Application>().getString(R.string.automation_scope_changed)
+                        automationGrantScopeNotice = notice
+                        draft?.saving = false
+                        draft?.errorText = notice
+                        onOutcome?.invoke(AutomationGrantScopeOutcome.RefusedAlreadyPending)
+                    }
                 }
                 AutomationGrantScopeSave.Missing -> {
-                    automationGrantScopeNotice = getApplication<Application>().getString(R.string.automation_scope_missing)
+                    val notice = getApplication<Application>().getString(R.string.automation_scope_missing)
+                    automationGrantScopeNotice = notice
+                    draft?.saving = false
+                    draft?.errorText = notice
+                    onOutcome?.invoke(AutomationGrantScopeOutcome.Missing)
                 }
                 AutomationGrantScopeSave.ChangedSinceAuthentication -> {
-                    automationGrantScopeNotice = getApplication<Application>().getString(R.string.automation_scope_changed)
+                    val notice = getApplication<Application>().getString(R.string.automation_scope_changed)
+                    automationGrantScopeNotice = notice
+                    draft?.saving = false
+                    draft?.errorText = notice
+                    onOutcome?.invoke(AutomationGrantScopeOutcome.ChangedSinceAuthentication)
                 }
             }
         }
