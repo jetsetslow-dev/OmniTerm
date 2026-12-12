@@ -518,4 +518,29 @@ class ComposeCommandTest {
         assertTrue("cache_vol has 0 links so unused", !cache.inUse)
         assertTrue(vols.any { it.name == "media" && it.size == "512.5MB" })
     }
+
+    @Test
+    fun profiles_are_resolved_host_side_under_the_stack_flags() {
+        val cmd = RemoteCommands.composeProfiles("proj", "/srv/proj", "compose.yml,override.yml", runtime = "docker")
+        assertTrue(cmd, cmd.contains("cd '/srv/proj'"))
+        assertTrue(cmd, cmd.contains("-f 'compose.yml' -f 'override.yml' -p 'proj'"))
+        assertTrue(cmd, cmd.contains("config --profiles"))
+        assertValidShell(cmd)
+        assertEquals(
+            listOf("debug", "tools"),
+            com.jetsetslow.omniterm.data.RemoteCommands.parseComposeProfiles("debug\n\n tools \ndebug\r\n"),
+        )
+        assertEquals(
+            emptyList<String>(),
+            com.jetsetslow.omniterm.data.RemoteCommands.parseComposeProfiles(""),
+        )
+    }
+
+    @Test
+    fun deploy_temps_carry_the_staged_file_marker_and_the_trap() {
+        val cmd = RemoteCommands.composeDeploy("/srv/app/docker-compose.yml", "app")
+        assertTrue(cmd, cmd.contains(".omniterm-part-"))
+        assertTrue(cmd, cmd.contains("trap 'rm -f \"\$tmp\" \"\$err\"' EXIT"))
+        assertValidShell(cmd)
+    }
 }

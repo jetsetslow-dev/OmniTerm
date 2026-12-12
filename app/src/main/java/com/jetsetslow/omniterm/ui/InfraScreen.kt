@@ -6,6 +6,7 @@ import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +28,8 @@ import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.data.*
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.jetsetslow.omniterm.R
 
 // Infra sub-tab indices, named because two of them are referenced from outside the tab row itself:
@@ -114,25 +117,25 @@ fun InfraScreen(viewModel: AppViewModel) {
                 selected = viewModel.infraSection == INFRA_SECTION_ANSIBLE,
                 onClick = { viewModel.infraSection = INFRA_SECTION_ANSIBLE },
                 label = { Text(stringResource(R.string.infra_section_ansible)) },
-                modifier = Modifier.testTag("infra.section.ansible"),
+                modifier = Modifier.testTag("infra.section.ansible").heightIn(min = 48.dp),
             )
             FilterChip(
                 selected = viewModel.infraSection == INFRA_SECTION_CONTAINERS,
                 onClick = { viewModel.infraSection = INFRA_SECTION_CONTAINERS },
                 label = { Text(stringResource(R.string.infra_section_containers)) },
-                modifier = Modifier.testTag("infra.section.containers"),
+                modifier = Modifier.testTag("infra.section.containers").heightIn(min = 48.dp),
             )
             FilterChip(
                 selected = viewModel.infraSection == INFRA_SECTION_KUBERNETES,
                 onClick = { viewModel.infraSection = INFRA_SECTION_KUBERNETES },
                 label = { Text(stringResource(R.string.kubernetes)) },
-                modifier = Modifier.testTag("infra.section.kubernetes"),
+                modifier = Modifier.testTag("infra.section.kubernetes").heightIn(min = 48.dp),
             )
             FilterChip(
                 selected = viewModel.infraSection == INFRA_SECTION_TERRAFORM,
                 onClick = { viewModel.infraSection = INFRA_SECTION_TERRAFORM },
                 label = { Text(stringResource(R.string.infra_section_terraform)) },
-                modifier = Modifier.testTag("infra.section.terraform"),
+                modifier = Modifier.testTag("infra.section.terraform").heightIn(min = 48.dp),
             )
         }
         val pages = rememberSubtabPages(viewModel.activeInfraTab, INFRA_TAB_COUNT) { viewModel.activeInfraTab = it }
@@ -326,10 +329,9 @@ private fun RuntimeTag(runtime: String) {
 @Composable
 private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) {
     val scope = rememberSafeCoroutineScope("InfraScreen")
-    var pendingDown by remember { mutableStateOf<StackSummary?>(null) }
-    var pendingDownRemoveOrphans by remember { mutableStateOf(false) }
-    var scaleTarget by remember { mutableStateOf<ScaleTarget?>(null) }
-    var portsTarget by remember { mutableStateOf<StackSummary?>(null) }
+    // The DOWN/Scale/Ports dialog targets are VM-held with their host captured at open
+    // (viewModel.pendingStackDown & friends): rotation keeps them, and a host switch
+    // mid-dialog confirms against the captured host, whose guard then refuses.
     var editBuilderError by remember { mutableStateOf<String?>(null) }
     val copyToClipboard = rememberClipboardCopy()
     val confirm = rememberConfirm()
@@ -457,7 +459,8 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                     modifier = Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .background(OmniTheme.status.warn.copy(alpha = 0.12f))
-                        .clickable { viewModel.activeInfraTab = 2 }
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button) { viewModel.activeInfraTab = 2 }
                         .padding(12.dp)
                         .testTag("stacks.imageUpdates"),
                 )
@@ -497,7 +500,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                         name = stack.name,
                         runtime = stack.runtime,
                         iconTint = OmniTheme.status.info,
-                        folder = if (canCompose) stack.workingDir else "No compose metadata for stack actions",
+                        folder = if (canCompose) stack.workingDir else stringResource(R.string.no_compose_metadata_for_stack_actions),
                         state = "${stack.running}/${stack.total}",
                         stateColor = if (stack.running == stack.total) OmniTheme.status.ok else OmniTheme.status.error,
                         stateLabel = stringResource(R.string.running),
@@ -520,7 +523,14 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                             // one (an Update killed by a stray Logs tap), so every streaming
                             // button disables while a stream or a deploy runs.
                             enabled = !streamsBlocked,
-                            onAction = { action -> viewModel.dockerStackAction(stack.name, stack.workingDir, stack.configFiles, action, runtime = stack.runtime, expectedServerId = host) },
+                            onAction = { action ->
+                                viewModel.dockerStackAction(
+                                    stack.name, stack.workingDir, stack.configFiles, action,
+                                    runtime = stack.runtime,
+                                    profiles = viewModel.cachedStackProfiles(host, stack.runtime, stack.name, stack.configFiles) ?: emptyList(),
+                                    expectedServerId = host,
+                                )
+                            },
                         )
                         StackActionRow(
                             stack = stack,
@@ -531,27 +541,43 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                                 // changes the host warns first. DOWN is the single exemption because
                                 // its dialog also carries the remove-orphans choice.
                                 if (action == STACK_ACTION_WITH_ITS_OWN_DIALOG) {
-                                    pendingDownRemoveOrphans = false
-                                    pendingDown = stack
+                                    viewModel.beginStackDown(stack.name, stack.workingDir, stack.configFiles, stack.runtime, host)
                                 } else {
                                     val run = {
                                         viewModel.dockerStackAction(
-                                            stack.name, stack.workingDir, stack.configFiles, action, runtime = stack.runtime, expectedServerId = host,
+                                            stack.name, stack.workingDir, stack.configFiles, action,
+                                            runtime = stack.runtime,
+                                            profiles = viewModel.cachedStackProfiles(host, stack.runtime, stack.name, stack.configFiles) ?: emptyList(),
+                                            expectedServerId = host,
                                         )
                                     }
                                     val warning = stackActionConfirm(action, stack.name, stack.workingDir)
                                     if (warning == null) run()
-                                    else confirm.ask(warning.title, warning.message, confirmLabel = warning.confirmLabel) { run() }
+                                    else confirm.ask(
+                                        confirm.str(warning.titleRes, stack.name),
+                                        confirm.str(
+                                            warning.messageRes,
+                                            if (warning.messageUsesWorkingDir) stack.workingDir else stack.name,
+                                        ),
+                                        confirmLabel = confirm.str(warning.confirmRes),
+                                    ) { run() }
                                 }
                             },
                         )
                         }
                     }
-                    StackHealthSummary(stack, onPortsClick = { portsTarget = stack })
+                    StackHealthSummary(stack, onPortsClick = {
+                        viewModel.beginStackPorts(
+                            stack.name, host,
+                            stack.portDetails.map { AppViewModel.PendingStackPortRow(it.service, it.container, it.ports) },
+                        )
+                    })
                     if (stack.services.isNotEmpty()) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable { viewModel.expandedStacks.toggle(host, expandedKey) }.padding(vertical = 2.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .clickable(role = Role.Button) { viewModel.expandedStacks.toggle(host, expandedKey) }
+                                .padding(vertical = 2.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -589,7 +615,10 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                             ) {
                                 stack.services.forEach { service ->
                                     StackServiceCard(viewModel, stack, service, canCompose, host, confirm, containerConfirm) {
-                                        scaleTarget = ScaleTarget(stack, service, host)
+                                        viewModel.beginStackScale(
+                                            stack.name, stack.workingDir, stack.configFiles, service.name,
+                                            stack.runtime, host, service.running,
+                                        )
                                     }
                                 }
                             }
@@ -604,7 +633,10 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                 uniqueItems(stack.services, key = { "${stack.runtime}:${stack.name}:${it.name}" }) { service ->
                     Box(Modifier.fillMaxWidth().padding(start = 12.dp)) {
                         StackServiceCard(viewModel, stack, service, canCompose, host, confirm, containerConfirm) {
-                            scaleTarget = ScaleTarget(stack, service, host)
+                            viewModel.beginStackScale(
+                                stack.name, stack.workingDir, stack.configFiles, service.name,
+                                stack.runtime, host, service.running,
+                            )
                         }
                     }
                 }
@@ -654,21 +686,33 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     }
 
     // Stack action output streams into the global ActionStreamDialog (mounted in AppCoreScaffold).
-    pendingDown?.let { stack ->
+    // The dialog targets are the ViewModel's, captured with their host at open: the checkbox
+    // state is keyed by that host+stack (remember(hostId)), and confirming runs against the
+    // captured host — the verb's guard refuses if the selection moved on meanwhile.
+    viewModel.pendingStackDown?.let { pending ->
+        var pendingDownRemoveOrphans by remember(pending.serverId, pending.project) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { pendingDown = null },
+            onDismissRequest = { viewModel.cancelStackDown() },
             title = { Text(stringResource(R.string.run_compose_down)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        stringResource(R.string.this_will_stop_and_remove_the, stack.name),
+                        stringResource(R.string.this_will_stop_and_remove_the, pending.project),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable { pendingDownRemoveOrphans = !pendingDownRemoveOrphans },
+                        modifier = Modifier.toggleable(
+                            value = pendingDownRemoveOrphans,
+                            role = Role.Checkbox,
+                            onValueChange = { pendingDownRemoveOrphans = it },
+                        ),
                     ) {
-                        Checkbox(checked = pendingDownRemoveOrphans, onCheckedChange = { pendingDownRemoveOrphans = it })
+                        Checkbox(
+                            checked = pendingDownRemoveOrphans,
+                            onCheckedChange = null,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
                         Spacer(Modifier.width(4.dp))
                         Column {
                             Text(stringResource(R.string.remove_orphans), fontFamily = OmniFonts.mono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -683,23 +727,20 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
             confirmButton = {
                 TextButton(
                     enabled = !streamsBlocked,
-                    onClick = {
-                        viewModel.dockerStackAction(stack.name, stack.workingDir, stack.configFiles, "down", removeOrphans = pendingDownRemoveOrphans, runtime = stack.runtime, expectedServerId = host)
-                        pendingDown = null
-                    }
+                    onClick = { viewModel.confirmStackDown(pendingDownRemoveOrphans) },
                 ) { Text(stringResource(R.string.down), color = OmniTheme.status.error) }
             },
-            dismissButton = { TextButton(onClick = { pendingDown = null }) { Text(stringResource(R.string.cancel)) } },
+            dismissButton = { TextButton(onClick = { viewModel.cancelStackDown() }) { Text(stringResource(R.string.cancel)) } },
         )
     }
-    scaleTarget?.let { target ->
-        var replicas by remember(target) { mutableStateOf(target.service.running.coerceAtLeast(1).toString()) }
+    viewModel.pendingStackScale?.let { target ->
+        var replicas by remember(target) { mutableStateOf(target.running.coerceAtLeast(1).toString()) }
         // Scaling to 0 is a legitimate way to stop a service, so the floor is 0. An empty field used
         // to silently re-send the current count, making Scale look like it did nothing.
         val replicasError = countError(replicas, min = 0, max = 999)
         AlertDialog(
-            onDismissRequest = { scaleTarget = null },
-            title = { Text(stringResource(R.string.scale_2, target.service.name)) },
+            onDismissRequest = { viewModel.cancelStackScale() },
+            title = { Text(stringResource(R.string.scale_2, target.service)) },
             text = {
                 OutlinedTextField(
                     value = replicas,
@@ -716,33 +757,24 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                 TextButton(
                     enabled = replicasError == null && !streamsBlocked,
                     onClick = {
-                        viewModel.dockerStackServiceAction(
-                            target.stack.name,
-                            target.stack.workingDir,
-                            target.stack.configFiles,
-                            target.service.name,
-                            "scale",
-                            replicas.trim().toIntOrNull() ?: return@TextButton,
-                            runtime = target.stack.runtime,
-                            expectedServerId = target.serverId,
-                        )
-                        scaleTarget = null
+                        val count = replicas.trim().toIntOrNull() ?: return@TextButton
+                        viewModel.confirmStackScale(count)
                     }
                 ) { Text(stringResource(R.string.scale)) }
             },
-            dismissButton = { TextButton(onClick = { scaleTarget = null }) { Text(stringResource(R.string.cancel)) } },
+            dismissButton = { TextButton(onClick = { viewModel.cancelStackScale() }) { Text(stringResource(R.string.cancel)) } },
         )
     }
-    portsTarget?.let { stack ->
+    viewModel.pendingStackPorts?.let { ports ->
         AlertDialog(
-            onDismissRequest = { portsTarget = null },
-            title = { Text(stringResource(R.string.ports, stack.name)) },
+            onDismissRequest = { viewModel.cancelStackPorts() },
+            title = { Text(stringResource(R.string.ports, ports.project)) },
             text = {
-                if (stack.portDetails.isEmpty()) {
+                if (ports.rows.isEmpty()) {
                     Text(stringResource(R.string.no_published_ports_were_reported_for), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        stack.portDetails.forEach { detail ->
+                        ports.rows.forEach { detail ->
                             Column {
                                 Text("${detail.service} · ${detail.container}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 Text(detail.ports, fontFamily = OmniFonts.mono, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -751,7 +783,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { portsTarget = null }) { Text(stringResource(R.string.close)) } },
+            confirmButton = { TextButton(onClick = { viewModel.cancelStackPorts() }) { Text(stringResource(R.string.close)) } },
         )
     }
 }
@@ -760,7 +792,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
 @Composable
 private fun StackActionRow(
     stack: StackSummary,
-    actions: List<Pair<String, String>>,
+    actions: List<Pair<String, Int>>,
     onAction: (String) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
@@ -770,9 +802,9 @@ private fun StackActionRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        actions.forEach { (action, label) ->
+        actions.forEach { (action, labelRes) ->
             OmniActionButton(
-                label = label,
+                label = stringResource(labelRes),
                 enabled = enabled,
                 onClick = { onAction(action) },
                 containerColor = when (action) {
@@ -790,9 +822,13 @@ private fun StackActionRow(
 @Composable
 private fun StackHealthSummary(stack: StackSummary, onPortsClick: () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        MetricBar("${stack.unhealthy}", "Unhealthy", modifier = Modifier.weight(1f), color = if (stack.unhealthy > 0) OmniTheme.status.error else OmniTheme.status.ok)
-        MetricBar("${stack.restartCount}", "Restarts", modifier = Modifier.weight(1f), color = if (stack.restartCount > 0) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant)
-        MetricBar("${stack.exposedPorts}", "Ports", modifier = Modifier.weight(1f).clickable { onPortsClick() }, color = OmniTheme.status.info)
+        MetricBar("${stack.unhealthy}", stringResource(R.string.metric_unhealthy), modifier = Modifier.weight(1f), color = if (stack.unhealthy > 0) OmniTheme.status.error else OmniTheme.status.ok)
+        MetricBar("${stack.restartCount}", stringResource(R.string.metric_restarts), modifier = Modifier.weight(1f), color = if (stack.restartCount > 0) OmniTheme.status.warn else MaterialTheme.colorScheme.onSurfaceVariant)
+        MetricBar(
+            "${stack.exposedPorts}", stringResource(R.string.metric_ports),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button) { onPortsClick() },
+            color = OmniTheme.status.info,
+        )
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 stack.oldestCreatedAt.take(10).ifBlank { "—" },
@@ -879,6 +915,7 @@ private fun StackServiceCard(
                     service.name,
                     if (follow) "followLogs" else "serviceLogs",
                     runtime = stack.runtime,
+                    profiles = viewModel.cachedStackProfiles(expectedServerId, stack.runtime, stack.name, stack.configFiles) ?: emptyList(),
                     expectedServerId = expectedServerId,
                 )
             },
@@ -995,8 +1032,6 @@ private data class StackService(
 
 private data class StackContainer(val id: String, val name: String, val status: String, val ports: String)
 private data class ContainerPortDetail(val container: String, val service: String, val ports: String)
-private data class ScaleTarget(val stack: StackSummary, val service: StackService, val serverId: Int? = null)
-
 /**
  * The top of the images and volumes lists: multi-select, remove the picked ones, prune the unused
  * ones. Both removals ask first.

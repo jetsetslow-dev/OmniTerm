@@ -279,16 +279,13 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
     val quickScripts by viewModel.quickScripts.collectAsStateWithLifecycle()
-    var confirmClearOutputs by remember { mutableStateOf(false) }
-    var showRunHistory by remember { mutableStateOf(false) }
-    var showPush by remember { mutableStateOf(false) }
-    // The push's targets, frozen when its dialog opens (the tap that counts them): the dialog's
-    // count and the confirmation both use this list, never a re-resolved one.
-    var pushSnapshot by remember { mutableStateOf<List<ServerEntity>>(emptyList()) }
+    // The push dialog (+ its frozen target snapshot), the run-history dialog and the
+    // clear-outputs confirm are VM-held (fleetPushDialogOpen/fleetRunHistoryOpen/
+    // confirmClearBroadcastOutputs): rotation rebuilds Broadcast around them.
     // A run's notification, or a token's use, opens it in the history.
-    SafeLaunchedEffect(viewModel.openFleetRunKey) { if (viewModel.openFleetRunKey != null) showRunHistory = true }
-    var showPresetPicker by remember { mutableStateOf(false) }
-    var showPresetEditor by remember { mutableStateOf(false) }
+    SafeLaunchedEffect(viewModel.openFleetRunKey) { if (viewModel.openFleetRunKey != null) viewModel.openFleetRunHistory() }
+    var showPresetPicker by rememberSaveable { mutableStateOf(false) }
+    var showPresetEditor by rememberSaveable { mutableStateOf(false) }
     val commandPresets = quickScripts
         .filter { it.availableForFleet }
         .sortedWith(compareBy<QuickScriptEntity> { it.sortOrder }.thenBy { it.name.lowercase() })
@@ -682,17 +679,16 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             Text(stringResource(R.string.fleet_push_button))
         }
     }
-    if (showPush) {
+    if (viewModel.fleetPushDialogOpen) {
         FleetPushDialog(
             viewModel = viewModel,
-            targetCount = pushSnapshot.size,
+            targetCount = viewModel.fleetPushSnapshot.size,
             onPush = {
                 val push = viewModel.fleetPushPick?.copy(destination = viewModel.fleetPushDestination.trim().ifEmpty { "~/" })
-                if (push != null && pushSnapshot.isNotEmpty()) confirmPush(push, pushSnapshot)
+                if (push != null && viewModel.fleetPushSnapshot.isNotEmpty()) confirmPush(push, viewModel.fleetPushSnapshot)
             },
             onDismiss = {
-                showPush = false
-                pushSnapshot = emptyList()
+                viewModel.closeFleetPushDialog()
                 viewModel.clearFleetPushPick()
             },
         )
@@ -900,40 +896,37 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
         )
     }
 
-    if (showRunHistory) {
+    if (viewModel.fleetRunHistoryOpen) {
         FleetRunHistoryDialog(
             viewModel,
             allHosts,
-            onDismiss = { showRunHistory = false },
+            onDismiss = { viewModel.closeFleetRunHistory() },
             onRetry = { run, ids ->
-                showRunHistory = false
+                viewModel.closeFleetRunHistory()
                 confirmHistoryRetry(run, ids)
             },
         )
     }
 
-    if (confirmClearOutputs) {
+    if (viewModel.confirmClearBroadcastOutputs) {
         AlertDialog(
-            onDismissRequest = { confirmClearOutputs = false },
+            onDismissRequest = { viewModel.cancelClearBroadcastOutputs() },
             title = { Text(stringResource(R.string.clear_broadcast_output)) },
             text = { Text(stringResource(R.string.this_clears_the_visible_fleet_broadcast)) },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        viewModel.clearBroadcastOutputs()
-                        confirmClearOutputs = false
-                    }
+                    onClick = { viewModel.confirmClearBroadcastOutputs() },
                 ) { Text(stringResource(R.string.clear), color = OmniTheme.status.error) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClearOutputs = false }) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = { viewModel.cancelClearBroadcastOutputs() }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }
 }
 
 /** A Run waiting for its `{{placeholder}}` values: the hosts it runs on, those it leaves out, and its history source. */
-private data class BroadcastParamsRequest(
+data class BroadcastParamsRequest(
     val targets: List<ServerEntity>,
     val mismatched: List<ServerEntity>,
     val source: String,

@@ -2262,6 +2262,33 @@ class AppViewModel @JvmOverloads constructor(
     var automationOutput by mutableStateOf("")
         private set
 
+    // The run's chunks buffer here and publish to [automationOutput] at most every
+    // BROADCAST_PUBLISH_MS (the Fleet broadcast pattern, [CoalescedOutputBuffer]): a verbose
+    // terraform/ansible run otherwise published snapshot state per chunk.
+    private val automationBuffer = CoalescedOutputBuffer(maxChars = 200_000)
+    private var automationFlushJob: Job? = null
+
+    /** The in-flight automation run's job, so deleting its control host can stop it. */
+    private var automationRunJob: Job? = null
+
+    /** Publishes the automation buffer now (no-op when nothing is waiting). */
+    private fun publishAutomationBuffer() {
+        automationBuffer.takeForPublish()?.let { automationOutput = it }
+    }
+
+    /** Flushes the automation buffer to [automationOutput], dirty or not. */
+    private fun flushAutomationBuffer() {
+        automationOutput = automationBuffer.takeForPublish() ?: automationBuffer.currentText()
+    }
+
+    /** Sets both the buffer and the published output (a run's start, or its transport's final text). */
+    private fun replaceAutomationOutput(text: String) {
+        automationFlushJob?.cancel()
+        automationFlushJob = null
+        automationBuffer.replaceWith(text)
+        automationOutput = text
+    }
+
     /**
      * Whether the run-output dialog is up. It lives here, not in the screens, so the
      * dialog survives rotation and section switches (both unmount the screen's own
@@ -3246,6 +3273,192 @@ class AppViewModel @JvmOverloads constructor(
         val key = composeDeploySlotKey(serverId, filePath, project)
         val slot = composeDeploySlots[key] ?: return
         if (slot.running) composeDeploySlots[key] = slot.copy(running = false)
+    }
+
+    // ── Stack profiles ──
+    // A service under `profiles:` acts only when its profile is named, so every stack verb
+    // resolves the stack's profiles host-side (`compose config --profiles` under the same
+    // flags) once and caches them per host+runtime+project+config files; a deploy (which can
+    // change the file's profiles) invalidates the entries for its project.
+    private val stackProfilesCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+    private fun stackProfilesKey(serverId: Int, runtime: String, project: String, configFiles: String): String =
+        "$serverId\n$runtime\n$project\n$configFiles"
+
+    /** The cached profiles for one stack, or null when none were resolved yet (a verb resolves then). */
+    fun cachedStackProfiles(serverId: Int?, runtime: String, project: String, configFiles: String): List<String>? =
+        serverId?.let { stackProfilesCache[stackProfilesKey(it, runtime, project, configFiles)] }
+
+    /** Drops every cached profile set for [project] on [serverId] (called when a deploy lands). */
+    private fun invalidateStackProfiles(serverId: Int, project: String) {
+        stackProfilesCache.keys.removeAll { it.startsWith("$serverId\n") && it.split('\n').getOrNull(2) == project }
+    }
+
+    /**
+     * [srv]'s profiles for one stack: cached, or asked of the host once. Null (with the refusal
+     * already shown) when [expectedServerId] is no longer the selected host — the verb must not
+     * run on the newly selected host. A host that cannot be asked yields no profiles this once
+     * (nothing cached), so the verb runs unprofiled and its own output says what failed.
+     */
+    private suspend fun resolveStackProfiles(
+        srv: ServerEntity,
+        runtime: String,
+        project: String,
+        workingDir: String,
+        configFiles: String,
+        expectedServerId: Int?,
+    ): List<String>? {
+        val key = stackProfilesKey(srv.id, runtime, project, configFiles)
+        stackProfilesCache[key]?.let { return it }
+        val out = runCatching {
+            executeSshCommand(srv, RemoteCommands.composeProfiles(project, workingDir, configFiles, runtime))
+        }.getOrDefault("")
+        if (expectedServerId != null && selectedServer?.id != expectedServerId) {
+            showActionMessage("$project", getApplication<Application>().getString(R.string.action_skipped_host_changed), cancelRunningStream = false)
+            return null
+        }
+        if (out.startsWith("SSH Error")) return emptyList()
+        val profiles = RemoteCommands.parseComposeProfiles(out)
+        stackProfilesCache[key] = profiles
+        return profiles
+    }
+
+    // ── Persisted deploy intent (process death) ──
+    // A deploy in flight when the process dies leaves this tiny record behind; on the next
+    // launch it is consumed, read back once, and shown as unconfirmed (see the Builder).
+    internal val DEPLOY_INTENT_SETTING = "compose_deploy_intent"
+
+    /** Note shown after a relaunch found a deploy intent: the read-back could not confirm its end. */
+    var unconfirmedDeployNote by mutableStateOf<String?>(null)
+        private set
+
+    fun dismissUnconfirmedDeployNote() {
+        unconfirmedDeployNote = null
+    }
+
+    internal fun encodeDeployIntent(serverId: Int, filePath: String, project: String, startedAt: Long): String =
+        org.json.JSONObject()
+            .put("host", serverId).put("file", filePath).put("project", project).put("at", startedAt)
+            .toString()
+
+    internal data class DeployIntent(val serverId: Int, val filePath: String, val project: String, val startedAt: Long)
+
+    internal fun decodeDeployIntent(raw: String?): DeployIntent? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            val o = org.json.JSONObject(raw)
+            DeployIntent(o.getInt("host"), o.optString("file"), o.optString("project"), o.optLong("at"))
+        }.getOrNull()
+    }
+
+    /**
+     * The relaunch half of [DEPLOY_INTENT_SETTING]: consume a leftover intent, read the project
+     * back once, and say plainly that the deploy was never confirmed. Runs at startup beside
+     * [reconcileInterruptedFleetRuns]; every failure is swallowed into the note, never a crash.
+     */
+    internal suspend fun checkPersistedDeployIntent() {
+        val intent = decodeDeployIntent(runCatching { repository.getSetting(DEPLOY_INTENT_SETTING) }.getOrNull()) ?: return
+        runCatching { repository.deleteSetting(DEPLOY_INTENT_SETTING) }
+        val srv = runCatching { repository.getServerById(intent.serverId) }.getOrNull()
+        val app = getApplication<Application>()
+        val note = if (srv == null) {
+            app.getString(R.string.deploy_intent_host_gone, intent.project, intent.filePath)
+        } else {
+            val psOut = runCatching { executeSshCommand(srv, RemoteCommands.DOCKER_PS) }.getOrDefault("")
+            val running = !psOut.startsWith("SSH Error") &&
+                RemoteParsers.parseDockerPs(psOut).any { it.group == intent.project }
+            if (running) {
+                app.getString(R.string.deploy_intent_running, intent.project, srv.name)
+            } else {
+                app.getString(R.string.deploy_intent_unconfirmed, intent.project, srv.name)
+            }
+        }
+        withContext(Dispatchers.Main) {
+            unconfirmedDeployNote = note
+            recordComposeDeployResult(intent.serverId, false to note, intent.filePath, intent.project)
+        }
+    }
+
+    // ── VM-held Infra dialog targets ──
+    // The DOWN, Scale and Ports dialogs' targets, captured with their host when the dialog
+    // opens (following the pendingAnsibleDelete pattern): rotating or switching sections
+    // rebuilds the screen around them instead of losing them, and a host switch mid-dialog
+    // confirms against the captured host — the verbs' own guards then refuse (nothing runs
+    // on the newly selected host) rather than acting on whatever list recomposed under it.
+    data class PendingStackDown(
+        val project: String,
+        val workingDir: String,
+        val configFiles: String,
+        val runtime: String,
+        val serverId: Int?,
+    )
+
+    var pendingStackDown by mutableStateOf<PendingStackDown?>(null); private set
+
+    fun beginStackDown(project: String, workingDir: String, configFiles: String, runtime: String, serverId: Int?) {
+        pendingStackDown = PendingStackDown(project, workingDir, configFiles, runtime, serverId)
+    }
+
+    fun cancelStackDown() {
+        pendingStackDown = null
+    }
+
+    fun confirmStackDown(removeOrphans: Boolean) {
+        val pending = pendingStackDown ?: return
+        pendingStackDown = null
+        dockerStackAction(
+            pending.project, pending.workingDir, pending.configFiles, "down",
+            removeOrphans = removeOrphans, runtime = pending.runtime, expectedServerId = pending.serverId,
+        )
+    }
+
+    data class PendingStackScale(
+        val project: String,
+        val workingDir: String,
+        val configFiles: String,
+        val service: String,
+        val runtime: String,
+        val serverId: Int?,
+        val running: Int,
+    )
+
+    var pendingStackScale by mutableStateOf<PendingStackScale?>(null); private set
+
+    fun beginStackScale(
+        project: String, workingDir: String, configFiles: String, service: String,
+        runtime: String, serverId: Int?, running: Int,
+    ) {
+        pendingStackScale = PendingStackScale(project, workingDir, configFiles, service, runtime, serverId, running)
+    }
+
+    fun cancelStackScale() {
+        pendingStackScale = null
+    }
+
+    fun confirmStackScale(replicas: Int) {
+        val pending = pendingStackScale ?: return
+        pendingStackScale = null
+        dockerStackServiceAction(
+            pending.project, pending.workingDir, pending.configFiles, pending.service, "scale",
+            replicas = replicas, runtime = pending.runtime,
+            profiles = cachedStackProfiles(pending.serverId, pending.runtime, pending.project, pending.configFiles) ?: emptyList(),
+            expectedServerId = pending.serverId,
+        )
+    }
+
+    /** One published port row of [PendingStackPorts]: its service, its container and its ports text. */
+    data class PendingStackPortRow(val service: String, val container: String, val ports: String)
+
+    data class PendingStackPorts(val project: String, val serverId: Int?, val rows: List<PendingStackPortRow>)
+
+    var pendingStackPorts by mutableStateOf<PendingStackPorts?>(null); private set
+
+    fun beginStackPorts(project: String, serverId: Int?, rows: List<PendingStackPortRow>) {
+        pendingStackPorts = PendingStackPorts(project, serverId, rows)
+    }
+
+    fun cancelStackPorts() {
+        pendingStackPorts = null
     }
 
     fun updateComposeDraft(
@@ -14067,6 +14280,43 @@ class AppViewModel @JvmOverloads constructor(
     var pendingAnsibleDelete by mutableStateOf<AnsiblePlaybookEntity?>(null); private set
     var ansibleDeleteError by mutableStateOf<String?>(null); private set
 
+    // Run/apply confirms, VM-held like the delete confirms beside them: rotation (or leaving
+    // the section) rebuilds the screen around the pending confirm instead of losing it.
+    /** A playbook run awaiting its credentials-warning confirm, and whether it is a check-mode run. */
+    data class PendingAnsibleRun(val playbook: AnsiblePlaybookEntity, val checkMode: Boolean)
+
+    var pendingAnsibleRunConfirm by mutableStateOf<PendingAnsibleRun?>(null); private set
+
+    fun beginAnsibleRunConfirm(playbook: AnsiblePlaybookEntity, checkMode: Boolean) {
+        pendingAnsibleRunConfirm = PendingAnsibleRun(playbook, checkMode)
+    }
+
+    fun cancelAnsibleRunConfirm() {
+        pendingAnsibleRunConfirm = null
+    }
+
+    fun confirmAnsibleRunConfirm() {
+        val pending = pendingAnsibleRunConfirm ?: return
+        pendingAnsibleRunConfirm = null
+        runAnsiblePlaybookNow(pending.playbook.id, pending.checkMode)
+    }
+
+    var pendingTerraformApplyConfirm by mutableStateOf<TerraformConfigEntity?>(null); private set
+
+    fun beginTerraformApplyConfirm(config: TerraformConfigEntity) {
+        pendingTerraformApplyConfirm = config
+    }
+
+    fun cancelTerraformApplyConfirm() {
+        pendingTerraformApplyConfirm = null
+    }
+
+    fun confirmTerraformApplyConfirm() {
+        val config = pendingTerraformApplyConfirm ?: return
+        pendingTerraformApplyConfirm = null
+        applyTerraformNow(config.id)
+    }
+
     fun beginAnsibleDelete(playbook: AnsiblePlaybookEntity) {
         ansibleDeleteError = null
         pendingAnsibleDelete = playbook
@@ -15711,9 +15961,19 @@ class AppViewModel @JvmOverloads constructor(
             recordComposeDeployResult(srv.id, false to msg, composeFilePath, project)
             return onResult(false, msg)
         }
+        // Backstop for the Builder's disabled button: one deploy at a time anywhere, any
+        // host or file (the in-flight set below only ever knew one file at a time). The
+        // refusal is recorded into the attempted stack's own slot, so it shows there.
+        if (composeDeployRunning) {
+            val msg = "Another deploy is already running. Wait for it to finish before deploying."
+            recordComposeDeployResult(srv.id, false to msg, composeFilePath, project)
+            return onResult(false, msg)
+        }
         val deployKey = "${srv.id}:$composeFilePath"
         if (!composeDeployInFlight.add(deployKey)) {
-            return onResult(false, "A deploy to $composeFilePath is already running. Wait for it to finish.")
+            val msg = "A deploy to $composeFilePath is already running. Wait for it to finish."
+            recordComposeDeployResult(srv.id, false to msg, composeFilePath, project)
+            return onResult(false, msg)
         }
         setComposeDeployRunning(srv.id, composeFilePath, project)
         safeScope.launch {
@@ -21650,6 +21910,104 @@ class AppViewModel @JvmOverloads constructor(
         openFleetRunKey = null
     }
 
+    // ── VM-held Fleet dialog state ──
+    // Broadcast's push dialog (and the targets frozen when it opened), its placeholder-values
+    // request, the run-history dialog and its open run, and the history's clear/delete
+    // confirms — held here (the pendingAnsibleDelete pattern) so rotation or leaving the tab
+    // rebuilds Broadcast around them instead of losing a dialog mid-flow.
+    var fleetPushDialogOpen by mutableStateOf(false); private set
+
+    /** The push dialog's targets, frozen when it opens: its count and confirmation list exactly these. */
+    var fleetPushSnapshot by mutableStateOf<List<ServerEntity>>(emptyList()); private set
+
+    fun openFleetPushDialog(snapshot: List<ServerEntity>) {
+        fleetPushSnapshot = snapshot
+        fleetPushDialogOpen = true
+    }
+
+    fun closeFleetPushDialog() {
+        fleetPushDialogOpen = false
+        fleetPushSnapshot = emptyList()
+    }
+
+    /** A Run waiting for its `{{placeholder}}` values (see FleetScreen's params dialog). */
+    var broadcastParamsRequest by mutableStateOf<BroadcastParamsRequest?>(null); private set
+
+    fun beginBroadcastParams(request: BroadcastParamsRequest) {
+        broadcastParamsRequest = request
+    }
+
+    fun cancelBroadcastParams() {
+        broadcastParamsRequest = null
+    }
+
+    var fleetRunHistoryOpen by mutableStateOf(false); private set
+
+    fun openFleetRunHistory() {
+        fleetRunHistoryOpen = true
+    }
+
+    fun closeFleetRunHistory() {
+        fleetRunHistoryOpen = false
+        fleetHistoryOpenRunId = null
+    }
+
+    /** The run open in the history dialog, by run id (null: the list). */
+    var fleetHistoryOpenRunId by mutableStateOf<Int?>(null); private set
+
+    fun openFleetHistoryRun(runId: Int?) {
+        fleetHistoryOpenRunId = runId
+    }
+
+    /** Broadcast's own clear-outputs confirm (distinct from the history's clear below). */
+    var confirmClearBroadcastOutputs by mutableStateOf(false); private set
+
+    fun beginClearBroadcastOutputs() {
+        confirmClearBroadcastOutputs = true
+    }
+
+    fun cancelClearBroadcastOutputs() {
+        confirmClearBroadcastOutputs = false
+    }
+
+    fun confirmClearBroadcastOutputs() {
+        confirmClearBroadcastOutputs = false
+        clearBroadcastOutputs()
+    }
+
+    var pendingFleetHistoryClear by mutableStateOf(false); private set
+
+    fun beginFleetHistoryClear() {
+        pendingFleetHistoryClear = true
+    }
+
+    fun cancelFleetHistoryClear() {
+        pendingFleetHistoryClear = false
+    }
+
+    fun confirmFleetHistoryClear() {
+        pendingFleetHistoryClear = false
+        clearFleetRunHistory()
+    }
+
+    /** A history run awaiting its delete confirm, by run id. */
+    var pendingFleetRunDeleteId by mutableStateOf<Int?>(null); private set
+
+    fun beginFleetRunDelete(runId: Int) {
+        pendingFleetRunDeleteId = runId
+    }
+
+    fun cancelFleetRunDelete() {
+        pendingFleetRunDeleteId = null
+    }
+
+    fun confirmFleetRunDelete() {
+        val runId = pendingFleetRunDeleteId ?: return
+        pendingFleetRunDeleteId = null
+        fleetHistoryOpenRunId = null
+        deleteFleetRun(runId)
+    }
+
     fun deleteFleetRun(runId: Int) {
         safeScope.launch { repository.deleteFleetRun(runId) }
     }
@@ -21793,16 +22151,13 @@ class AppViewModel @JvmOverloads constructor(
     /** The run each card belongs to: a retry takes over the cards it runs again. */
     private val broadcastCardRun = mutableMapOf<Int, String>()
     /**
-     * Each host's broadcast output while it streams, appended to in place (not by copying the
-     * card's string per chunk) and published to the card at most every [BROADCAST_PUBLISH_MS];
-     * a trailing publish is scheduled so the last chunk still lands without another chunk.
-     * Main-confined, like every other write to [broadcastResults].
+     * Each host's broadcast output while it streams, buffered in a [CoalescedOutputBuffer]
+     * (appended in place, published to the card at most every [BROADCAST_PUBLISH_MS], with a
+     * trailing publish so the last chunk still lands without another chunk). The same buffer
+     * backs the action panel and automation output. Main-confined, like every other write
+     * to [broadcastResults].
      */
-    private val broadcastBuilders = mutableMapOf<Int, StringBuilder>()
-    /** Hosts whose buffered output has chunks its card has not shown yet. */
-    private val broadcastBuilderDirty = mutableSetOf<Int>()
-    private val broadcastBuilderTruncated = mutableMapOf<Int, Boolean>()
-    private val broadcastLastPublishAt = mutableMapOf<Int, Long>()
+    private val broadcastBuilders = mutableMapOf<Int, CoalescedOutputBuffer>()
     private val broadcastFlushJobs = mutableMapOf<Int, Job>()
     /** Hosts the app runs or follows again on their own, after the broadcast itself ended. */
     private val broadcastHostJobs = mutableMapOf<Int, Job>()
@@ -22447,15 +22802,9 @@ class AppViewModel @JvmOverloads constructor(
     private suspend fun appendBroadcastChunk(serverId: Int, chunk: String) {
         withContext(Dispatchers.Main.immediate) {
             if (broadcastResults.none { it.serverId == serverId }) return@withContext
-            val builder = broadcastBuilders.getOrPut(serverId) { StringBuilder() }
-            builder.append(chunk)
-            broadcastBuilderDirty.add(serverId)
-            if (builder.length > BROADCAST_OUTPUT_MAX_CHARS) {
-                builder.delete(0, builder.length - BROADCAST_OUTPUT_MAX_CHARS)
-                broadcastBuilderTruncated[serverId] = true
-            }
-            val now = System.currentTimeMillis()
-            if (now - (broadcastLastPublishAt[serverId] ?: 0L) >= BROADCAST_PUBLISH_MS) {
+            val buffer = broadcastBuilders.getOrPut(serverId) { CoalescedOutputBuffer(BROADCAST_OUTPUT_MAX_CHARS) }
+            val publishNow = buffer.append(chunk)
+            if (publishNow) {
                 publishBroadcastBuilder(serverId)
             } else if (broadcastFlushJobs[serverId]?.isActive != true) {
                 // Trailing publish: the last chunk of a burst lands even if no chunk follows.
@@ -22499,10 +22848,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Starts [serverId]'s buffered output over, as its card starts over. */
     private fun resetBroadcastBuilder(serverId: Int) {
         broadcastFlushJobs.remove(serverId)?.cancel()
-        broadcastBuilders[serverId] = StringBuilder()
-        broadcastBuilderTruncated[serverId] = false
-        broadcastBuilderDirty.remove(serverId)
-        broadcastLastPublishAt[serverId] = 0L
+        broadcastBuilders[serverId] = CoalescedOutputBuffer(BROADCAST_OUTPUT_MAX_CHARS)
     }
 
     /**
@@ -22512,10 +22858,8 @@ class AppViewModel @JvmOverloads constructor(
     private fun syncBroadcastBuilderFromCard(serverId: Int) {
         broadcastFlushJobs.remove(serverId)?.cancel()
         val card = broadcastResults.firstOrNull { it.serverId == serverId } ?: return
-        val builder = broadcastBuilders.getOrPut(serverId) { StringBuilder() }
-        builder.replace(0, builder.length, card.output)
-        broadcastBuilderTruncated[serverId] = card.truncated
-        broadcastBuilderDirty.remove(serverId)
+        val buffer = broadcastBuilders.getOrPut(serverId) { CoalescedOutputBuffer(BROADCAST_OUTPUT_MAX_CHARS) }
+        buffer.replaceWith(card.output, card.truncated)
     }
 
     /** Forgets every host's buffered output, as the cards go. */

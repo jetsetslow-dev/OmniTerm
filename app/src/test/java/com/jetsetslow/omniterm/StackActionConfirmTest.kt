@@ -5,6 +5,7 @@ import com.jetsetslow.omniterm.ui.STACK_MUTATING_ACTIONS
 import com.jetsetslow.omniterm.ui.STACK_READ_ONLY_ACTIONS
 import com.jetsetslow.omniterm.ui.stackActionConfirm
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -27,20 +28,22 @@ class StackActionConfirmTest {
 
     @Test
     fun everyActionThatChangesTheHostWarnsFirst() {
-        for ((action, label) in STACK_MUTATING_ACTIONS) {
+        for ((action, labelRes) in STACK_MUTATING_ACTIONS) {
             if (action == STACK_ACTION_WITH_ITS_OWN_DIALOG) continue
             val warning = stackActionConfirm(action, stack, dir)
-            assertNotNull("\"$label\" changes the host and must warn before it runs", warning)
-            assertTrue("\"$label\" must name the stack it will act on", warning!!.title.contains(stack))
-            assertTrue("\"$label\" needs a reason, not just a title", warning.message.isNotBlank())
-            assertTrue("\"$label\" needs a button label", warning.confirmLabel.isNotBlank())
+            assertNotNull("\"$action\" changes the host and must warn before it runs", warning)
+            assertNotEquals("\"$action\" needs a title resource", 0, warning!!.titleRes)
+            assertNotEquals("\"$action\" needs a message resource (title and stack are formatted in)", 0, warning.messageRes)
+            assertNotEquals("\"$action\" needs a button label resource", 0, warning.confirmRes)
+            assertNotEquals("\"$action\" needs a button label", 0, labelRes)
         }
     }
 
     @Test
     fun readOnlyActionsStayOneTap() {
-        for ((action, label) in STACK_READ_ONLY_ACTIONS) {
-            assertNull("\"$label\" only reads; a confirmation would be noise", stackActionConfirm(action, stack, dir))
+        for ((action, labelRes) in STACK_READ_ONLY_ACTIONS) {
+            assertNull("\"$action\" only reads; a confirmation would be noise", stackActionConfirm(action, stack, dir))
+            assertNotEquals(0, labelRes)
         }
     }
 
@@ -67,7 +70,8 @@ class StackActionConfirmTest {
     fun upWarnsAboutRecreatingContainersJustLikeTheDownedStackButton() {
         val warning = stackActionConfirm("up", stack, dir)
         assertNotNull(warning)
-        assertTrue("the warning must name the directory it runs from", warning!!.message.contains(dir))
-        assertTrue("and must say containers get recreated", warning.message.contains("recreated"))
+        assertEquals("the up warning's message names the directory it runs from, not the stack", R.string.stack_warn_up_message, warning!!.messageRes)
+        assertTrue("the up warning is the one whose message takes the working directory", warning.messageUsesWorkingDir)
+        assertEquals(R.string.stack_warn_up_title, warning.titleRes)
     }
 }

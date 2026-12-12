@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -1913,7 +1914,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
             }
 
             // ── view toggle ──
-            val tabs = listOf("Visual", "Raw YAML")
+            val tabs = listOf(stringResource(R.string.compose_visual), stringResource(R.string.compose_raw_yaml))
             PrimaryTabRow(selectedTabIndex = if (rawMode) 1 else 0, containerColor = Color.Transparent) {
                 tabs.forEachIndexed { i, t ->
                     Tab(
@@ -1975,7 +1976,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                                 subtitle = stringResource(R.string.lines_chars, rawText.count { it == '\n' } + 1, rawText.length),
                                 dirty = false,
                                 canSave = true,
-                                saveLabel = "Done",
+                                saveLabel = stringResource(R.string.done),
                                 fontSize = 12.sp,
                                 language = CodeLanguage.YAML,
                                 highlightMaxChars = viewModel.editorHighlightLimit,
@@ -2025,7 +2026,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     Spacer(Modifier.height(4.dp))
                 var previewExpanded by remember { mutableStateOf(false) }
                 Row(
-                    Modifier.fillMaxWidth().clickable { previewExpanded = !previewExpanded },
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { previewExpanded = !previewExpanded },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -2083,6 +2084,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                         enabled = !deploying,
                         onClick = { draft = draft.copy(runtime = "docker") },
                         label = { Text(stringResource(R.string.docker)) },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                     FilterChip(
                         selected = draft.runtime == "podman",
@@ -2100,6 +2102,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                             )
                         },
                         label = { Text(stringResource(R.string.podman)) },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                 }
             } else if (isExisting && bothRuntimes && draft.runtime.isNotBlank()) {
@@ -2120,35 +2123,64 @@ fun ComposeBuilder(viewModel: AppViewModel) {
         // coming back; [AppViewModel.selectedServer] reads the list once and never updated them.
         val host = servers.find { it.id == viewModel.selectedServerId }
         val hostOnline = host != null && viewModel.isPickableHost(host)
+        // A host with auto refresh off has no checked status, so a draft host of that kind may
+        // attempt the deploy and get SSH's honest answer; a checked-offline host stays disabled.
+        val deployAllowed = composeDeployAllowed(
+            hostOnline = hostOnline,
+            hostAutoRefreshOff = host != null && !host.autoRefresh,
+            hostIsDraftHost = host != null && host.id == draftServerId,
+        )
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).imePadding(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (host != null && !hostOnline) {
+            if (!hostOnline) {
                 Text(
-                    stringResource(R.string.compose_host_offline_draft_kept, host.name),
+                    if (host != null) stringResource(R.string.compose_host_offline_draft_kept, host.name)
+                    else stringResource(R.string.compose_no_host_selected),
                     fontSize = 11.sp,
                     color = OmniTheme.status.warn,
                     modifier = Modifier.testTag("compose.builder.offline"),
                 )
             }
+            viewModel.unconfirmedDeployNote?.let { note ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(OmniTheme.status.warn.copy(alpha = 0.12f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        note,
+                        fontSize = 11.sp,
+                        color = OmniTheme.status.warn,
+                        modifier = Modifier.weight(1f).testTag("compose.builder.unconfirmed"),
+                    )
+                    TextButton(onClick = { viewModel.dismissUnconfirmedDeployNote() }) {
+                        Text(stringResource(R.string.dismiss))
+                    }
+                }
+            }
             if (deploying) {
                 // Snapshot-labelled: what is deploying is the text captured at the tap, and the
                 // locked fields below cannot change it until the deploy lands.
                 Text(
-                    "Deploying — edits are locked until the deploy finishes.",
+                    stringResource(R.string.compose_deploying_locked),
                     fontSize = 11.sp,
                     color = OmniTheme.status.warn,
                     modifier = Modifier.testTag("compose.builder.deploying"),
                 )
             }
             OmniActionButton(
-                label = if (deploying) "Deploying…" else if (isExisting) "Validate & Deploy" else "Deploy Stack",
+                label = if (deploying) stringResource(R.string.compose_deploying_button)
+                else if (isExisting) stringResource(R.string.compose_validate_and_deploy)
+                else stringResource(R.string.compose_deploy_stack),
                 containerColor = OmniTheme.status.warn,
                 modifier = Modifier.fillMaxWidth(),
                 // One shared gate with the Stacks surface: no deploy over a running stream,
                 // no second deploy anywhere while one is in flight (the ViewModel refuses too).
-                enabled = !deploying && hostOnline && !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
+                enabled = !deploying && deployAllowed && !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
                 loading = deploying,
                     onClick = {
                         if (viewModel.selectedServer == null) { viewModel.recordComposeDeployResult(draftServerId, false to "No host selected.", deployFilePath, deployProject); return@OmniActionButton }
@@ -2196,6 +2228,14 @@ fun ComposeBuilder(viewModel: AppViewModel) {
 
     }
 }
+
+/**
+ * Whether Deploy may be tapped: the host is online, or it is the draft's own host with auto
+ * refresh off (whose unchecked status says nothing — the attempt gets SSH's honest answer).
+ * A checked-offline host (auto refresh on) stays disabled, as it always has.
+ */
+internal fun composeDeployAllowed(hostOnline: Boolean, hostAutoRefreshOff: Boolean, hostIsDraftHost: Boolean): Boolean =
+    hostOnline || (hostAutoRefreshOff && hostIsDraftHost)
 
 /**
  * Whether deploying [yaml] drops a service the file running as [baseline] has: deleted, renamed or
@@ -2386,6 +2426,7 @@ fun PodmanModifiersEditor(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(stringResource(R.string.rootless_keep_id_mapping), fontSize = 12.sp)
+                val keepIdCd = stringResource(R.string.rootless_keep_id_mapping)
                 Switch(
                     checked = keepIdEnabled,
                     onCheckedChange = { enabled ->
@@ -2400,7 +2441,7 @@ fun PodmanModifiersEditor(
                     },
                     modifier = Modifier
                         .testTag("podman-rootless-toggle")
-                        .semantics { contentDescription = "Rootless keep-ID mapping" },
+                        .semantics { contentDescription = keepIdCd },
                 )
             }
             Row(
@@ -2415,6 +2456,7 @@ fun PodmanModifiersEditor(
                         color = OmniTheme.status.muted,
                     )
                 }
+                val podCd = stringResource(R.string.group_services_in_podman_pod)
                 Switch(
                     checked = draft.podmanPodEnabled,
                     onCheckedChange = { enabled ->
@@ -2427,7 +2469,7 @@ fun PodmanModifiersEditor(
                     },
                     modifier = Modifier
                         .testTag("podman-pod-toggle")
-                        .semantics { contentDescription = "Group services in a Podman pod" },
+                        .semantics { contentDescription = podCd },
                 )
             }
             if (draft.podmanPodEnabled) {

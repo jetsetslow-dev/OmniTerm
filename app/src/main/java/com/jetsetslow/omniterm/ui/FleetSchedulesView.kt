@@ -91,7 +91,7 @@ internal fun FleetSchedulesView(viewModel: AppViewModel, allHosts: List<ServerEn
                 runNowNotice = viewModel.fleetScheduleRunNowNotices[schedule.id],
                 onRunNow = { viewModel.runFleetScheduleNow(schedule.id) },
                 onEdit = { viewModel.openFleetScheduleEditor(schedule) },
-                onDelete = { deleting = schedule },
+                onDelete = { viewModel.beginFleetScheduleDelete(schedule) },
             )
         }
     }

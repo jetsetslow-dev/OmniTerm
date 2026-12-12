@@ -355,44 +355,34 @@ fun AnsiblePlaybooksView(viewModel: AppViewModel, host: ServerEntity) {
     val playbooks = allPlaybooks.filter { it.controlHostId == host.id }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
-    var confirmingRun by remember { mutableStateOf<Pair<AnsiblePlaybookEntity, Boolean>?>(null) }
-    // The delete confirm and its error are ViewModel-held (pendingAnsibleDelete): a
-    // rotation rebuilds this view around them instead of vanishing mid-delete.
+    // The run and delete confirms are ViewModel-held (pendingAnsibleRunConfirm /
+    // pendingAnsibleDelete): a rotation rebuilds this view around them instead of
+    // vanishing mid-confirm.
 
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Button(
-                onClick = {
-                    viewModel.openAnsiblePlaybookEditor(
-                        AnsiblePlaybookEntity(name = "", controlHostId = host.id, rawYaml = ""),
-                    )
-                },
-                modifier = Modifier.testTag("automation.playbook.add"),
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = null)
-                Text(stringResource(R.string.automation_new_playbook))
+    OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            AutomationAddRow("automation.playbook.add", R.string.automation_new_playbook) {
+                viewModel.openAnsiblePlaybookEditor(
+                    AnsiblePlaybookEntity(name = "", controlHostId = host.id, rawYaml = ""),
+                )
             }
         }
         if (playbooks.isEmpty()) {
+            item {
             Text(
                 stringResource(R.string.automation_no_playbooks, host.name),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(vertical = 24.dp),
             )
+            }
         } else {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .verticalScrollWithIndicators(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                playbooks.forEach { playbook ->
+            uniqueItems(playbooks, key = { it.id }) { playbook ->
                     val controlName = hosts.firstOrNull { it.id == playbook.controlHostId }?.name ?: "?"
                     OmniCard(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .clickable(enabled = viewModel.runningAnsiblePlaybookId != playbook.id) {
                                 viewModel.openAnsiblePlaybookEditor(playbook)
                             }
                             .testTag("automation.playbook.${playbook.id}"),
@@ -1255,44 +1245,33 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
     val configs = allConfigs.filter { it.controlHostId == host.id }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
-    var confirmingApply by remember { mutableStateOf<TerraformConfigEntity?>(null) }
-    // The delete confirm and its error are ViewModel-held (pendingTerraformDelete), as
-    // for playbooks: rotation rebuilds this view around them.
+    // The apply and delete confirms are ViewModel-held (pendingTerraformApplyConfirm /
+    // pendingTerraformDelete), as for playbooks: rotation rebuilds this view around them.
 
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Button(
-                onClick = {
-                    viewModel.openTerraformConfigEditor(
-                        TerraformConfigEntity(name = "", controlHostId = host.id, mainTf = ""),
-                    )
-                },
-                modifier = Modifier.testTag("automation.terraform.add"),
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = null)
-                Text(stringResource(R.string.automation_new_terraform))
+    OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            AutomationAddRow("automation.terraform.add", R.string.automation_new_terraform) {
+                viewModel.openTerraformConfigEditor(
+                    TerraformConfigEntity(name = "", controlHostId = host.id, mainTf = ""),
+                )
             }
         }
         if (configs.isEmpty()) {
+            item {
             Text(
                 stringResource(R.string.automation_no_terraform, host.name),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(vertical = 24.dp),
             )
+            }
         } else {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .verticalScrollWithIndicators(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                configs.forEach { config ->
+            uniqueItems(configs, key = { it.id }) { config ->
                     val controlName = hosts.firstOrNull { it.id == config.controlHostId }?.name ?: "?"
                     OmniCard(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .clickable(enabled = viewModel.runningTerraformConfigId != config.id) {
                                 viewModel.openTerraformConfigEditor(config)
                             }
                             .testTag("automation.terraform.${config.id}"),

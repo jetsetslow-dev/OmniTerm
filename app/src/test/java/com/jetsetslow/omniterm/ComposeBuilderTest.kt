@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.ui.ComposeServiceDraft
+import com.jetsetslow.omniterm.ui.composeDeployAllowed
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
 import com.jetsetslow.omniterm.ui.TopLevelNetworkDraft
 import com.jetsetslow.omniterm.ui.composeRawEditsDiffer
@@ -533,5 +534,19 @@ class ComposeBuilderTest {
         assertTrue(out.contains("    image: freikin/dawarich:latest"))
         assertTrue(out.contains("      - \"\${PROMETHEUS_PORT:-9394}:9394\" # exporter, uncomment if needed"))
         assertFalse(out.contains("\${UPLOAD_LOCATION}:\n"))
+    }
+
+    @Test
+    fun deployIsAllowedOnlineOrForAnAutoRefreshOffDraftHostOnly() {
+        // Online: always allowed.
+        assertTrue(composeDeployAllowed(hostOnline = true, hostAutoRefreshOff = false, hostIsDraftHost = false))
+        assertTrue(composeDeployAllowed(hostOnline = true, hostAutoRefreshOff = true, hostIsDraftHost = true))
+        // Offline but unchecked (auto refresh off) and this draft's host: attempt it, SSH answers.
+        assertTrue(composeDeployAllowed(hostOnline = false, hostAutoRefreshOff = true, hostIsDraftHost = true))
+        // Offline and unchecked but not the draft's host: no.
+        assertFalse(composeDeployAllowed(hostOnline = false, hostAutoRefreshOff = true, hostIsDraftHost = false))
+        // Checked and offline (auto refresh on): stays disabled even for the draft host.
+        assertFalse(composeDeployAllowed(hostOnline = false, hostAutoRefreshOff = false, hostIsDraftHost = true))
+        assertFalse(composeDeployAllowed(hostOnline = false, hostAutoRefreshOff = false, hostIsDraftHost = false))
     }
 }
