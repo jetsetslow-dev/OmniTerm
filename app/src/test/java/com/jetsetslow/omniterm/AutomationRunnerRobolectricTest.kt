@@ -520,6 +520,84 @@ class AutomationRunnerRobolectricTest {
         assertTrue("no host was contacted", transport.commands.isEmpty())
     }
 
+    /**
+     * Narrowing the grant mid-run: hosts still queued behind the parallel limit (more hosts
+     * than Automation.PARALLEL_HOSTS, their probes gated) are skipped when their turn comes —
+     * they are outside the grant as it now stands — and nothing is sent to them, not even a probe.
+     */
+    @Test
+    fun narrowingTheGrantMidRunSkipsQueuedHostsWithoutContactingThem() = withLab { transport ->
+        val extraIds = mutableListOf<Int>()
+        val extraHosts = (1..8).map { "10.0.1.$it" }
+        extraHosts.forEachIndexed { index, host ->
+            extraIds += repository.insertServer(
+                ServerEntity(name = "extra$index", host = host, username = "fixture"),
+            ).toInt()
+        }
+        try {
+            val allIds = listOf(nasId, piId) + extraIds
+            val firstEight = allIds.take(Automation.PARALLEL_HOSTS)
+            val queuedHosts = extraHosts.takeLast(2)
+            (listOf(NAS, PI) + extraHosts).forEach { transport.heldOsProbes[it] = CompletableDeferred() }
+            val (grant, hash) = grant(script("uptime"), allIds)
+
+            val running = async { runner(transport).run(grant, hash) }
+            withTimeout(15_000) {
+                while (transport.commands.count { it.second == RemoteCommands.OS_PROBE } < Automation.PARALLEL_HOSTS) delay(20)
+            }
+            delay(300)
+            val saved = repository.saveAutomationGrantScope(grant, firstEight, "Tasker")
+            assertEquals(com.jetsetslow.omniterm.data.AutomationGrantScopeSave.Applied, saved)
+            transport.heldOsProbes.values.forEach { it.complete(Unit) }
+            val result = withTimeout(15_000) { running.await() }
+
+            val narrowed = application.getString(R.string.automation_host_removed_mid_run)
+            val byName = result.hosts.associateBy { it.name }
+            for (name in listOf("extra6", "extra7")) {
+                assertTrue("$name was skipped when narrowed out", byName.getValue(name).skipped)
+                assertEquals(narrowed, byName.getValue(name).note)
+            }
+            assertTrue(
+                "nothing was sent to the narrowed-out hosts, not even a probe",
+                transport.commands.none { it.first.host in queuedHosts },
+            )
+            assertEquals(
+                Automation.PARALLEL_HOSTS,
+                result.hosts.count { it.exit == 0 },
+            )
+        } finally {
+            extraIds.forEach { id -> repository.getServerById(id)?.let { repository.deleteServer(it) } }
+        }
+    }
+
+    /** The use is recorded RUNNING at the start and finished in place when the run ends. */
+    @Test
+    fun theUseIsRunningFromTheStartAndFinishedInPlace() = withLab { transport ->
+        transport.held[PI] = CompletableDeferred()
+        val (grant, hash) = grant(script("uptime"), listOf(nasId, piId))
+
+        val running = async { runner(transport).run(grant, hash) }
+        val runningUse = withTimeout(15_000) {
+            var found: AutomationUseEntity? = null
+            while (found == null) {
+                found = repository.automationUsesFlow(grant).first().singleOrNull()
+                    ?.takeIf { it.outcome == UseOutcome.RUNNING }
+                if (found == null) delay(20)
+            }
+            found
+        }
+        assertNotNull("the running use carries the run's key", runningUse.runKey)
+
+        transport.held.getValue(PI).complete(Unit)
+        val result = withTimeout(15_000) { running.await() }
+        val uses = repository.automationUsesFlow(grant).first()
+        assertEquals("the finish lands on the same row, not a second one", 1, uses.size)
+        assertEquals(runningUse.id, uses.single().id)
+        assertEquals(UseOutcome.OK, uses.single().outcome)
+        assertEquals(result.runKey, uses.single().runKey)
+        assertEquals(runningUse.runKey, result.runKey)
+    }
+
     private companion object {
         const val NAS = "10.0.0.10"
         const val PI = "10.0.0.11"

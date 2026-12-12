@@ -18,7 +18,7 @@ import com.jetsetslow.omniterm.data.UnattendedScripts
 import com.jetsetslow.omniterm.data.ssh.JschSshTransport
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.ui.NotificationLinks
-import com.jetsetslow.omniterm.ui.commandDangerHits
+import com.jetsetslow.omniterm.data.commandDangerHits
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -78,12 +78,24 @@ object AlertRunbooks {
     }
 
     /**
-     * Whether a stamp from boot [stored] is from the boot [current]: only a known, equal count
-     * counts. A null boot is treated as a different boot every time — elapsed realtime resets at
-     * a reboot, so comparing elapsed stamps across an unknown boundary (null == null included)
-     * could keep a cooldown alive (or kill one) on numbers from another boot entirely.
+     * Whether a stamp from boot [stored] is from the boot [current]: counts are equal, null
+     * included. Two unknown boots compare equal (both are "we do not know"), and the elapsed
+     * regression guard in [cooldownActive] is what lapses a stamp taken before an unreported
+     * reboot: elapsed realtime resets there, so a later reading smaller than the stamp cannot
+     * be this boot's clock at all.
      */
-    internal fun sameBoot(stored: Int?, current: Int?): Boolean = stored != null && stored == current
+    internal fun sameBoot(stored: Int?, current: Int?): Boolean = stored == current
+
+    /**
+     * Whether [stamp] still cools [elapsedNowMs] down in boot [current]: the same boot, the
+     * stamp not in the future (an elapsed reading before the stamp is a regressed clock — the
+     * boundary elapsed numbers cannot be compared across — so the cooldown lapses), and the
+     * reading still inside the cooldown window.
+     */
+    internal fun cooldownActive(stamp: CooldownStamp, elapsedNowMs: Long, currentBoot: Int?): Boolean =
+        sameBoot(stamp.bootCount, currentBoot) &&
+            elapsedNowMs >= stamp.elapsedStartMs &&
+            elapsedNowMs < stamp.elapsedStartMs + COOLDOWN_MS
 
     /** This boot's count (`Settings.Global.BOOT_COUNT`), or null when the phone reports none. */
     internal fun bootCount(context: Context): Int? = runCatching {
@@ -118,12 +130,14 @@ object AlertRunbooks {
      * the job runs that script (or refuses, if it is deleted by then) even if the rule is edited
      * in between. The last starts are read from and written back to [repository] on every call,
      * so a process death (or a new view model) cannot reset the cooldown and run the runbook
-     * again at once. The start is recorded before this returns [StartResult.STARTED]: if that
-     * write fails the job is cancelled again and the result is [StartResult.FAILED] (reported
+     * again at once. The cooldown is persisted FIRST and the job scheduled second: if that
+     * write fails nothing is scheduled at all and the result is [StartResult.FAILED] (reported
      * like a scheduling failure when [failureNotice] is given) — a start that was not recorded
      * must not run unrecorded, or the next process would run it again inside the cooldown. A
-     * scheduling failure is likewise [StartResult.FAILED], and the incident stays open, so
-     * nothing else would retry or tell the user.
+     * scheduling failure after the persist removes the stamp again (the safe direction: a
+     * cooldown for a run that never happened would silence the next incident for half an
+     * hour) and is likewise [StartResult.FAILED], with the incident staying open so nothing
+     * else would retry or tell the user.
      */
     suspend fun start(
         context: Context,
@@ -138,25 +152,45 @@ object AlertRunbooks {
         loadPersisted(repository, bootCount)
         val key = ruleId to serverId
         val last = lastStarted[key]
-        if (last != null && sameBoot(last.bootCount, bootCount) && elapsedNowMs < last.elapsedStartMs + COOLDOWN_MS) {
+        if (last != null && cooldownActive(last, elapsedNowMs, bootCount)) {
             return@withLock StartResult.COOLDOWN
+        }
+        // Persist before scheduling: a start that could not be recorded must never be
+        // scheduled (there would be no job to cancel before it ran, had it been scheduled
+        // first), so a persist failure schedules nothing and runs nothing.
+        lastStarted[key] = CooldownStamp(elapsedNowMs, bootCount)
+        val persisted = try {
+            persist(repository, elapsedNowMs, bootCount)
+        } catch (e: CancellationException) {
+            lastStarted.remove(key)
+            throw e
+        }
+        if (!persisted) {
+            lastStarted.remove(key)
+            reportFailure(context, failureNotice, "OmniTerm could not record the runbook start, so it did not run.")
+            return@withLock StartResult.FAILED
         }
         val scheduled = try {
             scheduleAttempt(context, ruleId, serverId, scriptId)
         } catch (e: CancellationException) {
+            lastStarted.remove(key)
             throw e
         } catch (e: Exception) {
             false
         }
         if (!scheduled) {
-            reportFailure(context, failureNotice, "Android would not schedule the runbook, so it did not run.")
-            return@withLock StartResult.FAILED
-        }
-        lastStarted[key] = CooldownStamp(elapsedNowMs, bootCount)
-        if (!persist(repository, elapsedNowMs, bootCount)) {
+            // The run never happened, so its cooldown must not stand: remove the stamp from
+            // memory and from the stored map (best effort — a failed removal write leaves
+            // the stamp stored, but this process no longer honours it).
             lastStarted.remove(key)
-            runCatching { context.getSystemService(JobScheduler::class.java)?.cancel(jobId(ruleId, serverId)) }
-            reportFailure(context, failureNotice, "OmniTerm could not record the runbook start, so it did not run.")
+            try {
+                persist(repository, elapsedNowMs, bootCount)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // persist() already reports ordinary failures as false; nothing else to do.
+            }
+            reportFailure(context, failureNotice, "Android would not schedule the runbook, so it did not run.")
             return@withLock StartResult.FAILED
         }
         StartResult.STARTED
@@ -195,9 +229,7 @@ object AlertRunbooks {
      * False when the write failed: the caller then un-records its start. Cancellation propagates.
      */
     private suspend fun persist(repository: AppRepository, elapsedNowMs: Long, bootCount: Int?): Boolean {
-        lastStarted.entries.retainAll { (_, stamp) ->
-            sameBoot(stamp.bootCount, bootCount) && elapsedNowMs < stamp.elapsedStartMs + COOLDOWN_MS
-        }
+        lastStarted.entries.retainAll { (_, stamp) -> cooldownActive(stamp, elapsedNowMs, bootCount) }
         return try {
             cooldownWriter(repository, encodeCooldowns(lastStarted))
             true

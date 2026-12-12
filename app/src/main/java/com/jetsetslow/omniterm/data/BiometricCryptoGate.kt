@@ -35,6 +35,26 @@ object BiometricCryptoGate {
 
     val isAuthenticationInFlight: Boolean get() = currentClaim != 0L
 
+    // Test seams (null in production): a Robolectric host has no biometric hardware and no real
+    // AndroidKeyStore, so reaching prompt construction at all needs these stand-ins. A seam that
+    // throws exercises the same guard as a device whose prompt construction refuses: the claim is
+    // released (by token) and onUnavailable runs, so the button that asked never looks dead and
+    // the gate is reusable at once — mirroring DeviceCredentialGate.
+    internal var canAuthenticateOverride: ((AppCompatActivity) -> Boolean)? = null
+    internal var cipherOverride: (() -> Cipher)? = null
+    internal var promptFactoryOverride:
+        ((AppCompatActivity, Long, () -> Unit, () -> Unit) -> BiometricPrompt)? = null
+    internal var promptInfoOverride: ((String, String) -> BiometricPrompt.PromptInfo)? = null
+
+    /** Restores every seam to its production behaviour and drops any claim, for tests. */
+    internal fun resetSeamsForTest() {
+        canAuthenticateOverride = null
+        cipherOverride = null
+        promptFactoryOverride = null
+        promptInfoOverride = null
+        onHostActivityFinished()
+    }
+
     /**
      * Called when the hosting activity is destroyed while finishing: any system prompt bound to it
      * is gone for good and no further callback can arrive, so drop the in-flight claim rather than
@@ -67,15 +87,26 @@ object BiometricCryptoGate {
         if (isAuthenticationInFlight) {
             if (authHost.get() !== activity) {
                 authHost = WeakReference(activity)
-                createPrompt(activity, currentClaim, onAuthenticated, onError)
+                val token = currentClaim
+                // Rebinding the prompt for the new host can refuse on some devices: release
+                // this prompt's claim (by token, so a newer prompt's claim is never cleared)
+                // and say so, instead of escaping with the gate claimed forever.
+                runCatching { createPrompt(activity, token, onAuthenticated, onError) }
+                    .onFailure {
+                        clearInFlight(token)
+                        onUnavailable()
+                    }
             }
             return
         }
-        if (!canAuthenticate(activity)) {
+        val canAsk = runCatching {
+            canAuthenticateOverride?.invoke(activity) ?: canAuthenticate(activity)
+        }.getOrDefault(false)
+        if (!canAsk) {
             onUnavailable()
             return
         }
-        val cipher = runCatching { initCipher() }
+        val cipher = runCatching { cipherOverride?.invoke() ?: initCipher() }
             .recoverCatching {
                 if (it is KeyPermanentlyInvalidatedException) {
                     deleteKey()
@@ -98,19 +129,27 @@ object BiometricCryptoGate {
             }
         }
         authHost = WeakReference(activity)
-        val prompt = createPrompt(activity, token, onAuthenticated, onError)
-        val info = BiometricPrompt.PromptInfo.Builder()
+        // Prompt construction, PromptInfo building and showing the prompt each refuse on some
+        // devices/runtimes. Guard the whole step (as DeviceCredentialGate guards its body): a
+        // throw releases this prompt's claim by token and reports unavailable, so the caller
+        // gets a callback instead of a dead button and a permanently claimed gate.
+        runCatching {
+            val prompt = createPrompt(activity, token, onAuthenticated, onError)
+            val info = promptInfo(title, subtitle)
+            prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+        }.onFailure {
+            clearInFlight(token)
+            onUnavailable()
+        }
+    }
+
+    private fun promptInfo(title: String, subtitle: String): BiometricPrompt.PromptInfo =
+        promptInfoOverride?.invoke(title, subtitle) ?: BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
             .setNegativeButtonText("Cancel")
             .build()
-        runCatching { prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher)) }
-            .onFailure {
-                clearInFlight(token)
-                onUnavailable()
-            }
-    }
 
     private fun createPrompt(
         activity: AppCompatActivity,
@@ -118,7 +157,7 @@ object BiometricCryptoGate {
         onAuthenticated: () -> Unit,
         onError: () -> Unit,
     ): BiometricPrompt =
-        BiometricPrompt(
+        promptFactoryOverride?.invoke(activity, token, onAuthenticated, onError) ?: BiometricPrompt(
             activity,
             ContextCompat.getMainExecutor(activity),
             object : BiometricPrompt.AuthenticationCallback() {

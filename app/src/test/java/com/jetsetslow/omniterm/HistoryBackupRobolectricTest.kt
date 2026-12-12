@@ -9,6 +9,8 @@ import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.AlertSubjects
+import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.CrashLog
 import com.jetsetslow.omniterm.data.CredentialProfileEntity
@@ -16,13 +18,19 @@ import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.FleetRunEntity
 import com.jetsetslow.omniterm.data.FleetRunHistory
 import com.jetsetslow.omniterm.data.McpCallEntity
+import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
+import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
+import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.SnmpDeviceEntity
 import com.jetsetslow.omniterm.data.SshKeyEntity
 import com.jetsetslow.omniterm.data.StackRegistryEntity
+import com.jetsetslow.omniterm.data.TelnetHostEntity
+import com.jetsetslow.omniterm.data.TerraformConfigEntity
 import com.jetsetslow.omniterm.data.UseOutcome
 import com.jetsetslow.omniterm.data.WolTargetEntity
 import com.jetsetslow.omniterm.data.mcp.McpSettings
@@ -929,6 +937,166 @@ class HistoryBackupRobolectricTest {
      * instead of escaping — the caller always gets its result callback and the lock always
      * engages. (The unguarded sequence wedged the dialog with no callback on any throw.)
      */
+    /**
+     * Every section that dedups against a row already saved here names the row it skipped
+     * when the saved row's settings differ (SNMP, Proxmox, shares, Kubernetes, Telnet,
+     * Ansible, Terraform), and a divergent credential profile is now skipped and reported
+     * too instead of aborting the whole restore. Saved rows stay unchanged; an SNMP alert
+     * rule still remaps to the saved device, and its line says so.
+     */
+    @Test
+    fun divergentRowsAreNamedForEverySectionAndAProfileNoLongerAbortsTheRestore() = withModel { model, main, repo, db ->
+        val webId = repo.insertServer(host("web")).toInt()
+        val profileId = repo.insertProfile(
+            CredentialProfileEntity(profileName = "profile1", username = "admin", authType = "password", password = "old-pw"),
+        ).toInt()
+        val snmpId = repo.insertSnmpDevice(
+            SnmpDeviceEntity(name = "switch", host = "10.0.0.9", port = 161, version = 2, community = "old-community"),
+        ).toInt()
+        val proxmoxId = repo.insertProxmoxServer(
+            ProxmoxServerEntity(name = "prox", host = "pve.lan", port = 8006, tokenId = "root@pam!backup", tokenSecret = "old-secret"),
+        ).toInt()
+        repo.insertNetworkShare(
+            NetworkShareEntity(name = "Files", protocol = "SMB", address = "nas.lan", port = 445, sharePath = "files", username = "old-user", password = "old-pw"),
+        )
+        repo.insertKubeCluster(KubeClusterEntity(name = "kube", server = "https://k8s.lan:6443", token = "old-token"))
+        repo.insertTelnetHost(TelnetHostEntity(name = "old-name", host = "gear.lan", port = 23))
+        repo.insertAnsiblePlaybook(AnsiblePlaybookEntity(name = "play", controlHostId = webId, rawYaml = "old: playbook"))
+        repo.insertTerraformConfig(TerraformConfigEntity(name = "tf", controlHostId = webId, mainTf = "old-main"))
+
+        fun row(vararg fields: Pair<String, Any>) = JSONObject().apply { fields.forEach { (k, v) -> put(k, v) } }
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put(
+                "servers", JSONArray().put(
+                    JSONObject().put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                        .put("username", "admin").put("authType", "password").put("authPassword", "pw-web"),
+                ),
+            )
+            .put(
+                "credentialProfiles", JSONArray().put(
+                    row(
+                        "id" to 3, "profileName" to "profile1", "username" to "admin",
+                        "authType" to "password", "password" to "new-pw",
+                    ),
+                ),
+            )
+            .put(
+                "snmpDevices", JSONArray().put(
+                    row(
+                        "id" to 5, "name" to "switch", "host" to "10.0.0.9", "port" to 161,
+                        "version" to 2, "community" to "new-community",
+                    ),
+                ),
+            )
+            .put(
+                "proxmoxServers", JSONArray().put(
+                    row(
+                        "id" to 6, "name" to "prox", "host" to "pve.lan", "port" to 8006,
+                        "tokenId" to "root@pam!backup", "tokenSecret" to "new-secret",
+                    ),
+                ),
+            )
+            .put(
+                "networkShares", JSONArray().put(
+                    row(
+                        "id" to 8, "name" to "Files", "protocol" to "SMB", "address" to "nas.lan",
+                        "port" to 445, "sharePath" to "files", "username" to "new-user", "password" to "new-pw",
+                    ),
+                ),
+            )
+            .put(
+                "kubeClusters", JSONArray().put(
+                    row("name" to "kube", "server" to "https://k8s.lan:6443", "token" to "new-token"),
+                ),
+            )
+            .put("telnetHosts", JSONArray().put(row("name" to "new-name", "host" to "gear.lan", "port" to 23)))
+            .put(
+                "ansiblePlaybooks", JSONArray().put(
+                    row("name" to "play", "controlHostId" to 7, "rawYaml" to "new: playbook"),
+                ),
+            )
+            .put(
+                "terraformConfigs", JSONArray().put(
+                    row("name" to "tf", "controlHostId" to 7, "mainTf" to "new-main"),
+                ),
+            )
+            .put(
+                "alertRules", JSONArray().put(
+                    row(
+                        "id" to 31, "serverId" to AlertSubjects.snmp(5), "metricName" to "Uptime Days",
+                        "thresholdValue" to 30.0, "severity" to "WARNING", "triggerWindow" to "5m",
+                        "notes" to "snmp rule",
+                    ),
+                ),
+            )
+            .toString()
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "")
+        assertTrue("a divergent profile no longer aborts the restore: $message", ok)
+        for (named in listOf(
+            "Skipped credential profile \"profile1\"",
+            "Skipped SNMP device \"switch\"",
+            "Skipped Proxmox server \"prox\"",
+            "Skipped share \"Files\"",
+            "Skipped Kubernetes cluster \"kube\"",
+            "Skipped Telnet connection \"new-name\"",
+            "Skipped Ansible playbook \"play\"",
+            "Skipped Terraform config \"tf\"",
+            "its alert rules now point at the saved device",
+            "its alert rules now point at the saved server",
+        )) {
+            assertTrue(message, named in message)
+        }
+
+        assertEquals("old-pw", repo.getAllProfiles().single { it.id == profileId }.password)
+        assertEquals("old-community", repo.getAllSnmpDevices().single { it.id == snmpId }.community)
+        assertEquals("old-secret", repo.getAllProxmoxServers().single { it.id == proxmoxId }.tokenSecret)
+        assertEquals("old-user", repo.getAllNetworkShares().single().username)
+        assertEquals("old-token", repo.getAllKubeClusters().single().token)
+        assertEquals("old-name", repo.getAllTelnetHosts().single().name)
+        assertEquals("old: playbook", repo.getAllAnsiblePlaybooks().single().rawYaml)
+        assertEquals("old-main", repo.getAllTerraformConfigs().single().mainTf)
+        assertEquals(
+            "the SNMP alert rule remaps to the saved device",
+            AlertSubjects.snmp(snmpId),
+            repo.getAllRules().single { it.notes == "snmp rule" }.serverId,
+        )
+    }
+
+    /**
+     * A pin verified while a restore runs survives that restore's failure: compensation
+     * merges (undoing only the restore's own import, keeping concurrent pins) instead of
+     * replacing the whole store with the pre-restore snapshot.
+     */
+    @Test
+    fun aFailedRestoreKeepsPinsVerifiedWhileItRan() = withModel { model, main, repo, db ->
+        SshHostKeyTrust.replaceEntries(mapOf("other.lan|ssh-ed25519" to "AAAAbefore"))
+        model.backupRestoreKnownHostsGate = {
+            SshHostKeyTrust.importEntries(mapOf("concurrent.lan|ssh-ed25519" to "AAAAconcurrent"))
+        }
+        try {
+            val backup = JSONObject()
+                .put("format", "omniterm-backup")
+                .put("schema", 5)
+                .put("servers", JSONArray().put(JSONObject()
+                    .put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                    .put("username", "admin").put("authType", "password")))
+                .put("knownHosts", JSONObject().put("web.lan|ssh-ed25519", "AAAAafter"))
+                .put("quickScripts", JSONArray().put("bogus"))
+                .toString()
+
+            val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "")
+            assertFalse(message, ok)
+            val entries = SshHostKeyTrust.exportEntries()
+            assertEquals("AAAAbefore", entries["other.lan|ssh-ed25519"])
+            assertEquals("the pin verified during the failed restore survives", "AAAAconcurrent", entries["concurrent.lan|ssh-ed25519"])
+            assertFalse("and the failed restore's own pin was never applied", entries.containsKey("web.lan|ssh-ed25519"))
+        } finally {
+            model.backupRestoreKnownHostsGate = {}
+        }
+    }
+
     @Test
     fun restorePostCommitLockEngagesFirstAndThrowingStepsAreNoted() = withModel { model, _, _, _ ->
         val order = mutableListOf<String>()

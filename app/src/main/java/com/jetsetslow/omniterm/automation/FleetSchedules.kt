@@ -21,7 +21,7 @@ import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.ui.FleetTargets
 import com.jetsetslow.omniterm.ui.fleetHosts
 import com.jetsetslow.omniterm.ui.NotificationLinks
-import com.jetsetslow.omniterm.ui.commandDangerHits
+import com.jetsetslow.omniterm.data.commandDangerHits
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -38,11 +38,12 @@ import java.util.concurrent.ConcurrentHashMap
  * Idea credit: Termix's Automations (scheduled runs across hosts).
  */
 object FleetSchedules {
-    // Automation's jobs use 0x4F4D_xxxx. A schedule's timer and its Run now are kept apart, so a
-    // Run now never replaces the timer, and neither collides with automation's.
-    private const val TIMER_BASE = 0x4F_4E_00_00
-    private const val NOW_BASE = 0x4F_4F_00_00
-    private const val ID_MASK = 0xFFFF
+    // Automation's jobs use 0x4F4D_xxxx; a schedule's timer and its Run now are kept apart, so a
+    // Run now never replaces the timer. Job ids are a full-range hash (JobInfo ids are arbitrary
+    // Ints, masked positive) — like AlertRunbooks.jobId — because the old 16-bit space made
+    // schedules 65536 apart share one job, the later silently replacing the earlier. A hash
+    // landing in the reserved 0x4F4D_0000..0x4F51_FFFF range (automation, the old schedule
+    // bases, alert runbooks) is flipped out of it.
     internal const val KEY_SCHEDULE = "schedule"
     internal const val KEY_NOW = "now"
 
@@ -52,8 +53,17 @@ object FleetSchedules {
     // the jobs it did not see, so a schedule saved or switched on in between lost its job.
     private val jobs = Mutex()
 
-    internal fun timerJobId(scheduleId: Int) = TIMER_BASE + (scheduleId and ID_MASK)
-    internal fun nowJobId(scheduleId: Int) = NOW_BASE + (scheduleId and ID_MASK)
+    private fun scheduleJobId(scheduleId: Int, now: Boolean): Int {
+        var h = (scheduleId.toLong() * 0x9E3779B1L) xor ((if (now) 0x4F4F_0001L else 0x4F4E_0002L) * 0x85EBCA6BL)
+        h = h xor (h ushr 33)
+        h *= 0xC2B2AE3DL
+        h = h xor (h ushr 29)
+        val id = (h and 0x7FFFFFFFL).toInt()
+        return if (id in 0x4F4D0000..0x4F51FFFF) id xor 0x20000000 else id
+    }
+
+    internal fun timerJobId(scheduleId: Int) = scheduleJobId(scheduleId, now = false)
+    internal fun nowJobId(scheduleId: Int) = scheduleJobId(scheduleId, now = true)
 
     /** Whether [scheduleId] is running in this process right now. */
     fun isRunning(scheduleId: Int): Boolean = scheduleId in running
@@ -158,8 +168,17 @@ object FleetSchedules {
         val scheduler = scheduler(context) ?: return
         val schedules = schedulesOf()
         val wanted = schedules.filter { it.enabled }.mapTo(mutableSetOf()) { timerJobId(it.id) }
+        // Timer jobs are full-range hashes now, so ours are recognised by their component and
+        // extras (a Run now job carries KEY_NOW and is left alone), not by an id range — which
+        // also catches a pre-hash timer job still held by Android across an update.
         runCatching { scheduler.allPendingJobs }.getOrDefault(emptyList())
-            .filter { it.id and ID_MASK.inv() == TIMER_BASE && it.id !in wanted }
+            .filter { job ->
+                job.id !in wanted &&
+                    runCatching {
+                        job.service?.className == FleetScheduleJobService::class.java.name &&
+                            !job.extras.getBoolean(KEY_NOW, false)
+                    }.getOrDefault(false)
+            }
             .forEach { job -> runCatching { scheduler.cancel(job.id) } }
         for (schedule in schedules) {
             // A RUNNING marker no run in this process owns is a run a dead process left behind:
@@ -218,12 +237,13 @@ class FleetScheduleRunner(
         if (!schedule.enabled && !evenIfPaused) return null
         if (!FleetSchedules.claim(scheduleId)) {
             // Scheduled before the running run started (or a second Run now raced past the
-            // pre-check): record the dropped attempt so the card says it did not start,
-            // instead of looking accepted and vanished. The run in progress records its own
-            // last run when it ends, overwriting this (its finish falls back to an
-            // unconditional record while it still owns the claim — see below).
+            // pre-check): the dropped attempt is recorded only conditionally — never over the
+            // live run's RUNNING marker, which the winner's own finish then overwrites. (An
+            // unconditional record here flipped the card to REFUSED mid-run, and the Run now
+            // poller, which also requires the run to have stopped, read a finished attempt
+            // where the live run was still going.)
             try {
-                repository.recordFleetScheduleRun(
+                repository.recordFleetScheduleRunIfNotRunning(
                     scheduleId, clock(), UseOutcome.REFUSED,
                     context.getString(R.string.fleet_schedule_already_running), null,
                 )
@@ -252,7 +272,7 @@ class FleetScheduleRunner(
             } catch (e: Exception) {
                 Log.w("OmniTermSchedule", "Saving the schedule's running marker failed", e)
             }
-            val result = runSchedule(schedule, runKey)
+            val result = runSchedule(schedule, runKey, evenIfPaused)
             outcome = when {
                 result.error != null && result.hosts.isEmpty() -> UseOutcome.REFUSED
                 // Every host it names has auto refresh off: nothing ran, and nothing failed.
@@ -269,10 +289,9 @@ class FleetScheduleRunner(
                 val ran = runCatching { repository.fleetRunByKey(runKey) }.getOrNull() != null
                 // Conditional on this run's RUNNING marker still standing: a finish that loses
                 // the race to a newer run's marker must not overwrite the newer run's state.
-                // The fallback covers the marker having been overwritten meanwhile (a refused
-                // concurrent attempt records over it by design): while this process still owns
-                // the claim no newer run can hold the marker, so recording unconditionally is
-                // safe — and it keeps the finish landing if the marker write itself failed.
+                // The fallback covers the marker write itself having failed: while this process
+                // still owns the claim no newer run can hold the marker, so recording
+                // unconditionally then is safe.
                 runCatching {
                     val updated = repository.recordFleetScheduleRunIfRunning(
                         scheduleId, at, kind, result.useDetail(), runKey.takeIf { ran }, runKey,
@@ -288,7 +307,7 @@ class FleetScheduleRunner(
         }
     }
 
-    private suspend fun runSchedule(schedule: FleetScheduleEntity, runKey: String): Automation.RunResult {
+    private suspend fun runSchedule(schedule: FleetScheduleEntity, runKey: String, evenIfPaused: Boolean): Automation.RunResult {
         val by = context.getString(R.string.fleet_schedule_by, schedule.name)
         val script = repository.getAllScripts().find { it.id == schedule.scriptId }
         val problem = UnattendedScripts.problem(script, script?.let { commandDangerHits(it.command) }.orEmpty(), UnattendedScripts.Runner.SCHEDULE)
@@ -306,10 +325,34 @@ class FleetScheduleRunner(
             ).finished(result)
             return result
         }
+        // Re-read per host, as AutomationRunner re-reads its grant: a schedule deleted or
+        // switched off, or its script deleted (or the schedule re-pointed at another script),
+        // after this run started keeps the hosts that have not run yet from running — each
+        // saying so in the run and its history (AutomationRunner asks before each host, and
+        // again after its OS probe, before its command). A Run now of a paused schedule
+        // ([evenIfPaused]) is the user's explicit once, so paused alone does not stop it;
+        // deleted always does.
+        val stoppedNote = context.getString(R.string.fleet_schedule_stopped_mid_run)
+        val scriptId = script!!.id
+        // Paused relative to the start, not to [evenIfPaused]: a Run now of an already-paused
+        // schedule is the user's explicit once and stays paused throughout, while a schedule
+        // switched off mid-run (however the run started) stops its remaining hosts.
+        val startedEnabled = schedule.enabled
+        val shouldContinue: suspend (com.jetsetslow.omniterm.data.ServerEntity) -> String? = {
+            val current = repository.fleetSchedule(schedule.id)
+            when {
+                current == null -> stoppedNote
+                startedEnabled && !current.enabled -> stoppedNote
+                current.scriptId != scriptId -> stoppedNote
+                repository.getAllScripts().none { it.id == scriptId } -> stoppedNote
+                else -> null
+            }
+        }
         return AutomationRunner(context, repository, transport, clock, runTimeoutMs).runScript(
-            script!!, servers, emptyMap(), FleetRunHistory.SOURCE_SCHEDULE, RunNotify.of(schedule.notify), by, runKey,
+            script, servers, emptyMap(), FleetRunHistory.SOURCE_SCHEDULE, RunNotify.of(schedule.notify), by, runKey,
             channel = RunNotifications.Channel.SCHEDULES,
             skipped = skipped,
+            shouldContinue = shouldContinue,
         )
     }
 

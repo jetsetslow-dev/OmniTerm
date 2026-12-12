@@ -26,7 +26,7 @@ import com.jetsetslow.omniterm.data.ssh.sshCommandExit
 import com.jetsetslow.omniterm.data.ssh.sshCommandOutput
 import com.jetsetslow.omniterm.ui.BroadcastStatus
 import com.jetsetslow.omniterm.ui.builtInPresetCommandFor
-import com.jetsetslow.omniterm.ui.commandDangerHits
+import com.jetsetslow.omniterm.data.commandDangerHits
 import com.jetsetslow.omniterm.ui.fleetHosts
 import com.jetsetslow.omniterm.ui.scriptTargetLabel
 import kotlinx.coroutines.CancellationException
@@ -98,6 +98,17 @@ class AutomationRunner(
             ?: return refused(context.getString(R.string.automation_unknown_token))
         val at = clock()
         val runKey = Automation.newRunKey()
+        // The use is recorded RUNNING at the start (as schedules record their marker), so a
+        // process that dies mid-run leaves a truthful "running" behind instead of nothing;
+        // the finish below lands conditionally on that same row.
+        val runningUseId = safely {
+            repository.recordAutomationUse(
+                AutomationUseEntity(
+                    grantId = grant.id, at = at, outcome = UseOutcome.RUNNING,
+                    detail = context.getString(R.string.automation_running), runKey = runKey,
+                ),
+            )
+        }
         var use: Pair<String, Automation.RunResult>? = null
         try {
             val result = runGrant(grant, at, runKey, snapshotScriptId, snapshotServerIds)
@@ -116,10 +127,19 @@ class AutomationRunner(
                         runKey.takeIf { safely { repository.fleetRunByKey(it) } != null },
                     )
                 )
-                safely {
-                    repository.recordAutomationUse(
-                        AutomationUseEntity(grantId = grant.id, at = at, outcome = outcome, detail = result.useDetail(), runKey = result.runKey),
-                    )
+                val finished = runningUseId?.let { id ->
+                    safely {
+                        repository.finishAutomationUseIfRunning(id, outcome, result.useDetail(), result.runKey)
+                    } ?: 0
+                } ?: 0
+                if (finished == 0) {
+                    // No RUNNING row to finish (its write failed, or it was pruned): record the
+                    // finish as its own row, as before.
+                    safely {
+                        repository.recordAutomationUse(
+                            AutomationUseEntity(grantId = grant.id, at = at, outcome = outcome, detail = result.useDetail(), runKey = result.runKey),
+                        )
+                    }
                 }
             }
         }
@@ -151,15 +171,22 @@ class AutomationRunner(
         if (named.isEmpty()) return refused(context.getString(R.string.automation_no_hosts))
         val (servers, skipped) = inFleetOnly(context, named)
         val revokedNote = context.getString(R.string.automation_revoked_mid_run)
-        // Checked again before each host runs (and again before its command, in attempt): a
-        // token revoked, automation switched off, or the script deleted after this run started
-        // stops the hosts that have not run yet, each saying so in the run and its history.
-        val shouldContinue: suspend (ServerEntity) -> String? = {
+        val narrowedNote = context.getString(R.string.automation_host_removed_mid_run)
+        // The hosts this run may still reach: its snapshot hosts (or the grant's at start),
+        // intersected with the grant as it stands now. Checked again before each host runs
+        // (and again before its command, in attempt): a token revoked, automation switched
+        // off, the script deleted or repointed, or the grant narrowed to drop this host after
+        // the run started stops the hosts that have not run yet — widening mid-run can never
+        // add a host either, because the snapshot side of the intersection is fixed here.
+        val startedHostIds = effectiveHostIds.toSet()
+        val shouldContinue: suspend (ServerEntity) -> String? = { srv ->
             val current = repository.automationGrantById(grant.id)
             when {
                 current == null || current.tokenHash != grant.tokenHash -> revokedNote
+                current.scriptId != script.id -> revokedNote
                 gate.refusal() != null -> revokedNote
                 repository.getAllScripts().none { it.id == script.id } -> revokedNote
+                srv.id !in startedHostIds || srv.id !in Automation.parseServerIds(current.serverIds) -> narrowedNote
                 else -> null
             }
         }

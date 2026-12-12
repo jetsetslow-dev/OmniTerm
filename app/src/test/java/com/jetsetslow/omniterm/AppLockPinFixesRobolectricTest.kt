@@ -23,6 +23,7 @@ import com.jetsetslow.omniterm.ui.hashPinForStorage
 import com.jetsetslow.omniterm.ui.isPinLockoutActive
 import com.jetsetslow.omniterm.ui.pinLockoutAfterFailure
 import com.jetsetslow.omniterm.ui.verifyStoredPin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -322,6 +323,94 @@ class AppLockPinFixesRobolectricTest {
         assertNotNull(withContext(main) { vm.verifyPinForSensitiveAction("0000") })
         val second = withContext(main) { vm.verifyPinForSensitiveAction("0000") }
         assertEquals("Incorrect PIN", second)
+    }
+
+    /**
+     * Engaging a restored lock over an unreadable stored PIN: the readable restored PIN
+     * clears the unreadable classification (so it verifies), biometrics reseats from this
+     * phone's stored preference, and the throttle reseats from this phone's stored count —
+     * none of which the settings collector had applied yet when the lock engaged.
+     */
+    @Test
+    fun aRestoredLockClearsUnreadableAndReseatsBiometricsAndThrottle() = withLock(hashPinForStorage("4826")) { harness ->
+        val repository = harness.repository
+        corruptStoredPin()
+        repository.insertSetting("biometrics_enabled", "true")
+        repository.insertSetting("pin_failed_attempts", "2")
+        val vm = harness.open()
+        assertTrue(vm.pinStorageUnreadable)
+        assertFalse("biometrics stay off while the PIN is unreadable", vm.useBiometrics)
+
+        withContext(main) {
+            vm.applyRestoredLock(
+                mapOf(
+                    "app_pin" to hashPinForStorage("2468"),
+                    "app_lock_enabled" to "true",
+                ),
+            )
+        }
+        assertFalse("the readable restored PIN clears the unreadable flag", vm.pinStorageUnreadable)
+        assertTrue(vm.isAppLocked)
+        assertTrue("and the restored PIN verifies", vm.verifyPin("2468"))
+        assertTrue("biometrics reseat from this phone's preference", vm.useBiometrics)
+
+        // The throttle reseated to the stored 2: one more wrong attempt records 3, not 1.
+        val refused = withContext(main) { vm.verifyPinForSensitiveAction("0000") }
+        assertEquals("Incorrect PIN", refused)
+        assertEquals("3", repository.getSetting("pin_failed_attempts"))
+    }
+
+    /**
+     * A biometric unlock cancelled right after it starts still clears the throttle in the
+     * database: the reset is awaited through NonCancellable writes, so the cancellation
+     * cannot lose the cleared count the way a fire-and-forget save could.
+     */
+    @Test
+    fun cancellingBiometricUnlockRightAfterStillClearsTheThrottleInTheDatabase() = withLock(hashPinForStorage("4826")) { harness ->
+        val repository = harness.repository
+        val vm = harness.open()
+        repeat(3) { withContext(main) { vm.verifyPinForSensitiveAction("0000") } }
+        assertEquals("3", repository.getSetting("pin_failed_attempts"))
+
+        val unlocking = withContext(main) { async { vm.biometricSuccessUnlock() } }
+        delay(150)
+        unlocking.cancel()
+        try {
+            unlocking.await()
+        } catch (e: CancellationException) {
+            // Expected: the caller was cancelled; its NonCancellable writes still landed.
+        }
+        assertFalse(vm.isAppLocked)
+        withTimeout(10_000) {
+            while (repository.getSetting("pin_failed_attempts") != "0") delay(20)
+        }
+    }
+
+    /** The same awaited guarantee for the unreadable-PIN reset: new PIN stored, throttle cleared, despite cancellation. */
+    @Test
+    fun cancellingReplaceUnreadablePinRightAfterStillPersistsTheNewPin() = withLock(hashPinForStorage("4826")) { harness ->
+        val repository = harness.repository
+        corruptStoredPin()
+        repository.insertSetting("pin_failed_attempts", "3")
+        val vm = harness.open()
+        assertTrue(vm.pinStorageUnreadable)
+
+        val replacing = withContext(main) { async { vm.replaceUnreadablePin("9374") } }
+        delay(300)
+        replacing.cancel()
+        try {
+            replacing.await()
+        } catch (e: CancellationException) {
+            // Expected: see biometricSuccessUnlock.
+        }
+        withTimeout(10_000) {
+            while (repository.readAppPin() !is AppPinRead.Present) delay(20)
+        }
+        assertFalse(vm.pinStorageUnreadable)
+        assertTrue(vm.verifyPin("9374"))
+        withTimeout(10_000) {
+            while (repository.getSetting("pin_failed_attempts") != "0") delay(20)
+        }
     }
 
     @Test

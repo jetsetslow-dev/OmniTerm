@@ -5,10 +5,13 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.ui.AppViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -16,7 +19,11 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -108,6 +115,66 @@ class SettingsPersistenceRobolectricTest {
                 config.hostIds != setOf(id) || !config.anyCommand || config.port != 47822 ||
                     config.notify != "always" || config.tunnelHostId != id || config.tunnelPort != 47823 || config.enabled
             }
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                withContext(Dispatchers.IO) { AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()).clearAllTables() }
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
+     * The automation toggle rides saveSetting: queued just before a restore (its write still
+     * in flight behind a held database transaction), the restore drains it, so the restored
+     * automation_enabled=false is what stands — a raw insert landing late would turn
+     * automation back on under restored data.
+     */
+    @Test
+    fun automationToggleDuringARestoreLeavesAutomationOff() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val db = AppDatabase.getDatabase(application)
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repo = AppRepository(db)
+            val model = withContext(main) { AppViewModel(application, QuietHosts()) }
+            store.put("test", model)
+            waitWhileOnMain(main, 10_000) { !model.securitySettingsLoaded }
+
+            // Hold the database write lock so the toggle's insert is still in flight (not
+            // landed) when the restore starts and drains pending saveSetting writes.
+            val gate = CompletableDeferred<Unit>()
+            val holding = async(Dispatchers.IO) { repo.inTransaction { gate.await() } }
+            delay(300)
+            val restored = CompletableDeferred<Pair<Boolean, String>>()
+            withContext(main) {
+                model.saveAutomationEnabled(true)
+                val backup = JSONObject()
+                    .put("format", "omniterm-backup").put("schema", 5)
+                    .put("automation", JSONObject().put("grants", JSONArray()))
+                    .toString()
+                model.restoreEncryptedBackup(
+                    backup, "", com.jetsetslow.omniterm.ui.BackupSelection.NONE.copy(automation = true),
+                ) { ok, message -> restored.complete(ok to message) }
+            }
+            delay(500)
+            gate.complete(Unit)
+            holding.await()
+            val (ok, message) = withTimeout(15_000) { restored.await() }
+            assertTrue(message, ok)
+            delay(700)
+            assertEquals(
+                "the restored off stands; the queued toggle never landed over it",
+                "false",
+                repo.getSetting(Automation.SETTING_ENABLED),
+            )
+            waitWhileOnMain(main, 10_000) { model.automationEnabled }
+            assertFalse("and the screen follows the database, not the queued toggle", model.automationEnabled)
         } finally {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)

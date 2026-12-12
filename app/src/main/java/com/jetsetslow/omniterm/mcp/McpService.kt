@@ -44,6 +44,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** What the server is doing, for the AI assistants screen and the notification. */
 data class McpServerState(
@@ -136,6 +138,13 @@ class McpService : Service() {
     private var tunnelJob: Job? = null
     private var listenRetryJob: Job? = null
 
+    /**
+     * Serialises [listen]: the settings collector and the bind-retry loop both bind, and two
+     * binds racing (a settings change landing while a backoff retry fires) could each close the
+     * other's predecessor, register two live servers, and publish whichever state landed last.
+     */
+    private val listenMutex = Mutex()
+
     /** Whether the last bind failed (port in use); the retry loop below keeps trying. */
     @Volatile private var listenFailed = false
     @Volatile private var lastRefusedRecord = 0L
@@ -223,11 +232,12 @@ class McpService : Service() {
      * somehow outlive it). Same-instance restart keeps stop()-only semantics in
      * [McpHttpServer.start] for callers that reuse one server.
      */
-    private fun listen(next: McpConfig): Boolean {
+    private suspend fun listen(next: McpConfig): Boolean = listenMutex.withLock {
         server?.let { previous ->
             previous.close()
             synchronized(liveServers) { liveServers.remove(previous) }
         }
+        server = null
         val fresh = McpHttpServer(
             tokenHash = { config.tokenHash },
             handler = { body, headers -> handler.handle(body, headers) },
@@ -236,11 +246,23 @@ class McpService : Service() {
         )
         synchronized(liveServers) { liveServers.add(fresh) }
         server = fresh
-        return try {
+        try {
             val port = fresh.start(next.port)
             publish(_state.value.copy(running = true, port = port, problem = null))
             true
+        } catch (e: CancellationException) {
+            // Cancelled mid-bind: this instance is not live whatever it half-bound.
+            runCatching { fresh.close() }
+            synchronized(liveServers) { liveServers.remove(fresh) }
+            if (server === fresh) server = null
+            throw e
         } catch (e: Exception) {
+            // A failed bind's instance is closed and deregistered at once, not left in
+            // liveServers for the next bind (or onDestroy) to trip over: while the retry
+            // backs off, no server is live and none is claimed to be.
+            runCatching { fresh.close() }
+            synchronized(liveServers) { liveServers.remove(fresh) }
+            if (server === fresh) server = null
             publish(_state.value.copy(running = false, port = null, problem = getString(R.string.mcp_port_busy, next.port)))
             false
         }

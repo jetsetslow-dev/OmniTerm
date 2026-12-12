@@ -437,6 +437,56 @@ class HostCheckAlertsRobolectricTest {
     }
 
     /**
+     * Probing stopped while a script check is in flight: its reading is rechecked inside the
+     * alert lock and dropped — no incident and no notification while stopped — and the due
+     * time is rewound, so the first poll after resume checks again and raises the incident.
+     */
+    @Test
+    fun stoppingMidFlightDropsTheReadingAndResumeRechecks() {
+        val gate = CountDownLatch(1)
+        val host = AnsweringHost(scriptGate = gate)
+        withModel(host) { repository, model, hostId ->
+            try {
+                val scriptId = saveScript(repository, "Gated check", "check-backups gated")
+                var ruleId = 0
+                withContext(main) {
+                    model.addAlertRule(hostId, HostChecks.SCRIPT_CHECK, "/", 0f, "WARNING", "0m", target = scriptId.toString())
+                }
+                withTimeout(15_000) {
+                    while (host.scriptStarted.count > 0) {
+                        withContext(main) { model.refreshServer(hostId) }
+                        delay(200)
+                    }
+                }
+                ruleId = repository.getAllRules().single { it.metricName == HostChecks.SCRIPT_CHECK }.id
+                model.setTelemetryProbingStopped(true)
+                gate.countDown()
+                delay(4_000)
+                assertTrue("no incident from the stopped reading", repository.getActiveAlerts().isEmpty())
+                val application = ApplicationProvider.getApplicationContext<Application>()
+                val manager = application.getSystemService(NotificationManager::class.java)
+                assertNull(
+                    "and no notification while stopped",
+                    shadowOf(manager).getNotification(alertNotificationId(ruleId, hostId)),
+                )
+
+                // Resume: the rewound due time makes the next poll check again at once.
+                model.setTelemetryProbingStopped(false)
+                withTimeout(15_000) {
+                    while (repository.getActiveAlerts().none { it.ruleId == ruleId }) {
+                        withContext(main) { model.refreshServer(hostId) }
+                        delay(200)
+                    }
+                }
+                assertEquals(2, host.scriptRuns.get())
+            } finally {
+                gate.countDown()
+                model.setTelemetryProbingStopped(false)
+            }
+        }
+    }
+
+    /**
      * A forwarded alert whose first delivery fails with a server error is retried from the
      * settings as they stand when the retry comes: switching forwarding off in between stops it.
      */

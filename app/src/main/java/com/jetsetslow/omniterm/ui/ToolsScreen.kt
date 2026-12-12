@@ -5314,10 +5314,12 @@ fun SettingsToolView(viewModel: AppViewModel) {
                 Button(
                     enabled = newPinValid && confirmPin == newPin,
                     onClick = {
-                        if (viewModel.replaceUnreadablePin(newPin)) {
-                            draftAppLock = true
-                            draftBiometrics = false
-                            showPinResetForm = false
+                        viewModel.launchReplaceUnreadablePin(newPin) { replaced ->
+                            if (replaced) {
+                                draftAppLock = true
+                                draftBiometrics = false
+                                showPinResetForm = false
+                            }
                         }
                     },
                 ) { Text(stringResource(R.string.save_pin)) }

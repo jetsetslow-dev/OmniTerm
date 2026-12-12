@@ -811,6 +811,17 @@ interface FleetScheduleDao {
     )
     suspend fun recordRunIfRunning(id: Int, at: Long, outcome: String, detail: String, runKey: String?, expectedRunKey: String?): Int
 
+    /**
+     * [recordRun] only while the schedule does NOT show a live RUNNING marker: a concurrent
+     * attempt that lost the claim records its refusal this way, so it can never overwrite the
+     * running run's marker (its own finish lands conditionally over that marker). Returns rows updated.
+     */
+    @Query(
+        "UPDATE fleet_schedules SET lastRunAt = :at, lastOutcome = :outcome, lastDetail = :detail, lastRunKey = :runKey " +
+            "WHERE id = :id AND (lastOutcome IS NULL OR lastOutcome != 'running')",
+    )
+    suspend fun recordRunIfNotRunning(id: Int, at: Long, outcome: String, detail: String, runKey: String?): Int
+
 
     @Query("UPDATE fleet_schedules SET enabled = :enabled WHERE id = :id")
     suspend fun setEnabled(id: Int, enabled: Boolean)

@@ -216,6 +216,101 @@ class AlertForwardingRobolectricTest {
     }
 
     /**
+     * The one retarget rule, resumed: a delivery a dead process left mid-retry is a pending
+     * retry, so after a restart it goes to the CURRENT forwarding target (retargeted in the
+     * database while the process was dead) — exactly as a live retry does — not dropped for
+     * no longer matching its original target, and not sent to the original again.
+     */
+    @Test
+    fun aRetryResumedAfterARestartGoesToTheCurrentTarget() = runBlocking {
+        val hits1 = java.util.concurrent.atomic.AtomicInteger(0)
+        val hits2 = java.util.concurrent.atomic.AtomicInteger(0)
+        fun hook(hits: java.util.concurrent.atomic.AtomicInteger, status: Int) =
+            HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
+                createContext("/hook") { ex ->
+                    hits.incrementAndGet()
+                    posts.add(ex.requestBody.readBytes().toString(Charsets.UTF_8))
+                    ex.sendResponseHeaders(status, -1)
+                    ex.close()
+                }
+                start()
+            }
+        val hook1 = hook(hits1, 500)
+        val hook2 = hook(hits2, 204)
+        val url1 = "http://127.0.0.1:${hook1.address.port}/hook"
+        val url2 = "http://127.0.0.1:${hook2.address.port}/hook"
+        main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        val firstStore = ViewModelStore()
+        val secondStore = ViewModelStore()
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repository = AppRepository(db)
+            val hostId = repository.insertServer(ServerEntity(name = "Lab", host = "lab.invalid", username = "fixture")).toInt()
+            val host = SwitchableHost()
+            val first = withContext(main) { AppViewModel(application, host) }
+            firstStore.put("first", first)
+            withContext(main) {
+                first.saveAlertForwarding(AlertForwarding.Config(AlertForwarding.KIND_WEBHOOK, url = url1))
+                first.addAlertRule(hostId, HostChecks.HOST_OFFLINE, "/", 0f, "CRITICAL", "0m")
+            }
+            withTimeout(20_000) {
+                while (repository.getSetting(AlertForwarding.SETTING_URL) != url1) delay(50)
+            }
+            withTimeout(20_000) {
+                while (repository.getActiveAlerts().isEmpty()) {
+                    withContext(main) { first.refreshServer(hostId) }
+                    delay(200)
+                }
+            }
+            withTimeout(10_000) { while (hits1.get() < 1) delay(50) }
+            withTimeout(4_000) {
+                while (true) {
+                    val stored = repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING)
+                    if (stored != null && org.json.JSONObject(stored).optInt("attempts", -1) == 1) break
+                    delay(50)
+                }
+            }
+            clearViewModelsAndAwaitTerminalJobs(firstStore, main)
+            assertEquals(1, hits1.get())
+
+            // Retarget while dead, in the database (no collector advancing a cached config).
+            repository.insertSetting(AlertForwarding.SETTING_URL, url2)
+            val stored = repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING)
+            assertNotNull(stored)
+            val due = org.json.JSONObject(stored!!).put("nextAt", System.currentTimeMillis()).toString()
+            repository.insertSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING, due)
+
+            val second = withContext(main) { AppViewModel(application, host) }
+            secondStore.put("second", second)
+            withTimeout(15_000) { while (hits2.get() < 1) delay(50) }
+            assertEquals("the original target gets no resumed send", 1, hits1.get())
+            // The first queued post was the original (failed) send; the resumed one is next.
+            assertNotNull(posts.poll(5, TimeUnit.SECONDS))
+            val resumed = posts.poll(5, TimeUnit.SECONDS)
+            assertNotNull("the resumed delivery arrived at the new target", resumed)
+            assertTrue(resumed!!, resumed.contains(""""event":"triggered""""))
+            waitWhileOnMain(main) { second.alertForwardStatus?.second?.ok != true }
+            assertEquals(
+                "the pending slot is cleared once the resumed delivery lands on the new target",
+                "",
+                repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING) ?: "",
+            )
+        } finally {
+            hook1.stop(0)
+            hook2.stop(0)
+            try {
+                clearViewModelsAndAwaitTerminalJobs(secondStore, main)
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
      * Two incidents opening together forward ONE delivery at a time: the pending retry lives
      * in one persisted slot, so concurrent deliveries overwrote each other's slot and the
      * first finish cleared the second's pending retry. With the delivery mutex, the second

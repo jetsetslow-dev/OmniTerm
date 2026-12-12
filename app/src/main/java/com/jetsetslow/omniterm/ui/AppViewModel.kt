@@ -7949,15 +7949,25 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    fun biometricSuccessUnlock() {
+    /**
+     * A biometric unlock, with its throttle reset awaited (through [persistPinThrottleNow]'s
+     * NonCancellable writes): a caller cancelled right after this returns must not lose the
+     * cleared count, or it resurfaces from the database at the next PIN entry.
+     */
+    suspend fun biometricSuccessUnlock() {
         isAppLocked = false
         appLockGrace.close()
         currentPinInput = ""
         lockScreenError = null
         // A biometric unlock is a successful unlock like a correct PIN: the failure count and
         // lockout it clears must not survive to greet the next PIN entry.
-        resetPinThrottle()
+        resetPinThrottleNow()
         drainPendingExternalLaunches()
+    }
+
+    /** [biometricSuccessUnlock] for the lock screen's non-suspend prompt callback. */
+    fun launchBiometricSuccessUnlock() {
+        safeScope.launch { biometricSuccessUnlock() }
     }
 
     /**
@@ -23438,11 +23448,21 @@ class AppViewModel @JvmOverloads constructor(
         appLockGrace.close()
         currentPinInput = ""
         lockScreenError = null
-        resetPinThrottle()
+        // The PIN writes register their overlay before the awaited throttle reset suspends
+        // (as in savePinConfiguration), so a settings emission landing mid-reset cannot
+        // revert to the unreadable row; the reset itself is awaited through
+        // persistPinThrottleNow's NonCancellable writes, so a caller cancelled right after
+        // cannot lose the cleared throttle.
         saveSetting("app_pin", stored)
         saveSetting("app_lock_enabled", "true")
+        resetPinThrottleNow()
         drainPendingExternalLaunches()
         return true
+    }
+
+    /** [replaceUnreadablePin] for a dialog's non-suspend confirm button; [onResult] runs on main. */
+    fun launchReplaceUnreadablePin(newPin: String, onResult: (Boolean) -> Unit) {
+        safeScope.launch { onResult(replaceUnreadablePin(newPin)) }
     }
 
     fun saveAppLockToggle(enabled: Boolean) {
@@ -23489,7 +23509,10 @@ class AppViewModel @JvmOverloads constructor(
 
     fun saveAutomationEnabled(enabled: Boolean) {
         automationEnabled = enabled
-        safeScope.launch { repository.insertSetting(Automation.SETTING_ENABLED, enabled.toString()) }
+        // Through saveSetting: a restore drains this write (and its overlay) when it commits
+        // its own automation_enabled=false, so a toggle queued just before a restore cannot
+        // land after it and silently turn automation back on.
+        saveSetting(Automation.SETTING_ENABLED, enabled.toString())
     }
 
     /** Why [script] cannot be run by automation, or null when it can: Script Check's own rules. */
@@ -25078,8 +25101,17 @@ class AppViewModel @JvmOverloads constructor(
      * Restores a backup's SNMP devices (dedup by name and address). A device whose tunnel was not
      * restored keeps a missing one, so it is never polled directly. Returns how many were added.
      */
-    /** How many devices a restore added, and each backed-up device's alert subject → its subject here. */
-    private class RestoredDevices(val snmp: Int = 0, val proxmox: Int = 0, val subjects: Map<Int, Int> = emptyMap())
+    /**
+     * How many devices a restore added, each backed-up device's alert subject → its subject
+     * here, and the lines for devices skipped as divergent (already here with different
+     * settings; the alert subject still remaps to the saved device, and the line says so).
+     */
+    private class RestoredDevices(
+        val snmp: Int = 0,
+        val proxmox: Int = 0,
+        val subjects: Map<Int, Int> = emptyMap(),
+        val divergentLines: List<String> = emptyList(),
+    )
 
     /** Restores a backup's SNMP devices and Proxmox servers, before the alert rules about them. */
     /**
@@ -25087,59 +25119,91 @@ class AppViewModel @JvmOverloads constructor(
      * hosts. Dedup by control host + name; a config whose control host was not restored is
      * skipped rather than failing the restore.
      */
-    private suspend fun restoreAutomationConfigs(root: org.json.JSONObject, serverIdMap: Map<Int, Int>) {
+    /**
+     * Ansible playbooks and Terraform configs from a backup, with the lines for rows skipped
+     * because this phone already has that name on that control host with different content
+     * (an identical row is a silent skip, as for keys and scripts).
+     */
+    private suspend fun restoreAutomationConfigs(root: org.json.JSONObject, serverIdMap: Map<Int, Int>): List<String> {
+        val divergent = mutableListOf<String>()
         val playbookArr = root.optJSONArray("ansiblePlaybooks") ?: org.json.JSONArray()
         val existingPlaybooks = repository.getAllAnsiblePlaybooks()
-            .map { it.controlHostId to it.name }.toMutableSet()
+            .associateBy { it.controlHostId to it.name }.toMutableMap()
         for (i in 0 until playbookArr.length()) {
             val o = playbookArr.getJSONObject(i)
             val newControl = serverIdMap[o.optInt("controlHostId", 0)] ?: continue
             val name = o.optString("name").trim()
-            if (name.isBlank() || (newControl to name) in existingPlaybooks) continue
+            if (name.isBlank()) continue
             val group = o.optString("targetGroup").trim().takeIf { it != "all" } ?: ""
-            repository.insertAnsiblePlaybook(
-                AnsiblePlaybookEntity(
-                    name = name,
-                    controlHostId = newControl,
-                    targetGroup = group,
-                    rawYaml = o.optString("rawYaml"),
-                    createdAt = o.optLong("createdAt", 0L),
-                    updatedAt = o.optLong("updatedAt", 0L),
-                ),
+            val existingPlaybook = existingPlaybooks[newControl to name]
+            if (existingPlaybook != null) {
+                if (existingPlaybook.targetGroup != group || existingPlaybook.rawYaml != o.optString("rawYaml")) {
+                    divergent.add(
+                        "Skipped Ansible playbook \"$name\": a playbook with this name but different content " +
+                            "is already saved here for that host, and is unchanged.",
+                    )
+                }
+                continue
+            }
+            val playbook = AnsiblePlaybookEntity(
+                name = name,
+                controlHostId = newControl,
+                targetGroup = group,
+                rawYaml = o.optString("rawYaml"),
+                createdAt = o.optLong("createdAt", 0L),
+                updatedAt = o.optLong("updatedAt", 0L),
             )
-            existingPlaybooks.add(newControl to name)
+            repository.insertAnsiblePlaybook(playbook)
+            existingPlaybooks[newControl to name] = playbook
         }
         val terraformArr = root.optJSONArray("terraformConfigs") ?: org.json.JSONArray()
         val existingConfigs = repository.getAllTerraformConfigs()
-            .map { it.controlHostId to it.name }.toMutableSet()
+            .associateBy { it.controlHostId to it.name }.toMutableMap()
         for (i in 0 until terraformArr.length()) {
             val o = terraformArr.getJSONObject(i)
             val newControl = serverIdMap[o.optInt("controlHostId", 0)] ?: continue
             val name = o.optString("name").trim()
-            if (name.isBlank() || (newControl to name) in existingConfigs) continue
-            repository.insertTerraformConfig(
-                TerraformConfigEntity(
-                    name = name,
-                    controlHostId = newControl,
-                    mainTf = o.optString("mainTf"),
-                    variablesTf = o.optString("variablesTf"),
-                    createdAt = o.optLong("createdAt", 0L),
-                    updatedAt = o.optLong("updatedAt", 0L),
-                ),
+            if (name.isBlank()) continue
+            val existingConfig = existingConfigs[newControl to name]
+            if (existingConfig != null) {
+                if (existingConfig.mainTf != o.optString("mainTf") || existingConfig.variablesTf != o.optString("variablesTf")) {
+                    divergent.add(
+                        "Skipped Terraform config \"$name\": a config with this name but different content " +
+                            "is already saved here for that host, and is unchanged.",
+                    )
+                }
+                continue
+            }
+            val config = TerraformConfigEntity(
+                name = name,
+                controlHostId = newControl,
+                mainTf = o.optString("mainTf"),
+                variablesTf = o.optString("variablesTf"),
+                createdAt = o.optLong("createdAt", 0L),
+                updatedAt = o.optLong("updatedAt", 0L),
             )
-            existingConfigs.add(newControl to name)
+            repository.insertTerraformConfig(config)
+            existingConfigs[newControl to name] = config
         }
+        return divergent
     }
 
     private suspend fun restoreDevices(root: org.json.JSONObject, tunnelIdMap: Map<Int, Int>): RestoredDevices {
         val subjects = mutableMapOf<Int, Int>()
-        val snmp = restoreSnmpDevices(root, tunnelIdMap, subjects)
-        val proxmox = restoreProxmoxServers(root, tunnelIdMap, subjects)
-        return RestoredDevices(snmp, proxmox, subjects)
+        val divergentLines = mutableListOf<String>()
+        val snmp = restoreSnmpDevices(root, tunnelIdMap, subjects, divergentLines)
+        val proxmox = restoreProxmoxServers(root, tunnelIdMap, subjects, divergentLines)
+        return RestoredDevices(snmp, proxmox, subjects, divergentLines)
     }
 
-    private suspend fun restoreSnmpDevices(root: org.json.JSONObject, tunnelIdMap: Map<Int, Int>, subjects: MutableMap<Int, Int>): Int {
-        val existingSnmp = repository.getAllSnmpDevices().associateTo(mutableMapOf()) { "${it.name}|${it.host}|${it.port}" to it.id }
+    private suspend fun restoreSnmpDevices(
+        root: org.json.JSONObject,
+        tunnelIdMap: Map<Int, Int>,
+        subjects: MutableMap<Int, Int>,
+        divergentLines: MutableList<String>,
+    ): Int {
+        val existingSnmp = repository.getAllSnmpDevices()
+            .associateTo(mutableMapOf()) { "${it.name}|${it.host}|${it.port}" to it }
         val snmpArr = root.optJSONArray("snmpDevices") ?: return 0
         var importedSnmp = 0
         for (i in 0 until snmpArr.length()) {
@@ -25161,9 +25225,21 @@ class AppViewModel @JvmOverloads constructor(
             if (device.name.isEmpty() || SnmpDevices.problem(device.access()) != null) continue
             val oldId = o.optInt("id", 0)
             val key = "${device.name}|${device.host}|${device.port}"
-            val id = existingSnmp[key] ?: repository.insertSnmpDevice(device).toInt().also {
-                existingSnmp[key] = it
-                importedSnmp++
+            val existing = existingSnmp[key]
+            val id = if (existing == null) {
+                repository.insertSnmpDevice(device).toInt().also {
+                    existingSnmp[key] = device.copy(id = it)
+                    importedSnmp++
+                }
+            } else {
+                if (existing.copy(id = 0) != device) {
+                    divergentLines.add(
+                        "Skipped SNMP device \"${device.name}\": a device with this name and address but " +
+                            "different settings is already saved here, and is unchanged; its alert rules " +
+                            "now point at the saved device.",
+                    )
+                }
+                existing.id
             }
             if (oldId > 0) subjects[AlertSubjects.snmp(oldId)] = AlertSubjects.snmp(id)
         }
@@ -25174,8 +25250,14 @@ class AppViewModel @JvmOverloads constructor(
      * Restores a backup's Proxmox servers the same way (dedup by name and address; a tunnel that was
      * not restored stays missing, so the server is never reached directly). Returns how many were added.
      */
-    private suspend fun restoreProxmoxServers(root: org.json.JSONObject, tunnelIdMap: Map<Int, Int>, subjects: MutableMap<Int, Int>): Int {
-        val existingProxmox = repository.getAllProxmoxServers().associateTo(mutableMapOf()) { "${it.name}|${it.host}|${it.port}" to it.id }
+    private suspend fun restoreProxmoxServers(
+        root: org.json.JSONObject,
+        tunnelIdMap: Map<Int, Int>,
+        subjects: MutableMap<Int, Int>,
+        divergentLines: MutableList<String>,
+    ): Int {
+        val existingProxmox = repository.getAllProxmoxServers()
+            .associateTo(mutableMapOf()) { "${it.name}|${it.host}|${it.port}" to it }
         val proxmoxArr = root.optJSONArray("proxmoxServers") ?: return 0
         var importedProxmox = 0
         for (i in 0 until proxmoxArr.length()) {
@@ -25194,9 +25276,21 @@ class AppViewModel @JvmOverloads constructor(
             if (Proxmox.problem(server) != null) continue
             val oldId = o.optInt("id", 0)
             val key = "${server.name}|${server.host}|${server.port}"
-            val id = existingProxmox[key] ?: repository.insertProxmoxServer(server).toInt().also {
-                existingProxmox[key] = it
-                importedProxmox++
+            val existing = existingProxmox[key]
+            val id = if (existing == null) {
+                repository.insertProxmoxServer(server).toInt().also {
+                    existingProxmox[key] = server.copy(id = it)
+                    importedProxmox++
+                }
+            } else {
+                if (existing.copy(id = 0) != server) {
+                    divergentLines.add(
+                        "Skipped Proxmox server \"${server.name}\": a server with this name and address but " +
+                            "different settings is already saved here, and is unchanged; its alert rules " +
+                            "now point at the saved server.",
+                    )
+                }
+                existing.id
             }
             if (oldId > 0) subjects[AlertSubjects.proxmox(oldId)] = AlertSubjects.proxmox(id)
         }
@@ -25457,7 +25551,10 @@ class AppViewModel @JvmOverloads constructor(
                     latestBackupWrittenAt = now
                     lastBackupExportTime = now
                     try {
-                        repository.insertSetting("backup_last_export_time", now.toString())
+                        // Awaited through the saveSetting overlay like every other setting
+                        // (this export holds backupRestoreMutex, so no restore can drain it
+                        // mid-write); the warning below still fires when the write fails.
+                        persistSettingNow("backup_last_export_time", now.toString())
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         timestampWarning = " The backup file is saved, but its time could not be recorded. " +
@@ -25500,6 +25597,53 @@ class AppViewModel @JvmOverloads constructor(
      * through its callback with the returned message. Cancellation always propagates.
      * Internal as the seam for the post-commit tests.
      */
+    /**
+     * Engages a restored App Lock on this screen at once (see the restore's post-commit step):
+     * a restored readable PIN also clears [pinStorageUnreadable] — the row it replaces may have
+     * been the unreadable one, and leaving the flag standing would keep every PIN gate refusing
+     * a PIN that now verifies — and biometrics and the PIN throttle are reseated from the
+     * settings snapshot exactly as the collector reseats them ([useBiometrics] only with a
+     * usable PIN, the throttle from this phone's stored counters, which a backup never carries).
+     */
+    internal fun applyRestoredLock(restoredLockSettings: Map<String, String>) {
+        val restoredPin = restoredLockSettings["app_pin"]
+        savedPin = restoredPin
+        if (!restoredPin.isNullOrBlank()) pinStorageUnreadable = false
+        isAppLockEnabled = restoredLockSettings["app_lock_enabled"] == "true"
+        restoredLockSettings["app_lock_grace_ms"]?.toLongOrNull()?.let {
+            appLockBackgroundTimeoutMs = normalizeAppLockBackgroundTimeout(it)
+        }
+        applyStoredPinThrottle(allSettings.value)
+        useBiometrics = isAppLockEnabled && !pinStorageUnreadable && !restoredPin.isNullOrBlank() &&
+            allSettings.value.find { it.key == "biometrics_enabled" }?.value == "true"
+        lockApp()
+    }
+
+    /**
+     * Merge-not-replace compensation for the known-hosts store after a failed restore step:
+     * undo only what this restore's own import added (its pending entries that landed and were
+     * not already pinned before), keep every pin now in the store — in particular pins a user
+     * verified while the restore was running, which a wholesale [SshHostKeyTrust.replaceEntries]
+     * of the pre-restore snapshot wiped — and re-add any pre-restore pin that has gone missing.
+     * Crash logs need no such care: their apply already merges by timestamp.
+     */
+    private fun compensateKnownHostsAfterFailedRestore(
+        before: Map<String, String>,
+        pending: Map<String, String>,
+        importAttempted: Boolean,
+    ) {
+        val merged = SshHostKeyTrust.exportEntries().toMutableMap()
+        if (importAttempted) {
+            for ((key, value) in pending) {
+                if (key !in before && merged[key] == value) merged.remove(key)
+            }
+        }
+        for ((key, value) in before) {
+            if (key !in merged) merged[key] = value
+        }
+        SshHostKeyTrust.replaceEntries(merged)
+    }
+
     internal suspend fun finishBackupRestorePostCommit(
         success: Boolean,
         message: String,
@@ -26763,6 +26907,7 @@ class AppViewModel @JvmOverloads constructor(
                         val root = org.json.JSONObject(plain)
                         validateBackupRoot(root)
                         val knownHostsBefore = SshHostKeyTrust.exportEntries()
+                        backupRestoreKnownHostsGate()
                         val crashLogsBefore = CrashLog.all(getApplication())
                         // The two stores outside the database, applied only after the commit below:
                         // writing them inside the transaction meant a process death before the commit
@@ -26862,15 +27007,8 @@ class AppViewModel @JvmOverloads constructor(
                     engageRestoredLock = {
                         // A restored App Lock engages now, not at the next cold start: the settings
                         // collector would learn the PIN and enable only asynchronously, and it never
-                        // locks a screen it already evaluated as unlocked. Set the state lockApp()
-                        // decides on, then lock through it (closing the grace window, as every
-                        // relock does).
-                        savedPin = restoredLockSettings["app_pin"]
-                        isAppLockEnabled = restoredLockSettings["app_lock_enabled"] == "true"
-                        restoredLockSettings["app_lock_grace_ms"]?.toLongOrNull()?.let {
-                            appLockBackgroundTimeoutMs = normalizeAppLockBackgroundTimeout(it)
-                        }
-                        lockApp()
+                        // locks a screen it already evaluated as unlocked.
+                        applyRestoredLock(restoredLockSettings)
                     },
                     steps = listOf(
                         "reconciling the host limit" to {

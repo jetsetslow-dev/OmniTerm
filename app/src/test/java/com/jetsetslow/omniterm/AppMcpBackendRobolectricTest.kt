@@ -12,7 +12,10 @@ import com.jetsetslow.omniterm.data.McpCallEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.mcp.McpCaller
 import com.jetsetslow.omniterm.data.mcp.McpSettings
+import com.jetsetslow.omniterm.data.mcp.McpToolError
+import com.jetsetslow.omniterm.data.mcp.McpTools
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
@@ -25,6 +28,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.Rule
@@ -52,9 +57,15 @@ class AppMcpBackendRobolectricTest {
             error("no shells here")
     }
 
+    /** The lambda-cache tests below run with no MCP rows in the database (the backend's fallback); keep it so. */
+    private suspend fun AppRepository.clearMcpSettings() {
+        McpSettings.ALL.forEach { deleteSetting(it) }
+    }
+
     @Test
     fun onlyTheSharedHostsAreSeenAndAlertsNameTheirMount() = runBlocking {
         val repository = AppRepository(AppDatabase.getDatabase(app))
+        repository.clearMcpSettings()
         val a = repository.insertServer(ServerEntity(name = "a", host = "10.0.0.1", username = "u")).toInt()
         val b = repository.insertServer(ServerEntity(name = "b", host = "10.0.0.2", username = "u")).toInt()
         repository.insertServer(ServerEntity(name = "c", host = "10.0.0.3", username = "u"))
@@ -136,6 +147,7 @@ class AppMcpBackendRobolectricTest {
     @Test
     fun theCurrentTokenHashFollowsTheSettingsAndUnsharedHostsNeverRun() = runBlocking {
         val repository = AppRepository(AppDatabase.getDatabase(app))
+        repository.clearMcpSettings()
         val a = repository.insertServer(ServerEntity(name = "a", host = "10.0.0.1", username = "u")).toInt()
         val b = repository.insertServer(ServerEntity(name = "b", host = "10.0.0.2", username = "u")).toInt()
         var config = McpConfig(enabled = true, tokenHash = "a".repeat(64), hostIds = setOf(a))
@@ -180,6 +192,7 @@ class AppMcpBackendRobolectricTest {
     @Test
     fun unsharingHostsMidRunKeepsTheirCommandsFromBeingSent() = runBlocking {
         val repository = AppRepository(AppDatabase.getDatabase(app))
+        repository.clearMcpSettings()
         val a = repository.insertServer(ServerEntity(name = "a", host = "10.0.0.1", username = "u")).toInt()
         val b = repository.insertServer(ServerEntity(name = "b", host = "10.0.0.2", username = "u")).toInt()
         val c = repository.insertServer(ServerEntity(name = "c", host = "10.0.0.3", username = "u")).toInt()
@@ -243,6 +256,101 @@ class AppMcpBackendRobolectricTest {
         val edited = backend.run(saved.copy(command = "uptime --approved-preview"), listOf(repository.getServerById(a)!!), null, "test")
         assertThat(edited.error).isEqualTo(app.getString(R.string.mcp_script_changed_while_waiting))
         assertThat(ssh.commands).isEmpty()
+        Unit
+    }
+
+    /**
+     * Authorization is re-read from the database on every call: rotating the token in the
+     * settings table while the cached config still holds the old hash (the settings collector
+     * has not advanced) refuses an approved run that authenticated with the old token, and
+     * nothing reaches a host.
+     */
+    @Test
+    fun aTokenRotatedInTheDatabaseRefusesAnApprovedRunWithoutTheCollectorAdvancing() = runBlocking {
+        val repository = AppRepository(AppDatabase.getDatabase(app))
+        val a = repository.insertServer(ServerEntity(name = "a", host = "10.0.0.1", username = "u")).toInt()
+        val script = QuickScriptEntity(emoji = "", name = "Uptime", command = "uptime", color = "cyan")
+        repository.insertScript(script)
+        val saved = repository.getAllScripts().filter { it.name == "Uptime" }.maxBy { it.id }
+        val oldHash = "a".repeat(64)
+        val newHash = "b".repeat(64)
+        repository.insertSetting(McpSettings.ENABLED, "true")
+        repository.insertSetting(McpSettings.TOKEN_HASH, oldHash)
+        repository.insertSetting(McpSettings.HOSTS, a.toString())
+        repository.insertSetting(McpSettings.ANY_COMMAND, "false")
+        // The service's cached config: still the old token, and never advanced again below.
+        val cached = McpConfig(enabled = true, tokenHash = oldHash, hostIds = setOf(a))
+        val ssh = GatedHosts()
+        val backend = AppMcpBackend(app, repository, ssh) { cached }
+        assertThat(backend.currentTokenHash()).isEqualTo(oldHash)
+        assertThat(backend.exposedHosts().map { it.id }).containsExactly(a)
+
+        val calling = async {
+            runCatching {
+                val tool = McpTools(backend).all().single { it.name == "run_script" }
+                val args = Json.parseToJsonElement("""{"script_id":${saved.id},"host_ids":[$a]}""").jsonObject
+                tool.call(args, McpCaller("test client", tokenHash = oldHash))
+            }.exceptionOrNull()
+        }
+        withTimeout(10_000) {
+            while (com.jetsetslow.omniterm.mcp.McpApprovals.pending.value.isEmpty()) delay(20)
+        }
+        // Rotate in the database only; the cached config is untouched.
+        repository.insertSetting(McpSettings.TOKEN_HASH, newHash)
+        assertThat(backend.currentTokenHash()).isEqualTo(newHash)
+        val approvalId = com.jetsetslow.omniterm.mcp.McpApprovals.pending.value.single().id
+        com.jetsetslow.omniterm.mcp.McpApprovals.answer(approvalId, approved = true)
+        val failure = withTimeout(15_000) { calling.await() }
+        assertThat(failure).isInstanceOf(McpToolError::class.java)
+        assertThat(failure!!.message).contains("AI access changed while this run waited for approval")
+        assertWithMessage("nothing ran on the rotated token").that(ssh.commands).isEmpty()
+
+        // anyCommandAllowed follows the database too, not the cache.
+        assertThat(backend.anyCommandAllowed()).isFalse()
+        repository.insertSetting(McpSettings.ANY_COMMAND, "true")
+        assertThat(backend.anyCommandAllowed()).isTrue()
+        repository.clearMcpSettings()
+        Unit
+    }
+
+    /**
+     * Unsharing a host in the database mid-run (cached config untouched) skips that host:
+     * the gated second host's command is never sent once its probe returns.
+     */
+    @Test
+    fun aHostUnsharedInTheDatabaseMidRunIsSkippedWithoutTheCollectorAdvancing() = runBlocking {
+        val repository = AppRepository(AppDatabase.getDatabase(app))
+        val a = repository.insertServer(ServerEntity(name = "a", host = "10.0.0.1", username = "u")).toInt()
+        val b = repository.insertServer(ServerEntity(name = "b", host = "10.0.0.2", username = "u")).toInt()
+        val script = QuickScriptEntity(emoji = "", name = "Uptime", command = "uptime", color = "cyan")
+        repository.insertScript(script)
+        val saved = repository.getAllScripts().filter { it.name == "Uptime" }.maxBy { it.id }
+        repository.insertSetting(McpSettings.ENABLED, "true")
+        repository.insertSetting(McpSettings.TOKEN_HASH, "a".repeat(64))
+        repository.insertSetting(McpSettings.HOSTS, "$a,$b")
+        val cached = McpConfig(enabled = true, tokenHash = "a".repeat(64), hostIds = setOf(a, b))
+        val ssh = GatedHosts()
+        ssh.heldOsProbes["10.0.0.2"] = CompletableDeferred()
+        val backend = AppMcpBackend(app, repository, ssh) { cached }
+
+        val running = async {
+            backend.run(saved, listOf(a, b).map { repository.getServerById(it)!! }, null, "test")
+        }
+        withTimeout(10_000) {
+            while (ssh.commands.none { it.first == "10.0.0.1" && it.second == "uptime" }) delay(20)
+        }
+        delay(300)
+        repository.insertSetting(McpSettings.HOSTS, a.toString())
+        assertThat(backend.exposedHosts().map { it.id }).containsExactly(a)
+        ssh.heldOsProbes.values.forEach { it.complete(Unit) }
+        val result = withTimeout(15_000) { running.await() }
+
+        val skippedB = result.hosts.single { it.serverId == b }
+        assertWithMessage("b was unshared in the database mid-run").that(skippedB.skipped).isTrue()
+        assertThat(skippedB.note).isEqualTo(app.getString(R.string.mcp_run_skipped_not_shared))
+        assertThat(result.hosts.single { it.serverId == a }.exit).isEqualTo(0)
+        assertThat(ssh.commands.filter { it.second == "uptime" }.map { it.first }).containsExactly("10.0.0.1")
+        repository.clearMcpSettings()
         Unit
     }
 }

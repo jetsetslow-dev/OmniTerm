@@ -438,13 +438,22 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun recordFleetScheduleRunIfRunning(id: Int, at: Long, outcome: String, detail: String, runKey: String?, expectedRunKey: String?): Int =
         db.fleetScheduleDao().recordRunIfRunning(id, at, outcome, detail.take(Automation.USE_DETAIL_CHARS), runKey, expectedRunKey)
 
+    /** [recordFleetScheduleRun] only while no live RUNNING marker stands; rows updated. */
+    suspend fun recordFleetScheduleRunIfNotRunning(id: Int, at: Long, outcome: String, detail: String, runKey: String?): Int =
+        db.fleetScheduleDao().recordRunIfNotRunning(id, at, outcome, detail.take(Automation.USE_DETAIL_CHARS), runKey)
+
     suspend fun deleteFleetSchedule(id: Int) = db.fleetScheduleDao().delete(id)
 
-    /** Adds [use] to its token's history, keeping the newest [keep]. */
-    suspend fun recordAutomationUse(use: AutomationUseEntity, keep: Int = Automation.KEEP_USES) = db.withTransaction {
-        db.automationUseDao().insert(use.copy(detail = use.detail.take(Automation.USE_DETAIL_CHARS)))
+    /** Adds [use] to its token's history, keeping the newest [keep]; returns the new row id. */
+    suspend fun recordAutomationUse(use: AutomationUseEntity, keep: Int = Automation.KEEP_USES): Long = db.withTransaction {
+        val id = db.automationUseDao().insert(use.copy(detail = use.detail.take(Automation.USE_DETAIL_CHARS)))
         db.automationUseDao().prune(use.grantId, keep)
+        id
     }
+
+    /** Finishes the RUNNING use [id] in place (see the DAO); rows updated. */
+    suspend fun finishAutomationUseIfRunning(id: Long, outcome: String, detail: String, runKey: String?): Int =
+        db.automationUseDao().finishRunningUse(id, outcome, detail.take(Automation.USE_DETAIL_CHARS), runKey)
 
     /** Every token's uses, by grant id, for a backup. */
     suspend fun automationUsesForBackup(): Map<Int, List<AutomationUseEntity>> = db.automationUseDao().all().groupBy { it.grantId }

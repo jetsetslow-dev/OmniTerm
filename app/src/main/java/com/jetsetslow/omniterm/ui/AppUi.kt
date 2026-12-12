@@ -1167,7 +1167,7 @@ fun PinLockGateway(viewModel: AppViewModel) {
                 activity = activity,
                 title = activity.getString(R.string.unlock_omniterm),
                 subtitle = activity.getString(R.string.authenticate_to_continue),
-                onAuthenticated = { viewModel.biometricSuccessUnlock() },
+                onAuthenticated = { viewModel.launchBiometricSuccessUnlock() },
                 onUnavailable = {
                     viewModel.lockScreenError = activity.getString(R.string.device_credential_unavailable)
                 },
@@ -1337,7 +1337,9 @@ fun PinLockGateway(viewModel: AppViewModel) {
                 Button(
                     enabled = newPinValid && confirmPin == newPin,
                     onClick = {
-                        if (viewModel.replaceUnreadablePin(newPin)) showPinReset = false
+                        viewModel.launchReplaceUnreadablePin(newPin) { replaced ->
+                            if (replaced) showPinReset = false
+                        }
                     },
                 ) { Text(stringResource(R.string.save_pin)) }
             },

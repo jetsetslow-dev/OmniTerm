@@ -151,12 +151,14 @@ class FleetScheduleRobolectricTest {
             "no second job is queued",
             application.getSystemService(JobScheduler::class.java).getPendingJob(FleetSchedules.nowJobId(id)),
         )
+        withTimeout(10_000) { while (repository.fleetSchedule(id)!!.lastOutcome != UseOutcome.RUNNING) delay(10) }
+        val runningKey = repository.fleetSchedule(id)!!.lastRunKey
         assertNull("a second start while it runs does nothing", FleetScheduleRunner(application, repository, hosts).run(id))
-        // The dropped attempt is recorded, not silently vanished; the running run's own
-        // record overwrites it when it ends (asserted by the OK below).
+        // The dropped attempt records only conditionally: it must not overwrite the live
+        // run's RUNNING marker (its own finish lands over that marker below).
         val dropped = repository.fleetSchedule(id)!!
-        assertEquals(UseOutcome.REFUSED, dropped.lastOutcome)
-        assertTrue(dropped.lastDetail, dropped.lastDetail.contains("Already running"))
+        assertEquals("the live RUNNING marker stands", UseOutcome.RUNNING, dropped.lastOutcome)
+        assertEquals(runningKey, dropped.lastRunKey)
         gate.complete(Unit)
         assertNotNull(withTimeout(10_000) { first.await() })
         assertTrue(
@@ -173,6 +175,55 @@ class FleetScheduleRobolectricTest {
         assertNull(FleetScheduleRunner(application, repository, hosts).run(id, evenIfPaused = false))
         assertEquals(before, hosts.commands.size)
         assertNotNull(FleetScheduleRunner(application, repository, hosts).run(id, evenIfPaused = true))
+    }
+
+    /**
+     * A script deleted, or a schedule switched off, while a run is in flight: the host that
+     * already ran keeps its result, and each host still to run is skipped saying so — its
+     * command never reaches the host — in the result and in the history.
+     */
+    @Test
+    fun deletingTheScriptOrSwitchingOffMidRunSkipsTheHostsStillToRun() = withLab { hosts ->
+        val piId = repository.getAllServers().single { it.name == "pi" }.id
+        val note = application.getString(R.string.fleet_schedule_stopped_mid_run)
+
+        suspend fun midRunStop(stop: suspend (Int, QuickScriptEntity) -> Unit) {
+            val savedScript = script("uptime")
+            val id = schedule(savedScript, FleetTargets(FleetTargetMode.Servers, serverIds = setOf(nasId, piId)))
+            val gate = CompletableDeferred<Unit>()
+            hosts.heldProbes[PI] = gate
+            val running = async(Dispatchers.IO) { FleetScheduleRunner(application, repository, hosts).run(id) }
+            withTimeout(10_000) {
+                while (hosts.commands.none { it.first.host == NAS && it.second == "uptime" }) delay(20)
+            }
+            withTimeout(10_000) {
+                while (hosts.commands.none { it.first.host == PI && it.second == RemoteCommands.OS_PROBE }) delay(20)
+            }
+            delay(200)
+            stop(id, savedScript)
+            gate.complete(Unit)
+            val result = withTimeout(15_000) { running.await() }!!
+            hosts.heldProbes.clear()
+
+            assertEquals("the host that ran keeps its result", 0, result.hosts.single { it.name == "nas" }.exit)
+            val skipped = result.hosts.single { it.name == "pi" }
+            assertTrue("pi was still to run when it stopped", skipped.skipped)
+            assertEquals(note, skipped.note)
+            assertTrue(
+                "pi's command never reached it",
+                hosts.commands.none { it.first.host == PI && it.second == "uptime" },
+            )
+            val run = repository.fleetRunsFlow.first().filter { it.run.source == FleetRunHistory.SOURCE_SCHEDULE }.maxBy { it.run.id }
+            val row = repository.fleetRunHosts(run.run.id).single { it.serverName == "pi" }
+            assertEquals("its history says so too", "NotRun" to note, row.status to row.note)
+            hosts.commands.clear()
+            repository.deleteFleetSchedule(id)
+        }
+
+        // The script is deleted mid-run (which also switches its schedules off).
+        midRunStop { _, savedScript -> repository.deleteScript(savedScript) }
+        // The schedule is switched off mid-run, script untouched.
+        midRunStop { id, _ -> repository.setFleetScheduleEnabled(id, false) }
     }
 
     @Test
@@ -225,6 +276,35 @@ class FleetScheduleRobolectricTest {
             ),
         )
         assertEquals(UseOutcome.OK, repository.fleetSchedule(id)!!.lastOutcome)
+    }
+
+    @Test
+    fun scheduleJobIdsAreFullRangeHashesThatDoNotCollideOnTheOldMask() {
+        // The old ids masked to 16 bits: schedules 65536 apart shared one job. The full-range
+        // hash keeps them apart, keeps timer and Run now apart, stays positive, and never
+        // lands in the reserved automation/schedule/alert range.
+        val ids = listOf(1, 65_537, 131_073, Int.MAX_VALUE, 2, 3, 100_000)
+        for (id in ids) {
+            assertTrue("timer $id positive", FleetSchedules.timerJobId(id) > 0)
+            assertTrue("now $id positive", FleetSchedules.nowJobId(id) > 0)
+            assertTrue(FleetSchedules.timerJobId(id) !in 0x4F4D0000..0x4F51FFFF)
+            assertTrue(FleetSchedules.nowJobId(id) !in 0x4F4D0000..0x4F51FFFF)
+        }
+        assertEquals(
+            ids.size,
+            ids.map { FleetSchedules.timerJobId(it) }.toSet().size,
+        )
+        assertEquals(
+            "1 and 1+65536 hashed apart (the old mask collided them)",
+            false,
+            FleetSchedules.timerJobId(1) == FleetSchedules.timerJobId(65_537),
+        )
+        for (id in ids) {
+            assertTrue(
+                "timer and now differ for $id",
+                FleetSchedules.timerJobId(id) != FleetSchedules.nowJobId(id),
+            )
+        }
     }
 
     @Test
@@ -337,11 +417,15 @@ class FleetScheduleRobolectricTest {
     private class FakeHosts : SshTransport {
         val replies = ConcurrentHashMap<String, String>()
         val held = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        val heldProbes = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
         val commands = CopyOnWriteArrayList<Pair<SshCredentials, String>>()
 
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             commands.add(creds to command)
-            if (command == RemoteCommands.OS_PROBE) return "Linux\n/bin/bash"
+            if (command == RemoteCommands.OS_PROBE) {
+                heldProbes[creds.host]?.await()
+                return "Linux\n/bin/bash"
+            }
             held[creds.host]?.await()
             return replies[creds.host] ?: ""
         }

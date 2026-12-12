@@ -179,6 +179,46 @@ class AlertRunbookRobolectricTest {
         )
     }
 
+    /**
+     * An unknown boot count compares equal to itself (null == null), so a stamp taken while the
+     * phone reported no boot count still cools its own 30 minutes; but an elapsed reading
+     * smaller than the stamp cannot be that boot's clock (elapsed is monotonic within a boot),
+     * so a regressed reading lapses the cooldown and the start is allowed.
+     */
+    @Test
+    fun aNullBootStampsItsOwnCooldownAndARegressedElapsedLapsesIt() = withLab { _ ->
+        val elapsed = 1_000_000L
+        assertEquals(
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = elapsed, bootCount = null),
+        )
+        assertEquals(
+            "null boot == null boot: still cooling down",
+            AlertRunbooks.StartResult.COOLDOWN,
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = elapsed + 29 * 60_000L, bootCount = null),
+        )
+        assertEquals(
+            "elapsed regressed below the stamp: a different boot's clock, so it lapses",
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = 60_000L, bootCount = null),
+        )
+        assertEquals(
+            "the regressed start stamps its own cooldown",
+            AlertRunbooks.StartResult.COOLDOWN,
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = 60_000L + 29 * 60_000L, bootCount = null),
+        )
+        // The same regression rule inside a known boot (defence against a boot count that
+        // did not change across the boundary it failed to report).
+        assertEquals(
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 8, nasId, elapsedNowMs = 10_000_000L, bootCount = 5),
+        )
+        assertEquals(
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 8, nasId, elapsedNowMs = 5_000_000L, bootCount = 5),
+        )
+    }
+
     @Test
     fun jobIdsNoLongerCollideWhereTheOld16BitOnesDid() = withLab { _ ->
         // 31*1+1 and 31*2115+3 differed by exactly 65536: the old space gave these one job.
@@ -193,6 +233,8 @@ class AlertRunbookRobolectricTest {
     fun aPersistFailureIsFailedAndLeavesNothingScheduledOrRecorded() = withLab { _ ->
         val scheduler = application.getSystemService(JobScheduler::class.java)
         val elapsed = 1_000_000L
+        var scheduleAttempts = 0
+        AlertRunbooks.scheduleAttempt = { _, _, _, _ -> scheduleAttempts++; true }
         AlertRunbooks.cooldownWriter = { _, _ -> throw IllegalStateException("disk full") }
         val by = application.getString(R.string.alert_runbook_by, HostChecks.FAILED_SERVICES, "nas")
         val notice = AlertRunbooks.FailureNotice(SCRIPT_NAME, by, RunNotify.ALWAYS)
@@ -200,7 +242,8 @@ class AlertRunbookRobolectricTest {
             AlertRunbooks.StartResult.FAILED,
             AlertRunbooks.start(application, repository, 7, nasId, failureNotice = notice, elapsedNowMs = elapsed, bootCount = 5),
         )
-        assertNull("the scheduled job is cancelled again", scheduler.getPendingJob(AlertRunbooks.jobId(7, nasId)))
+        assertEquals("persist failed first, so nothing was ever scheduled", 0, scheduleAttempts)
+        assertNull("no job is pending", scheduler.getPendingJob(AlertRunbooks.jobId(7, nasId)))
         val shown = shadowOf(application.getSystemService(NotificationManager::class.java)).allNotifications
             .single { it.extras.getString(Notification.EXTRA_TITLE) == "Alert “${HostChecks.FAILED_SERVICES}” on nas could not run $SCRIPT_NAME" }
         assertEquals(
@@ -261,9 +304,9 @@ class AlertRunbookRobolectricTest {
             .single { it.extras.getString(Notification.EXTRA_TITLE) == "Alert “${HostChecks.FAILED_SERVICES}” on nas could not run $SCRIPT_NAME" }
         assertEquals("Android would not schedule the runbook, so it did not run.", shown.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
         assertEquals("omniterm://notification/alerts", shadowOf(shown.contentIntent).savedIntent.dataString)
-        // Nothing was recorded as started, so the next incident may schedule again (here the
-        // scheduler accepts, after the test seam is reset).
-        assertNull(repository.getSetting(AlertRunbooks.COOLDOWN_SETTING))
+        // The stamp persisted first is removed again when scheduling fails: nothing cools
+        // down for a run that never happened, so the stored map no longer names this start.
+        assertTrue("the failed start's stamp is removed", repository.getSetting(AlertRunbooks.COOLDOWN_SETTING).isNullOrBlank())
         AlertRunbooks.resetCooldowns()
         assertEquals(
             AlertRunbooks.StartResult.STARTED,

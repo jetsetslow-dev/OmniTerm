@@ -325,6 +325,101 @@ class ScriptRefsBackupRobolectricTest {
         }
     }
 
+    /**
+     * A backup script whose name this phone already has with a different command binds
+     * nothing: a Script Check rule restored from it keeps an unknown target, its runbook
+     * offer clears, and a grant naming it is dropped and named — never silently repointed at
+     * the local script sharing the name. The identical script binds silently, as before.
+     */
+    @Test
+    fun aDivergentScriptBindsNoRuleRunbookOrGrantButAnIdenticalOneDoes() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        val repo = AppRepository(db)
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val model = withContext(main) { AppViewModel(application) }
+            store.put("backup", model)
+            save(repo, "RefCheck", "old-command")
+            val same = save(repo, "SameCheck", "same-command")
+
+            fun scriptRef(name: String) = JSONObject().put("category", "General").put("name", name)
+            fun scriptRow(name: String, command: String) = JSONObject()
+                .put("name", name).put("command", command).put("category", "General")
+            fun ruleRow(notes: String, scriptName: String) = JSONObject()
+                .put("id", if (notes == "divergent") 21 else 22)
+                .put("serverId", 0).put("metricName", HostChecks.SCRIPT_CHECK)
+                .put("thresholdValue", 0).put("severity", "WARNING").put("triggerWindow", "2m")
+                .put("notes", notes)
+                .put("targetScript", scriptRef(scriptName))
+                .put("runbookScript", scriptRef(scriptName))
+            fun grantRow(label: String, scriptName: String, tokenHash: String) = JSONObject()
+                .put("script", scriptRef(scriptName)).put("serverIds", JSONArray().put(7))
+                .put("tokenHash", tokenHash).put("label", label).put("createdAt", 1L)
+            val backup = JSONObject()
+                .put("format", "omniterm-backup").put("schema", 5)
+                .put(
+                    "servers", JSONArray().put(
+                        JSONObject().put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                            .put("username", "admin").put("authType", "password"),
+                    ),
+                )
+                .put(
+                    "quickScripts", JSONArray()
+                        .put(scriptRow("RefCheck", "new-command"))
+                        .put(scriptRow("SameCheck", "same-command")),
+                )
+                .put(
+                    "alertRules", JSONArray()
+                        .put(ruleRow("divergent", "RefCheck"))
+                        .put(ruleRow("identical", "SameCheck")),
+                )
+                .put(
+                    "automation", JSONObject().put(
+                        "grants", JSONArray()
+                            .put(grantRow("Divergent token", "RefCheck", "a".repeat(64)))
+                            .put(grantRow("Identical token", "SameCheck", "b".repeat(64))),
+                    ),
+                )
+                .toString()
+            val selection = BackupSelection.NONE.copy(servers = true, scripts = true, alertRules = true, automation = true)
+            val restored = CompletableDeferred<Pair<Boolean, String>>()
+            withContext(main) { model.restoreEncryptedBackup(backup, "", selection) { ok, message -> restored.complete(ok to message) } }
+            val (restoreOk, restoreMessage) = withTimeout(15_000) { restored.await() }
+            assertTrue(restoreMessage, restoreOk)
+            assertTrue(restoreMessage, "Skipped script \"RefCheck\"" in restoreMessage)
+            assertFalse("an identical script is a silent skip", "Skipped script \"SameCheck\"" in restoreMessage)
+            assertTrue(restoreMessage, "Divergent token" in restoreMessage)
+
+            val scripts = repo.getAllScripts()
+            assertEquals("the divergent local script is unchanged", "old-command", scripts.single { it.name == "RefCheck" }.command)
+
+            val rules = repo.getAllRules().filter { it.metricName == HostChecks.SCRIPT_CHECK }
+            val divergentRule = rules.single { it.notes == "divergent" }
+            assertNull("a divergent Script Check keeps an unknown target", ScriptChecks.scriptId(divergentRule))
+            assertNull("and its runbook offer clears", divergentRule.runbookScriptId)
+            val identicalRule = rules.single { it.notes == "identical" }
+            assertEquals("an identical script still binds its rule", same.id, ScriptChecks.scriptId(identicalRule))
+            assertEquals(same.id, identicalRule.runbookScriptId)
+
+            val grants = repo.getAutomationGrants()
+            assertTrue("the divergent grant was dropped, not rebound", grants.none { it.label == "Divergent token" })
+            assertEquals(same.id, grants.single { it.label == "Identical token" }.scriptId)
+            waitWhileOnMain(main) { model.backupRestoreRunning }
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
     private companion object {
         const val PASSPHRASE = "script-refs-passphrase"
     }
