@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import com.jetsetslow.omniterm.data.tunnel.CurrentWifi
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
@@ -54,6 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalLocale
 import com.jetsetslow.omniterm.data.BiometricCryptoGate
+import com.jetsetslow.omniterm.data.DeviceCredentialGate
 import com.jetsetslow.omniterm.data.ssh.SkKeyType
 import com.jetsetslow.omniterm.data.ssh.SshCertificate
 import java.io.InputStream
@@ -1200,16 +1202,23 @@ fun AlertsToolView(viewModel: AppViewModel) {
         val thresholdError = alertThresholdError(threshInput, metricSelect, measurementSystem)
         val targetError = alertTargetError(metricSelect, targetInput, selectedSrvIds)
         val pingCountError = alertPingCountError(metricSelect, pingCountInput)
-        // A check runs unattended every minute, so only a script that reads can be one.
+        // A check runs unattended every minute, so only a script that reads can be one. The
+        // danger scan is remembered on the command: it runs on every recomposition otherwise.
+        val checkScriptHits = remember(checkScript?.command) {
+            checkScript?.let { commandDangerHits(it.command) }.orEmpty()
+        }
         val scriptError = if (metricSelect == HostChecks.SCRIPT_CHECK) {
-            ScriptChecks.problem(checkScript, checkScript?.let { commandDangerHits(it.command) }.orEmpty())
+            ScriptChecks.problem(checkScript, checkScriptHits)
         } else {
             null
         }
         val backupError = if (metricSelect == HostChecks.BACKUP_AGE) BackupChecks.problem(backupTarget) else null
         // Likewise a runbook the alert runs on its own.
+        val runbookHits = remember(runbook?.command) {
+            runbook?.let { commandDangerHits(it.command) }.orEmpty()
+        }
         val runbookError = runbook?.takeIf { runbookAuto }
-            ?.let { UnattendedScripts.problem(it, commandDangerHits(it.command), UnattendedScripts.Runner.ALERT) }
+            ?.let { UnattendedScripts.problem(it, runbookHits, UnattendedScripts.Runner.ALERT) }
         val discardSubject = stringResource(R.string.discard_subject_alert_rule)
         val alertRuleDirty = selectedSrvIds.toList() != listOf(existing?.serverId?.takeIf { it >= 0 } ?: 0) ||
             metricSelect != (existing?.metricName ?: "CPU Usage") ||
@@ -2660,8 +2669,15 @@ private fun SavedHostTargetPicker(
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     if (servers.isEmpty()) return
-    fun effectiveHost(srv: ServerEntity): String =
-        srv.tunnelHost.takeIf { srv.tunnelId != null && it.isNotBlank() } ?: srv.host
+    // The route now, per saved host ([AppViewModel.effectiveHostAddress] over
+    // HostRoute.tunnelNow): the tunnel address only while the tunnel is the way there —
+    // on a Wi-Fi it is not needed on, the direct host. Re-resolved when the Wi-Fi changes.
+    val wifi by CurrentWifi.state.collectAsStateWithLifecycle()
+    var effectiveById by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    SafeLaunchedEffect(servers, wifi) {
+        effectiveById = servers.associate { it.id to viewModel.effectiveHostAddress(it) }
+    }
+    fun effectiveHost(srv: ServerEntity): String = effectiveById[srv.id] ?: srv.host
     var pickedId by remember { mutableStateOf<Int?>(null) }
     val picked = servers.firstOrNull { it.id == pickedId }
     val selectedIds = if (picked != null && effectiveHost(picked) == currentTarget) setOf(picked.id) else emptySet()
@@ -2907,7 +2923,7 @@ private fun WolTab(viewModel: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(stringResource(R.string.saved_targets), fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button(onClick = { prefill = null; showAddWol = true }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(36.dp)) {
+            Button(onClick = { prefill = null; showAddWol = true }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp), modifier = Modifier.height(48.dp)) {
                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(stringResource(R.string.add_target), fontSize = 12.sp)
@@ -2961,7 +2977,7 @@ private fun WolTab(viewModel: AppViewModel) {
                                 onClick = { confirmAndWake(confirm, viewModel, target, context) },
                                 colors = statusButtonColors(OmniTheme.status.ok),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier.height(36.dp),
+                                modifier = Modifier.height(48.dp),
                             ) {
                                 Icon(Icons.Filled.Power, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
@@ -3040,7 +3056,10 @@ private fun WolTab(viewModel: AppViewModel) {
             onDismissRequest = { attemptDismissEditor() },
             title = { Text(if (target == null) stringResource(R.string.configure_wol_pointer) else stringResource(R.string.edit_wol_pointer)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(stringResource(R.string.machine_name)) }, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         value = mac,
@@ -4317,6 +4336,31 @@ fun SettingsToolView(viewModel: AppViewModel) {
     var pinSetupCurrentError by remember { mutableStateOf<String?>(null) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showSaveAuth by remember { mutableStateOf(false) }
+    var showSaveAuthDevice by remember { mutableStateOf(false) }
+    var showPinResetGate by remember { mutableStateOf(false) }
+    var showPinResetForm by remember { mutableStateOf(false) }
+    var pinResetError by remember { mutableStateOf<String?>(null) }
+    val settingsScope = rememberSafeCoroutineScope("ToolsScreen")
+    val settingsContext = LocalContext.current
+    val pinResetDeviceAvailable = remember { DeviceCredentialGate.isAvailable(settingsContext) }
+    // The screen-lock check that opens the PIN reset form (the lock screen's flow): only a
+    // passed device credential replaces an unreadable stored PIN.
+    val askDevicePinReset: () -> Unit = {
+        pinResetError = null
+        settingsContext.getActivity()?.let { activity ->
+            DeviceCredentialGate.authenticate(
+                activity,
+                activity.getString(R.string.reset_pin_with_screen_lock),
+                activity.getString(R.string.authenticate_to_reset_pin),
+                onAuthenticated = { showPinResetGate = false; showPinResetForm = true },
+                onUnavailable = { pinResetError = activity.getString(R.string.device_credential_unavailable) },
+                onError = { message ->
+                    pinResetError = message?.takeIf { it.isNotBlank() }
+                        ?: activity.getString(R.string.authentication_failed)
+                },
+            )
+        }
+    }
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
 
@@ -4516,8 +4560,14 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                 checked = draftAppLock,
                                 onCheckedChange = { on ->
                                     if (on) {
-                                        if (viewModel.savedPin == null) showPinDialog = true
-                                        else draftAppLock = true
+                                        // An unreadable stored PIN (`savedPin == ""`, not null)
+                                        // must go to the screen-lock reset flow: arming the lock
+                                        // on it would strand the next cold start fail-closed.
+                                        when {
+                                            viewModel.pinStorageUnreadable -> showPinResetGate = true
+                                            viewModel.savedPin == null -> showPinDialog = true
+                                            else -> draftAppLock = true
+                                        }
                                     } else {
                                         draftAppLock = false
                                         draftBiometrics = false
@@ -4551,7 +4601,9 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                 )
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { showPinDialog = true }) { Text(stringResource(R.string.change_pin)) }
+                                TextButton(onClick = {
+                                    if (viewModel.pinStorageUnreadable) showPinResetGate = true else showPinDialog = true
+                                }) { Text(stringResource(R.string.change_pin)) }
                                 // Locks at once, whatever the time below. Unsaved changes here would be
                                 // lost with the screen, so it waits until they are saved or discarded.
                                 TextButton(
@@ -5048,7 +5100,15 @@ fun SettingsToolView(viewModel: AppViewModel) {
                         // Turning App Lock off deletes the stored PIN outright. Re-auth already
                         // guards the save, but say plainly what is about to be destroyed.
                         val disablingAppLock = !draftAppLock && viewModel.isAppLockEnabled
-                        val save = { if (viewModel.savedPin == null) applyDrafts() else showSaveAuth = true }
+                        // An unreadable stored PIN can never verify (and must not count
+                        // throttle failures): saving goes through the device credential.
+                        val save = {
+                            when {
+                                viewModel.pinStorageUnreadable -> showSaveAuthDevice = true
+                                viewModel.savedPin == null -> applyDrafts()
+                                else -> showSaveAuth = true
+                            }
+                        }
                         if (disablingAppLock) {
                             confirm.ask(
                                 confirm.str(R.string.turn_off_app_lock),
@@ -5084,6 +5144,13 @@ fun SettingsToolView(viewModel: AppViewModel) {
             title = { Text(stringResource(R.string.configure_security_pin)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (viewModel.pinStorageUnreadable) {
+                        Text(
+                            stringResource(R.string.pin_storage_unreadable),
+                            color = OmniTheme.status.error,
+                            fontSize = 12.sp,
+                        )
+                    }
                     if (hasExistingPin) {
                         PinEntryField(
                             value = pinSetupCurrentInput,
@@ -5118,19 +5185,22 @@ fun SettingsToolView(viewModel: AppViewModel) {
             confirmButton = {
                 Button(
                     enabled = pinLengthValid && pinSetupConfirmInput == pinSetupInput &&
-                        (!hasExistingPin || pinSetupCurrentInput.isNotEmpty()),
+                        (!hasExistingPin || pinSetupCurrentInput.isNotEmpty()) &&
+                        !viewModel.pinVerificationBusy,
                     onClick = {
                         if (pinLengthValid && pinSetupConfirmInput == pinSetupInput) {
-                            val error = viewModel.savePinConfiguration(
-                                pinSetupInput,
-                                if (hasExistingPin) pinSetupCurrentInput else null,
-                            )
-                            if (error == null) {
-                                draftAppLock = true  // prevent applyDrafts from calling removeSecurityPin()
-                                draftBiometrics = false
-                                closePinDialog()
-                            } else {
-                                pinSetupCurrentError = error
+                            settingsScope.launch {
+                                val error = viewModel.savePinConfiguration(
+                                    pinSetupInput,
+                                    if (hasExistingPin) pinSetupCurrentInput else null,
+                                )
+                                if (error == null) {
+                                    draftAppLock = true  // prevent applyDrafts from calling removeSecurityPin()
+                                    draftBiometrics = false
+                                    closePinDialog()
+                                } else {
+                                    pinSetupCurrentError = error
+                                }
                             }
                         }
                     }

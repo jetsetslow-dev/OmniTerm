@@ -1129,11 +1129,13 @@ object RemoteCommands {
     }
 
     /** Run the first available 7-Zip binary with [args], or fail with a clear stderr message. */
-    private fun sevenZipInvocation(args: String): String =
-        "if command -v 7z >/dev/null 2>&1; then 7z $args >/dev/null; " +
-            "elif command -v 7zz >/dev/null 2>&1; then 7zz $args >/dev/null; " +
-            "elif command -v 7za >/dev/null 2>&1; then 7za $args >/dev/null; " +
+    private fun sevenZipInvocation(args: String, quiet: Boolean = true): String {
+        val redirect = if (quiet) " >/dev/null" else ""
+        return "if command -v 7z >/dev/null 2>&1; then 7z $args$redirect; " +
+            "elif command -v 7zz >/dev/null 2>&1; then 7zz $args$redirect; " +
+            "elif command -v 7za >/dev/null 2>&1; then 7za $args$redirect; " +
             "else echo '7-Zip is not installed on the host' >&2; false; fi"
+    }
 
     /**
      * The on-disk size of one folder, staying on its filesystem. stderr is folded in so a partial

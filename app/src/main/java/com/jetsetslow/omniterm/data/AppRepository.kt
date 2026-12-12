@@ -309,9 +309,11 @@ class AppRepository(private val db: AppDatabase) {
             }
         db.quickScriptDao().deleteScript(script)
         db.alertRuleDao().clearRunbook(script.id)
-        // A grant for a deleted script could never run; it goes with it, and so does its history.
-        db.automationUseDao().deleteForScript(script.id)
-        db.automationGrantDao().deleteForScript(script.id)
+        if (deleteGrants) {
+            // A grant for a deleted script could never run; it goes with it, and so does its history.
+            db.automationUseDao().deleteForScript(script.id)
+            db.automationGrantDao().deleteForScript(script.id)
+        }
     }
 
     // Automation grants
@@ -325,6 +327,8 @@ class AppRepository(private val db: AppDatabase) {
         db.automationGrantDao().delete(id)
     }
     suspend fun markAutomationGrantUsed(id: Int, at: Long) = db.automationGrantDao().markUsed(id, at)
+    /** Points grant [id] at script [scriptId] (see the DAO); the token itself is unchanged. */
+    suspend fun setAutomationGrantScript(id: Int, scriptId: Int) = db.automationGrantDao().setScriptId(id, scriptId)
     suspend fun setAutomationGrantNotify(id: Int, notify: String) = db.automationGrantDao().setNotify(id, RunNotify.of(notify))
     /**
      * Retargets grant [id] (its hosts and name) without revoking it: the token itself and the

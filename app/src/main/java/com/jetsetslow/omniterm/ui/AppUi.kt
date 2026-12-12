@@ -19,6 +19,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -580,6 +581,8 @@ internal fun hostDeleteMessage(confirm: ConfirmController, lead: String, counts:
         line(counts.alertRules, R.string.one_alert_rule, R.string.n_alert_rules),
         line(counts.savedTmuxSessions, R.string.one_saved_tmux_session, R.string.n_saved_tmux_sessions),
         line(counts.composeStacks, R.string.one_recorded_compose_stack, R.string.n_recorded_compose_stacks),
+        line(counts.ansiblePlaybooks, R.string.one_ansible_playbook, R.string.n_ansible_playbooks),
+        line(counts.terraformConfigs, R.string.one_terraform_config, R.string.n_terraform_configs),
         line(counts.trustedHostKeys, R.string.one_trusted_host_key, R.string.n_trusted_host_keys),
         confirm.str(R.string.monitoring_and_alert_history_and_launcher_shortcuts),
     )
@@ -1282,7 +1285,7 @@ fun PinLockGateway(viewModel: AppViewModel) {
                 Spacer(modifier = Modifier.height(20.dp))
                 Button(
                     onClick = { viewModel.submitPinCode() },
-                    enabled = viewModel.currentPinInput.isNotEmpty(),
+                    enabled = viewModel.currentPinInput.isNotEmpty() && !viewModel.pinVerificationBusy,
                     modifier = Modifier.fillMaxWidth(0.75f),
                 ) { Text(stringResource(R.string.unlock)) }
 
@@ -1995,7 +1998,7 @@ private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
             ) {
                 Text(
                     viewModel.hostLimitReconciliationReason.ifBlank {
-                        "The free Play Store build supports one saved host."
+                        stringResource(R.string.free_build_one_host_fallback)
                     },
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -3823,6 +3826,7 @@ private fun StoredSecretField(
     forgetStored: Boolean,
     onForgetStoredChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    storedUnreadable: Boolean = false,
 ) {
     Column(modifier) {
         OmniPasswordField(
@@ -3934,6 +3938,7 @@ fun AddServerSheet(
     var selectedProfileId by rememberSaveable { mutableStateOf<Int?>(src?.authProfileId) }
     var saveProfile by rememberSaveable { mutableStateOf(false) }
     val hasStoredPassword = !serverToEdit?.authPassword.isNullOrEmpty()
+    val storedPasswordUnreadable = serverToEdit?.authPasswordUnreadable == true
 
     // Advanced vars
     var notes by rememberSaveable { mutableStateOf(src?.notes ?: "") }
@@ -4188,9 +4193,28 @@ fun AddServerSheet(
         // The selected key/profile may have been deleted since this form (or the saved host)
         // picked it: refuse the save naming it, on the Credentials tab. The ViewModel repeats
         // this check against the database, so a deletion racing this form cannot slip through.
-        missingCredentialMessage(authType, selectedKey, selectedProfileId, savedKeys, savedProfiles)?.let { message ->
+        missingCredentialMessage(
+            authType, selectedKey, selectedProfileId, savedKeys, savedProfiles,
+            proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
+        )?.let { message ->
             errorText = message
             activeTab = HostEditorTab.Credentials.ordinal
+            return
+        }
+        // Duplicate name, caught here with the message inline in the form instead of only
+        // after the save attempt (the transaction in saveUniqueServer still enforces it).
+        val nameClash = allServers.firstOrNull {
+            it.id != (serverToEdit?.id ?: 0) && it.name.trim().equals(name.trim(), ignoreCase = true)
+        }
+        if (nameClash != null) {
+            errorText = "A host named \"${nameClash.name}\" already exists. Choose another name."
+            return
+        }
+        // Tags past the limits would be silently dropped at save; warn here instead.
+        if (com.jetsetslow.omniterm.data.HostTags.wouldTruncate(tags)) {
+            errorText = "Tags are limited to ${com.jetsetslow.omniterm.data.HostTags.MAX_TAGS} per host, " +
+                "each up to ${com.jetsetslow.omniterm.data.HostTags.MAX_LENGTH} characters. " +
+                "Shorten or remove tags so none are silently dropped."
             return
         }
         val candidate = ServerEntity(
@@ -4392,6 +4416,7 @@ fun AddServerSheet(
                                 forgetStored = forgetPassword,
                                 onForgetStoredChange = { forgetPassword = it },
                                 modifier = Modifier.fillMaxWidth(),
+                                storedUnreadable = storedPasswordUnreadable,
                             )
                             CheckboxRow(
                                 saveProfile, { saveProfile = it }, stringResource(R.string.save_securely_to_credential_store),
@@ -4452,6 +4477,13 @@ fun AddServerSheet(
                                             }
                                         }
                                     }
+                                }
+                                if (savedProfiles.firstOrNull { it.id == selectedProfileId }?.passwordUnreadable == true) {
+                                    Text(
+                                        stringResource(R.string.stored_password_unreadable_retype),
+                                        color = OmniTheme.status.error,
+                                        fontSize = 11.sp,
+                                    )
                                 }
                             }
                         }
@@ -4566,13 +4598,6 @@ fun AddServerSheet(
                                             )
                                         }
                                     }
-                                }
-                                if (savedProfiles.firstOrNull { it.id == selectedProfileId }?.passwordUnreadable == true) {
-                                    Text(
-                                        stringResource(R.string.stored_password_unreadable_retype),
-                                        color = OmniTheme.status.error,
-                                        fontSize = 11.sp,
-                                    )
                                 }
                             }
                         }

@@ -28,7 +28,7 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 internal fun fleetHosts(hosts: List<ServerEntity>): List<ServerEntity> = hosts.filter { it.inFleet }
 
-internal data class FleetTargets(
+data class FleetTargets(
     val mode: FleetTargetMode,
     val serverIds: Set<Int> = emptySet(),
     val groups: Set<String> = emptySet(),

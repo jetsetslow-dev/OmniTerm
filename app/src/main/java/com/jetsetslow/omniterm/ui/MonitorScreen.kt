@@ -757,7 +757,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                 OmniCard(modifier = Modifier.fillMaxWidth()) {
                     if (viewModel.metricsLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Text(viewModel.metricsErrorsById[srv.id] ?: "Waiting for verified CPU, memory and disk metrics.")
-                    TextButton(onClick = { viewModel.loadHostMetrics() }, enabled = !viewModel.metricsLoading) { Text(stringResource(R.string.retry_metrics)) }
+                    TextButton(onClick = { viewModel.loadHostMetrics(manual = true) }, enabled = !viewModel.metricsLoading) { Text(stringResource(R.string.retry_metrics)) }
                 }
             }
         }

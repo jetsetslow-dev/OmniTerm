@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -63,6 +64,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
@@ -310,7 +312,7 @@ private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel,
             .padding(horizontal = 8.dp, vertical = 6.dp)
             .testTag(CONTROL_MODE_ROW_TAG),
     ) {
-        Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.size(20.dp))
+        Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.size(20.dp).clearAndSetSemantics {})
         Spacer(Modifier.width(8.dp))
         Text(
             stringResource(R.string.attach_in_control_mode),
@@ -681,7 +683,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.ExitToApp,
-                                    contentDescription = "Disconnect current session",
+                                    contentDescription = stringResource(R.string.disconnect_current_session),
                                     tint = OmniTheme.status.error,
                                 )
                             }
@@ -717,7 +719,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                 ) {
                                     Icon(
                                         Icons.Filled.Splitscreen,
-                                        contentDescription = "Open split terminal",
+                                        contentDescription = stringResource(R.string.open_split_terminal),
                                     )
                                 }
                             }
@@ -747,7 +749,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                 ) {
                                     Icon(
                                         Icons.Filled.Refresh,
-                                        contentDescription = "Reconnect current session",
+                                        contentDescription = stringResource(R.string.reconnect_current_session),
                                     )
                                 }
                             }
@@ -773,13 +775,14 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     0
                                 }
                                 if (viewModel.isMultiSsh) {
+                                    val singleDesc = stringResource(R.string.return_to_single_terminal)
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.term_menu_single)) },
                                         onClick = {
                                             dismiss()
                                             viewModel.exitMultiSsh()
                                         },
-                                        modifier = Modifier.semantics { contentDescription = "Return to single terminal" },
+                                        modifier = Modifier.semantics { contentDescription = singleDesc },
                                     )
                                 }
                                 DropdownMenuItem(
@@ -1554,10 +1557,15 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { selectedKey = key.alias }
+                                        .selectable(selected = selectedKey == key.alias, role = Role.RadioButton) { selectedKey = key.alias }
+                                        .defaultMinSize(minHeight = 48.dp)
                                         .padding(vertical = 4.dp),
                                 ) {
-                                    RadioButton(selected = selectedKey == key.alias, onClick = null)
+                                    RadioButton(
+                                        selected = selectedKey == key.alias,
+                                        onClick = null,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
                                     Spacer(Modifier.width(8.dp))
                                     Text(key.alias, fontSize = 13.sp)
                                 }
@@ -1573,10 +1581,15 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { selectedProfileId = profile.id }
+                                        .selectable(selected = selectedProfileId == profile.id, role = Role.RadioButton) { selectedProfileId = profile.id }
+                                        .defaultMinSize(minHeight = 48.dp)
                                         .padding(vertical = 4.dp),
                                 ) {
-                                    RadioButton(selected = selectedProfileId == profile.id, onClick = null)
+                                    RadioButton(
+                                        selected = selectedProfileId == profile.id,
+                                        onClick = null,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
                                     Spacer(Modifier.width(8.dp))
                                     Column {
                                         Text(profile.profileName, fontSize = 13.sp)
@@ -1652,12 +1665,17 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         // Tap again to deselect — key auth on the jump host is optional.
-                                        .clickable {
+                                        .selectable(selected = proxyKeyAlias == key.alias, role = Role.RadioButton) {
                                             proxyKeyAlias = if (proxyKeyAlias == key.alias) "" else key.alias
                                         }
+                                        .defaultMinSize(minHeight = 48.dp)
                                         .padding(vertical = 4.dp),
                                 ) {
-                                    RadioButton(selected = proxyKeyAlias == key.alias, onClick = null)
+                                    RadioButton(
+                                        selected = proxyKeyAlias == key.alias,
+                                        onClick = null,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
                                     Spacer(Modifier.width(8.dp))
                                     Text(key.alias, fontSize = 13.sp)
                                 }
@@ -2204,6 +2222,14 @@ private fun PaneTerminal(
     }
 }
 
+/**
+ * How many characters of a copy dialog's text are rendered in its selectable view. The full
+ * text is always in memory for Copy all (which writes it to the clipboard directly); only the
+ * on-screen rendering is capped, so a huge scrollback does not make one TextView lay out
+ * megabytes on the UI thread.
+ */
+private const val COPY_RENDER_CAP_CHARS = 200_000
+
 @Composable
 private fun PaneTerminalContent(
     viewModel: AppViewModel,
@@ -2444,6 +2470,9 @@ private fun PaneTerminalContent(
             // mouse-reporting gestures their real cell coordinates — the scrollable callback
             // itself only receives a pixel delta.
             var lastPointerPosition by remember(currentSession.id) { mutableStateOf(Offset.Zero) }
+            // True while the Initial-pass tracker has a mouse press outstanding for this pane
+            // (the app tracks buttons and the press was forwarded); moves then report motion.
+            var mouseButtonDown by remember(currentSession.id) { mutableStateOf(false) }
             // Sub-tick pixel remainder for mouse-reporting drags: one wheel tick per row dragged.
             var mouseWheelRemainderPx by remember(currentSession.id) { mutableStateOf(0f) }
             // Bumped on every local scroll; after a short quiet gap (fling ended) the fractional
@@ -2646,6 +2675,13 @@ private fun PaneTerminalContent(
                     .pointerInput(isFocused, cellWidth, cellHeight) {
                         detectTapGestures(
                             onTap = { offset ->
+                                // An app that tracks the mouse owns the tap: its press/release
+                                // already went out from the Initial-pass tracker, so it must not
+                                // also open a link or summon the keyboard here.
+                                if (viewModel.terminalMouseReportsFor(currentSession)) {
+                                    if (!isFocused) onRequestFocus()
+                                    return@detectTapGestures
+                                }
                                 // A tap on a URL opens it; anywhere else keeps the old behavior
                                 // (summon keyboard / focus the pane). Read the session's snapshot
                                 // fresh — this closure outlives the composition it captured.
@@ -2817,8 +2853,28 @@ private fun PaneTerminalContent(
                     }
                     if (now === searched) continue
                     val trimmed = (now.trimmedRows - searched.trimmedRows).toInt()
+                    val previousTotal = searched.totalRows
                     searched = now
-                    find.refresh(withContext(Dispatchers.Default) { viewModel.terminalMatchesFor(currentSession, findQuery) }, trimmed)
+                    // Delta rescan: matches in rows that cannot have changed (above the live
+                    // screen window, less the trim) are kept, shifted by the trim; only the
+                    // tail window that may have been rewritten is re-searched. A shrink beyond
+                    // the trim (scrollback cleared/replaced) falls back to a full rescan.
+                    val shrankBeyondTrim = trimmed < 0 || now.totalRows < previousTotal - trimmed
+                    if (shrankBeyondTrim) {
+                        find.refresh(
+                            withContext(Dispatchers.Default) { viewModel.terminalMatchesFor(currentSession, findQuery) },
+                            trimmed.coerceAtLeast(0),
+                        )
+                    } else {
+                        val fromRow = (previousTotal - trimmed - visibleRowCount - 2).coerceAtLeast(0)
+                        val kept = find.matches
+                            .filter { it.row - trimmed >= 0 && it.endRow - trimmed < fromRow }
+                            .map { it.copy(row = it.row - trimmed, endRow = it.endRow - trimmed) }
+                        val fresh = withContext(Dispatchers.Default) {
+                            viewModel.terminalMatchesFor(currentSession, findQuery, fromRow)
+                        }
+                        find.refresh(kept + fresh, trimmed)
+                    }
                 }
             }
             if (findQuery != null) {
@@ -3177,10 +3233,9 @@ private fun PaneTerminalContent(
                             // No fixed height cap: the card may use the whole padded window so every
                             // option fits without scrolling on ordinary phones; the middle group
                             // still scrolls when large text or landscape leaves too little room.
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { /* swallow taps on the card so the scrim doesn't dismiss it */ },
+                            // Swallow taps on the card so the scrim doesn't dismiss it,
+                            // without a clickable (that announced a button doing nothing).
+                            .pointerInput(Unit) { detectTapGestures { } },
                         shape = RoundedCornerShape(8.dp),
                         tonalElevation = 6.dp,
                     ) {
@@ -3280,9 +3335,9 @@ private fun PaneTerminalContent(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    captureFullBufferText("Full buffer", fromOptions = true, titleBefore = copyDialogTitle)
+                                    captureFullBufferText(fromOptions = true, kindBefore = currentSession.copyDialogKind)
                                 },
-                                enabled = !copyCaptureBusy,
+                                enabled = !currentSession.copyCaptureBusy,
                                 modifier = Modifier.weight(1f),
                             ) {
                                 CopyCaptureBusyIndicator()
@@ -3353,6 +3408,7 @@ private fun PaneTerminalContent(
                                         FindAction()
                                         CopyHeading(withDescription = false)
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { RangeActions() }
+                                        CopyCaptureErrorText()
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { ClosingActions() }
                                     }
                                 }
@@ -3363,6 +3419,7 @@ private fun PaneTerminalContent(
                                 FindAction()
                                 CopyHeading(withDescription = true)
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { RangeActions() }
+                                CopyCaptureErrorText()
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { ClosingActions() }
                             }
                         }
@@ -3590,10 +3647,10 @@ private fun PaneTerminalContent(
                             }
                             Button(
                                 onClick = {
-                                    copyWithConfirmation(copyDialogText)
+                                    copyWithConfirmation(currentSession.copyDialogText)
                                     dismiss()
                                 },
-                                enabled = copyDialogText.isNotBlank(),
+                                enabled = currentSession.copyDialogText.isNotBlank(),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -3858,29 +3915,14 @@ private fun TerminalCanvas(
 }
 
 /**
- * Accessibility text for the terminal canvas: the last [maxChars] characters of the joined rows,
- * built from the tail backwards so a long scrollback costs only the rows it actually reads
- * instead of joining the whole buffer and truncating. Identical result to joining everything
- * and taking the last [maxChars].
+ * Accessibility text for the terminal canvas: a stable, short label naming the output's shape.
+ * It used to carry the last 2,000 characters of buffer text, which churned on every output
+ * tick and made TalkBack re-announce (or truncate mid-sentence) constantly; the copy dialog is
+ * the reading surface for buffer text. The shape still tells the user how much is on screen.
  */
-internal fun terminalContentDescriptionText(rows: List<TermRow>, maxChars: Int = 2_000): String {
-    val parts = ArrayList<String>()
-    var remaining = maxChars.coerceAtLeast(0)
-    var index = rows.lastIndex
-    while (index >= 0 && remaining > 0) {
-        val text = rows[index].spans.joinToString("") { it.text }
-        val piece = if (index == rows.lastIndex) text else text + "\n"
-        if (piece.length <= remaining) {
-            parts.add(piece)
-            remaining -= piece.length
-        } else {
-            parts.add(piece.takeLast(remaining))
-            remaining = 0
-        }
-        index--
-    }
-    return "Terminal output: " + parts.asReversed().joinToString("")
-}
+internal fun terminalContentDescriptionText(rows: List<TermRow>, cols: Int, prefix: String): String =
+    if (rows.isEmpty()) prefix.trimEnd()
+    else "$prefix${rows.size} rows, ${cols.coerceAtLeast(0)} columns"
 
 /**
  * Mirror an editor-style field edit to the remote shell: keep the shared prefix, BACKSPACE away the
