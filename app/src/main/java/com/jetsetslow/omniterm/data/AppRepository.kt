@@ -238,8 +238,26 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun deleteTerraformConfig(config: TerraformConfigEntity) = db.terraformConfigDao().delete(config)
 
     suspend fun insertScript(script: QuickScriptEntity) = db.quickScriptDao().insertScript(script)
-    /** Deletes [script] and takes it off every rule that offered it as a runbook. */
+    /**
+     * Deletes [script] and takes it off every rule that offered it as a runbook. Script Check
+     * rules that ran it go with it (with their open incidents): left behind, they would only
+     * ever report "unknown" for a script that no longer exists. Fleet schedules that ran it
+     * are switched off instead of deleted, keeping the row so its script-gone state explains
+     * itself; left on, each would re-fire its refusal notification at every run time. */
     suspend fun deleteScript(script: QuickScriptEntity) = db.withTransaction {
+        val doomedRules = db.alertRuleDao().getAllRules()
+            .filter { it.metricName == HostChecks.SCRIPT_CHECK && ScriptChecks.scriptId(it) == script.id }
+        val doomedRuleIds = doomedRules.map { it.id }.toSet()
+        db.activeAlertDao().getActiveAlerts()
+            .filter { it.ruleId in doomedRuleIds }
+            .forEach { db.activeAlertDao().deleteAlert(it.id) }
+        doomedRules.forEach { db.alertRuleDao().deleteRule(it) }
+        db.fleetScheduleDao().all()
+            .filter { it.scriptId == script.id }
+            .forEach {
+                db.fleetScheduleDao().setEnabled(it.id, false)
+                db.fleetScheduleDao().setNextRun(it.id, null)
+            }
         db.quickScriptDao().deleteScript(script)
         db.alertRuleDao().clearRunbook(script.id)
         // A grant for a deleted script could never run; it goes with it, and so does its history.

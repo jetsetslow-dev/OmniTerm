@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm
 
+import android.Manifest
 import android.app.Application
+import android.app.NotificationManager
 import android.app.job.JobScheduler
 import android.net.ConnectivityManager
 import androidx.lifecycle.ViewModelStore
@@ -8,6 +10,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.automation.AlertRunbooks
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.BackupChecks
+import com.jetsetslow.omniterm.data.AlertForwarding
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.HostChecks
 import com.jetsetslow.omniterm.data.QuickScriptEntity
@@ -16,6 +19,7 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.alertNotificationId
 import com.jetsetslow.omniterm.ui.BackupSelection
 import com.jetsetslow.omniterm.ui.FleetTargetMode
 import com.jetsetslow.omniterm.ui.Screen
@@ -28,6 +32,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -39,6 +44,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import com.sun.net.httpserver.HttpServer
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -287,6 +295,100 @@ class HostCheckAlertsRobolectricTest {
             } finally {
                 answer.countDown()
             }
+        }
+    }
+
+    /**
+     * A host-check probe that finishes after its host was deleted opens nothing for that host:
+     * neither from a rule the deletion took with it, nor from a global rule that survives it.
+     * The probe answers only once the gate opens, by which time the host is gone.
+     */
+    @Test
+    fun probeCompletingAfterHostDeletionCreatesNoIncident() {
+        for (global in listOf(false, true)) {
+            val gate = CountDownLatch(1)
+            val host = AnsweringHost(probeGate = gate)
+            withModel(host) { repository, model, hostId ->
+                try {
+                    val application = ApplicationProvider.getApplicationContext<Application>()
+                    shadowOf(application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+                    withContext(main) {
+                        model.addAlertRule(if (global) 0 else hostId, HostChecks.FAILED_SERVICES, "/", 0f, "WARNING", "0m")
+                    }
+                    withTimeout(15_000) {
+                        while (host.probeStarted.count > 0) {
+                            withContext(main) { model.refreshServer(hostId) }
+                            delay(200)
+                        }
+                    }
+                    val ruleId = repository.getAllRules().single().id
+                    withContext(Dispatchers.IO) { repository.deleteServerAndDependents(hostId) }
+                    assertNull(repository.getServerById(hostId))
+                    if (global) {
+                        assertEquals("a global rule survives its host", ruleId, repository.getAllRules().single().id)
+                    }
+
+                    gate.countDown()
+                    // Nothing should ever appear, so this waits it out; with the defect the
+                    // probe's reading opens an incident for the deleted host within milliseconds.
+                    val raised = withTimeoutOrNull(5_000) {
+                        while (repository.getActiveAlerts().none { it.serverId == hostId }) delay(50)
+                    }
+                    assertNull("no incident for the deleted host (global=$global)", raised)
+                    assertTrue(repository.getActiveAlerts().isEmpty())
+                    val manager = application.getSystemService(NotificationManager::class.java)
+                    assertNull(
+                        "nor a notification",
+                        shadowOf(manager).getNotification(alertNotificationId(ruleId, hostId)),
+                    )
+                } finally {
+                    gate.countDown()
+                }
+            }
+        }
+    }
+
+    /**
+     * A forwarded alert whose first delivery fails with a server error is retried from the
+     * settings as they stand when the retry comes: switching forwarding off in between stops it.
+     */
+    @Test
+    fun forwardingRetryStopsWhenForwardingIsSwitchedOff() {
+        val hits = AtomicInteger()
+        val reached = CountDownLatch(1)
+        val site = HttpServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0)
+        site.createContext("/hook") { exchange ->
+            hits.incrementAndGet()
+            reached.countDown()
+            exchange.sendResponseHeaders(500, -1)
+            exchange.close()
+        }
+        site.start()
+        try {
+            withModel(Unreachable()) { repository, model, hostId ->
+                withContext(main) {
+                    model.saveAlertForwarding(
+                        AlertForwarding.Config(
+                            kind = AlertForwarding.KIND_WEBHOOK,
+                            url = "http://127.0.0.1:${site.address.port}/hook",
+                        ),
+                    )
+                    model.addAlertRule(hostId, HostChecks.HOST_OFFLINE, "/", 0f, "CRITICAL", "0m")
+                }
+                withTimeout(15_000) {
+                    while (reached.count > 0) {
+                        withContext(main) { model.refreshServer(hostId) }
+                        delay(200)
+                    }
+                }
+                // The first delivery failed with a 500; its retry is due in a few seconds.
+                withContext(main) { model.saveAlertForwarding(AlertForwarding.Config()) }
+                delay(7_000)
+                assertEquals("no retry once forwarding is off", 1, hits.get())
+                assertTrue(repository.getActiveAlerts().single().serverId == hostId)
+            }
+        } finally {
+            site.stop(0)
         }
     }
 

@@ -26,6 +26,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -41,6 +42,8 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [35])
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AlertForwardingRobolectricTest {
+    // The forwarding token is encrypted at rest (SecretStore), which needs a keystore.
+    @get:Rule val keystore = TestAndroidKeyStore()
 
     @Test
     fun aWebhookHearsAnIncidentOpenAndRecover() = withModel { repository, model, hostId, host ->
@@ -94,6 +97,35 @@ class AlertForwardingRobolectricTest {
         refreshUntil(model, hostId) { repository.getActiveAlerts().isNotEmpty() }
         assertNull(posts.poll(2, TimeUnit.SECONDS))
         assertEquals(null, withContext(main) { model.alertForwardStatus })
+    }
+
+    @Test
+    fun savingForwardingSurvivesSettingsReEmissionsAndReload() = withModel { repository, model, _, _ ->
+        val config = AlertForwarding.Config(
+            AlertForwarding.KIND_WEBHOOK, url = hookUrl, topic = "alerts", token = "tok", includeResolved = false,
+        )
+        withContext(main) { model.saveAlertForwarding(config) }
+        // Shown at once, and kept while the writes land: a settings list read before they
+        // landed (another setting's write forces one below) must not revert it to the old
+        // config — the failure this pins is the collector there putting the stale row back.
+        assertEquals(config, withContext(main) { model.alertForwarding })
+        withTimeout(10_000) {
+            while (repository.getSetting(AlertForwarding.SETTING_URL) != hookUrl ||
+                repository.getSetting(AlertForwarding.SETTING_TOKEN) != "tok"
+            ) delay(50)
+        }
+        repository.insertSetting("forwarding_probe", "1")
+        delay(500)
+        assertEquals(config, withContext(main) { model.alertForwarding })
+
+        // Clearing the token goes through the same overlay and stays cleared.
+        val cleared = config.copy(token = "")
+        withContext(main) { model.saveAlertForwarding(cleared) }
+        withTimeout(10_000) {
+            while (!repository.getSetting(AlertForwarding.SETTING_TOKEN).isNullOrEmpty()) delay(50)
+        }
+        delay(500)
+        assertEquals(cleared, withContext(main) { model.alertForwarding })
     }
 
     private lateinit var main: ExecutorCoroutineDispatcher

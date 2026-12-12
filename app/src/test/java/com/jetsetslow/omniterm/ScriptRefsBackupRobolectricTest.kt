@@ -4,9 +4,12 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.ActiveAlertEntity
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.AutomationGrantEntity
+import com.jetsetslow.omniterm.data.FleetScheduleEntity
 import com.jetsetslow.omniterm.data.HostChecks
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RunNotify
@@ -26,6 +29,8 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,6 +110,104 @@ class ScriptRefsBackupRobolectricTest {
                 Dispatchers.resetMain()
                 main.close()
             }
+        }
+    }
+
+    /**
+     * Deleting a script takes its Script Checks (and their open incidents) with it, switches
+     * off the schedules that ran it without deleting them, and keeps the runbook and grant
+     * cascades it always had.
+     */
+    @Test
+    fun deletingAScriptClearsItsChecksAndSchedules() = runBlocking {
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        val repo = AppRepository(db)
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val check = save(repo, "Backups fresh", "test -n \"\$(find /srv/backup -mtime -1)\"")
+            val other = save(repo, "Uptime", "uptime")
+
+            repo.insertRule(
+                AlertRuleEntity(
+                    serverId = 0, metricName = HostChecks.SCRIPT_CHECK, thresholdValue = 0f, severity = "WARNING",
+                    triggerWindow = "0m", target = check.id.toString(),
+                ),
+            )
+            repo.insertRule(
+                AlertRuleEntity(
+                    serverId = 42, metricName = HostChecks.SCRIPT_CHECK, thresholdValue = 0f, severity = "WARNING",
+                    triggerWindow = "0m", target = check.id.toString(), runbookScriptId = check.id,
+                ),
+            )
+            repo.insertRule(
+                AlertRuleEntity(
+                    serverId = 0, metricName = HostChecks.SCRIPT_CHECK, thresholdValue = 0f, severity = "WARNING",
+                    triggerWindow = "0m", target = other.id.toString(),
+                ),
+            )
+            // A rule that only offered the script as a runbook keeps existing, its offer cleared.
+            repo.insertRule(
+                AlertRuleEntity(
+                    serverId = 0, metricName = HostChecks.FAILED_SERVICES, thresholdValue = 0f, severity = "WARNING",
+                    runbookScriptId = check.id,
+                ),
+            )
+
+            val doomedRule = repo.getAllRules().single {
+                it.serverId == 0 && it.metricName == HostChecks.SCRIPT_CHECK && it.target == check.id.toString()
+            }
+            val survivingRule = repo.getAllRules().single {
+                it.metricName == HostChecks.SCRIPT_CHECK && it.target == other.id.toString()
+            }
+            fun incident(ruleId: Int) = ActiveAlertEntity(
+                ruleId = ruleId, serverId = 7, metricName = HostChecks.SCRIPT_CHECK, currentValue = 2f,
+                thresholdValue = 0f, severity = "WARNING", triggeredTime = 1L,
+            )
+            repo.insertAlert(incident(doomedRule.id))
+            repo.insertAlert(incident(survivingRule.id))
+
+            val doomedSchedule = repo.saveFleetSchedule(
+                FleetScheduleEntity(name = "Nightly check", scriptId = check.id, mode = "Servers", enabled = true, nextRunAt = 123_456L),
+            )
+            val survivingSchedule = repo.saveFleetSchedule(
+                FleetScheduleEntity(name = "Hourly uptime", scriptId = other.id, mode = "Servers", enabled = true, nextRunAt = 234_567L),
+            )
+            repo.insertAutomationGrant(
+                AutomationGrantEntity(scriptId = check.id, serverIds = "7", tokenHash = "check-script-hash", label = "Tasker", createdAt = 1L),
+            )
+            repo.insertAutomationGrant(
+                AutomationGrantEntity(scriptId = other.id, serverIds = "7", tokenHash = "other-script-hash", label = "Tasker", createdAt = 1L),
+            )
+
+            repo.deleteScript(check)
+
+            assertTrue(repo.getAllScripts().none { it.id == check.id })
+            val rules = repo.getAllRules()
+            assertTrue(
+                "its script checks are gone",
+                rules.none { it.metricName == HostChecks.SCRIPT_CHECK && ScriptChecks.scriptId(it) == check.id },
+            )
+            assertEquals(
+                listOf(survivingRule.id),
+                rules.filter { it.metricName == HostChecks.SCRIPT_CHECK }.map { it.id },
+            )
+            assertNull(
+                "a runbook offer is cleared, not deleted with its rule",
+                rules.single { it.metricName == HostChecks.FAILED_SERVICES }.runbookScriptId,
+            )
+            assertEquals("its open incident goes with its rule", listOf(survivingRule.id), repo.getActiveAlerts().map { it.ruleId })
+
+            val schedule = repo.fleetSchedule(doomedSchedule)
+            assertNotNull("the schedule itself is kept", schedule)
+            assertFalse("switched off", schedule!!.enabled)
+            assertNull("with nothing next due", schedule.nextRunAt)
+            assertTrue(repo.fleetSchedule(survivingSchedule)!!.enabled)
+            assertEquals(234_567L, repo.fleetSchedule(survivingSchedule)!!.nextRunAt)
+
+            assertEquals(listOf(other.id), repo.getAutomationGrants().map { it.scriptId })
+        } finally {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
         }
     }
 

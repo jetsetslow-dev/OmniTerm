@@ -4648,8 +4648,12 @@ class AppViewModel @JvmOverloads constructor(
      */
     internal suspend fun awaitAlertSampleApplied() = alertStateMutex.withLock { }
 
+    private fun triggerWindowMinutes(window: String): Long? =
+        window.trim().removeSuffix("m").toLongOrNull()
+
+    /** A window that does not parse (a restored rule's, say) reads as the editor's minimum, 2m, not as "now". */
     private fun triggerWindowMs(window: String): Long =
-        (window.trim().removeSuffix("m").toLongOrNull() ?: 0L) * 60_000L
+        triggerWindowMinutes(window)?.takeIf { it >= 0 }?.let { it * 60_000L } ?: 2L * 60_000L
 
     private suspend fun evaluateAlertRules(
         srv: ServerEntity, cpu: Float, ram: Float, disk: Float, latency: Int,
@@ -4767,8 +4771,22 @@ class AppViewModel @JvmOverloads constructor(
                 )
                 repository.insertAlert(alert)
                 postAlertNotification(subject, r, currentValue ?: 0f, notificationTarget, notificationText)
-                // Opt-in per rule: its runbook runs on this host, in the background, once.
-                if (r.runbookAuto && r.runbookScriptId != null && subject.id > 0) AlertRunbooks.start(getApplication(), r.id, subject.id, now)
+                // Opt-in per rule: its runbook runs on this host, in the background, once. A
+                // scheduling failure is reported (AlertRunbooks posts the run's notification)
+                // instead of vanishing: the incident stays open, so nothing else would say the
+                // runbook never ran.
+                if (r.runbookAuto && r.runbookScriptId != null && subject.id > 0) {
+                    val scriptName = repository.getAllScripts().find { it.id == r.runbookScriptId }?.name ?: r.metricName
+                    AlertRunbooks.start(
+                        getApplication(), repository, r.id, subject.id,
+                        failureNotice = AlertRunbooks.FailureNotice(
+                            scriptName = scriptName,
+                            by = getString(R.string.alert_runbook_by, r.metricName, subject.name),
+                            policy = RunNotify.of(r.runbookNotify),
+                        ),
+                        now = now,
+                    )
+                }
                 forwardAlertOpened(r, subject, currentValue ?: 0f, now, notificationTarget, notificationText)
             }
         } else if (!overThreshold && alertBreachTracker.clearedFor(breachKey)) {
@@ -5131,8 +5149,14 @@ class AppViewModel @JvmOverloads constructor(
         val now = System.currentTimeMillis()
         alertStateMutex.withLock {
             if (!alertsEnabled) return@withLock
+            // The probe ran above, outside this lock: a rule edited or deleted, or this host
+            // deleted (global rules survive that), while it ran must not be fed its reading.
+            // Re-read both now, as runScriptCheck re-reads its rule, and drop stale samples.
+            val host = repository.getServerById(srv.id) ?: return@withLock
+            val currentRules = repository.getAllRules().associateBy { it.id }
             val activeAlerts = repository.getActiveAlerts()
             for (rule in rules) {
+                if (currentRules[rule.id] != rule) continue
                 val key = rule.id to srv.id
                 val sample = reading?.let { HostChecks.valueOf(rule.metricName, it, disks, now / 1000) }
                 val result = if (sample == null) {
@@ -5143,7 +5167,7 @@ class AppViewModel @JvmOverloads constructor(
                 withContext(Dispatchers.Main) { hostCheckResults[key] = result }
                 if (sample == null) continue
                 applyAlertSample(
-                    rule, srv.alertSubject(), sample.first, sample.first > rule.thresholdValue, activeAlerts, now,
+                    rule, host.alertSubject(), sample.first, sample.first > rule.thresholdValue, activeAlerts, now,
                     staleGapMs = hostCheckIntervalMs() * 3,
                     notificationText = HostChecks.alertText(rule.metricName, sample.first, rule.thresholdValue, sample.second),
                 )
@@ -5227,16 +5251,29 @@ class AppViewModel @JvmOverloads constructor(
         if (value > 0f && !phoneHasNetwork()) return
         alertStateMutex.withLock {
             if (!alertsEnabled) return@withLock
+            // The rules and verdict above were read before this lock: a rule edited or deleted,
+            // or this host deleted (global rules survive that), in between must not be fed the
+            // stale verdict. Re-read the host (and its status) and each rule, as runScriptCheck
+            // re-reads its rule, and drop whatever no longer matches.
+            val host = repository.getServerById(srv.id) ?: return@withLock
+            val currentValue = when (host.status) {
+                "offline" -> 1f
+                "online" -> 0f
+                else -> return@withLock
+            }
+            if (currentValue > 0f && !phoneHasNetwork()) return@withLock
+            val currentRules = repository.getAllRules().associateBy { it.id }
             val activeAlerts = repository.getActiveAlerts()
             val now = System.currentTimeMillis()
             for (rule in rules) {
+                if (currentRules[rule.id] != rule) continue
                 withContext(Dispatchers.Main) {
-                    hostCheckResults[rule.id to srv.id] = EndpointChecks.Result(value, HostChecks.describe(HostChecks.HOST_OFFLINE, value), "")
+                    hostCheckResults[rule.id to srv.id] = EndpointChecks.Result(currentValue, HostChecks.describe(HostChecks.HOST_OFFLINE, currentValue), "")
                 }
                 applyAlertSample(
-                    rule, srv.alertSubject(), value, value > rule.thresholdValue, activeAlerts, now,
+                    rule, host.alertSubject(), currentValue, currentValue > rule.thresholdValue, activeAlerts, now,
                     staleGapMs = (telemetryIntervalMs * 3).coerceAtLeast(90_000L),
-                    notificationText = HostChecks.alertText(HostChecks.HOST_OFFLINE, value, rule.thresholdValue, emptyList()),
+                    notificationText = HostChecks.alertText(HostChecks.HOST_OFFLINE, currentValue, rule.thresholdValue, emptyList()),
                 )
             }
         }
@@ -19728,7 +19765,10 @@ class AppViewModel @JvmOverloads constructor(
                             val oldServerId = o.optInt("serverId", 0)
                             val mappedServerId = remapBackupServerId(oldServerId, serverIdMap, restoredDevices.subjects) ?: continue
                             val threshold = o.optDouble("thresholdValue", 0.0).toFloat()
+                            // A window that does not parse would read as "now"; clamp it to the
+                            // editor's minimum instead, as triggerWindowMs does when reading it.
                             val window = o.optString("triggerWindow", "5m")
+                                .takeIf { triggerWindowMinutes(it)?.let { minutes -> minutes >= 0 } == true } ?: "2m"
                             val metric = o.optString("metricName")
                             val target = if (metric == HostChecks.SCRIPT_CHECK) {
                                 restoredScriptId(o.optJSONObject("targetScript"))?.toString().orEmpty()
