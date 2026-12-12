@@ -44,7 +44,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     // against the exact prior shape. Versions ≤7 predate schema export (several v5 builds shipped
     // with differing schemas), so upgrades from those still fall back to a destructive wipe — but
     // from v8 on, a version bump without a Migration must fail loudly instead of deleting data.
-    version = 36,
+    version = 37,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -387,6 +387,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Wake-on-LAN targets gain an optional SecureOn password; rows saved before have none. */
+        private val MIGRATION_36_37 = object : Migration(36, 37) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `wol_targets` ADD COLUMN `secureOnPassword` TEXT")
+            }
+        }
+
         /** Ansible playbooks and Terraform configs (Fleet automation) start empty. */
         private val MIGRATION_35_36 = object : Migration(35, 36) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -611,6 +618,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_33_34,
             MIGRATION_34_35,
             MIGRATION_35_36,
+            MIGRATION_36_37,
         )
 
         fun getDatabase(context: Context): AppDatabase {

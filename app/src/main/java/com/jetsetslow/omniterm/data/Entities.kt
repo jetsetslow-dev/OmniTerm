@@ -452,7 +452,10 @@ data class WolTargetEntity(
     val ipAddress: String = "",
     val port: Int = 9,
     val notes: String = "",
-    val lastWokenTime: Long = 0L
+    val lastWokenTime: Long = 0L,
+    // Optional SecureOn password (AMD SecureOn / password-protected magic packet): six bytes as
+    // twelve lowercase hex digits, appended after the 16 MACs when set. Null = plain packet.
+    val secureOnPassword: String? = null
 )
 
 /**

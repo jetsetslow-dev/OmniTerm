@@ -7883,9 +7883,11 @@ class AppViewModel @JvmOverloads constructor(
                     ipAddress = ip.trim(),
                     port = port,
                     notes = notes,
+                    secureOnPassword = WakeOnLan.normalizeSecureOn(secureOnPassword),
                 )
             )
         }
+        return null
     }
 
     /**
@@ -20297,6 +20299,7 @@ class AppViewModel @JvmOverloads constructor(
                 put("ipAddress", w.ipAddress)
                 put("port", w.port); put("notes", w.notes)
                 put("lastWokenTime", w.lastWokenTime)
+                w.secureOnPassword?.let { put("secureOnPassword", it) }
             })
         }
         // Saved Telnet connections travel with the hosts.
@@ -21599,6 +21602,7 @@ class AppViewModel @JvmOverloads constructor(
                                     ipAddress = o.optString("ipAddress", ""),
                                     port = o.optInt("port", 9), notes = o.optString("notes", ""),
                                     lastWokenTime = o.optLong("lastWokenTime", 0L),
+                                    secureOnPassword = WakeOnLan.normalizeSecureOn(o.optString("secureOnPassword")),
                                 )
                             )
                             existingWol.add(mac.lowercase())

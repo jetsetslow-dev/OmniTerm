@@ -1765,6 +1765,7 @@
     <string name="wake_2">"WAKE"</string>
     <string name="magic_packet_sent_to">"Magic packet sent to %1$s"</string>
     <string name="failed_to_send_magic_packet_to">"Failed to send magic packet to %1$s"</string>
+    <string name="wol_secure_on_password">"SecureOn password (optional, 6 bytes)"</string>
     <string name="copy_ssh_command">"Copy SSH command"</string>
     <string name="sort_disk">"DISK"</string>
     <string name="sort_gpu">"GPU"</string>

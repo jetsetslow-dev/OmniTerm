@@ -17,6 +17,8 @@ import com.jetsetslow.omniterm.data.ssh.JschSshTransport
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.ui.NotificationLinks
 import com.jetsetslow.omniterm.ui.commandDangerHits
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -35,31 +37,103 @@ object AlertRunbooks {
     internal const val KEY_SERVER = "server"
     const val COOLDOWN_MS = 30 * 60_000L
 
+    /** Setting holding each rule+host's last start, so the cooldown survives process death. */
+    const val COOLDOWN_SETTING = "alert_runbook_cooldowns"
+
+    /** What [start] did: ran, is cooling down, or Android refused the job (now surfaced). */
+    enum class StartResult { STARTED, COOLDOWN, FAILED }
+
+    /** How to tell the user a runbook could not be scheduled, as [AlertRunbookRunner]'s refusal
+     *  does: the run's notification, on the alert-runs channel, linking to the alerts. */
+    data class FailureNotice(val scriptName: String, val by: String, val policy: String)
+
     private val lastStarted = ConcurrentHashMap<Pair<Int, Int>, Long>()
+    private val cooldownMutex = Mutex()
 
     internal fun jobId(ruleId: Int, serverId: Int) = JOB_ID_BASE + (Math.floorMod(31 * ruleId + serverId, 0x10000))
 
-    /**
-     * Starts [ruleId]'s runbook on [serverId] as soon as Android allows, unless it started there in
-     * the last [COOLDOWN_MS]. False when it did not start.
-     */
-    fun start(context: Context, ruleId: Int, serverId: Int, now: Long = System.currentTimeMillis()): Boolean {
-        val key = ruleId to serverId
-        val last = lastStarted[key]
-        if (last != null && now - last < COOLDOWN_MS) return false
-        val scheduler = context.getSystemService(JobScheduler::class.java) ?: return false
+    private val realScheduleAttempt: (Context, Int, Int) -> Boolean = { context, ruleId, serverId ->
         fun builder() = JobInfo.Builder(jobId(ruleId, serverId), ComponentName(context, AlertRunbookJobService::class.java))
             .setExtras(PersistableBundle().apply { putInt(KEY_RULE, ruleId); putInt(KEY_SERVER, serverId) })
-        val started = runCatching {
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        scheduler != null && runCatching {
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && scheduler.schedule(builder().setExpedited(true).build()) == JobScheduler.RESULT_SUCCESS) ||
                 scheduler.schedule(builder().setOverrideDeadline(0).build()) == JobScheduler.RESULT_SUCCESS
         }.getOrDefault(false)
-        if (started) lastStarted[key] = now
-        return started
     }
 
-    /** Forgets when runbooks last started, for tests. */
-    internal fun resetCooldowns() = lastStarted.clear()
+    /** The scheduling step itself; tests replace it to make Android refuse the job. */
+    internal var scheduleAttempt: (Context, Int, Int) -> Boolean = realScheduleAttempt
+
+    /**
+     * Starts [ruleId]'s runbook on [serverId] as soon as Android allows, unless it started there in
+     * the last [COOLDOWN_MS]. The last starts are read from and written back to [repository] on
+     * every call, so a process death (or a new view model) cannot reset the cooldown and run the
+     * runbook again at once. A scheduling failure is [StartResult.FAILED] — and, when
+     * [failureNotice] is given, reported like a run that was turned away, instead of vanishing:
+     * the incident stays open, so nothing retries or tells the user.
+     */
+    suspend fun start(
+        context: Context,
+        repository: AppRepository,
+        ruleId: Int,
+        serverId: Int,
+        failureNotice: FailureNotice? = null,
+        now: Long = System.currentTimeMillis(),
+    ): StartResult = cooldownMutex.withLock {
+        loadPersisted(repository)
+        val key = ruleId to serverId
+        val last = lastStarted[key]
+        if (last != null && now - last < COOLDOWN_MS) return@withLock StartResult.COOLDOWN
+        if (!runCatching { scheduleAttempt(context, ruleId, serverId) }.getOrDefault(false)) {
+            reportScheduleFailure(context, failureNotice)
+            return@withLock StartResult.FAILED
+        }
+        lastStarted[key] = now
+        persist(repository, now)
+        StartResult.STARTED
+    }
+
+    private fun reportScheduleFailure(context: Context, notice: FailureNotice?) {
+        notice ?: return
+        RunNotifications(
+            context, "alert-" + java.util.UUID.randomUUID(), notice.scriptName, notice.by, notice.policy,
+            channel = RunNotifications.Channel.ALERT_RUNS, link = NotificationLinks.alerts(),
+        ).finished(Automation.RunResult(emptyList(), "Android would not schedule the runbook, so it did not run."))
+    }
+
+    /** This process's cache from the stored cooldowns; the stored map is the authority. */
+    private suspend fun loadPersisted(repository: AppRepository) {
+        val stored = runCatching { repository.getSetting(COOLDOWN_SETTING) }.getOrNull() ?: return
+        lastStarted.clear()
+        lastStarted.putAll(decodeCooldowns(stored))
+    }
+
+    private suspend fun persist(repository: AppRepository, now: Long) {
+        // Entries older than the cooldown can never refuse a start again; drop them so the
+        // stored map stays as small as the rules and hosts that actually ran.
+        lastStarted.entries.retainAll { now - it.value < COOLDOWN_MS }
+        runCatching { repository.insertSetting(COOLDOWN_SETTING, encodeCooldowns(lastStarted)) }
+    }
+
+    internal fun encodeCooldowns(started: Map<Pair<Int, Int>, Long>): String =
+        started.entries.joinToString(";") { "${it.key.first}:${it.key.second}:${it.value}" }
+
+    internal fun decodeCooldowns(stored: String): Map<Pair<Int, Int>, Long> =
+        stored.split(';').mapNotNull { entry ->
+            val parts = entry.split(':')
+            if (parts.size != 3) return@mapNotNull null
+            val ruleId = parts[0].toIntOrNull() ?: return@mapNotNull null
+            val serverId = parts[1].toIntOrNull() ?: return@mapNotNull null
+            val at = parts[2].toLongOrNull() ?: return@mapNotNull null
+            (ruleId to serverId) to at
+        }.toMap()
+
+    /** Forgets when runbooks last started (in this process only), for tests. */
+    internal fun resetCooldowns() {
+        lastStarted.clear()
+        scheduleAttempt = realScheduleAttempt
+    }
 }
 
 /** Runs one rule's runbook on one host for the incident that is open there. */

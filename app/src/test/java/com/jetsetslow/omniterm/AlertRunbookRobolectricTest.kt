@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -100,13 +99,75 @@ class AlertRunbookRobolectricTest {
     fun aRuleAndHostStartAtMostOnceEveryThirtyMinutes() = withLab { _ ->
         val scheduler = application.getSystemService(JobScheduler::class.java)
         val now = 1_800_000_000_000L
-        assertTrue(AlertRunbooks.start(application, 7, nasId, now))
+        assertEquals(AlertRunbooks.StartResult.STARTED, AlertRunbooks.start(application, repository, 7, nasId, now = now))
         val job = scheduler.getPendingJob(AlertRunbooks.jobId(7, nasId))!!
         assertEquals(7, job.extras.getInt("rule"))
         assertEquals(nasId, job.extras.getInt("server"))
-        assertFalse("a second incident soon after starts nothing", AlertRunbooks.start(application, 7, nasId, now + 29 * 60_000L))
-        assertTrue("another host is its own", AlertRunbooks.start(application, 7, nasId + 1, now + 60_000L))
-        assertTrue("after half an hour it may run again", AlertRunbooks.start(application, 7, nasId, now + 31 * 60_000L))
+        assertEquals(
+            "a second incident soon after starts nothing",
+            AlertRunbooks.StartResult.COOLDOWN,
+            AlertRunbooks.start(application, repository, 7, nasId, now = now + 29 * 60_000L),
+        )
+        assertEquals(
+            "another host is its own",
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 7, nasId + 1, now = now + 60_000L),
+        )
+        assertEquals(
+            "after half an hour it may run again",
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 7, nasId, now = now + 31 * 60_000L),
+        )
+    }
+
+    @Test
+    fun theCooldownSurvivesProcessDeathAndRecreation() = withLab { _ ->
+        val now = 1_800_000_000_000L
+        assertEquals(
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 7, nasId, now = now),
+        )
+        // The last start is in the settings, not only in this process's memory.
+        val stored = repository.getSetting(AlertRunbooks.COOLDOWN_SETTING)
+        assertEquals(mapOf((7 to nasId) to now), AlertRunbooks.decodeCooldowns(stored ?: ""))
+
+        // Process death forgets the in-memory map; a recreated model (a fresh repository
+        // over the same database) must still read the persisted cooldown and refuse.
+        AlertRunbooks.resetCooldowns()
+        val recreated = AppRepository(AppDatabase.getDatabase(application))
+        assertEquals(
+            AlertRunbooks.StartResult.COOLDOWN,
+            AlertRunbooks.start(application, recreated, 7, nasId, now = now + 29 * 60_000L),
+        )
+        assertEquals(
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, recreated, 7, nasId, now = now + 31 * 60_000L),
+        )
+    }
+
+    @Test
+    fun aSchedulingFailureIsReportedInsteadOfSwallowed() = withLab { _ ->
+        val now = 1_800_000_000_000L
+        AlertRunbooks.scheduleAttempt = { _, _, _ -> false }
+        val by = application.getString(R.string.alert_runbook_by, HostChecks.FAILED_SERVICES, "nas")
+        val notice = AlertRunbooks.FailureNotice(SCRIPT_NAME, by, RunNotify.ALWAYS)
+        assertEquals(
+            AlertRunbooks.StartResult.FAILED,
+            AlertRunbooks.start(application, repository, 7, nasId, failureNotice = notice, now = now),
+        )
+        // As with a runbook that was turned away, the run's notification says it did not run.
+        val shown = shadowOf(application.getSystemService(NotificationManager::class.java)).allNotifications
+            .single { it.extras.getString(Notification.EXTRA_TITLE) == "Alert “${HostChecks.FAILED_SERVICES}” on nas could not run $SCRIPT_NAME" }
+        assertEquals("Android would not schedule the runbook, so it did not run.", shown.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+        assertEquals("omniterm://notification/alerts", shadowOf(shown.contentIntent).savedIntent.dataString)
+        // Nothing was recorded as started, so the next incident may schedule again (here the
+        // scheduler accepts, after the test seam is reset).
+        assertNull(repository.getSetting(AlertRunbooks.COOLDOWN_SETTING))
+        AlertRunbooks.resetCooldowns()
+        assertEquals(
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 7, nasId, failureNotice = notice, now = now + 60_000L),
+        )
     }
 
     private suspend fun script(command: String): QuickScriptEntity {
