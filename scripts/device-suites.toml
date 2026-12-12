@@ -302,6 +302,13 @@ fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 60
 
+[suite.automation-editors]
+run = "E2eAutomationEditorsTest"
+args = ["omniterm_e2e_automation_editors=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
+
 [suite.backup-cancellation-feedback]
 run = "E2eBackupCancellationFeedbackTest"
 args = ["omniterm_e2e_backup_cancellation=yes"]
@@ -679,7 +686,7 @@ suites = ["auto-refresh", "host-sort", "bulk-host-edit", "crash-smoke", "host-ch
 suites = ["app-surfaces", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
 
 [area.containers]
-suites = ["compose-builder-ui-stress", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan"]
+suites = ["compose-builder-ui-stress", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan", "automation-editors"]
 
 [area.kubernetes]
 suites = ["kubernetes-cluster", "crash-smoke"]

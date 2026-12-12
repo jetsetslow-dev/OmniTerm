@@ -192,6 +192,26 @@
     <string name="automation_var_sensitive">"Sensitive"</string>
     <string name="automation_add_variable">"Add variable"</string>
     <string name="automation_running">"Running…"</string>
+    <string name="automation_name_required">"Name is required."</string>
+    <string name="automation_control_host_required">"Pick a control host before saving."</string>
+    <string name="automation_become_user_required">"Become user is required when become is on."</string>
+    <string name="automation_no_tasks">"No tasks yet. Add at least one task."</string>
+    <string name="automation_task_command_required">"Shell command is required."</string>
+    <string name="automation_task_dest_required">"Destination path is required."</string>
+    <string name="automation_task_content_required">"File content is required."</string>
+    <string name="automation_task_service_required">"Service name is required."</string>
+    <string name="automation_task_package_required">"Package name is required."</string>
+    <string name="automation_task_state_invalid">"Pick a valid state."</string>
+    <string name="automation_save_failed">"Could not save. Try again."</string>
+    <string name="automation_main_tf_required">"main.tf is required before saving."</string>
+    <string name="automation_var_name_required">"Variable name is required when a default is set."</string>
+    <string name="automation_var_sensitive_detail">"Keep out of plan output"</string>
+    <string name="automation_variable_n">"Variable %1$d"</string>
+    <string name="automation_delete_variable">"Delete variable %1$d"</string>
+    <plurals name="automation_problems_to_fix">
+        <item quantity="one">"%1$d problem to fix before saving."</item>
+        <item quantity="other">"%1$d problems to fix before saving."</item>
+    </plurals>
     <string name="logs">"Logs"</string>
     <string name="fleet_2">"Fleet"</string>
     <string name="no_online_hosts_available_fleet_details">"No online hosts available. Fleet details appear when hosts come back online."</string>
