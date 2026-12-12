@@ -69,7 +69,9 @@ class McpHttpServer(
     /**
      * Closes only the listener: no new connections are accepted, but calls already in flight
      * keep their connection scope and finish (their replies, approvals and runs are not cut
-     * off because the port moved or the server rebinds). [close] is the terminal form.
+     * off because the same instance restarts). [close] is the terminal form, and whoever
+     * replaces an instance must use it: stop() alone leaves the replaced server's scope
+     * (and any approval pending in it) alive indefinitely.
      */
     fun stop() {
         runCatching { socket?.close() }

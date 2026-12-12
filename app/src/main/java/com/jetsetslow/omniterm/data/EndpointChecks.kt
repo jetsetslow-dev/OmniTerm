@@ -13,7 +13,6 @@ import java.net.URI
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -91,10 +90,26 @@ object EndpointChecks {
     internal var addressLookup: (String) -> InetAddress? =
         { host -> runCatching { InetAddress.getByName(host) }.getOrNull() }
 
-    /** Daemon pool a timed-out lookup is abandoned on: it ends when the resolver gives up. */
-    private val lookupPool = Executors.newCachedThreadPool { runnable ->
-        Thread(runnable, "endpoint-checks-resolver").apply { isDaemon = true }
-    }
+    /**
+     * Daemon pool a timed-out lookup is abandoned on: it ends when the resolver gives up.
+     * Bounded ([MAX_LOOKUP_THREADS] workers, a small queue, abort on overflow): a cached pool
+     * grew one permanently-stuck thread per blackhole-DNS lookup, without limit, for the life
+     * of the process. Overflow fails the lookup at once (null) instead of queueing behind
+     * stuck resolvers.
+     */
+    internal const val MAX_LOOKUP_THREADS = 8
+
+    private val lookupPool = java.util.concurrent.ThreadPoolExecutor(
+        MAX_LOOKUP_THREADS,
+        MAX_LOOKUP_THREADS,
+        60L,
+        TimeUnit.SECONDS,
+        java.util.concurrent.ArrayBlockingQueue(16),
+        java.util.concurrent.ThreadFactory { runnable ->
+            Thread(runnable, "endpoint-checks-resolver").apply { isDaemon = true }
+        },
+        java.util.concurrent.ThreadPoolExecutor.AbortPolicy(),
+    ).apply { allowCoreThreadTimeOut(true) }
 
     /**
      * [host]'s address within [timeoutMs], or null when it cannot be resolved in time. An IP
@@ -107,7 +122,11 @@ object EndpointChecks {
             if (literal) return runCatching { InetAddress.getByName(clean) }.getOrNull()
         }
         if (timeoutMs <= 0L) return null
-        val future = lookupPool.submit<InetAddress?> { addressLookup(clean) }
+        val future = try {
+            lookupPool.submit<InetAddress?> { addressLookup(clean) }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            return null
+        }
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (e: Exception) {
@@ -116,9 +135,18 @@ object EndpointChecks {
         }
     }
 
-    /** True for a dotted quad or a colon-bearing (IPv6) literal, which resolve without DNS. */
+    /**
+     * True for a dotted quad or a syntactically valid IPv6 literal, which resolve without DNS.
+     * A colon alone is not enough: `host:port`-shaped or otherwise malformed colon text must go
+     * through the bounded resolver (and fail there), never a local parse that could decorate a
+     * DNS lookup as a literal.
+     */
     private fun looksLikeIpLiteral(host: String): Boolean =
-        LanNetwork.isIpv4Address(host) || host.contains(':')
+        LanNetwork.isIpv4Address(host) || LanNetwork.isIpv6Address(host)
+
+    /** Milliseconds of [timeoutMs] left since [startedNanos], never below 0: checks share ONE deadline across resolve, connect and handshake. */
+    private fun remainingMs(startedNanos: Long, timeoutMs: Long): Long =
+        (timeoutMs - (System.nanoTime() - startedNanos) / 1_000_000L).coerceAtLeast(0L)
 
     fun isEndpointMetric(metricName: String) = metricName == TLS_EXPIRY || metricName in TIMED
 
@@ -414,7 +442,9 @@ object EndpointChecks {
         // The connection's own timeouts do not bound its name lookup, so resolve first inside
         // the same budget: a blackhole DNS fails here instead of holding the caller past it.
         val hostName = runCatching { URI(url).host }.getOrNull()
-        if (hostName != null && resolveBounded(hostName, timeoutMs.toLong()) == null) {
+        // One deadline for the whole fetch: whatever resolution consumed comes off the
+        // connect/read budgets instead of being granted again on top of them.
+        if (hostName != null && resolveBounded(hostName, remainingMs(started, timeoutMs.toLong())) == null) {
             return URL_NO_RESPONSE to "could not resolve $hostName"
         }
         val conn = try {
@@ -423,8 +453,9 @@ object EndpointChecks {
             return URL_NO_RESPONSE to (e.message ?: "invalid address")
         }
         return try {
-            conn.connectTimeout = timeoutMs
-            conn.readTimeout = timeoutMs
+            val remaining = remainingMs(started, timeoutMs.toLong()).toInt().coerceAtLeast(1)
+            conn.connectTimeout = remaining
+            conn.readTimeout = remaining
             conn.instanceFollowRedirects = true
             conn.useCaches = false
             conn.setRequestProperty("User-Agent", "OmniTerm URL check")
@@ -500,9 +531,12 @@ object EndpointChecks {
             } else {
                 // Resolved once, bounded by this check's own timeout, then dialled literally:
                 // InetSocketAddress(host, port) would resolve unbounded before the deadline.
-                val address = resolveBounded(host, timeoutMs.toLong())
+                // Resolve and connect share that one deadline: the connect gets only what
+                // the resolution left, so the whole check stays within its timeout.
+                val address = resolveBounded(host, remainingMs(started, timeoutMs.toLong()))
                     ?: return URL_NO_RESPONSE to "could not resolve $host"
-                Socket().use { it.connect(InetSocketAddress(address, port), timeoutMs) }
+                val connectTimeout = remainingMs(started, timeoutMs.toLong()).toInt().coerceAtLeast(1)
+                Socket().use { it.connect(InetSocketAddress(address, port), connectTimeout) }
             }
             (System.nanoTime() - started) / 1_000_000f to null
         } catch (e: TunnelCannotCarry) {
@@ -588,6 +622,8 @@ object EndpointChecks {
      * matters here. Nothing is sent after the handshake.
      */
     fun serverCertificate(host: String, port: Int, timeoutMs: Int, open: (() -> Socket)? = null, dialHost: String = host): X509Certificate {
+        // Resolve, connect and handshake share this one deadline (see remainingMs).
+        val started = System.nanoTime()
         val recorder = RecordingTrustManager(CertificateTrust.platformTrustManager())
         val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(recorder), null) }
         val plain = open?.invoke() ?: Socket()
@@ -598,16 +634,16 @@ object EndpointChecks {
             val endpoint = if (open != null) {
                 InetSocketAddress.createUnresolved(dialHost, port)
             } else {
-                val address = resolveBounded(dialHost, timeoutMs.toLong())
+                val address = resolveBounded(dialHost, remainingMs(started, timeoutMs.toLong()))
                     ?: throw IOException("could not resolve $dialHost")
                 InetSocketAddress(address, port)
             }
-            plain.connect(endpoint, timeoutMs)
-            plain.soTimeout = timeoutMs
+            plain.connect(endpoint, remainingMs(started, timeoutMs.toLong()).toInt().coerceAtLeast(1))
+            plain.soTimeout = remainingMs(started, timeoutMs.toLong()).toInt().coerceAtLeast(1)
             // Layering on a connected socket with the host name sends SNI, so a server hosting
             // several names returns the certificate for this one.
             (context.socketFactory.createSocket(plain, host, port, true) as SSLSocket).use { ssl ->
-                ssl.soTimeout = timeoutMs
+                ssl.soTimeout = remainingMs(started, timeoutMs.toLong()).toInt().coerceAtLeast(1)
                 try {
                     ssl.startHandshake()
                 } catch (e: IOException) {

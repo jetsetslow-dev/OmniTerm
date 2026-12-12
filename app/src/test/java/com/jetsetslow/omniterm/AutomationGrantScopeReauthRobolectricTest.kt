@@ -273,6 +273,80 @@ class AutomationGrantScopeReauthRobolectricTest {
         awaitStored(f.repository, grantId, Automation.joinServerIds(listOf(f.a, f.b)), "Wider")
     }
 
+    @Test
+    fun aThrowingScopeSaveClearsSavingSurfacesTheErrorAndLeavesTheDialogClosable() = withFixture { f ->
+        val grantId = f.newGrant(listOf(f.a))
+        val grant = checkNotNull(f.repository.automationGrantById(grantId))
+        val draft = f.model.openAutomationEditToken(grant)
+        var outcome: AppViewModel.AutomationGrantScopeOutcome? = null
+        onMain {
+            f.model.updateAutomationGrantScope(
+                grantId, listOf(f.a), "Renamed", onOutcome = { outcome = it },
+                saveGrantScope = { _, _, _, _ -> throw IllegalStateException("db on fire") },
+            )
+        }
+        awaitCleared { draft.saving }
+        assertFalse("saving must clear on a throw, or the dialog traps the user", draft.saving)
+        assertEquals(AppViewModel.AutomationGrantScopeOutcome.Failed, outcome)
+        assertTrue(
+            "error surfaced in the dialog: ${draft.errorText}",
+            draft.errorText.orEmpty().contains("db on fire"),
+        )
+        assertTrue(
+            "and on the screen notice: ${f.model.automationGrantScopeNotice}",
+            f.model.automationGrantScopeNotice.orEmpty().contains("db on fire"),
+        )
+        // The draft is retained and closable (Back/Cancel work again).
+        assertTrue(f.model.automationEditTokenDrafts.current === draft)
+        onMain { f.model.closeAutomationEditToken(draft) }
+        assertNull(f.model.automationEditTokenDrafts.current)
+        repositoryStored(f, grantId, Automation.joinServerIds(listOf(f.a)), "Old name")
+    }
+
+    @Test
+    fun aThrowingConfirmOfAStagedWideningSurfacesTheErrorAndClearsSaving() = withFixture { f ->
+        val grantId = f.newGrant(listOf(f.a))
+        onMain { f.model.updateAutomationGrantScope(grantId, listOf(f.a, f.b), "Wider") }
+        awaitCleared { f.model.pendingAutomationGrantScope == null }
+        assertNotNull(f.model.pendingAutomationGrantScope)
+        val grant = checkNotNull(f.repository.automationGrantById(grantId))
+        val draft = f.model.openAutomationEditToken(grant)
+        onMain {
+            f.model.confirmPendingAutomationGrantScope(
+                saveGrantScope = { _, _, _, _ -> throw IllegalStateException("db on fire") },
+            )
+        }
+        awaitCleared { f.model.automationGrantScopeNotice == null }
+        assertTrue(
+            "notice: ${f.model.automationGrantScopeNotice}",
+            f.model.automationGrantScopeNotice.orEmpty().contains("db on fire"),
+        )
+        assertFalse(draft.saving)
+        assertNull(f.model.pendingAutomationGrantScope)
+        repositoryStored(f, grantId, Automation.joinServerIds(listOf(f.a)), "Old name")
+    }
+
+    @Test
+    fun aThrowingTokenInsertRetainsTheNewTokenDraftWithItsError() = withFixture { f ->
+        val draft = f.model.openAutomationNewToken()
+        draft.label = "fixture token"
+        var created: String? = null
+        onMain {
+            f.model.createAutomationGrant(
+                SCRIPT_ID, listOf(f.a), "fixture token", onCreated = { created = it },
+                insertGrant = { throw IllegalStateException("db on fire") },
+            )
+        }
+        awaitCleared { draft.errorText == null }
+        assertTrue(
+            "draft retained with its error: ${draft.errorText}",
+            draft.errorText.orEmpty().contains("db on fire"),
+        )
+        assertTrue(f.model.automationNewTokenDrafts.current === draft)
+        assertNull("no token is shown for a grant that was never inserted", created)
+        assertNull(f.model.automationShownOnceToken)
+    }
+
     private suspend fun repositoryStored(f: Fixture, grantId: Int, serverIds: String, label: String) {
         val saved = checkNotNull(f.repository.automationGrantById(grantId))
         assertEquals(serverIds, saved.serverIds)

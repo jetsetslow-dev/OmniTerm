@@ -271,6 +271,22 @@ class KubeDirectTest {
     }
 
     @Test
+    fun awaitKubeClusterBoundedGivesUpInsteadOfHangingWhenTheRowNeverLists() = runBlocking {
+        // The save path uses the bounded wait: a row deleted under the save (or a wedged
+        // flow) must end in null — source left unset, said plainly — not in a hang.
+        val clusters = MutableStateFlow<List<KubeClusterEntity>>(emptyList())
+        val started = System.nanoTime()
+        val result = com.jetsetslow.omniterm.ui.awaitKubeClusterInBounded(clusters, 7, timeoutMs = 150)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertThat(result).isNull()
+        assertThat(elapsedMs).isLessThan(5_000)
+        // And it still confirms promptly when the row does list within the bound.
+        val row = KubeClusterEntity(id = 7, name = "lab", server = "https://10.0.0.1:6443", namespace = "shop")
+        clusters.value = listOf(row)
+        assertThat(com.jetsetslow.omniterm.ui.awaitKubeClusterInBounded(clusters, 7, timeoutMs = 150)).isEqualTo(row)
+    }
+
+    @Test
     fun aContextWithNothingUnsupportedStillParsesBesideTheNewChecks() {
         val contexts = KubeConfigFile.parse(kubeconfig(oneCluster, oneUser, oneContext))
         assertThat(contexts.single().unsupported).isNull()

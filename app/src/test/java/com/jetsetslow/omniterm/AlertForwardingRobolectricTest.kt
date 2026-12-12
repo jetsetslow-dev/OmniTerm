@@ -215,6 +215,80 @@ class AlertForwardingRobolectricTest {
         }
     }
 
+    /**
+     * Two incidents opening together forward ONE delivery at a time: the pending retry lives
+     * in one persisted slot, so concurrent deliveries overwrote each other's slot and the
+     * first finish cleared the second's pending retry. With the delivery mutex, the second
+     * POST does not even start until the gated first delivery completes — and both land.
+     */
+    @Test
+    fun concurrentForwardingsAreSerialisedAndBothDeliver() = runBlocking {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val firstHeld = java.util.concurrent.CountDownLatch(1)
+        val arrivals = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val hook = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        hook.createContext("/hook") { ex ->
+            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            arrivals += body
+            if (arrivals.size == 1) {
+                firstHeld.countDown()
+                gate.await(10, TimeUnit.SECONDS)
+            }
+            ex.sendResponseHeaders(204, -1)
+            ex.close()
+        }
+        hook.start()
+        val url = "http://127.0.0.1:${hook.address.port}/hook"
+        main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        val store = ViewModelStore()
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repository = AppRepository(db)
+            val hostId = repository.insertServer(ServerEntity(name = "Lab", host = "lab.invalid", username = "fixture")).toInt()
+            val model = withContext(main) { AppViewModel(application, SwitchableHost()) }
+            store.put("test", model)
+            withContext(main) {
+                model.saveAlertForwarding(AlertForwarding.Config(AlertForwarding.KIND_WEBHOOK, url = url))
+                model.addAlertRule(hostId, HostChecks.HOST_OFFLINE, "/", 0f, "CRITICAL", "0m")
+                model.addAlertRule(hostId, HostChecks.HOST_OFFLINE, "/", 0f, "WARNING", "0m")
+            }
+            withTimeout(20_000) {
+                while (repository.getActiveAlerts().size < 2) {
+                    withContext(main) { model.refreshServer(hostId) }
+                    delay(200)
+                }
+            }
+            assertTrue("the first delivery is held open at the hook", firstHeld.await(5, TimeUnit.SECONDS))
+            // While it is held, the second delivery must not have started (serialized), and
+            // the single pending slot still names the in-flight delivery, not an overwrite.
+            delay(900)
+            assertEquals("only the first delivery in flight", 1, arrivals.size)
+            val stored = repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING) ?: ""
+            assertTrue("pending slot holds the in-flight delivery: $stored", stored.isNotBlank())
+
+            gate.countDown()
+            withTimeout(10_000) { while (arrivals.size < 2) delay(50) }
+            waitWhileOnMain(main) { model.alertForwardStatus?.second?.ok != true }
+            assertEquals(
+                "the pending slot is cleared once both deliveries land",
+                "",
+                repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING) ?: "",
+            )
+        } finally {
+            gate.countDown()
+            hook.stop(0)
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
     private lateinit var main: ExecutorCoroutineDispatcher
     private lateinit var hookUrl: String
     private val posts = LinkedBlockingQueue<String>()

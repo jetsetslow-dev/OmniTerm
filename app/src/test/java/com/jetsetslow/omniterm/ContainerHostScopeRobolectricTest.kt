@@ -455,6 +455,9 @@ class ContainerHostScopeRobolectricTest {
         /** Host each opened shell was bound to, in order. */
         val openShellHosts = CopyOnWriteArrayList<String>()
         val streamed = CopyOnWriteArrayList<Pair<String, String>>()
+        /** When set, a streamed action waits on it (and signals [streamStarted]) before finishing. */
+        @Volatile var streamGate: CompletableDeferred<Unit>? = null
+        val streamStarted = CompletableDeferred<Unit>()
 
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = when {
             command == RemoteCommands.DOCKER_VOLUMES -> volumes
@@ -472,6 +475,8 @@ class ContainerHostScopeRobolectricTest {
             onChunk: suspend (String) -> Unit,
         ): String {
             streamed.add(creds.host to command)
+            streamStarted.complete(Unit)
+            streamGate?.await()
             if (command.startsWith("cat ")) {
                 composeReadStarted.complete(Unit)
                 composeReadGate?.await()

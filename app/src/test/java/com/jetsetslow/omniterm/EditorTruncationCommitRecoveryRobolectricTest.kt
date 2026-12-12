@@ -45,6 +45,9 @@ class EditorTruncationCommitRecoveryRobolectricTest {
     private class CommitFake(val files: MutableMap<String, ByteArray>) : RemoteFsClient {
         var failInstall = false
         var failRestore = false
+        /** Paths whose delete fails; [onDelete] runs first (the sweep-race seam). */
+        var failDeletePaths = mutableSetOf<String>()
+        var onDelete: ((String) -> Unit)? = null
 
         override suspend fun home() = "/"
         override suspend fun list(path: String): List<SftpFile> {
@@ -66,6 +69,8 @@ class EditorTruncationCommitRecoveryRobolectricTest {
             files[newPath] = files.remove(oldPath) ?: throw IOException("no such file: $oldPath")
         }
         override suspend fun delete(path: String, isDirectory: Boolean) {
+            onDelete?.invoke(path)
+            if (path in failDeletePaths) throw IOException("delete refused: $path")
             files.remove(path) ?: throw IOException("no such file: $path")
         }
         override suspend fun downloadTo(path: String, output: OutputStream, onProgress: ((Long, Long) -> Unit)?): Long {
@@ -136,6 +141,16 @@ class EditorTruncationCommitRecoveryRobolectricTest {
         assertThat(shortFailure!!.message).contains("Staged copy shows 3 bytes, expected 5")
         assertThat(short.files.containsKey(dest)).isFalse()
 
+        // Truncated to nothing: a reported size of 0 against a nonempty expectation refuses
+        // too (it used to pass as "protocol does not report sizes", committing an empty file
+        // over the destination).
+        val zero = CommitFake(mutableMapOf(staged to ByteArray(0)))
+        val zeroFailure = runCatching { model.verifyStagedSize(zero, staged, expectedBytes = 5L) }.exceptionOrNull()
+        assertThat(zeroFailure).isInstanceOf(IOException::class.java)
+        assertThat(zeroFailure!!.message).contains("Staged copy shows 0 bytes, expected 5")
+        // ...while an empty expected file staged as empty passes.
+        model.verifyStagedSize(zero, staged, expectedBytes = 0L)
+
         // A staged copy that matches its expected size passes, and a missing one refuses.
         val exact = CommitFake(mutableMapOf(staged to "abcde".toByteArray()))
         model.verifyStagedSize(exact, staged, expectedBytes = 5L)
@@ -143,6 +158,35 @@ class EditorTruncationCommitRecoveryRobolectricTest {
         val missingFailure = runCatching { model.verifyStagedSize(missing, staged, expectedBytes = 5L) }.exceptionOrNull()
         assertThat(missingFailure).isInstanceOf(IOException::class.java)
         assertThat(missingFailure!!.message).contains("was not found at the destination before commit")
+    }
+
+    /**
+     * The known-staged sweep must only drop pending paths that were pending BEFORE its
+     * listing: a discard failing concurrently during the sweep adds a new pending path
+     * (absent from the sweep's stale listing) — dropping it there lost the only record of
+     * a staging file still needing cleanup. Here the concurrent add happens inside the
+     * first sweep's delete; the second sweep must still find and delete the new file.
+     */
+    @Test
+    fun knownStagedSweepKeepsPendingPathsAddedDuringTheSweep() = withModel { model, _, _ ->
+        val known = "/f/.note.txt.omniterm-part-known"
+        val newer = "/f/.note.txt.omniterm-part-newer"
+        val fake = CommitFake(mutableMapOf(known to "x".toByteArray(), newer to "y".toByteArray()))
+        @Suppress("UNCHECKED_CAST")
+        val pending = AppViewModel::class.java.getDeclaredField("pendingStagedCleanups")
+            .apply { isAccessible = true }.get(model) as MutableSet<String>
+        pending.add(known)
+        fake.failDeletePaths.add(known)
+        fake.onDelete = { path -> if (path == known) pending.add(newer) }
+        val staleListing = fake.list("/f").filter { it.name != newer.substringAfterLast('/') }
+        val afterFirst = model.sweepKnownStagedFiles(fake, "/f", staleListing)
+        assertThat(afterFirst.map { it.name }).containsExactly(known.substringAfterLast('/'))
+        // The newer path survived the first sweep's drop pass: the next listing sweeps it too.
+        fake.failDeletePaths.clear()
+        fake.onDelete = null
+        val afterSecond = model.sweepKnownStagedFiles(fake, "/f", fake.list("/f"))
+        assertThat(afterSecond.map { it.name }).isEmpty()
+        assertThat(fake.files.keys).isEmpty()
     }
 
     @Test
@@ -223,8 +267,61 @@ class EditorTruncationCommitRecoveryRobolectricTest {
         }
     }
 
+    /**
+     * A sudo-mode open whose exec reply is base64 of [bytes] (the host-side wrap), behind the
+     * sudo marker. [check] asserts on the model afterwards.
+     */
+    private suspend fun sudoOpenWithBytes(
+        bytes: ByteArray,
+        check: suspend (AppViewModel) -> Unit,
+    ) {
+        val encoded = java.util.Base64.getEncoder().encodeToString(bytes)
+        val payload = "sudo lecture\n${com.jetsetslow.omniterm.data.RemoteCommands.SUDO_OUTPUT_MARKER}\n$encoded\n"
+        withModel(execHook = { command -> if ("base64" in command) payload else null }) { model, main, repository ->
+            val id = repository.insertServer(
+                ServerEntity(name = "Fixture", host = "127.0.0.1", port = 1, username = "fixture"),
+            ).toInt()
+            waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
+            withContext(main) {
+                model.selectedServerId = id
+                model.sftpSudo = true
+            }
+            val opened = withContext(main) { model.openSftpFileForEdit(SftpFile("protected.txt", false, bytes.size.toLong(), "")) }
+            opened?.join()
+            withContext(main) { check(model) }
+        }
+    }
+
+    @Test
+    fun sudoEditorRefusesLatin1BytesBehindBase64() = runBlocking {
+        // 0xE9 alone is invalid UTF-8: the lossy exec decode used to open this as replacement
+        // characters (always "valid" to the re-encode check) and write them back corrupted.
+        sudoOpenWithBytes(byteArrayOf(0x63, 0x61, 0x66, 0xE9.toByte(), 0x0A)) { model ->
+            assertThat(model.edittingSftpFile).isNull()
+            assertThat(model.sftpError).contains("binary")
+        }
+    }
+
+    @Test
+    fun sudoEditorOpensValidUtf8BehindBase64() = runBlocking {
+        val text = "café 界\nsecond line\n"
+        sudoOpenWithBytes(text.toByteArray(Charsets.UTF_8)) { model ->
+            assertThat(model.sftpError).isNull()
+            assertThat(model.edittingSftpFile?.content).isEqualTo(text)
+        }
+    }
+
+    @Test
+    fun sudoEditorRefusesBinaryNulBehindBase64() = runBlocking {
+        sudoOpenWithBytes(byteArrayOf(0x61, 0x00, 0x62)) { model ->
+            assertThat(model.edittingSftpFile).isNull()
+            assertThat(model.sftpError).contains("binary")
+        }
+    }
+
     private fun withModel(
         mockSftp: Boolean = false,
+        execHook: ((String) -> String?)? = null,
         block: suspend (AppViewModel, kotlinx.coroutines.ExecutorCoroutineDispatcher, AppRepository) -> Unit,
     ) = runBlocking {
         if (mockSftp) mockkConstructor(JschSftp::class)
@@ -236,7 +333,7 @@ class EditorTruncationCommitRecoveryRobolectricTest {
             val db = AppDatabase.getDatabase(application)
             withContext(Dispatchers.IO) { db.clearAllTables() }
             val repository = AppRepository(db)
-            val model = withContext(main) { AppViewModel(application, QuietHosts()) }
+            val model = withContext(main) { AppViewModel(application, QuietHosts().apply { this.execHook = execHook }) }
             store.put("editor-commit", model)
             block(model, main, repository)
         } finally {

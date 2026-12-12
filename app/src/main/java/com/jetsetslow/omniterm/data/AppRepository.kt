@@ -391,6 +391,11 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun setFleetScheduleEnabled(id: Int, enabled: Boolean) = db.fleetScheduleDao().setEnabled(id, enabled)
     suspend fun recordFleetScheduleRun(id: Int, at: Long, outcome: String, detail: String, runKey: String?) =
         db.fleetScheduleDao().recordRun(id, at, outcome, detail.take(Automation.USE_DETAIL_CHARS), runKey)
+
+    /** [recordFleetScheduleRun] only over the RUNNING marker of [expectedRunKey]'s run; rows updated. */
+    suspend fun recordFleetScheduleRunIfRunning(id: Int, at: Long, outcome: String, detail: String, runKey: String?, expectedRunKey: String?): Int =
+        db.fleetScheduleDao().recordRunIfRunning(id, at, outcome, detail.take(Automation.USE_DETAIL_CHARS), runKey, expectedRunKey)
+
     suspend fun deleteFleetSchedule(id: Int) = db.fleetScheduleDao().delete(id)
 
     /** Adds [use] to its token's history, keeping the newest [keep]. */

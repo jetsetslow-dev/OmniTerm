@@ -18,7 +18,6 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import java.security.KeyStore
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -45,9 +44,15 @@ object DeviceCredentialGate {
     // auto-prompt plus the button) must not start a second prompt whose refusal would surface as a
     // spurious "unavailable" over the first prompt's answer. The second call is a silent no-op;
     // the first prompt's callbacks still arrive exactly once.
-    private val authInFlight = AtomicBoolean(false)
+    //
+    // The claim is token-checked: a late callback from prompt A (arriving after the host finished
+    // and prompt B claimed the gate) must not clear B's claim — releasing is by the token captured
+    // at authenticate(), and only the current holder's release clears.
+    private val claimLock = Any()
+    private var claimSequence = 0L
+    @Volatile private var currentClaim = 0L
 
-    val isAuthenticationInFlight: Boolean get() = authInFlight.get()
+    val isAuthenticationInFlight: Boolean get() = currentClaim != 0L
 
     /**
      * Called when the hosting activity is destroyed while finishing: any system prompt bound to it
@@ -55,11 +60,24 @@ object DeviceCredentialGate {
      * leaving the gate dead until process restart. Configuration changes must NOT call this.
      */
     fun onHostActivityFinished() {
-        authInFlight.set(false)
+        synchronized(claimLock) { currentClaim = 0L }
     }
 
-    private fun clearInFlight() {
-        authInFlight.set(false)
+    /** Claims the single flight, returning its token, or null when a prompt is already showing. */
+    private fun claimInFlight(): Long? = synchronized(claimLock) {
+        if (currentClaim != 0L) {
+            null
+        } else {
+            currentClaim = ++claimSequence
+            currentClaim
+        }
+    }
+
+    /** Releases the claim only when [token] still holds it (a late callback clears nothing). */
+    private fun clearInFlight(token: Long) {
+        synchronized(claimLock) {
+            if (currentClaim == token) currentClaim = 0L
+        }
     }
 
     /** True when the phone has a screen lock to ask for; fingerprints and faces need one too. */
@@ -84,12 +102,13 @@ object DeviceCredentialGate {
             onUnavailable()
             return
         }
-        if (!authInFlight.compareAndSet(false, true)) return
-        // Every terminal callback releases the claim first, so a callback that asks again at once
+        val token = claimInFlight() ?: return
+        // Every terminal callback releases the claim first (by token, so a stale prompt's late
+        // callback cannot clear a newer prompt's claim), so a callback that asks again at once
         // (the dialog's Unlock button after an error) is not turned away by its own prompt.
-        val releaseAuthenticated: () -> Unit = { clearInFlight(); onAuthenticated() }
-        val releaseUnavailable: () -> Unit = { clearInFlight(); onUnavailable() }
-        val releaseError: (String?) -> Unit = { clearInFlight(); onError(it) }
+        val releaseAuthenticated: () -> Unit = { clearInFlight(token); onAuthenticated() }
+        val releaseUnavailable: () -> Unit = { clearInFlight(token); onUnavailable() }
+        val releaseError: (String?) -> Unit = { clearInFlight(token); onError(it) }
         // The whole body is guarded: building the prompt info, constructing the prompt and (pre-R)
         // registering the result launcher each throw on some devices/runtimes, and a throw that
         // escaped here left the caller with no callback at all — a dead button.
@@ -97,10 +116,10 @@ object DeviceCredentialGate {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 promptWithBoundKey(activity, title, subtitle, releaseAuthenticated, releaseUnavailable, releaseError)
             } else {
-                confirmCredential(activity, title, subtitle, releaseAuthenticated, releaseUnavailable, releaseError)
+                confirmCredential(activity, title, subtitle, token, releaseAuthenticated, releaseUnavailable, releaseError)
             }
         }.onFailure {
-            clearInFlight()
+            clearInFlight(token)
             onUnavailable()
         }
     }
@@ -147,6 +166,7 @@ object DeviceCredentialGate {
         activity: AppCompatActivity,
         title: String,
         subtitle: String,
+        token: Long,
         onAuthenticated: () -> Unit,
         onUnavailable: () -> Unit,
         onError: (String?) -> Unit,
@@ -164,8 +184,9 @@ object DeviceCredentialGate {
                 launcher?.unregister()
                 launcher = null
                 // The result will never come back for a destroyed host: free the single-flight
-                // claim instead of leaving every later prompt a silent no-op.
-                clearInFlight()
+                // claim (this prompt's token only) instead of leaving every later prompt a
+                // silent no-op.
+                clearInFlight(token)
             }
         }
         activity.lifecycle.addObserver(destroyObserver)

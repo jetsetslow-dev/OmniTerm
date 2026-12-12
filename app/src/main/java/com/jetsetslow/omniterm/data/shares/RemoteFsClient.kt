@@ -55,6 +55,14 @@ interface RemoteFsClient : Closeable {
      * Null when unknown: a copy attempt then surfaces the protocol's own error for a folder.
      */
     suspend fun followedIsDirectory(path: String): Boolean? = null
+
+    /**
+     * Whether paths into this client carry listing entries' names in encoded segment form
+     * ([SftpFile.encodedName] — WebDAV's %2F flat names) and must be rebuilt that way, rather
+     * than from the decoded display name. Cross-endpoint copies use it to pick each side's
+     * segment form.
+     */
+    val pathSegmentsAreEncoded: Boolean get() = false
 }
 
 /** Thrown for protocols we can save/test but not browse (NFS, CUSTOM). */
@@ -205,21 +213,27 @@ internal const val MAX_ENTRY_NAME_BYTES = 255
  * characters could still overflow a server's 255-byte component limit once the suffix is added and
  * the transfer would fail on a name the user never typed.
  */
-internal fun stagedSiblingName(destName: String, uniqueId: String = java.util.UUID.randomUUID().toString()): String {
-    val suffix = "$STAGED_FILE_MARKER$uniqueId"
-    val budget = MAX_ENTRY_NAME_BYTES - 1 - suffix.toByteArray(Charsets.UTF_8).size
+/** [name] cut at a code-point boundary to at most [budgetBytes] UTF-8 bytes. */
+internal fun truncateNameToByteBudget(name: String, budgetBytes: Int): String {
+    if (budgetBytes <= 0) return ""
     val truncated = StringBuilder()
     var usedBytes = 0
     var index = 0
-    while (index < destName.length) {
-        val codePoint = destName.codePointAt(index)
+    while (index < name.length) {
+        val codePoint = name.codePointAt(index)
         val charBytes = String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8).size
-        if (usedBytes + charBytes > budget) break
+        if (usedBytes + charBytes > budgetBytes) break
         truncated.appendCodePoint(codePoint)
         usedBytes += charBytes
         index += Character.charCount(codePoint)
     }
-    return ".$truncated$suffix"
+    return truncated.toString()
+}
+
+internal fun stagedSiblingName(destName: String, uniqueId: String = java.util.UUID.randomUUID().toString()): String {
+    val suffix = "$STAGED_FILE_MARKER$uniqueId"
+    val budget = MAX_ENTRY_NAME_BYTES - 1 - suffix.toByteArray(Charsets.UTF_8).size
+    return ".${truncateNameToByteBudget(destName, budget)}$suffix"
 }
 
 /**
@@ -325,12 +339,34 @@ internal fun orphanCommitBackupPaths(
 
 // ── Commit backups: the pre-commit copy kept beside the destination ──────────────────────────
 // A stage-commit renames the destination aside to a staged sibling carrying ".previous"
-// (transferStagingPath("$dest.previous")), installs the staged file, then deletes the backup.
+// ([commitBackupSiblingName]), installs the staged file, then deletes the backup.
 // Both shapes that have existed are recognised:
-//   ".<dest>.previous.omniterm-part-<uuid>"   (current staging-path construction)
+//   ".<dest>.previous.omniterm-part-<uuid>"   (current construction)
 //   ".<dest>.omniterm-part-<uuid>.previous"   (marker, then ".previous" suffix)
 
 private const val COMMIT_BACKUP_PREVIOUS = ".previous"
+
+/**
+ * The hidden backup sibling name for the file named [destName]:
+ * ".<dest>.previous.omniterm-part-<uniqueId>", never over [MAX_ENTRY_NAME_BYTES] bytes.
+ *
+ * The ".previous" marker and the staging suffix are reserved FIRST (the destination is
+ * truncated to what remains), because building this name as
+ * `stagedSiblingName("$dest.previous")` truncated from the tail: for a destination over
+ * ~194 bytes the truncation ate the ".previous" marker itself, the backup became
+ * indistinguishable from an ordinary staging file, and the janitor swept the only copy
+ * of the user's file after a process death between the two renames. With the marker
+ * reserved it always survives intact; only the embedded destination may be shortened
+ * (for destinations over the reserved budget), and [commitBackupDestName] then recovers
+ * exactly the name embedded here, deterministically.
+ */
+internal fun commitBackupSiblingName(destName: String, uniqueId: String = java.util.UUID.randomUUID().toString()): String {
+    val suffix = "$STAGED_FILE_MARKER$uniqueId"
+    val budget = MAX_ENTRY_NAME_BYTES - 1 -
+        COMMIT_BACKUP_PREVIOUS.toByteArray(Charsets.UTF_8).size -
+        suffix.toByteArray(Charsets.UTF_8).size
+    return ".${truncateNameToByteBudget(destName, budget)}$COMMIT_BACKUP_PREVIOUS$suffix"
+}
 
 /** True for a commit-backup sibling name (either shape above); such files are never swept. */
 internal fun isCommitBackupName(name: String): Boolean =
@@ -384,6 +420,49 @@ internal fun decodeUtf8Strict(bytes: ByteArray): String {
             e,
         )
     }
+}
+
+/**
+ * Strict base64 decode of [encoded] (whitespace ignored, as line-wrapped encoder output has
+ * it), or null when the text is not canonical padded base64. This is the byte-exact leg of the
+ * sudo editor read: the host base64-encodes the file so the exec channel's lossy String decode
+ * can never mangle bytes before [decodeUtf8Strict] judges them — a Latin-1 or binary file then
+ * refuses at open instead of opening as replacement characters and being written back corrupted.
+ * Hand-rolled because `java.util.Base64` needs API 26 and the app supports 24.
+ */
+internal fun decodeBase64Strict(encoded: String): ByteArray? {
+    val clean = encoded.filterNot { it == '\n' || it == '\r' || it == '\t' || it == ' ' }
+    if (clean.isEmpty()) return ByteArray(0)
+    if (clean.length % 4 != 0) return null
+    val padding = clean.takeLastWhile { it == '=' }.length
+    if (padding > 2) return null
+    fun valueOf(c: Char): Int = when (c) {
+        in 'A'..'Z' -> c - 'A'
+        in 'a'..'z' -> c - 'a' + 26
+        in '0'..'9' -> c - '0' + 52
+        '+' -> 62
+        '/' -> 63
+        else -> -1
+    }
+    val out = ByteArray(clean.length / 4 * 3)
+    var outIndex = 0
+    var index = 0
+    while (index < clean.length) {
+        val lastGroup = index + 4 == clean.length
+        val a = valueOf(clean[index])
+        val b = valueOf(clean[index + 1])
+        val cPadding = lastGroup && padding == 2
+        val dPadding = lastGroup && padding >= 1
+        val c = if (cPadding) 0 else valueOf(clean[index + 2])
+        val d = if (dPadding) 0 else valueOf(clean[index + 3])
+        if (a < 0 || b < 0 || c < 0 || d < 0) return null
+        if (!lastGroup && (clean[index + 2] == '=' || clean[index + 3] == '=')) return null
+        out[outIndex++] = ((a shl 2) or (b shr 4)).toByte()
+        if (!cPadding) out[outIndex++] = (((b and 15) shl 4) or (c shr 2)).toByte()
+        if (!dPadding) out[outIndex++] = (((c and 3) shl 6) or d).toByte()
+        index += 4
+    }
+    return out.copyOf(outIndex)
 }
 
 /**

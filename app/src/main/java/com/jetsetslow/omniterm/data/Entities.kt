@@ -132,6 +132,19 @@ data class ServerEntity(
 }
 
 /**
+ * Re-carries [ServerEntity.authPasswordUnreadable] from [source] onto this entity after a
+ * `copy()`: the generated copy resets body properties, so an edited/bulk-copied host silently
+ * lost its "stored password unreadable" flag (and with it the editor warning and
+ * HostCredentials' clear refusal). The flag carries only while [ServerEntity.authPassword] is
+ * unchanged — a copy carrying a different password is a newly typed one, readable by
+ * construction. The data-class copy stays the sole copy owner; sites that copy a flagged
+ * entity call this on the result.
+ */
+internal fun ServerEntity.carryUnreadableFlagFrom(source: ServerEntity): ServerEntity = apply {
+    authPasswordUnreadable = source.authPasswordUnreadable && authPassword == source.authPassword
+}
+
+/**
  * A saved set of Fleet targets, picked again with one tap: hosts by id ([serverIds]), whole
  * [groups], or hosts by [tags], all of them when [allTags] or any otherwise. [mode] is the
  * FleetTargetMode's name; the lists are JSON arrays, since a group name may hold a comma.
@@ -234,6 +247,15 @@ data class CredentialProfileEntity(
     // but this phone can no longer decrypt it; HostCredentials.build names it. A body
     // property, not a constructor parameter (Room's KSP matching, as on ServerEntity).
     @Ignore var passwordUnreadable: Boolean = false
+}
+
+/**
+ * Re-carries [CredentialProfileEntity.passwordUnreadable] from [source] after a `copy()` (see
+ * [ServerEntity.carryUnreadableFlagFrom]): the generated copy resets body properties, so a
+ * copied profile silently lost its unreadable flag while its password field was unchanged.
+ */
+internal fun CredentialProfileEntity.carryUnreadableFlagFrom(source: CredentialProfileEntity): CredentialProfileEntity = apply {
+    passwordUnreadable = source.passwordUnreadable && password == source.password
 }
 
 @Entity(tableName = "alert_rules")

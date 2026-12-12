@@ -269,6 +269,20 @@ object RemoteCommands {
     /** Marks where a sudo-elevated read's real content begins, after sudo's own chatter. */
     const val SUDO_OUTPUT_MARKER = "---OMNITERM-BEGIN---"
 
+    /**
+     * Printed (after [SUDO_OUTPUT_MARKER]) by the sudo editor read when the host has no
+     * `base64` tool: without it the file's bytes cannot cross the exec channel byte-exactly,
+     * so the open is refused loudly instead of falling back to a lossy text read.
+     */
+    const val SUDO_BASE64_MISSING_MARKER = "__OT_SUDO_BASE64_MISSING__"
+
+    /**
+     * Printed alone by the recursive-find script when the host has neither python3 reader:
+     * the search refuses loudly with it instead of returning an empty success from a shell
+     * loop (`read -d ''`) the host's `/bin/sh` never ran.
+     */
+    const val FIND_READER_MISSING_MARKER = "__OT_FIND_READER_MISSING__"
+
     // ── tmux persistent-session support ───────────────────────────────────────────────────────
     // A shell launched inside tmux survives an SSH drop: the remote process group stays attached to
     // the tmux server, so reconnecting re-attaches the *same* session (and any long-running command
@@ -1198,28 +1212,38 @@ object RemoteCommands {
         val a = shellQuote(archiveName)
         val lower = archiveName.lowercase()
         val links = "true"
+        // The link scan is a pipeline (`tool | awk`), whose exit status is awk's: a missing
+        // or failing scan tool (no zipinfo/bsdtar) would otherwise emit nothing, exit 0, and
+        // let a symlink entry through unchecked. Each link step therefore first runs its tool
+        // for status alone (`tool >/dev/null`, twice-run: a listing is cheap next to an
+        // unchecked extraction) and only then the emitting pipeline, `&&`-chained so any
+        // scan failure fails the whole step and the caller refuses the extraction.
         val (names, linkLines) = when {
             lower.endsWith(".zip") -> (
                 "(unzip -Z1 -- $a 2>/dev/null || unzip -l -- $a 2>/dev/null)" to
-                    "zipinfo -l -- $a 2>/dev/null | awk '/^l[rwx-]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}'"
+                    "(command -v zipinfo >/dev/null 2>&1 && zipinfo -l -- $a >/dev/null 2>&1) && " +
+                    "(zipinfo -l -- $a 2>/dev/null | awk '/^l[rwx-]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')"
                 )
             // No `--` after tar's -f: the next token is taken as the archive file itself.
             lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".tar.bz2") ||
                 lower.endsWith(".tbz2") || lower.endsWith(".tar.xz") || lower.endsWith(".txz") ||
                 lower.endsWith(".tar") -> (
                 "tar -tf $a 2>/dev/null" to
-                    "tar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}'"
+                    "(tar -tvf $a >/dev/null 2>&1) && " +
+                    "(tar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')"
                 )
             lower.endsWith(".7z") -> sevenZipInvocation("l -slt $a", quiet = false) to links
             lower.endsWith(".rar") -> (
                 "(unrar lb $a 2>/dev/null || bsdtar -tf $a 2>/dev/null)" to
-                    "bsdtar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}'"
+                    "(command -v bsdtar >/dev/null 2>&1 && bsdtar -tvf $a >/dev/null 2>&1) && " +
+                    "(bsdtar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')"
                 )
             else -> "false" to links
         }
         val script = "printf '%s\\n' '$ARCHIVE_LIST_BEGIN'; " +
-            "$names || { printf '%s\\n' '$ARCHIVE_LIST_FAILED'; exit 1; }; " +
-            "$linkLines; printf '%s\\n' '$ARCHIVE_LIST_END'"
+            "{ $names; } || { printf '%s\\n' '$ARCHIVE_LIST_FAILED'; exit 1; }; " +
+            "{ $linkLines; } || { printf '%s\\n' '$ARCHIVE_LIST_FAILED'; exit 1; }; " +
+            "printf '%s\\n' '$ARCHIVE_LIST_END'"
         return "cd ${shellQuote(dir)} && $script"
     }
 
@@ -1231,8 +1255,15 @@ object RemoteCommands {
     fun parseArchiveList(archiveName: String, output: String): List<ArchiveEntry>? {
         val lines = output.lineSequence().map { it.removeSuffix("\r") }.toList()
         val begin = lines.indexOf(ARCHIVE_LIST_BEGIN)
-        val end = lines.indexOf(ARCHIVE_LIST_END)
-        if (begin < 0 || end < 0 || end < begin || ARCHIVE_LIST_FAILED in lines) return null
+        // The LAST end sentinel, with nothing but blanks after it: an archive entry may itself
+        // be named [ARCHIVE_LIST_END] (crafted first, `../../evil` second), and taking the
+        // first occurrence truncated validation to "empty archive" before the evil entry was
+        // ever seen. The real sentinel is the script's last word, so it is the last occurrence
+        // in a complete run; anything non-blank after it is not this script's output at all.
+        val end = lines.indexOfLast { it == ARCHIVE_LIST_END }
+        if (begin < 0 || end < 0 || end < begin) return null
+        if (lines.subList(end + 1, lines.size).any { it.isNotBlank() }) return null
+        if (ARCHIVE_LIST_FAILED in lines.subList(begin + 1, end)) return null
         val body = lines.subList(begin + 1, end)
         val lower = archiveName.lowercase()
         return when {

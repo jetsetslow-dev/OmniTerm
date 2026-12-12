@@ -892,6 +892,12 @@ fun MainAppScreen(viewModel: AppViewModel) {
                 android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
             }
         }
+        // A refusal while an action stream owns the panel: a Toast, never the stream's output.
+        SafeLaunchedEffect(viewModel.actionStreamRefusalNotice) {
+            viewModel.consumeActionStreamRefusalNotice()?.let { message ->
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
         CompositionLocalProvider(LocalFullScreenEditorHost provides fullScreenEditorHost) {
             AppCoreScaffold(viewModel)
         }

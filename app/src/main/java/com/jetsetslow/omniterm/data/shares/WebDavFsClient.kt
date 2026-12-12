@@ -45,6 +45,9 @@ class WebDavFsClient(
     route: ShareRoute = ShareRoute.DIRECT,
 ) : RemoteFsClient {
 
+    /** Paths here carry encoded listing segments (see [urlFor]); display names are decoded. */
+    override val pathSegmentsAreEncoded: Boolean = true
+
     // Plain HTTP is the user's explicit choice per share (the share form warns that the password
     // then travels in clear text); it is never inferred from the port.
     private val base: HttpUrl = HttpUrl.Builder()
@@ -64,7 +67,18 @@ class WebDavFsClient(
 
     private fun urlFor(path: String, trailingSlash: Boolean = false): HttpUrl {
         val builder = base.newBuilder()
-        path.split('/').filter { it.isNotEmpty() }.forEach { builder.addPathSegment(it) }
+        // A segment carrying a %XX escape arrived in encoded form (a listed entry's
+        // encodedName, e.g. the flat file a%2Fb.txt): add it encoded so the wire segment
+        // stays a%2Fb.txt. Plain segments are added decoded (OkHttp encodes them). Splitting
+        // the decoded display path instead rebuilt a/b.txt as nested a/b.txt — the wrong
+        // object entirely.
+        path.split('/').filter { it.isNotEmpty() }.forEach { segment ->
+            if (PERCENT_ESCAPE.containsMatchIn(segment)) {
+                builder.addEncodedPathSegment(segment)
+            } else {
+                builder.addPathSegment(segment)
+            }
+        }
         if (trailingSlash) builder.addPathSegment("")
         return builder.build()
     }
@@ -116,6 +130,7 @@ class WebDavFsClient(
                         size = if (e.isDirectory) 0L else e.size,
                         modDate = formatFsDate(e.modifiedMillis),
                         modTimeSeconds = e.modifiedMillis / 1000,
+                        encodedName = e.encodedName,
                     )
                 }
         }
@@ -183,6 +198,8 @@ class WebDavFsClient(
     private data class DavEntry(
         val path: String,
         val name: String,
+        /** The last segment as it arrived on the wire (percent-encoded), for path rebuilding. */
+        val encodedName: String?,
         val isDirectory: Boolean,
         val size: Long,
         val modifiedMillis: Long,
@@ -209,11 +226,21 @@ class WebDavFsClient(
                 }
                 XmlPullParser.END_TAG -> if (tag == "response" && href.isNotBlank()) {
                     val segments = hrefSegments(href)
-                    val path = "/" + segments.joinToString("/")
+                    val path = "/" + segments.map { it.second }.joinToString("/")
                     // The name is the last *segment*, not the text after the last '/': a segment
                     // that contained %2F decodes to a '/' inside the name, and that slash must
-                    // not make the entry look like a nested child of a folder.
-                    entries.add(DavEntry(path, segments.lastOrNull().orEmpty(), isDir, size, modified))
+                    // not make the entry look like a nested child of a folder. The raw segment
+                    // rides along (encodedName) so operations rebuild the flat wire name.
+                    entries.add(
+                        DavEntry(
+                            path,
+                            segments.lastOrNull()?.second.orEmpty(),
+                            segments.lastOrNull()?.first,
+                            isDir,
+                            size,
+                            modified,
+                        ),
+                    )
                 }
             }
             event = parser.next()
@@ -229,14 +256,15 @@ class WebDavFsClient(
      * then showed (and acted on) the wrong name — indistinguishable from a real folder `a`
      * holding `b.txt`.
      */
-    private fun hrefSegments(href: String): List<String> {
+    /** The href's segments as (raw wire segment, decoded segment) pairs. */
+    private fun hrefSegments(href: String): List<Pair<String, String>> {
         val raw = if (href.startsWith("http://", true) || href.startsWith("https://", true)) {
             href.substringAfter("://").let { hostAndPath ->
                 val slash = hostAndPath.indexOf('/')
                 if (slash >= 0) hostAndPath.substring(slash) else "/"
             }
         } else href
-        return raw.split('/').filter { it.isNotEmpty() }.map(::percentDecodeSegment)
+        return raw.split('/').filter { it.isNotEmpty() }.map { segment -> segment to percentDecodeSegment(segment) }
     }
 
     /**
@@ -276,6 +304,9 @@ class WebDavFsClient(
             SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(value)?.time ?: 0L
         }.getOrDefault(0L)
 }
+
+/** A `%XX` escape inside one segment: the mark of an encoded (listing-derived) segment. */
+private val PERCENT_ESCAPE = Regex("%[0-9a-fA-F]{2}")
 
 /** The most a PROPFIND multistatus body may occupy before the listing is refused as too large. */
 internal const val MAX_PROPFIND_BYTES: Long = 8L * 1024 * 1024

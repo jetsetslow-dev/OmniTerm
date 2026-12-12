@@ -77,6 +77,14 @@ object AlertRunbooks {
         return if (id in 0x4F4D0000..0x4F51FFFF) id xor 0x20000000 else id
     }
 
+    /**
+     * Whether a stamp from boot [stored] is from the boot [current]: only a known, equal count
+     * counts. A null boot is treated as a different boot every time — elapsed realtime resets at
+     * a reboot, so comparing elapsed stamps across an unknown boundary (null == null included)
+     * could keep a cooldown alive (or kill one) on numbers from another boot entirely.
+     */
+    internal fun sameBoot(stored: Int?, current: Int?): Boolean = stored != null && stored == current
+
     /** This boot's count (`Settings.Global.BOOT_COUNT`), or null when the phone reports none. */
     internal fun bootCount(context: Context): Int? = runCatching {
         Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
@@ -130,7 +138,7 @@ object AlertRunbooks {
         loadPersisted(repository, bootCount)
         val key = ruleId to serverId
         val last = lastStarted[key]
-        if (last != null && last.bootCount == bootCount && elapsedNowMs < last.elapsedStartMs + COOLDOWN_MS) {
+        if (last != null && sameBoot(last.bootCount, bootCount) && elapsedNowMs < last.elapsedStartMs + COOLDOWN_MS) {
             return@withLock StartResult.COOLDOWN
         }
         val scheduled = try {
@@ -178,7 +186,7 @@ object AlertRunbooks {
             null
         } ?: return
         lastStarted.clear()
-        lastStarted.putAll(decodeCooldowns(stored).filterValues { it.bootCount == bootCount })
+        lastStarted.putAll(decodeCooldowns(stored).filterValues { sameBoot(it.bootCount, bootCount) })
     }
 
     /**
@@ -188,7 +196,7 @@ object AlertRunbooks {
      */
     private suspend fun persist(repository: AppRepository, elapsedNowMs: Long, bootCount: Int?): Boolean {
         lastStarted.entries.retainAll { (_, stamp) ->
-            stamp.bootCount == bootCount && elapsedNowMs < stamp.elapsedStartMs + COOLDOWN_MS
+            sameBoot(stamp.bootCount, bootCount) && elapsedNowMs < stamp.elapsedStartMs + COOLDOWN_MS
         }
         return try {
             cooldownWriter(repository, encodeCooldowns(lastStarted))

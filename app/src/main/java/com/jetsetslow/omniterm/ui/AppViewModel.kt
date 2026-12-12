@@ -1862,6 +1862,19 @@ internal val builtInFleetPresetCommands: Map<String, String> get() =
 internal suspend fun awaitKubeClusterIn(clusters: Flow<List<KubeClusterEntity>>, clusterId: Int): KubeClusterEntity =
     clusters.first { list -> list.any { it.id == clusterId } }.first { it.id == clusterId }
 
+/**
+ * [awaitKubeClusterIn] bounded by [timeoutMs] (30 s by default): the unbounded wait hung the
+ * import forever when the row never listed (deleted under the save, flow wedged), leaving no
+ * error and no completion. Null on timeout — the caller then keeps the tab's source unset and
+ * says so, honestly, instead of setting it blindly (the fallback bug the unbounded wait fixed)
+ * or hanging. Parent cancellation (the save's scope going away) still propagates at once.
+ */
+internal suspend fun awaitKubeClusterInBounded(
+    clusters: Flow<List<KubeClusterEntity>>,
+    clusterId: Int,
+    timeoutMs: Long = 30_000L,
+): KubeClusterEntity? = withTimeoutOrNull(timeoutMs) { awaitKubeClusterIn(clusters, clusterId) }
+
 class AppViewModel @JvmOverloads constructor(
     application: Application,
     private val sshTransport: SshTransport = JschSshTransport(),
@@ -3122,6 +3135,18 @@ class AppViewModel @JvmOverloads constructor(
      * [streamToActionPanel]. Written on Main at stream start, read there too.
      */
     private var actionStreamMutating = false
+
+    /**
+     * A refusal that arrived while a stream owns the action panel: shown as a notice (Toast
+     * via AppUi, the hostEditNotice pattern), NEVER written into the running stream's output
+     * — appending landed the loser's refusal inside the winner's stream, corrupting both.
+     * Consumed (read-and-clear) by the UI effect, like [hostEditNotice].
+     */
+    var actionStreamRefusalNotice by mutableStateOf<String?>(null)
+        private set
+
+    fun consumeActionStreamRefusalNotice(): String? =
+        actionStreamRefusalNotice.also { actionStreamRefusalNotice = null }
 
     var processes by mutableStateOf<List<SimProcess>>(emptyList()); private set
     /** Whether the host reported per-process disk use, so the Disk column and sort apply. */
@@ -7322,8 +7347,15 @@ class AppViewModel @JvmOverloads constructor(
      * a kill after the fifth failure must still find the count and the lockout on disk.
      */
     private suspend fun persistPinThrottleNow() {
+        // Capture the restore epoch HERE, when the throttle was recorded — not the default
+        // evaluated inside persistSettingNow after the NonCancellable dispatch, by when a
+        // restore may already have drained (bumped the epoch): a throttle write begun before
+        // the drain must be discarded like any other pre-restore write, or it overwrites the
+        // restored counters with this phone's pre-restore ones. Like saveSetting's jobs,
+        // the epoch travels with the write and persistSettingNow refuses on mismatch.
+        val epoch = settingWrites.discardEpoch()
         withContext(NonCancellable) {
-            pinThrottleValues().forEach { (key, value) -> persistSettingNow(key, value) }
+            pinThrottleValues().forEach { (key, value) -> persistSettingNow(key, value, epoch) }
         }
     }
 
@@ -7348,8 +7380,16 @@ class AppViewModel @JvmOverloads constructor(
     private fun pinHashUpgradeFor(stored: String?, pin: String): String? =
         if (stored?.startsWith(PIN_HASH_V2_PREFIX) == true) null else hashPinForStorage(pin)
 
-    private fun applyPinHashUpgrade(upgraded: String?) {
+    /**
+     * Stores the v2 re-hash [upgraded] of a verified PIN — but only when the stored PIN is
+     * still the very hash that was verified ([expectedStored]). A PIN change landing while
+     * the verify ran (savePinConfiguration is not under pinVerifyMutex the whole time) must
+     * not be overwritten by a re-hash of the OLD pin: that would silently revert the user's
+     * new PIN to the old one.
+     */
+    private fun applyPinHashUpgrade(upgraded: String?, expectedStored: String?) {
         if (upgraded == null) return
+        if (savedPin != expectedStored) return
         savedPin = upgraded
         saveSetting("app_pin", upgraded)
     }
@@ -7395,6 +7435,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     private suspend fun submitPinCodeNow(pin: String, stored: String?) {
+        // The busy claim was taken in submitPinCode() before this launch: it must clear on
+        // EVERY exit — including cancellation while still queued on pinVerifyMutex below
+        // (before the inner try/finally is ever entered) and cancellation in the failure
+        // delay — or one cancelled submit wedges PIN entry for the life of the process.
+        try {
         val failed = pinVerifyMutex.withLock {
             if (pinThrottledNow) {
                 pinVerificationBusy = false
@@ -7413,7 +7458,7 @@ class AppViewModel @JvmOverloads constructor(
                     appLockGrace.close()
                     currentPinInput = ""
                     lockScreenError = null
-                    applyPinHashUpgrade(upgraded)
+                    applyPinHashUpgrade(upgraded, stored)
                     resetPinThrottleNow()
                     drainPendingExternalLaunches()
                     false
@@ -7445,25 +7490,36 @@ class AppViewModel @JvmOverloads constructor(
      */
     suspend fun verifyPinForSensitiveAction(pin: String): String? {
         if (pinStorageUnreadable) return UNREADABLE_PIN_MESSAGE
+        // Claim busy synchronously, before any suspension and before the mutex: two fast
+        // taps queue two launches, and without this the loser re-verifies (and counts a
+        // second failure) when its turn at the mutex comes. The loser is refused without
+        // counting, as submitPinCode drops its second submit.
+        if (pinVerificationBusy) return "Too many attempts — wait a moment"
+        pinVerificationBusy = true
+        try {
+            return verifyPinClaimed(pin)
+        } finally {
+            pinVerificationBusy = false
+        }
+    }
+
+    /** [verifyPinForSensitiveAction] with busy already claimed by the caller (its finally clears). */
+    private suspend fun verifyPinClaimed(pin: String): String? {
+        if (pinStorageUnreadable) return UNREADABLE_PIN_MESSAGE
         return pinVerifyMutex.withLock {
             if (pinThrottledNow) return@withLock "Too many attempts — wait a moment"
-            pinVerificationBusy = true
-            try {
-                val stored = savedPin
-                val (ok, upgraded) = withContext(Dispatchers.Default) {
-                    val verified = verifyStoredPin(stored, pin)
-                    verified to if (verified) pinHashUpgradeFor(stored, pin) else null
-                }
-                if (ok) {
-                    applyPinHashUpgrade(upgraded)
-                    resetPinThrottleNow()
-                    null
-                } else {
-                    recordPinFailure()
-                    if (failedPinAttempts >= PIN_MAX_ATTEMPTS) "Too many attempts — wait 30 seconds" else "Incorrect PIN"
-                }
-            } finally {
-                pinVerificationBusy = false
+            val stored = savedPin
+            val (ok, upgraded) = withContext(Dispatchers.Default) {
+                val verified = verifyStoredPin(stored, pin)
+                verified to if (verified) pinHashUpgradeFor(stored, pin) else null
+            }
+            if (ok) {
+                applyPinHashUpgrade(upgraded, stored)
+                resetPinThrottleNow()
+                null
+            } else {
+                recordPinFailure()
+                if (failedPinAttempts >= PIN_MAX_ATTEMPTS) "Too many attempts — wait 30 seconds" else "Incorrect PIN"
             }
         }
     }
@@ -13548,6 +13604,18 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * [control]'s home directory from `pwd`: the LAST absolute-path line of the reply. A
+     * banner/MOTD (or localized chatter) may precede pwd's own answer on some hosts, and
+     * reading the first line took the banner as home — cleanup then removed the wrong
+     * directory entirely. Blank when no line looks like a path (the caller refuses on it).
+     */
+    private suspend fun remoteHomeDir(control: ServerEntity): String =
+        executeSshCommand(control, "pwd").lines()
+            .map { it.trim() }
+            .lastOrNull { it.startsWith("/") }
+            .orEmpty()
+
     suspend fun deleteTerraformConfig(config: TerraformConfigEntity) {
         // The remote dir holds Terraform state (which can carry secrets): deleting the config
         // deletes it too, while the control host is still known. Refuse while this config's own
@@ -13559,7 +13627,7 @@ class AppViewModel @JvmOverloads constructor(
             "'${config.name}' is running. Wait for the run to finish, then delete it."
         }
         servers.value.find { it.id == config.controlHostId }?.let { control ->
-            val home = executeSshCommand(control, "pwd").trim().lines().firstOrNull()?.trim().orEmpty()
+            val home = remoteHomeDir(control)
             check(home.startsWith("/")) {
                 "Could not tell ${control.name}'s home directory, so the Terraform state for " +
                     "'${config.name}' was not removed. The config was kept — try deleting it again."
@@ -13589,7 +13657,7 @@ class AppViewModel @JvmOverloads constructor(
         dir: String,
         files: Map<String, String>,
     ): String {
-        val home = executeSshCommand(control, "pwd").trim().lines().firstOrNull()?.trim().orEmpty()
+        val home = remoteHomeDir(control)
         require(home.startsWith("/")) { "Could not tell ${control.name}'s home directory (got: $home)" }
         val base = "$home/$dir"
         val subdirs = files.keys.mapNotNull { path ->
@@ -13669,7 +13737,7 @@ class AppViewModel @JvmOverloads constructor(
     /** Run [commandForHome] on [control] under its home, swallowing every failure but cancellation. */
     private suspend fun sweepBestEffort(control: ServerEntity, commandForHome: (String) -> String) {
         try {
-            val home = executeSshCommand(control, "pwd").trim().lines().firstOrNull()?.trim().orEmpty()
+            val home = remoteHomeDir(control)
             if (home.startsWith("/")) {
                 executeSshCommand(control, commandForHome(home))
             }
@@ -13836,7 +13904,7 @@ class AppViewModel @JvmOverloads constructor(
                 withContext(NonCancellable) {
                     runCatching {
                         val targetBase = base ?: run {
-                            val home = executeSshCommand(control, "pwd").trim().lines().firstOrNull()?.trim().orEmpty()
+                            val home = remoteHomeDir(control)
                             if (home.startsWith("/")) "$home/$dir" else null
                         }
                         if (targetBase != null) {
@@ -14558,16 +14626,26 @@ class AppViewModel @JvmOverloads constructor(
                 ).toInt()
             }
             val first = ids.first()
-            // Wait for the row itself, however long the database takes to list it: the source is
-            // only set once kubeCluster() can see it, because setting it sooner let the next load
-            // find no cluster, remove the source and silently fall back to the host's kubectl.
-            awaitKubeClusterIn(kubeClusters, first)
+            // Wait (boundedly) for the row itself: the source is only set once kubeCluster()
+            // can see it, because setting it sooner let the next load find no cluster, remove
+            // the source and silently fall back to the host's kubectl. The bound keeps a row
+            // that never lists (deleted under the save, wedged flow) from hanging the import:
+            // on timeout the source stays unset and the user is told, instead of either.
+            val confirmed = awaitKubeClusterInBounded(kubeClusters, first)
             ids.forEach { id ->
                 kubeApis.remove(id)
                 kubeSnapshots.remove("cluster:$id")
                 kubeErrors.remove("cluster:$id")
             }
-            setKubeSource(serverId, first)
+            if (confirmed == null) {
+                showActionMessage(
+                    "Import kubeconfig",
+                    "The cluster was saved, but OmniTerm could not confirm it in the cluster list, " +
+                        "so this tab still uses the host's kubectl. Reopen the Kubernetes tab to retry.",
+                )
+            } else {
+                setKubeSource(serverId, first)
+            }
         }
     }
 
@@ -14809,8 +14887,23 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Show a static message in the action panel (used when an action isn't possible). */
-    private fun showActionMessage(title: String, message: String) {
+    /**
+     * Show a static message in the action panel (used when an action isn't possible).
+     *
+     * With [cancelRunningStream] false the refusal is reported without touching a stream
+     * that is already running: its job, epoch, title, output and running flags are all left
+     * alone, and the message goes to [actionStreamRefusalNotice] instead (shown as a Toast),
+     * so a stale-host tap during a long mutating stream (update, deploy-adjacent actions)
+     * refuses the tap instead of cancelling the work — and never lands inside the winner's
+     * output either. Host-guard refusals ([containerHostChanged], dockerAction's) and the
+     * [streamToActionPanel] backstops use that form; a refusal nobody is streaming over
+     * becomes the panel's static message as before.
+     */
+    private fun showActionMessage(title: String, message: String, cancelRunningStream: Boolean = true) {
+        if (!cancelRunningStream && actionStreamRunning) {
+            actionStreamRefusalNotice = message
+            return
+        }
         actionStreamJob?.cancel()
         actionStreamEpoch++
         actionStreamTitle = title
@@ -18076,11 +18169,14 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * Hold a staged file to what was transferred, before any commit: the staged sibling must be
-     * listed and, when the protocol reports a size for it, that size must equal [expectedBytes] —
-     * the same check [streamCopyBetween] makes on its destination leg. A reported size of 0 for a
-     * nonempty stage means this protocol does not report sizes here (the post-commit
-     * re-verification in the editor saves remains the backstop); a missing staged entry or a
-     * mismatching nonzero size refuses the commit while the destination still stands.
+     * listed and its reported size must equal [expectedBytes] — the same check
+     * [streamCopyBetween] makes on its destination leg. A reported size of 0 against a nonempty
+     * expectation is a mismatch, not "unknown": the staged file was truncated to nothing (or
+     * never landed), and committing it would replace the destination with an empty file — the
+     * editor's post-commit re-verification must not be the first line of defence. (Unknown-size
+     * sources use [streamCopyBetween]'s expectedSize == 0 semantics instead; this check is only
+     * called with a known byte count.) A missing staged entry or any mismatching size refuses
+     * the commit while the destination still stands.
      * Internal as the seam for the pre-commit integrity tests.
      */
     internal suspend fun verifyStagedSize(client: RemoteFsClient, stagedPath: String, expectedBytes: Long) {
@@ -19315,8 +19411,16 @@ class AppViewModel @JvmOverloads constructor(
                     // SFTP can't elevate; read protected files with `sudo … head` over an exec
                     // channel. `head -c` caps the transfer at limit + 1 bytes (the exec result is
                     // otherwise unbounded), and the refusal check below rejects anything over.
+                    // The bytes are base64-wrapped on the host and decoded locally, then judged
+                    // strictly: the exec channel's String was lossy, so a Latin-1/binary file
+                    // opened as replacement characters (always "valid" to the re-encode check
+                    // below) and was written back corrupted. A host with no base64 tool says so
+                    // via its marker and the open is refused, never fallen back to the lossy read.
                     val boundedRead = RemoteCommands.sudoShWrap(
-                        "printf '%s\\n' '${RemoteCommands.SUDO_OUTPUT_MARKER}'; head -c ${TEXT_EDITOR_MAX_BYTES + 1L} -- ${shellQuote(path)}",
+                        "printf '%s\\n' '${RemoteCommands.SUDO_OUTPUT_MARKER}'; " +
+                            "if command -v base64 >/dev/null 2>&1; then " +
+                            "head -c ${TEXT_EDITOR_MAX_BYTES + 1L} -- ${shellQuote(path)} | base64 | tr -d '\\n'; printf '\\n'; " +
+                            "else printf '%s\\n' '${RemoteCommands.SUDO_BASE64_MISSING_MARKER}'; fi",
                         srv.sudoPassword,
                     )
                     val out = executeSshCommand(srv, boundedRead, stdin = RemoteCommands.sudoStdin(srv.sudoPassword))
@@ -19324,10 +19428,23 @@ class AppViewModel @JvmOverloads constructor(
                     // Everything before the marker is sudo's, not the file's. Without this the
                     // lecture sudo prints on first use is prepended to the file, shown in the
                     // editor, and written back on save.
-                    RemoteParsers.parseSudoRead(out) ?: run {
+                    val payload = RemoteParsers.parseSudoRead(out) ?: run {
                         sftpError = out.trim().ifBlank { "Could not read ${file.name} as root." }
                         return@launch
                     }
+                    if (payload.startsWith(RemoteCommands.SUDO_BASE64_MISSING_MARKER)) {
+                        sftpError = "${srv.name} has no base64 tool, so ${file.name} cannot be opened for editing as root " +
+                            "without risking its contents — install base64 (part of coreutils/busybox) or open it without sudo mode."
+                        return@launch
+                    }
+                    val bytes = decodeBase64Strict(payload) ?: run {
+                        sftpError = "Could not read ${file.name} as root: the reply was not valid base64."
+                        return@launch
+                    }
+                    // Byte-level refusal (size, NUL scan, strict UTF-8) before any decode, so a
+                    // non-UTF-8 file refuses here instead of opening mangled.
+                    editorOpenRefusal(bytes)?.let { sftpError = it; return@launch }
+                    decodeUtf8Strict(bytes)
                 } else {
                     // Cap at limit + 1 so an over-limit file is detected from the bytes actually
                     // read (readText throws past the cap; exactly limit + 1 bytes is caught by
@@ -22051,24 +22168,33 @@ class AppViewModel @JvmOverloads constructor(
         if (pinStorageUnreadable) {
             return UNREADABLE_PIN_MESSAGE
         }
-        if (!savedPin.isNullOrBlank()) {
-            verifyPinForSensitiveAction(currentPin.orEmpty())?.let { return it }
-        }
-        // Hashing is PBKDF2 too: off the main thread, with the busy flag up for the dialog.
-        val stored = try {
-            pinVerificationBusy = true
-            withContext(Dispatchers.Default) { hashPinForStorage(pin) }
+        // Claim busy synchronously at entry (as submitPinCode does): a double-tap on the
+        // PIN-setup Save queues a second call whose verify would otherwise count again.
+        if (pinVerificationBusy) return "Too many attempts — wait a moment"
+        pinVerificationBusy = true
+        try {
+            if (!savedPin.isNullOrBlank()) {
+                verifyPinClaimed(currentPin.orEmpty())?.let { return it }
+            }
+            // Hash + store under pinVerifyMutex, the same lock verifies hold: hashing outside
+            // it let a verify's hash upgrade (computed against the old stored PIN) land after
+            // this store and overwrite the new PIN with a re-hash of the old one. Serialized,
+            // the upgrade's generation check (applyPinHashUpgrade) and this store cannot race.
+            pinVerifyMutex.withLock {
+                // Hashing is PBKDF2 too: off the main thread, with the busy flag up for the dialog.
+                val stored = withContext(Dispatchers.Default) { hashPinForStorage(pin) }
+                savedPin = stored
+                isAppLockEnabled = true
+                // The PIN writes register their overlay before the awaited throttle reset suspends:
+                // otherwise a settings emission landing mid-reset would revert savedPin to the old PIN.
+                saveSetting("app_pin", stored)
+                saveSetting("app_lock_enabled", "true")
+                resetPinThrottleNow()
+            }
+            return null
         } finally {
             pinVerificationBusy = false
         }
-        savedPin = stored
-        isAppLockEnabled = true
-        // The PIN writes register their overlay before the awaited throttle reset suspends:
-        // otherwise a settings emission landing mid-reset would revert savedPin to the old PIN.
-        saveSetting("app_pin", stored)
-        saveSetting("app_lock_enabled", "true")
-        resetPinThrottleNow()
-        return null
     }
 
     /**
@@ -24090,6 +24216,48 @@ class AppViewModel @JvmOverloads constructor(
         exportBackup(uri, passphrase, context, BackupSelection(), onResult)
     }
 
+    /**
+     * Runs the restore's post-commit follow-ups and returns the message to report. The restored
+     * App Lock engages FIRST, before any optional step, so no later failure can leave a restored
+     * lock disengaged; every step is then guarded on its own — a throw is collected as a note
+     * ("<step> (<why>)") instead of escaping the restore coroutine, which used to wedge the
+     * calling dialog (no result callback) and skip the lock entirely. The caller always reports
+     * through its callback with the returned message. Cancellation always propagates.
+     * Internal as the seam for the post-commit tests.
+     */
+    internal suspend fun finishBackupRestorePostCommit(
+        success: Boolean,
+        message: String,
+        lockSettingsPresent: Boolean,
+        engageRestoredLock: () -> Unit,
+        steps: List<Pair<String, suspend () -> Unit>>,
+    ): String {
+        val notes = mutableListOf<String>()
+        if (success && lockSettingsPresent) {
+            try {
+                engageRestoredLock()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notes += "engaging the restored App Lock (${e.message ?: "failed"})"
+            }
+        }
+        for ((name, step) in steps) {
+            try {
+                step()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notes += "$name (${e.message ?: "failed"})"
+            }
+        }
+        return if (notes.isEmpty()) {
+            message
+        } else {
+            "$message Some follow-up steps could not finish: ${notes.joinToString("; ")}."
+        }
+    }
+
     /** Restore from encrypted backup text. [onResult] gets (success, message). */
     fun restoreEncryptedBackup(
         envelopeText: String,
@@ -25125,30 +25293,53 @@ class AppViewModel @JvmOverloads constructor(
                     }
                     }
                 }
-                reconcileHostLimit("Restored data exceeds the free Play Store host limit. Choose the one host to keep.")
-                // The ping counts and Host Scan's choices are read when the app starts: read the restored
-                // ones now that they are saved, so they show and the next ping does not save the old ones back.
-                if (result.first) loadPingCounts()
-                // Restored tmux sessions are offered to attach again, as after a restart.
-                if (result.first) restorablePersistentSessions = withContext(Dispatchers.IO) { repository.getPersistentSessions() }
-                // A restore that brought the assistant's settings left it off; stop a server still running.
-                if (result.first && withContext(Dispatchers.IO) { repository.getSetting(McpSettings.ENABLED) } != "true") {
-                    McpService.stop(getApplication())
-                }
-                // A restored App Lock engages now, not at the next cold start: the settings
-                // collector would learn the PIN and enable only asynchronously, and it never locks
-                // a screen it already evaluated as unlocked. Set the state lockApp() decides on,
-                // then lock through it (closing the grace window, as every relock does).
-                if (result.first && restoredLockSettings.isNotEmpty()) {
-                    savedPin = restoredLockSettings["app_pin"]
-                    isAppLockEnabled = restoredLockSettings["app_lock_enabled"] == "true"
-                    restoredLockSettings["app_lock_grace_ms"]?.toLongOrNull()?.let {
-                        appLockBackgroundTimeoutMs = normalizeAppLockBackgroundTimeout(it)
-                    }
-                    lockApp()
-                }
+                // Post-commit follow-ups, each guarded (see finishBackupRestorePostCommit): the
+                // restored App Lock engages first — it must not depend on the steps after it —
+                // and no failure here may escape without the result callback below firing.
+                val finalMessage = finishBackupRestorePostCommit(
+                    success = result.first,
+                    message = result.second,
+                    lockSettingsPresent = restoredLockSettings.isNotEmpty(),
+                    engageRestoredLock = {
+                        // A restored App Lock engages now, not at the next cold start: the settings
+                        // collector would learn the PIN and enable only asynchronously, and it never
+                        // locks a screen it already evaluated as unlocked. Set the state lockApp()
+                        // decides on, then lock through it (closing the grace window, as every
+                        // relock does).
+                        savedPin = restoredLockSettings["app_pin"]
+                        isAppLockEnabled = restoredLockSettings["app_lock_enabled"] == "true"
+                        restoredLockSettings["app_lock_grace_ms"]?.toLongOrNull()?.let {
+                            appLockBackgroundTimeoutMs = normalizeAppLockBackgroundTimeout(it)
+                        }
+                        lockApp()
+                    },
+                    steps = listOf(
+                        "reconciling the host limit" to {
+                            if (result.first) {
+                                reconcileHostLimit("Restored data exceeds the free Play Store host limit. Choose the one host to keep.")
+                            }
+                        },
+                        // The ping counts and Host Scan's choices are read when the app starts: read the
+                        // restored ones now that they are saved, so they show and the next ping does not
+                        // save the old ones back.
+                        "reloading the restored ping counts" to { if (result.first) loadPingCounts() },
+                        // Restored tmux sessions are offered to attach again, as after a restart.
+                        "reloading the restored sessions" to {
+                            if (result.first) {
+                                restorablePersistentSessions = withContext(Dispatchers.IO) { repository.getPersistentSessions() }
+                            }
+                        },
+                        // A restore that brought the assistant's settings left it off; stop a server
+                        // still running.
+                        "checking the assistant server setting" to {
+                            if (result.first && withContext(Dispatchers.IO) { repository.getSetting(McpSettings.ENABLED) } != "true") {
+                                McpService.stop(getApplication())
+                            }
+                        },
+                    ),
+                )
                 operationSucceeded = result.first
-                onResult(result.first, result.second)
+                onResult(result.first, finalMessage)
             } finally {
                 backupRestoreRunning = false
                 LongOperationNotifications.finish(getApplication(), operationId, operationSucceeded)

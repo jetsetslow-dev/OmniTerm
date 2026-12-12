@@ -50,7 +50,11 @@ data class AutomationRequest(
         replyAction?.let { putString(KEY_REPLY_ACTION, it) }
         requestId?.let { putString(KEY_REQUEST_ID, it) }
         snapshotScriptId?.let { putInt(KEY_SNAP_SCRIPT, it) }
-        snapshotServerIds?.takeIf { it.isNotBlank() }?.let { putString(KEY_SNAP_SERVERS, it) }
+        // An empty snapshot (a grant naming no hosts at enqueue) is not an absent one: absent
+        // means "no snapshot was taken" and execution falls back to the grant's current hosts,
+        // while empty must intersect to nothing and refuse. PersistableBundle cannot tell a
+        // missing key from a blank value we skip, so empty travels as [SNAPSHOT_NO_SERVERS].
+        snapshotServerIds?.let { putString(KEY_SNAP_SERVERS, it.ifBlank { SNAPSHOT_NO_SERVERS }) }
     }
 
     companion object {
@@ -63,6 +67,9 @@ data class AutomationRequest(
         private const val KEY_SNAP_SCRIPT = "snapScript"
         private const val KEY_SNAP_SERVERS = "snapServers"
 
+        /** How an empty (named-no-hosts) server snapshot travels in the extras; see toExtras. */
+        internal const val SNAPSHOT_NO_SERVERS = "none"
+
         fun from(extras: PersistableBundle): AutomationRequest? {
             val grantId = extras.getInt(KEY_GRANT, 0).takeIf { it > 0 } ?: return null
             val hash = extras.getString(KEY_HASH)?.takeIf { it.isNotBlank() } ?: return null
@@ -73,7 +80,9 @@ data class AutomationRequest(
                 replyAction = extras.getString(KEY_REPLY_ACTION),
                 requestId = extras.getString(KEY_REQUEST_ID),
                 snapshotScriptId = extras.getInt(KEY_SNAP_SCRIPT, 0).takeIf { it > 0 },
-                snapshotServerIds = extras.getString(KEY_SNAP_SERVERS)?.takeIf { it.isNotBlank() },
+                snapshotServerIds = extras.getString(KEY_SNAP_SERVERS)?.let {
+                    if (it == SNAPSHOT_NO_SERVERS) "" else it.takeIf { s -> s.isNotBlank() }
+                },
             )
         }
     }

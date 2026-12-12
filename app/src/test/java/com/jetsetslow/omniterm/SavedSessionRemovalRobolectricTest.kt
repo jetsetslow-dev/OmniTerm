@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
@@ -329,6 +330,80 @@ class SavedSessionRemovalRobolectricTest {
         }
         awaitTrue { !model.isMultiSelectMode && model.selectedServerIdsForBulk.isEmpty() }
         assertTrue(model.bulkEditSkippedNames.isEmpty())
+    }
+
+    /**
+     * A cancellation-ignoring save that lands AFTER its host was classified skipped (past the
+     * bounded join and the grace re-read) is corrected by the loop-end reconcile: re-reading
+     * the skipped hosts moves the landed one to saved — with its auto-refresh applied —
+     * instead of leaving a report that says skipped for an edit that is in the database.
+     */
+    @Test
+    fun bulkEditSaveLandingAfterItsSkippedClassificationIsReconciledToSaved() = withSavedSession(
+        before = { repository ->
+            repository.insertServer(ServerEntity(
+                name = "Second fixture", host = "second.invalid", username = "fixture",
+            ))
+        },
+    ) { model, repository, _, id ->
+        awaitTrue { model.servers.value.size == 2 }
+        val second = repository.getAllServers().single { it.name == "Second fixture" }.id
+        val gateA = CompletableDeferred<Unit>()
+        val gateB = CompletableDeferred<Unit>()
+        val fakeScope = CoroutineScope(Dispatchers.IO)
+        onMain {
+            model.isMultiSelectMode = true
+            // Name order puts the fixture first, so it is classified (timeout 500ms + the
+            // bounded 5s join on its stuck save + grace) while the second host then runs.
+            model.selectedServerIdsForBulk.addAll(listOf(id, second))
+            model.applyBulkEditToSelected(
+                BulkHostEdit(groupName = "Work", autoRefresh = false),
+                updateTimeoutMs = 500,
+                launchUpdate = { candidate, onResult, onSavedCommit ->
+                    fakeScope.launch {
+                        if (candidate.id == id) {
+                            // Ignores cancellation (NonCancellable, landing included — a
+                            // cancelled job would throw at the Room call) and lands when released.
+                            withContext(NonCancellable) {
+                                gateA.await()
+                                repository.updateServer(candidate)
+                            }
+                            onSavedCommit()
+                            // Never reports: the bulk timeout path owns this host's outcome.
+                        } else {
+                            // Also cancellation-ignoring: it lands when released, whether
+                            // that is inside the join window or past classification.
+                            withContext(NonCancellable) {
+                                gateB.await()
+                                repository.updateServer(candidate)
+                            }
+                            onSavedCommit()
+                            onResult(null)
+                        }
+                    }
+                },
+            )
+        }
+        // The first host has been classified (processed == 1, second now gated in flight):
+        // awaited on Main, where bulkEditDone is written (off-Main polling races the writes
+        // around it — see RealMainPollingPolicyTest).
+        waitWhileOnMain(main, 20_000) { model.bulkEditDone < 1 }
+        val classified = checkNotNull(repository.getServerById(id))
+        assertEquals("first host not landed yet", "Default", classified.groupName)
+        // Now let the first save land — after its classification — while the second runs.
+        gateA.complete(Unit)
+        withTimeout(5_000) {
+            while (repository.getServerById(id)?.groupName != "Work") delay(20)
+        }
+        gateB.complete(Unit)
+        awaitTrue {
+            val savedFirst = repository.getServerById(id)
+            val savedSecond = repository.getServerById(second)
+            savedFirst != null && savedSecond != null &&
+                savedFirst.groupName == "Work" && !savedFirst.autoRefresh &&
+                savedSecond.groupName == "Work" && !savedSecond.autoRefresh &&
+                model.bulkEditSkippedNames.isEmpty() && model.selectedServerIdsForBulk.isEmpty()
+        }
     }
 
     @Test

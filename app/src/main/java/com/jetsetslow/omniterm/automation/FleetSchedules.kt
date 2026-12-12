@@ -166,9 +166,11 @@ object FleetSchedules {
             // end it as stopped, so the card does not claim a run is still going.
             if (schedule.lastOutcome == UseOutcome.RUNNING && !isRunning(schedule.id)) {
                 try {
-                    repository.recordFleetScheduleRun(
+                    // Conditional on still being THAT run's marker: the finish of a run that
+                    // started after this snapshot must not be overwritten back to "stopped".
+                    repository.recordFleetScheduleRunIfRunning(
                         schedule.id, schedule.lastRunAt ?: now, UseOutcome.FAILED,
-                        context.getString(R.string.automation_stopped), schedule.lastRunKey,
+                        context.getString(R.string.automation_stopped), schedule.lastRunKey, schedule.lastRunKey,
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -218,7 +220,8 @@ class FleetScheduleRunner(
             // Scheduled before the running run started (or a second Run now raced past the
             // pre-check): record the dropped attempt so the card says it did not start,
             // instead of looking accepted and vanished. The run in progress records its own
-            // last run when it ends, overwriting this.
+            // last run when it ends, overwriting this (its finish falls back to an
+            // unconditional record while it still owns the claim — see below).
             try {
                 repository.recordFleetScheduleRun(
                     scheduleId, clock(), UseOutcome.REFUSED,
@@ -239,8 +242,10 @@ class FleetScheduleRunner(
             // leaves this behind instead of the previous run's outcome, and [reconcile] ends a
             // marker no live run here owns. The finally below overwrites it however the run ends.
             try {
+                // The marker carries this run's key, so the finish (and a stale-marker
+                // reconcile) can record conditionally over exactly this run's marker.
                 repository.recordFleetScheduleRun(
-                    scheduleId, at, UseOutcome.RUNNING, context.getString(R.string.fleet_schedule_running), null,
+                    scheduleId, at, UseOutcome.RUNNING, context.getString(R.string.fleet_schedule_running), runKey,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -262,8 +267,22 @@ class FleetScheduleRunner(
                     UseOutcome.FAILED to Automation.RunResult(emptyList(), context.getString(R.string.automation_stopped), runKey)
                 )
                 val ran = runCatching { repository.fleetRunByKey(runKey) }.getOrNull() != null
-                runCatching { repository.recordFleetScheduleRun(scheduleId, at, kind, result.useDetail(), runKey.takeIf { ran }) }
-                    .onFailure { Log.w("OmniTermSchedule", "Saving the schedule's last run failed", it) }
+                // Conditional on this run's RUNNING marker still standing: a finish that loses
+                // the race to a newer run's marker must not overwrite the newer run's state.
+                // The fallback covers the marker having been overwritten meanwhile (a refused
+                // concurrent attempt records over it by design): while this process still owns
+                // the claim no newer run can hold the marker, so recording unconditionally is
+                // safe — and it keeps the finish landing if the marker write itself failed.
+                runCatching {
+                    val updated = repository.recordFleetScheduleRunIfRunning(
+                        scheduleId, at, kind, result.useDetail(), runKey.takeIf { ran }, runKey,
+                    )
+                    if (updated == 0 && FleetSchedules.isRunning(scheduleId)) {
+                        repository.recordFleetScheduleRun(
+                            scheduleId, at, kind, result.useDetail(), runKey.takeIf { ran },
+                        )
+                    }
+                }.onFailure { Log.w("OmniTermSchedule", "Saving the schedule's last run failed", it) }
                 FleetSchedules.release(scheduleId)
             }
         }

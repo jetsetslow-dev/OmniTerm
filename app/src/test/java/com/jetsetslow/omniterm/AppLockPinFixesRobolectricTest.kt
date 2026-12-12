@@ -25,6 +25,7 @@ import com.jetsetslow.omniterm.ui.pinLockoutAfterFailure
 import com.jetsetslow.omniterm.ui.verifyStoredPin
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -324,6 +325,39 @@ class AppLockPinFixesRobolectricTest {
     }
 
     @Test
+    fun doubleSubmitRecordsOneFailure() = withLock(hashPinForStorage("4826")) { harness ->
+        val repository = harness.repository
+        val vm = harness.open()
+        // Two fast taps on Confirm queue two verifies: busy is claimed synchronously by
+        // the first, so the loser is refused without verifying or counting again.
+        val (first, second) = withContext(main) {
+            val firstAsync = async { vm.verifyPinForSensitiveAction("0000") }
+            val secondAsync = async { vm.verifyPinForSensitiveAction("0000") }
+            firstAsync.await() to secondAsync.await()
+        }
+        assertEquals("Incorrect PIN", first)
+        assertNotNull("the loser is refused, never authenticated", second)
+        withTimeout(5_000) {
+            while (repository.getSetting("pin_failed_attempts") != "1") delay(20)
+        }
+        assertFalse(vm.pinVerificationBusy)
+        // And the PIN-setup save path claims busy the same way: a second concurrent save
+        // is refused rather than verifying (and counting) again. The wrong current PIN
+        // here is the one counted failure; the concurrent loser must add none.
+        val (saveFirst, saveSecond) = withContext(main) {
+            val a = async { vm.savePinConfiguration("9374", currentPin = "0000") }
+            val b = async { vm.savePinConfiguration("9374", currentPin = "0000") }
+            a.await() to b.await()
+        }
+        assertNotNull(saveFirst)
+        assertNotNull(saveSecond)
+        withTimeout(5_000) {
+            while (repository.getSetting("pin_failed_attempts") != "2") delay(20)
+        }
+        assertFalse(vm.pinVerificationBusy)
+    }
+
+    @Test
     fun unreadablePinWithLockOnRoutesSudoToDeviceCredentialAndCountsNothing() = withLock(hashPinForStorage("4826")) { harness ->
         val repository = harness.repository
         corruptStoredPin()
@@ -381,6 +415,32 @@ class AppLockPinFixesRobolectricTest {
             vm.submitPinCode()
         }
         waitWhileOnMain(main, 10_000) { vm.isAppLocked }
+    }
+
+    /**
+     * A legacy v1 stored PIN verifies and is upgraded to v2 in place; a PIN change made
+     * through savePinConfiguration afterwards still wins (the upgrade's generation check
+     * must not resurrect the old PIN over the new one).
+     */
+    @Test
+    fun legacyPinUpgradesToV2AndAPinChangeStillWins() {
+        val salt = ByteArray(16) { it.toByte() }
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(salt + "4826".toByteArray())
+        val flags = android.util.Base64.NO_WRAP
+        val v1 = "pin:v1:${android.util.Base64.encodeToString(salt, flags)}:" +
+            "${android.util.Base64.encodeToString(hash, flags)}:4"
+        withLock(v1) { harness ->
+            val vm = harness.open()
+            assertEquals(null, withContext(main) { vm.verifyPinForSensitiveAction("4826") })
+            withTimeout(5_000) {
+                while (harness.repository.getSetting("app_pin")?.startsWith("pin:v2:") != true) delay(20)
+            }
+            assertTrue(vm.verifyPin("4826"))
+            assertEquals(null, withContext(main) { vm.savePinConfiguration("9374", currentPin = "4826") })
+            assertTrue("the new PIN verifies", vm.verifyPin("9374"))
+            assertFalse("the old PIN no longer verifies", vm.verifyPin("4826"))
+        }
     }
 
     private suspend fun corruptStoredPin() {

@@ -123,6 +123,29 @@ class KubeImportRobolectricTest {
         token = "t", namespace = namespace, unsupported = null,
     )
 
+    /**
+     * A new parse error replaces the contexts still held for that host: keeping them stacked
+     * the import dialog over the error dialog, offering to save the previous file's contexts.
+     * Clearing the error alone (dismissing its dialog) keeps contexts awaiting their dialog.
+     */
+    @Test
+    fun aNewKubeImportErrorClearsTheHeldContexts() {
+        runModelTest(QuietHosts()) { model, serverId, _, main ->
+            withContext(main) {
+                model.setKubeImportContexts(serverId, listOf(context("https://127.0.0.1:1")))
+                model.setKubeImportError(serverId, "not a kubeconfig")
+            }
+            assertEquals(null, model.kubeImportContexts(serverId))
+            assertEquals("not a kubeconfig", model.kubeImportError(serverId))
+            withContext(main) {
+                model.setKubeImportContexts(serverId, listOf(context("https://127.0.0.1:1")))
+                model.setKubeImportError(serverId, null)
+            }
+            assertEquals(1, model.kubeImportContexts(serverId)?.size)
+            assertEquals(null, model.kubeImportError(serverId))
+        }
+    }
+
     @Test
     fun savingImportedClustersShowsTheFirstAndSeedsItsNamespace() {
         runModelTest(QuietHosts()) { model, serverId, repository, main ->

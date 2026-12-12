@@ -200,6 +200,33 @@ class FleetScheduleRobolectricTest {
         assertEquals(UseOutcome.FAILED, repository.fleetSchedule(id)!!.lastOutcome)
     }
 
+    /**
+     * The reconcile overwrite race: a stale-marker reconcile that read its RUNNING snapshot
+     * must not overwrite the finish that landed between the snapshot and its write. The
+     * conditional record (still RUNNING, same run key) updates nothing once finished.
+     */
+    @Test
+    fun aStaleRunningReconcileCannotOverwriteAFinishedRun() = withLab { _ ->
+        val id = schedule(script("uptime"), FleetTargets(FleetTargetMode.Servers, serverIds = setOf(nasId)))
+        repository.recordFleetScheduleRun(id, 1_700_000_000_000L, UseOutcome.RUNNING, "Running…", "run-key-1")
+        val snapshotKey = repository.fleetSchedule(id)!!.lastRunKey
+        // The finish lands first, conditional on its own marker.
+        assertEquals(
+            1,
+            repository.recordFleetScheduleRunIfRunning(
+                id, 1_700_000_060_000L, UseOutcome.OK, "done", "run-key-1", snapshotKey,
+            ),
+        )
+        // The reconcile's conditional write from its stale snapshot updates nothing.
+        assertEquals(
+            0,
+            repository.recordFleetScheduleRunIfRunning(
+                id, 1_700_000_000_000L, UseOutcome.FAILED, "stopped", snapshotKey, snapshotKey,
+            ),
+        )
+        assertEquals(UseOutcome.OK, repository.fleetSchedule(id)!!.lastOutcome)
+    }
+
     @Test
     fun aScheduleThatIsOnWaitsAsOneJobAcrossRestartsAndOneThatIsOffDoesNot() = withLab { _ ->
         val scheduler = application.getSystemService(JobScheduler::class.java)

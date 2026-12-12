@@ -119,6 +119,19 @@ class McpService : Service() {
     private val transport: SshTransport = JschSshTransport()
     @Volatile private var config = McpConfig()
     private var server: McpHttpServer? = null
+
+    /**
+     * Every server created and not yet closed. [listen] creates a fresh server per bind and
+     * only the newest was retained, so its predecessors' connection scopes leaked (one per
+     * retry/port change) and a call awaiting approval on an old server could still execute
+     * after a rebind or turn-off. Rebinding now closes the previous server fully (see
+     * [listen]) and drops it here; this set is what remains to close in [onDestroy].
+     */
+    private val liveServers = mutableSetOf<McpHttpServer>()
+
+    /** How many created servers are still live; internal so lifecycle tests can count them. */
+    internal val liveServerCount: Int get() = synchronized(liveServers) { liveServers.size }
+
     private var watching: Job? = null
     private var tunnelJob: Job? = null
     private var listenRetryJob: Job? = null
@@ -197,15 +210,31 @@ class McpService : Service() {
         }
     }
 
-    /** Listens on [next]'s port; true when it bound, false when the port stayed in use. */
+    /**
+     * Listens on [next]'s port; true when it bound, false when the port stayed in use.
+     *
+     * The previous server is closed in full, not merely stopped: stop() leaves its
+     * connection scope alive, so a call awaiting approval on the old port would still
+     * execute when answered after the port changed, the server was retried, or it was
+     * turned off — and each such rebind leaked that scope. Closing cancels the old
+     * scope: in-flight calls on the replaced server die with it, approvals pending on
+     * it included. That is the intent of changing the port or toggling the server off;
+     * (token/host revalidation at execution stays as the backstop for calls that
+     * somehow outlive it). Same-instance restart keeps stop()-only semantics in
+     * [McpHttpServer.start] for callers that reuse one server.
+     */
     private fun listen(next: McpConfig): Boolean {
-        server?.stop()
+        server?.let { previous ->
+            previous.close()
+            synchronized(liveServers) { liveServers.remove(previous) }
+        }
         val fresh = McpHttpServer(
             tokenHash = { config.tokenHash },
             handler = { body, headers -> handler.handle(body, headers) },
             onRefused = ::recordRefused,
             onError = { Log.w(TAG, "An MCP request failed inside OmniTerm", it) },
         )
+        synchronized(liveServers) { liveServers.add(fresh) }
         server = fresh
         return try {
             val port = fresh.start(next.port)
@@ -349,7 +378,10 @@ class McpService : Service() {
         McpApprovals.denyAll()
         listenRetryJob?.cancel()
         listenRetryJob = null
-        server?.close()
+        synchronized(liveServers) {
+            liveServers.forEach { runCatching { it.close() } }
+            liveServers.clear()
+        }
         server = null
         SshTunnelManager.stop(TUNNEL_ID)
         scope.cancel()

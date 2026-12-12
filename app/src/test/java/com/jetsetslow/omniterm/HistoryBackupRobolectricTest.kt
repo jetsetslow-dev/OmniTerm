@@ -923,6 +923,55 @@ class HistoryBackupRobolectricTest {
         return result
     }
 
+    /**
+     * The restore's post-commit follow-ups: the restored App Lock engages FIRST, and a
+     * throwing step (host-limit reconcile, ping-count reload, …) is collected as a note
+     * instead of escaping — the caller always gets its result callback and the lock always
+     * engages. (The unguarded sequence wedged the dialog with no callback on any throw.)
+     */
+    @Test
+    fun restorePostCommitLockEngagesFirstAndThrowingStepsAreNoted() = withModel { model, _, _, _ ->
+        val order = mutableListOf<String>()
+        val message = model.finishBackupRestorePostCommit(
+            success = true,
+            message = "Restored.",
+            lockSettingsPresent = true,
+            engageRestoredLock = { order += "lock" },
+            steps = listOf(
+                "reconciling the host limit" to { order += "reconcile"; throw java.io.IOException("db boom") },
+                "reloading the restored ping counts" to { order += "pings" },
+            ),
+        )
+        assertEquals(listOf("lock", "reconcile", "pings"), order)
+        assertTrue(message, message.contains("Restored."))
+        assertTrue(message, message.contains("reconciling the host limit (db boom)"))
+
+        // A lock engagement failure is noted the same way, and later steps still run.
+        order.clear()
+        val lockFailureMessage = model.finishBackupRestorePostCommit(
+            success = true,
+            message = "Restored.",
+            lockSettingsPresent = true,
+            engageRestoredLock = { order += "lock"; throw java.io.IOException("lock boom") },
+            steps = listOf("reloading the restored sessions" to { order += "sessions" }),
+        )
+        assertEquals(listOf("lock", "sessions"), order)
+        assertTrue(lockFailureMessage, lockFailureMessage.contains("engaging the restored App Lock (lock boom)"))
+
+        // No lock settings / failed restore: no engagement, steps still attempted (the
+        // caller's lambdas guard on success themselves).
+        order.clear()
+        val clean = model.finishBackupRestorePostCommit(
+            success = false,
+            message = "Nope.",
+            lockSettingsPresent = true,
+            engageRestoredLock = { order += "lock" },
+            steps = listOf("reconciling the host limit" to { order += "reconcile" }),
+        )
+        assertEquals(listOf("reconcile"), order)
+        assertEquals("Nope.", clean)
+    }
+
     private fun withModel(block: suspend (AppViewModel, CoroutineDispatcher, AppRepository, AppDatabase) -> Unit) = runBlocking {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)

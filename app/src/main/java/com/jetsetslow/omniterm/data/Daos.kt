@@ -799,6 +799,19 @@ interface FleetScheduleDao {
     @Query("UPDATE fleet_schedules SET lastRunAt = :at, lastOutcome = :outcome, lastDetail = :detail, lastRunKey = :runKey WHERE id = :id")
     suspend fun recordRun(id: Int, at: Long, outcome: String, detail: String, runKey: String?)
 
+    /**
+     * [recordRun] only while the schedule still shows the RUNNING marker of the run identified
+     * by [expectedRunKey] (both null counts: a marker written before run keys were recorded):
+     * a stale-marker reconcile reading its snapshot then cannot overwrite the outcome the
+     * finish already recorded between the snapshot and this write. Returns rows updated.
+     */
+    @Query(
+        "UPDATE fleet_schedules SET lastRunAt = :at, lastOutcome = :outcome, lastDetail = :detail, lastRunKey = :runKey " +
+            "WHERE id = :id AND lastOutcome = 'running' AND ((:expectedRunKey IS NULL AND lastRunKey IS NULL) OR lastRunKey = :expectedRunKey)",
+    )
+    suspend fun recordRunIfRunning(id: Int, at: Long, outcome: String, detail: String, runKey: String?, expectedRunKey: String?): Int
+
+
     @Query("UPDATE fleet_schedules SET enabled = :enabled WHERE id = :id")
     suspend fun setEnabled(id: Int, enabled: Boolean)
 

@@ -546,10 +546,54 @@ class ShareIntegrityRobolectricTest {
                 "        3                     2 files\n" +
                 "$end\n",
         )
-        assertEquals(listOf("a.txt", "../evil.txt"), zipTable?.map { it.name })
+        // The union reading (raw lines + table names) keeps both entries; the table's chrome
+        // lines ride along as harmless pseudo-entries, but the names themselves are present.
+        assertTrue(zipTable?.map { it.name }?.containsAll(listOf("a.txt", "../evil.txt")) == true)
         assertTrue(
             "table escape refused: ${RemoteCommands.archiveEntryRefusal(zipTable.orEmpty())}",
             RemoteCommands.archiveEntryRefusal(zipTable.orEmpty())?.contains("escapes") == true,
+        )
+
+        // Sentinel collision: an entry NAMED like the end sentinel first, a traversal entry
+        // second. Taking the first end sentinel truncated validation to an empty archive and
+        // the evil entry was never seen; the last sentinel governs, so both entries appear
+        // and the traversal refuses.
+        val sentinelFirst = RemoteCommands.parseArchiveList(
+            "x.zip",
+            "$begin\n$end\n../../evil\n$end\n",
+        )
+        assertEquals(listOf(end, "../../evil"), sentinelFirst?.map { it.name })
+        assertTrue(
+            "sentinel-collision escape refused: ${RemoteCommands.archiveEntryRefusal(sentinelFirst.orEmpty())}",
+            RemoteCommands.archiveEntryRefusal(sentinelFirst.orEmpty())?.contains("escapes") == true,
+        )
+        // A benign entry named like the sentinel still parses (the real sentinel is last).
+        assertEquals(
+            listOf("ok.txt", end),
+            RemoteCommands.parseArchiveList("x.zip", "$begin\nok.txt\n$end\n$end\n")?.map { it.name },
+        )
+
+        // Table-shaped crafted filename under -Z1 raw output: one name that looks exactly like
+        // an `unzip -l` table row, plus a traversal entry. Choosing the table reading by
+        // content dropped the raw traversal name; the union keeps both, and refuses.
+        val craftedName = "      123  2026-12-12 11:49   innocent.txt"
+        val tableShaped = RemoteCommands.parseArchiveList(
+            "x.zip",
+            "$begin\n$craftedName\n../../evil\n$end\n",
+        )
+        assertTrue(tableShaped?.map { it.name }?.containsAll(listOf(craftedName, "../../evil")) == true)
+        assertTrue(
+            "table-shaped escape refused: ${RemoteCommands.archiveEntryRefusal(tableShaped.orEmpty())}",
+            RemoteCommands.archiveEntryRefusal(tableShaped.orEmpty())?.contains("escapes") == true,
+        )
+
+        // A listing whose link scan failed is marked failed and parses to null (refuse
+        // extraction): tool missing/failing on the host emits the failure sentinel, never a
+        // clean empty link scan. (The command-side status wiring is covered by the script
+        // test executing archiveListCommand under sh with a failing zipinfo stub.)
+        assertEquals(
+            null,
+            RemoteCommands.parseArchiveList("x.zip", "$begin\nfile.txt\n__OT_ARCHIVE_LIST_FAILED__\n$end\n"),
         )
 
         // Tar: a flagged link entry refuses extraction however benign the file names look.
@@ -623,6 +667,44 @@ class ShareIntegrityRobolectricTest {
             // Dismiss forgets the draft entirely, password included.
             model.dismissShareDialogDraft()
             assertEquals(null, model.shareDialogDraft)
+            assertEquals(null, model.shareDialogSaveError)
+        }
+    }
+
+    @Test
+    fun shareDialogDraftSurvivesReopenAndCrossShareOpenDoesNotClobber() = withModel { model, main, _ ->
+        val first = NetworkShareEntity(
+            id = 9, name = "media", protocol = "SMB", address = "nas.local", port = 445,
+            sharePath = "media", username = "alice", password = "pw-secret", anonymous = false,
+        )
+        val other = NetworkShareEntity(
+            id = 10, name = "docs", protocol = "SMB", address = "docs.local", port = 445,
+            sharePath = "docs", username = "bob", password = "pw-other", anonymous = false,
+        )
+        withContext(main) {
+            assertTrue(model.beginShareDialog(first))
+            model.updateShareDialogDraft(model.shareDialogDraft!!.copy(password = "pw-typed"))
+            // Rotation-equivalent: the dialog's visibility derives from this draft, so a
+            // recomposition around the retained ViewModel finds it open, edits intact.
+            assertEquals("pw-typed", model.shareDialogDraft?.password)
+            // Re-opening the SAME share keeps the edits (no silent reseed).
+            assertTrue(model.beginShareDialog(first))
+            assertEquals("pw-typed", model.shareDialogDraft?.password)
+            // Opening a DIFFERENT share must not silently overwrite the open draft.
+            assertFalse(model.beginShareDialog(other))
+            assertEquals(9, model.shareDialogDraft?.editingId)
+            assertEquals("pw-typed", model.shareDialogDraft?.password)
+            assertTrue(
+                "refusal recorded: ${model.shareDialogSaveError}",
+                model.shareDialogSaveError.orEmpty().contains("already open"),
+            )
+            // Nor may Add (a new share) clobber it.
+            assertFalse(model.beginShareDialog(null))
+            assertEquals(9, model.shareDialogDraft?.editingId)
+            // Dismissing frees the slot: the other share can now open.
+            model.dismissShareDialogDraft()
+            assertTrue(model.beginShareDialog(other))
+            assertEquals(10, model.shareDialogDraft?.editingId)
             assertEquals(null, model.shareDialogSaveError)
         }
     }

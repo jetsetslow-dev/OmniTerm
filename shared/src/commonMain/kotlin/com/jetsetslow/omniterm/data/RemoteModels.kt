@@ -127,6 +127,14 @@ data class SftpFile(
     var modTimeSeconds: Long = 0L,
     var content: String = "",
     var isSymbolicLink: Boolean = false,
+    /**
+     * This entry's name in its protocol's encoded segment form, when one exists (WebDAV: the
+     * raw href segment — a flat file `a%2Fb.txt` on the wire displays as `a/b.txt`). Path
+     * building for an operation on this entry must use this form, or the decoded display name
+     * rebuilds as a nested path and the operation lands on a different object. Null for
+     * protocols whose names are used as-is (SFTP/SMB/FTP).
+     */
+    var encodedName: String? = null,
 )
 
 /** How a paste/upload name-clash was resolved by the user. */

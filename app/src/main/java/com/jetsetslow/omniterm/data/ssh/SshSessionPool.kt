@@ -61,6 +61,9 @@ internal class SshSessionPool(
     private val locks = ConcurrentHashMap<String, LockEntry>()
     private val lifecycleGeneration = AtomicLong(0)
 
+    /** When the idle sweep last ran; it is throttled (see [sweepIdle]), not run per acquire. */
+    private val lastSweepMs = AtomicLong(0L)
+
     /**
      * Until when each key's host is known to ask a question only the user can answer. Background
      * work fails fast until then instead of reconnecting every poll: each unanswered attempt is a
@@ -156,17 +159,31 @@ internal class SshSessionPool(
 
     /**
      * Evicts sessions idle for over [idleTtlMs] with no lease outstanding (disconnecting them),
-     * and drops per-key locks no caller references and no session backs. Runs on every acquire:
-     * cheap when nothing is idle, and it bounds the pool to hosts actually in use instead of
-     * every host ever contacted. [nowMs] is a parameter so tests drive expiry deterministically.
+     * and drops per-key locks no caller references and no session backs. Runs from [acquire]
+     * but throttled to at most once per [SESSION_POOL_SWEEP_MIN_INTERVAL_MS]: the telemetry
+     * poller acquires constantly, and a full scan (sessions plus a filtering pass over the
+     * lock map) on every one was quadratic-feeling churn for a sweep whose contents change
+     * on a five-minute TTL. Eviction itself claims a lease first (increment, then re-check):
+     * a caller incrementing between a bare `leases == 0` check and the removal could
+     * otherwise be handed a session this sweep just disconnected. Expired needs-user marks
+     * are swept here too, so those maps cannot grow one entry per painful host forever.
+     * [nowMs] is a parameter so tests drive expiry deterministically.
      */
     internal fun sweepIdle(nowMs: Long = System.currentTimeMillis()) {
+        val last = lastSweepMs.get()
+        if (nowMs - last < SESSION_POOL_SWEEP_MIN_INTERVAL_MS) return
+        if (!lastSweepMs.compareAndSet(last, nowMs)) return
         sessions.entries.forEach { (key, entry) ->
-            if (entry.leases.get() == 0 && !entry.retired.get() &&
-                sessionPoolIdleExpired(entry.lastUsedMs, nowMs, idleTtlMs) &&
-                sessions.remove(key, entry)
-            ) {
-                retire(entry)
+            entry.leases.incrementAndGet()
+            try {
+                if (entry.leases.get() == 1 && !entry.retired.get() &&
+                    sessionPoolIdleExpired(entry.lastUsedMs, nowMs, idleTtlMs) &&
+                    sessions.remove(key, entry)
+                ) {
+                    retire(entry)
+                }
+            } finally {
+                release(entry)
             }
         }
         synchronized(locks) {
@@ -175,6 +192,8 @@ internal class SshSessionPool(
             }
             stale.forEach { locks.remove(it) }
         }
+        needsUserUntil.entries.removeAll { nowMs >= it.value }
+        needsUserBecause.keys.retainAll(needsUserUntil.keys)
     }
 
     /**
@@ -267,6 +286,9 @@ private const val NEEDS_USER_RETRY_MS = 10 * 60_000L
 
 /** How long a pooled session may sit without a lease before the acquire-time sweep evicts it. */
 internal const val SESSION_POOL_IDLE_TTL_MS = 5 * 60_000L
+
+/** The idle sweep runs at most this often however many acquires happen in between. */
+internal const val SESSION_POOL_SWEEP_MIN_INTERVAL_MS = 30_000L
 
 /** Whether a session last used at [lastUsedMs] has been idle past [idleTtlMs] at [nowMs]. */
 internal fun sessionPoolIdleExpired(lastUsedMs: Long, nowMs: Long, idleTtlMs: Long): Boolean =

@@ -2,11 +2,17 @@ package com.jetsetslow.omniterm.data.mcp
 
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import java.net.Socket
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The MCP server's HTTP side over a real loopback socket: what gets in, and what is turned away. */
 class McpHttpServerTest {
@@ -48,6 +54,82 @@ class McpHttpServerTest {
             assertThat(answer.status).isEqualTo(200)
         } finally {
             other.close()
+        }
+    }
+
+    /**
+     * A server whose handler waits on [approval] like a pending user approval, then counts the
+     * execution. [fire] sends one authorised request on a thread (the reply blocks until the
+     * handler returns) and returns that thread.
+     */
+    private class PendingApproval(
+        tokenHash: () -> String?,
+        val approval: CompletableDeferred<Unit> = CompletableDeferred(),
+        val started: CountDownLatch = CountDownLatch(1),
+        val cancelled: AtomicBoolean = AtomicBoolean(false),
+        val executed: AtomicInteger = AtomicInteger(0),
+    ) {
+        val server = McpHttpServer(tokenHash = tokenHash, handler = { _, _ ->
+            started.countDown()
+            try {
+                approval.await()
+            } catch (e: CancellationException) {
+                cancelled.set(true)
+                throw e
+            }
+            executed.incrementAndGet()
+            McpReply(200, """{"ok":true}""")
+        })
+        val port: Int = server.start(0)
+
+        fun fire(token: String): Thread = Thread {
+            runCatching {
+                Socket("127.0.0.1", port).use { socket ->
+                    socket.soTimeout = 10_000
+                    val body = """{"jsonrpc":"2.0","id":1,"method":"tools/call"}"""
+                    val head = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAuthorization: Bearer $token\r\n" +
+                        "Content-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n"
+                    socket.getOutputStream().write((head + body).toByteArray(Charsets.ISO_8859_1))
+                    socket.getOutputStream().flush()
+                    socket.getInputStream().readBytes()
+                }
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    @Test
+    fun closeCancelsAPendingApprovalSoNothingExecutesWhenItIsAnsweredLater() {
+        // What McpService.listen() now does on a rebind: close the previous server in full.
+        // An approval answered afterwards must execute nothing (its handler is cancelled).
+        val pending = PendingApproval({ hash })
+        try {
+            val caller = pending.fire(token)
+            assertThat(pending.started.await(5, TimeUnit.SECONDS)).isTrue()
+            pending.server.close()
+            pending.approval.complete(Unit)
+            caller.join(5_000)
+            assertThat(pending.cancelled.get()).isTrue()
+            assertThat(pending.executed.get()).isEqualTo(0)
+        } finally {
+            pending.server.close()
+        }
+    }
+
+    @Test
+    fun stopAloneLeavesAnInFlightCallRunningToCompletion() {
+        // stop() is listener-only by design (same-instance restart): a call already in flight
+        // finishes when its approval arrives. Replacement is what must use close().
+        val pending = PendingApproval({ hash })
+        try {
+            val caller = pending.fire(token)
+            assertThat(pending.started.await(5, TimeUnit.SECONDS)).isTrue()
+            pending.server.stop()
+            pending.approval.complete(Unit)
+            caller.join(5_000)
+            assertThat(pending.executed.get()).isEqualTo(1)
+            assertThat(pending.cancelled.get()).isFalse()
+        } finally {
+            pending.server.close()
         }
     }
 

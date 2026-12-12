@@ -499,6 +499,27 @@ class AutomationRunnerRobolectricTest {
         assertEquals(application.getString(R.string.automation_grant_changed_queued), mismatched.error)
     }
 
+    /**
+     * An EMPTY snapshot (the grant named no hosts at enqueue) is not an absent one: it
+     * survives the job extras distinctly, and the queued run refuses for no hosts instead of
+     * falling back to the grant's (meanwhile widened) hosts.
+     */
+    @Test
+    fun anEmptySnapshotSurvivesTheExtrasAndRefusesTheQueuedRun() = withLab { transport ->
+        val scriptId = script("uptime")
+        val (grant, hash) = grant(scriptId, listOf(nasId))
+
+        val request = AutomationRequest(grant, hash, snapshotScriptId = scriptId, snapshotServerIds = "")
+        val restored = AutomationRequest.from(request.toExtras())!!
+        assertEquals("", restored.snapshotServerIds)
+        // And absent stays absent (the legacy no-snapshot path, unaffected).
+        assertEquals(null, AutomationRequest.from(AutomationRequest(grant, hash).toExtras())!!.snapshotServerIds)
+
+        val result = runner(transport).run(grant, hash, snapshotScriptId = scriptId, snapshotServerIds = restored.snapshotServerIds)
+        assertEquals(application.getString(R.string.automation_no_hosts), result.error)
+        assertTrue("no host was contacted", transport.commands.isEmpty())
+    }
+
     private companion object {
         const val NAS = "10.0.0.10"
         const val PI = "10.0.0.11"
