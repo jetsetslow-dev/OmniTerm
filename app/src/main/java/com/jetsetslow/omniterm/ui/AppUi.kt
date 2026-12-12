@@ -48,8 +48,11 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -1210,7 +1213,12 @@ fun PinLockGateway(viewModel: AppViewModel) {
                     OmniBlackPane.muted
                 },
                 fontSize = 16.sp,
-                modifier = Modifier.padding(bottom = 28.dp)
+                // A polite live region: a wrong-PIN error or a lockout appearing here is announced
+                // by TalkBack instead of only changing colour on a screen whose focus is the PIN
+                // field. Assertive would interrupt whatever the user is hearing; polite queues.
+                modifier = Modifier
+                    .padding(bottom = 28.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
             )
 
             if (viewModel.pinStorageUnreadable) {

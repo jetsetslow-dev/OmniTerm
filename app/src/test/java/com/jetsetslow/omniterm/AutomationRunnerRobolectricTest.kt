@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationManager
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.automation.AutomationGate
+import com.jetsetslow.omniterm.automation.AutomationRequest
 import com.jetsetslow.omniterm.automation.AutomationRunner
 import com.jetsetslow.omniterm.automation.RunNotifications
 import com.jetsetslow.omniterm.data.AppDatabase
@@ -397,12 +398,17 @@ class AutomationRunnerRobolectricTest {
         val hangs = CopyOnWriteArrayList<String>()
         /** Hosts whose command waits until the test completes theirs. */
         val held = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        /** Hosts whose OS probe waits until the test completes theirs. */
+        val heldOsProbes = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
         val commands = CopyOnWriteArrayList<Pair<SshCredentials, String>>()
 
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             commands.add(creds to command)
             if (creds.host in unreachable) return "SSH Error: Connection refused"
-            if (command == RemoteCommands.OS_PROBE) return os[creds.host] ?: "Linux\n/bin/bash"
+            if (command == RemoteCommands.OS_PROBE) {
+                heldOsProbes[creds.host]?.await()
+                return os[creds.host] ?: "Linux\n/bin/bash"
+            }
             if (creds.host in hangs) awaitCancellation()
             held[creds.host]?.await()
             return replies[creds.host] ?: ""
@@ -417,9 +423,86 @@ class AutomationRunnerRobolectricTest {
             error("automation opens no shell")
     }
 
+    /**
+     * Revoking the grant after the first host ran stops the hosts still being probed: their
+     * commands are never sent, each says why in the result (and so in the history). Unchanged,
+     * the same run reaches every host.
+     */
+    @Test
+    fun revokingTheGrantMidRunKeepsLaterHostsCommandsFromBeingSent() = withLab { transport ->
+        val thirdId = repository.insertServer(ServerEntity(name = "third", host = THIRD, username = "fixture")).toInt()
+        try {
+            transport.heldOsProbes[PI] = CompletableDeferred()
+            transport.heldOsProbes[THIRD] = CompletableDeferred()
+            val (grant, hash) = grant(script("uptime"), listOf(nasId, piId, thirdId))
+
+            val running = async { runner(transport).run(grant, hash) }
+            withTimeout(15_000) {
+                while (transport.commands.none { it.first.host == NAS && it.second == "uptime" }) delay(20)
+            }
+            delay(300)
+            repository.deleteAutomationGrant(grant)
+            transport.heldOsProbes.values.forEach { it.complete(Unit) }
+            val result = withTimeout(15_000) { running.await() }
+
+            val revoked = application.getString(R.string.automation_revoked_mid_run)
+            val hosts = result.hosts.associateBy { it.name }
+            assertEquals(0, hosts.getValue("nas").exit)
+            for (name in listOf("pi", "third")) {
+                assertTrue("$name was revoked mid-run", hosts.getValue(name).skipped)
+                assertEquals(revoked, hosts.getValue(name).note)
+            }
+            assertTrue(
+                "no later host was sent the command",
+                transport.commands.none { it.second == "uptime" && it.first.host != NAS },
+            )
+
+            // Unchanged, the same three-host run reaches every host.
+            val (controlGrant, controlHash) = grant(script("uptime"), listOf(nasId, piId, thirdId))
+            transport.commands.clear()
+            val control = runner(transport).run(controlGrant, controlHash)
+            assertTrue(control.hosts.all { it.exit == 0 })
+            assertEquals(3, transport.commands.count { it.second == "uptime" })
+        } finally {
+            repository.getServerById(thirdId)?.let { repository.deleteServer(it) }
+        }
+    }
+
+    /**
+     * A queued job runs the scope snapshotted at enqueue, intersected with the grant as it
+     * stands: widening the grant afterwards does not widen the queued run, and a snapshot
+     * naming another script than the grant's refuses outright (a revoked grant already refuses
+     * in run(), as aRevokedOrWrongTokenRunsNothing pins). The snapshot survives the job extras.
+     */
+    @Test
+    fun aQueuedRunUsesItsSnapshotScopeNotAWidenedOne() = withLab { transport ->
+        val scriptId = script("uptime")
+        val (grant, hash) = grant(scriptId, listOf(nasId))
+        val snapshotServers = nasId.toString()
+
+        val request = AutomationRequest(grant, hash, snapshotScriptId = scriptId, snapshotServerIds = snapshotServers)
+        val restored = AutomationRequest.from(request.toExtras())!!
+        assertEquals(scriptId, restored.snapshotScriptId)
+        assertEquals(snapshotServers, restored.snapshotServerIds)
+
+        // The grant widens after enqueue (an authenticated scope save): the queued run still
+        // reaches only its snapshot host.
+        val savedScope = repository.saveAutomationGrantScope(
+            grant, listOf(nasId, piId), "Tasker", authenticatedForStoredServerIds = listOf(nasId),
+        )
+        assertEquals(com.jetsetslow.omniterm.data.AutomationGrantScopeSave.Applied, savedScope)
+        val result = runner(transport).run(grant, hash, snapshotScriptId = scriptId, snapshotServerIds = snapshotServers)
+        assertEquals(listOf("nas"), result.hosts.map { it.name })
+        assertTrue("the widened-in host was never contacted", transport.commands.none { it.first.host == PI })
+
+        val mismatched = runner(transport).run(grant, hash, snapshotScriptId = scriptId + 999, snapshotServerIds = snapshotServers)
+        assertEquals(application.getString(R.string.automation_grant_changed_queued), mismatched.error)
+    }
+
     private companion object {
         const val NAS = "10.0.0.10"
         const val PI = "10.0.0.11"
+        const val THIRD = "10.0.0.12"
         const val SCRIPT_NAME = "automation fixture"
     }
 }

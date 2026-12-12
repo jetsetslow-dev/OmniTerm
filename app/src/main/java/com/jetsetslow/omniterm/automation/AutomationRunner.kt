@@ -88,14 +88,19 @@ class AutomationRunner(
      * runs nothing. Every use of a token the grant still has is kept in its history, refused,
      * stopped and failed ones too.
      */
-    suspend fun run(grantId: Int, tokenHash: String): Automation.RunResult {
+    suspend fun run(
+        grantId: Int,
+        tokenHash: String,
+        snapshotScriptId: Int? = null,
+        snapshotServerIds: String? = null,
+    ): Automation.RunResult {
         val grant = repository.automationGrantById(grantId)?.takeIf { it.tokenHash == tokenHash }
             ?: return refused(context.getString(R.string.automation_unknown_token))
         val at = clock()
         val runKey = Automation.newRunKey()
         var use: Pair<String, Automation.RunResult>? = null
         try {
-            val result = runGrant(grant, at, runKey)
+            val result = runGrant(grant, at, runKey, snapshotScriptId, snapshotServerIds)
             use = when {
                 result.error != null && result.hosts.isEmpty() -> UseOutcome.REFUSED
                 result.succeeded -> UseOutcome.OK
@@ -120,17 +125,48 @@ class AutomationRunner(
         }
     }
 
-    private suspend fun runGrant(grant: AutomationGrantEntity, at: Long, runKey: String): Automation.RunResult {
+    private suspend fun runGrant(
+        grant: AutomationGrantEntity,
+        at: Long,
+        runKey: String,
+        snapshotScriptId: Int? = null,
+        snapshotServerIds: String? = null,
+    ): Automation.RunResult {
         gate.refusal()?.let { return refused(it) }
+        // A queued job runs the scope it was queued with, never a wider one: widening the grant
+        // after enqueue must not widen this run (and narrowing it still narrows the run, by
+        // intersecting with the grant as it stands). The job still refuses outright when the
+        // grant has been revoked or deleted, or automation turned off, above and per host below.
+        if (snapshotScriptId != null && snapshotScriptId != grant.scriptId) {
+            return refused(context.getString(R.string.automation_grant_changed_queued))
+        }
         repository.markAutomationGrantUsed(grant.id, at)
         val script = repository.getAllScripts().find { it.id == grant.scriptId }
         UnattendedScripts.problem(script, script?.let { commandDangerHits(it.command) }.orEmpty(), UnattendedScripts.Runner.AUTOMATION)
             ?.let { return refused(it) }
         script!!
-        val named = Automation.parseServerIds(grant.serverIds).mapNotNull { repository.getServerById(it) }
+        val grantHostIds = Automation.parseServerIds(grant.serverIds)
+        val effectiveHostIds = snapshotServerIds?.let { Automation.parseServerIds(it).intersect(grantHostIds.toSet()) } ?: grantHostIds
+        val named = effectiveHostIds.mapNotNull { repository.getServerById(it) }
         if (named.isEmpty()) return refused(context.getString(R.string.automation_no_hosts))
         val (servers, skipped) = inFleetOnly(context, named)
-        return runScript(script, servers, emptyMap(), FleetRunHistory.SOURCE_AUTOMATION, RunNotify.of(grant.notify), grant.label, runKey, skipped = skipped)
+        val revokedNote = context.getString(R.string.automation_revoked_mid_run)
+        // Checked again before each host runs (and again before its command, in attempt): a
+        // token revoked, automation switched off, or the script deleted after this run started
+        // stops the hosts that have not run yet, each saying so in the run and its history.
+        val shouldContinue: suspend (ServerEntity) -> String? = {
+            val current = repository.automationGrantById(grant.id)
+            when {
+                current == null || current.tokenHash != grant.tokenHash -> revokedNote
+                gate.refusal() != null -> revokedNote
+                repository.getAllScripts().none { it.id == script.id } -> revokedNote
+                else -> null
+            }
+        }
+        return runScript(
+            script, servers, emptyMap(), FleetRunHistory.SOURCE_AUTOMATION, RunNotify.of(grant.notify), grant.label, runKey,
+            skipped = skipped, shouldContinue = shouldContinue,
+        )
     }
 
     /**
@@ -151,6 +187,10 @@ class AutomationRunner(
         channel: RunNotifications.Channel = RunNotifications.Channel.EXTERNAL,
         // Hosts not run on, each with why (a schedule's hosts with auto refresh off): in the history and the result.
         skipped: List<Automation.HostResult> = emptyList(),
+        // Asked before each host runs, and again before its command (see attempt): the note to
+        // record for a host that must no longer run, or null while it still may. This is what
+        // stops a run mid-flight when its grant is revoked, its hosts are unshared, or the like.
+        shouldContinue: suspend (ServerEntity) -> String? = { null },
     ): Automation.RunResult {
         val started = clock()
         val deadline = started + runTimeoutMs
@@ -181,10 +221,15 @@ class AutomationRunner(
             hosts = coroutineScope {
                 servers.map { srv ->
                     async {
-                        permits.withPermit { runOn(script, srv, values, deadline) }.also { result ->
-                            done[srv.id] = result
+                        val result = permits.withPermit {
+                            shouldContinue(srv)?.let { note ->
+                                Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true)
+                            } ?: runOn(script, srv, values, deadline, shouldContinue)
+                        }
+                        result.also { hostResult ->
+                            done[srv.id] = hostResult
                             notice.progress(done.size, servers.size)
-                            safely { repository.recordFleetRun(run, listOf(row(result))) }
+                            safely { repository.recordFleetRun(run, listOf(row(hostResult))) }
                         }
                     }
                 }.awaitAll()
@@ -219,14 +264,25 @@ class AutomationRunner(
         }
     }
 
-    private suspend fun runOn(script: QuickScriptEntity, srv: ServerEntity, values: Map<String, String>?, deadline: Long): Automation.HostResult =
-        withTimeoutOrNull((deadline - clock()).coerceAtLeast(1)) { attempt(script, srv, values) }
+    private suspend fun runOn(
+        script: QuickScriptEntity,
+        srv: ServerEntity,
+        values: Map<String, String>?,
+        deadline: Long,
+        shouldContinue: suspend (ServerEntity) -> String?,
+    ): Automation.HostResult =
+        withTimeoutOrNull((deadline - clock()).coerceAtLeast(1)) { attempt(script, srv, values, shouldContinue) }
             ?: Automation.HostResult(
                 srv.id, srv.name, Automation.TIMED_OUT, "",
                 context.getString(R.string.broadcast_timed_out, (runTimeoutMs / 60_000).toInt().coerceAtLeast(1)),
             )
 
-    private suspend fun attempt(script: QuickScriptEntity, srv: ServerEntity, values: Map<String, String>?): Automation.HostResult {
+    private suspend fun attempt(
+        script: QuickScriptEntity,
+        srv: ServerEntity,
+        values: Map<String, String>?,
+        shouldContinue: suspend (ServerEntity) -> String?,
+    ): Automation.HostResult {
         val probe = exec(HostCredentials.build(repository, srv, posixShell = false), RemoteCommands.OS_PROBE)
         if (sshCommandExit(probe) == null) return unreachable(srv, probe)
         val os = RemoteCommands.normaliseOs(probe)
@@ -235,6 +291,12 @@ class AutomationRunner(
                 srv.id, srv.name, null, "",
                 context.getString(R.string.broadcast_skipped_target, scriptTargetLabel(script), srv.name),
             )
+        }
+        // Asked again here, after this host's probe and before its command goes out: hosts run
+        // concurrently, so a revocation while this host was being probed (its probe may finish)
+        // still keeps its command from ever being sent.
+        shouldContinue(srv)?.let { note ->
+            return Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true)
         }
         // A command an AI assistant typed (no values) is not a template: its braces are the shell's.
         val filled = if (values == null) script.command else try {

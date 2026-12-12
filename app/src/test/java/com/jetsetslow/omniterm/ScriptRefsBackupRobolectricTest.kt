@@ -19,12 +19,14 @@ import com.jetsetslow.omniterm.ui.BackupSelection
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -208,6 +210,118 @@ class ScriptRefsBackupRobolectricTest {
             assertEquals(listOf(other.id), repo.getAutomationGrants().map { it.scriptId })
         } finally {
             withContext(Dispatchers.IO) { db.clearAllTables() }
+        }
+    }
+
+    /**
+     * A backup script whose name this phone already has, with a different command, is skipped and
+     * named in the restore message (the saved command wins); a new script still comes in.
+     */
+    @Test
+    fun aScriptNameWithADifferentCommandIsReportedOnRestore() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        val repo = AppRepository(db)
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val model = withContext(main) { AppViewModel(application) }
+            store.put("backup", model)
+            save(repo, "RefCheck", "old-command")
+
+            fun script(name: String, command: String) = JSONObject()
+                .put("name", name).put("command", command).put("category", "General")
+            val backup = JSONObject()
+                .put("format", "omniterm-backup").put("schema", 5)
+                .put("quickScripts", JSONArray().put(script("RefCheck", "new-command")).put(script("BrandNew", "fresh-command")))
+                .toString()
+            val selection = BackupSelection.NONE.copy(scripts = true)
+            val restored = CompletableDeferred<Pair<Boolean, String>>()
+            withContext(main) { model.restoreEncryptedBackup(backup, "", selection) { ok, message -> restored.complete(ok to message) } }
+            val (restoreOk, restoreMessage) = withTimeout(10_000) { restored.await() }
+            assertTrue(restoreMessage, restoreOk)
+            assertTrue(restoreMessage, "Skipped script \"RefCheck\"" in restoreMessage)
+
+            val scripts = repo.getAllScripts()
+            assertEquals("the saved command is unchanged", "old-command", scripts.single { it.name == "RefCheck" }.command)
+            assertEquals("fresh-command", scripts.single { it.name == "BrandNew" }.command)
+            waitWhileOnMain(main) { model.backupRestoreRunning }
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
+     * Deleting a script through the ViewModel cancels the open incidents' notifications (the
+     * repository cascade alone deletes their rows and leaves the notifications standing) and
+     * resolves their history, exactly as deleting the rule itself does.
+     */
+    @Test
+    fun deletingAScriptCancelsItsIncidentsNotifications() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        val repo = AppRepository(db)
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            shadowOf(application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+            val model = withContext(main) { AppViewModel(application) }
+            store.put("delete", model)
+            val check = save(repo, "Backups fresh", "test -n \"\$(find /srv/backup -mtime -1)\"")
+            repo.insertRule(
+                AlertRuleEntity(
+                    serverId = 0, metricName = HostChecks.SCRIPT_CHECK, thresholdValue = 0f, severity = "WARNING",
+                    triggerWindow = "0m", target = check.id.toString(),
+                ),
+            )
+            val rule = repo.getAllRules().single { it.metricName == HostChecks.SCRIPT_CHECK }
+            repo.insertAlert(
+                ActiveAlertEntity(
+                    ruleId = rule.id, serverId = 7, metricName = HostChecks.SCRIPT_CHECK, currentValue = 2f,
+                    thresholdValue = 0f, severity = "WARNING", triggeredTime = 1L,
+                ),
+            )
+            val manager = application.getSystemService(android.app.NotificationManager::class.java)
+            val notificationId = com.jetsetslow.omniterm.ui.alertNotificationId(rule.id, 7)
+            manager.notify(
+                notificationId,
+                androidx.core.app.NotificationCompat.Builder(application, "alerts")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle("Backups fresh")
+                    .setContentText("exit 2")
+                    .build(),
+            )
+            assertNotNull("the incident is showing", shadowOf(manager).getNotification(notificationId))
+
+            withContext(main) { model.deleteQuickScript(check) }
+            withTimeout(10_000) { while (repo.getAllScripts().any { it.id == check.id }) delay(50) }
+            delay(500)
+
+            assertNull("its notification goes with the delete", shadowOf(manager).getNotification(notificationId))
+            assertTrue(repo.getAllRules().none { it.metricName == HostChecks.SCRIPT_CHECK })
+            assertTrue(repo.getActiveAlerts().isEmpty())
+            assertTrue(
+                "the incident's history says resolved",
+                repo.getAlertHistory().any { it.metricName == HostChecks.SCRIPT_CHECK && it.status == "resolved" },
+            )
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
         }
     }
 

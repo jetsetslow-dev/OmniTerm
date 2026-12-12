@@ -98,38 +98,45 @@ class AlertRunbookRobolectricTest {
     @Test
     fun aRuleAndHostStartAtMostOnceEveryThirtyMinutes() = withLab { _ ->
         val scheduler = application.getSystemService(JobScheduler::class.java)
-        val now = 1_800_000_000_000L
-        assertEquals(AlertRunbooks.StartResult.STARTED, AlertRunbooks.start(application, repository, 7, nasId, now = now))
+        val elapsed = 1_000_000L
+        assertEquals(
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 7, nasId, scriptId = 42, elapsedNowMs = elapsed, bootCount = 5),
+        )
         val job = scheduler.getPendingJob(AlertRunbooks.jobId(7, nasId))!!
         assertEquals(7, job.extras.getInt("rule"))
         assertEquals(nasId, job.extras.getInt("server"))
+        assertEquals("the script is snapshotted into the job", 42, job.extras.getInt("script"))
         assertEquals(
             "a second incident soon after starts nothing",
             AlertRunbooks.StartResult.COOLDOWN,
-            AlertRunbooks.start(application, repository, 7, nasId, now = now + 29 * 60_000L),
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = elapsed + 29 * 60_000L, bootCount = 5),
         )
         assertEquals(
             "another host is its own",
             AlertRunbooks.StartResult.STARTED,
-            AlertRunbooks.start(application, repository, 7, nasId + 1, now = now + 60_000L),
+            AlertRunbooks.start(application, repository, 7, nasId + 1, elapsedNowMs = elapsed + 60_000L, bootCount = 5),
         )
         assertEquals(
             "after half an hour it may run again",
             AlertRunbooks.StartResult.STARTED,
-            AlertRunbooks.start(application, repository, 7, nasId, now = now + 31 * 60_000L),
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = elapsed + 31 * 60_000L, bootCount = 5),
         )
     }
 
     @Test
     fun theCooldownSurvivesProcessDeathAndRecreation() = withLab { _ ->
-        val now = 1_800_000_000_000L
+        val elapsed = 1_000_000L
         assertEquals(
             AlertRunbooks.StartResult.STARTED,
-            AlertRunbooks.start(application, repository, 7, nasId, now = now),
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = elapsed, bootCount = 5),
         )
         // The last start is in the settings, not only in this process's memory.
         val stored = repository.getSetting(AlertRunbooks.COOLDOWN_SETTING)
-        assertEquals(mapOf((7 to nasId) to now), AlertRunbooks.decodeCooldowns(stored ?: ""))
+        assertEquals(
+            mapOf((7 to nasId) to AlertRunbooks.CooldownStamp(elapsed, 5)),
+            AlertRunbooks.decodeCooldowns(stored ?: ""),
+        )
 
         // Process death forgets the in-memory map; a recreated model (a fresh repository
         // over the same database) must still read the persisted cooldown and refuse.
@@ -137,23 +144,117 @@ class AlertRunbookRobolectricTest {
         val recreated = AppRepository(AppDatabase.getDatabase(application))
         assertEquals(
             AlertRunbooks.StartResult.COOLDOWN,
-            AlertRunbooks.start(application, recreated, 7, nasId, now = now + 29 * 60_000L),
+            AlertRunbooks.start(application, recreated, 7, nasId, elapsedNowMs = elapsed + 29 * 60_000L, bootCount = 5),
         )
         assertEquals(
             AlertRunbooks.StartResult.STARTED,
-            AlertRunbooks.start(application, recreated, 7, nasId, now = now + 31 * 60_000L),
+            AlertRunbooks.start(application, recreated, 7, nasId, elapsedNowMs = elapsed + 31 * 60_000L, bootCount = 5),
         )
     }
 
     @Test
-    fun aSchedulingFailureIsReportedInsteadOfSwallowed() = withLab { _ ->
-        val now = 1_800_000_000_000L
-        AlertRunbooks.scheduleAttempt = { _, _, _ -> false }
+    fun theCooldownLapsesAcrossARebootAndOldWallClockEntriesAreExpired() = withLab { _ ->
+        // A start stamped in another boot cannot be compared with this boot's elapsed clock.
+        assertEquals(
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = 10_000_000L, bootCount = 5),
+        )
+        assertEquals(
+            "the next boot's small elapsed time is not inside the old boot's cooldown",
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = 60_000L, bootCount = 6),
+        )
+        // The pre-elapsed stored form (wall-clock starts) parse-fails as expired: only the new
+        // e<elapsed>b<boot> shape decodes.
+        assertEquals(
+            mapOf((7 to 2) to AlertRunbooks.CooldownStamp(5_000L, 3)),
+            AlertRunbooks.decodeCooldowns("7:1:1800000000000;7:2:e5000b3"),
+        )
+        repository.insertSetting(AlertRunbooks.COOLDOWN_SETTING, "7:$nasId:1800000000000")
+        AlertRunbooks.resetCooldowns()
+        assertEquals(
+            "a stored wall-clock start refuses nothing after upgrading",
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = 70_000L, bootCount = 6),
+        )
+    }
+
+    @Test
+    fun jobIdsNoLongerCollideWhereTheOld16BitOnesDid() = withLab { _ ->
+        // 31*1+1 and 31*2115+3 differed by exactly 65536: the old space gave these one job.
+        val first = AlertRunbooks.jobId(1, 1)
+        val second = AlertRunbooks.jobId(2115, 3)
+        assertTrue("distinct jobs for distinct rule+host pairs", first != second)
+        assertTrue("runbook jobs stay out of the automation/schedule ranges", first !in 0x4F4D0000..0x4F51FFFF && second !in 0x4F4D0000..0x4F51FFFF)
+        assertTrue("job ids are non-negative", first >= 0 && second >= 0)
+    }
+
+    @Test
+    fun aPersistFailureIsFailedAndLeavesNothingScheduledOrRecorded() = withLab { _ ->
+        val scheduler = application.getSystemService(JobScheduler::class.java)
+        val elapsed = 1_000_000L
+        AlertRunbooks.cooldownWriter = { _, _ -> throw IllegalStateException("disk full") }
         val by = application.getString(R.string.alert_runbook_by, HostChecks.FAILED_SERVICES, "nas")
         val notice = AlertRunbooks.FailureNotice(SCRIPT_NAME, by, RunNotify.ALWAYS)
         assertEquals(
             AlertRunbooks.StartResult.FAILED,
-            AlertRunbooks.start(application, repository, 7, nasId, failureNotice = notice, now = now),
+            AlertRunbooks.start(application, repository, 7, nasId, failureNotice = notice, elapsedNowMs = elapsed, bootCount = 5),
+        )
+        assertNull("the scheduled job is cancelled again", scheduler.getPendingJob(AlertRunbooks.jobId(7, nasId)))
+        val shown = shadowOf(application.getSystemService(NotificationManager::class.java)).allNotifications
+            .single { it.extras.getString(Notification.EXTRA_TITLE) == "Alert “${HostChecks.FAILED_SERVICES}” on nas could not run $SCRIPT_NAME" }
+        assertEquals(
+            "OmniTerm could not record the runbook start, so it did not run.",
+            shown.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+        // Nothing was recorded as started, so with the write working again the next incident starts.
+        AlertRunbooks.resetCooldowns()
+        assertEquals(
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = elapsed + 60_000L, bootCount = 5),
+        )
+    }
+
+    @Test
+    fun cancellingThePersistPropagatesInsteadOfReadingAsNoCooldown() = withLab { _ ->
+        AlertRunbooks.cooldownWriter = { _, _ -> throw kotlinx.coroutines.CancellationException("gone") }
+        var cancelled = false
+        try {
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = 1_000_000L, bootCount = 5)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            cancelled = true
+        }
+        assertTrue("a cancelled persist is cancellation, not a swallowed failure", cancelled)
+    }
+
+    @Test
+    fun theSnapshottedScriptRunsEvenWhenTheRuleNowNamesAnotherAndADeletedOneRefuses() = withLab { hosts ->
+        val snapshotted = script("systemctl restart snapshotted.service")
+        val current = script("systemctl restart current.service")
+        val rule = rule(current)
+        incident(rule)
+
+        val ran = AlertRunbookRunner(application, repository, hosts).run(rule, nasId, scriptId = snapshotted.id)!!
+        assertTrue(ran.succeeded)
+        assertTrue(hosts.commands.any { it.second == "systemctl restart snapshotted.service" })
+        assertTrue(hosts.commands.none { it.second == "systemctl restart current.service" })
+
+        hosts.commands.clear()
+        val refused = AlertRunbookRunner(application, repository, hosts).run(rule, nasId, scriptId = 999_999)!!
+        assertEquals("Pick a saved script", refused.error)
+        assertTrue("a deleted snapshotted script runs nothing", hosts.commands.isEmpty())
+        assertTrue(repository.fleetRunsFlow.first().size == 1)
+    }
+
+    @Test
+    fun aSchedulingFailureIsReportedInsteadOfSwallowed() = withLab { _ ->
+        val elapsed = 1_000_000L
+        AlertRunbooks.scheduleAttempt = { _, _, _, _ -> false }
+        val by = application.getString(R.string.alert_runbook_by, HostChecks.FAILED_SERVICES, "nas")
+        val notice = AlertRunbooks.FailureNotice(SCRIPT_NAME, by, RunNotify.ALWAYS)
+        assertEquals(
+            AlertRunbooks.StartResult.FAILED,
+            AlertRunbooks.start(application, repository, 7, nasId, failureNotice = notice, elapsedNowMs = elapsed, bootCount = 5),
         )
         // As with a runbook that was turned away, the run's notification says it did not run.
         val shown = shadowOf(application.getSystemService(NotificationManager::class.java)).allNotifications
@@ -166,7 +267,7 @@ class AlertRunbookRobolectricTest {
         AlertRunbooks.resetCooldowns()
         assertEquals(
             AlertRunbooks.StartResult.STARTED,
-            AlertRunbooks.start(application, repository, 7, nasId, failureNotice = notice, now = now + 60_000L),
+            AlertRunbooks.start(application, repository, 7, nasId, failureNotice = notice, elapsedNowMs = elapsed + 60_000L, bootCount = 5),
         )
     }
 

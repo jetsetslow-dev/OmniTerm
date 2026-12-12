@@ -31,7 +31,25 @@ class McpHttpServerTest {
     }
 
     @After
-    fun stop() = server.stop()
+    fun stop() = server.close()
+
+    @Test
+    fun aPortHeldByAnotherServerBindsOnceFreedAndServes() {
+        val other = McpHttpServer(tokenHash = { hash }, handler = { _, _ -> McpReply(200, """{"ok":true}""") })
+        try {
+            // The port is taken: binding fails, as McpService's listen retry sees it.
+            val failure = runCatching { other.start(port) }.exceptionOrNull()
+            assertThat(failure).isInstanceOf(java.net.BindException::class.java)
+            // Freed: the same server instance binds the port and answers, no restart of the
+            // process or a fresh server object needed (stop() closed only the old listener).
+            server.stop()
+            assertThat(other.start(port)).isEqualTo(port)
+            val answer = request()
+            assertThat(answer.status).isEqualTo(200)
+        } finally {
+            other.close()
+        }
+    }
 
     private data class Answer(val status: Int, val headers: Map<String, String>, val body: String)
 

@@ -115,13 +115,16 @@ class McpApprovalsRobolectricTest {
         val runs = mutableListOf<List<Int>>()
         private val host = ServerEntity(id = 1, name = "nas", host = "10.0.0.1", username = "u")
 
+        /** The saved script as the database now holds it; tests edit or delete it mid-wait. */
+        var scriptRow: QuickScriptEntity? =
+            QuickScriptEntity(id = 11, emoji = "", name = "Uptime", command = "uptime", color = "cyan")
+
         override suspend fun approve(request: McpApprovalRequest): Boolean =
             McpApprovals.ask(app, request, LONG_TIMEOUT_MS)
         override suspend fun exposedHosts(): List<ServerEntity> = listOf(host)
         override suspend fun currentTokenHash(): String? = tokenHash
         override suspend fun anyCommandAllowed(): Boolean = false
-        override suspend fun scripts(): List<QuickScriptEntity> =
-            listOf(QuickScriptEntity(id = 11, emoji = "", name = "Uptime", command = "uptime", color = "cyan"))
+        override suspend fun scripts(): List<QuickScriptEntity> = listOfNotNull(scriptRow)
         override suspend fun run(script: QuickScriptEntity, servers: List<ServerEntity>, values: Map<String, String>?, by: String): Automation.RunResult {
             runs += servers.map { it.id }
             return Automation.RunResult(servers.map { Automation.HostResult(it.id, it.name, 0, "ok") }, runKey = "run-1")
@@ -165,6 +168,32 @@ class McpApprovalsRobolectricTest {
         assertThat(ran.refused).isFalse()
         assertThat(ran.isError).isFalse()
         assertWithMessage("the same token lets the granted run execute").that(backend.runs.single()).containsExactly(1)
+        Unit
+    }
+
+    @Test
+    fun aScriptDeletedOrEditedWhileWaitingForApprovalNeverRuns() = runBlocking {
+        // Deleted during the wait: the approved preview is gone, so nothing runs.
+        val deleted = WaitingBackend()
+        val deleting = async { runUptime(deleted, tokenHash = null) }
+        awaitPending(1)
+        deleted.scriptRow = null
+        McpApprovals.answer(McpApprovals.pending.value.single().id, approved = true)
+        val deletedResult = withTimeout(5_000) { deleting.await() }
+        assertThat(deletedResult.refused).isTrue()
+        assertThat(deletedResult.text).contains("deleted while this run waited for approval")
+        assertThat(deleted.runs).isEmpty()
+
+        // Edited during the wait: a different command than the one previewed never runs either.
+        val edited = WaitingBackend()
+        val editing = async { runUptime(edited, tokenHash = null) }
+        awaitPending(1)
+        edited.scriptRow = edited.scriptRow!!.copy(command = "rm -rf /")
+        McpApprovals.answer(McpApprovals.pending.value.single().id, approved = true)
+        val editedResult = withTimeout(5_000) { editing.await() }
+        assertThat(editedResult.refused).isTrue()
+        assertThat(editedResult.text).contains("changed while this run waited for approval")
+        assertThat(edited.runs).isEmpty()
         Unit
     }
 

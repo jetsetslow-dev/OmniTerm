@@ -85,15 +85,36 @@ class AppMcpBackend(
     override fun dangerHits(command: String): List<String> = commandDangerHits(command)
 
     override suspend fun run(script: QuickScriptEntity, servers: List<ServerEntity>, values: Map<String, String>?, by: String): Automation.RunResult {
+        // Defense in depth behind the tools' post-approval re-checks: a saved script deleted or
+        // edited since the approval preview refuses the whole run here too (the row is re-read
+        // by id, never trusted from the caller's copy — as AutomationRunner.runGrant re-reads).
+        val scriptToRun = if (script.id > 0) {
+            val current = repository.getAllScripts().find { it.id == script.id }
+            if (current == null || current.command != script.command) {
+                return Automation.RunResult(emptyList(), context.getString(R.string.mcp_script_changed_while_waiting))
+            }
+            current
+        } else {
+            script
+        }
         // Defense in depth behind the tools' post-approval re-check: a host no longer shared with
-        // assistants is left out here too, each saying so in the run and its history.
+        // assistants is left out here too, each saying so in the run and its history. That is
+        // re-evaluated per host while the run goes (shouldContinue below), not only once here:
+        // unsharing a host after the first host ran keeps its command from ever being sent.
         val sharedIds = config().hostIds
         val (scoped, unshared) = servers.partition { it.id in sharedIds }
         val (inFleet, fleetSkipped) = AutomationRunner.inFleetOnly(context, scoped)
+        val notSharedNote = context.getString(R.string.mcp_run_skipped_not_shared)
         val skipped = fleetSkipped + unshared.map {
-            Automation.HostResult(it.id, it.name, exit = null, output = "", note = context.getString(R.string.mcp_run_skipped_not_shared), skipped = true)
+            Automation.HostResult(it.id, it.name, exit = null, output = "", note = notSharedNote, skipped = true)
+        }
+        val shouldContinue: suspend (ServerEntity) -> String? = { srv ->
+            if (srv.id in config().hostIds) null else notSharedNote
         }
         return AutomationRunner(context, repository, transport, runTimeoutMs = McpSettings.RUN_TIMEOUT_MS)
-            .runScript(script, inFleet, values, FleetRunHistory.SOURCE_MCP, config().notify, by, skipped = skipped)
+            .runScript(
+                scriptToRun, inFleet, values, FleetRunHistory.SOURCE_MCP, config().notify, by,
+                skipped = skipped, shouldContinue = shouldContinue,
+            )
     }
 }

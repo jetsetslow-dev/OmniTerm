@@ -349,6 +349,94 @@ class HostCheckAlertsRobolectricTest {
     }
 
     /**
+     * A Script Check probe that finishes after its script was deleted opens nothing: the delete
+     * (which now takes the alert lock and collects the doomed rules before its cascade) wins the
+     * race, and the probe's reading is dropped when it re-reads its rule under the same lock.
+     * The probe answers only once the gate opens, by which time the script, its rule and any
+     * incident are gone.
+     */
+    @Test
+    fun probeCompletingAfterScriptDeletionCreatesNoIncident() {
+        val gate = CountDownLatch(1)
+        val host = AnsweringHost(scriptGate = gate)
+        withModel(host) { repository, model, hostId ->
+            try {
+                val application = ApplicationProvider.getApplicationContext<Application>()
+                shadowOf(application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+                val scriptId = saveScript(repository, "Backups fresh", "check-backups one")
+                withContext(main) {
+                    model.addAlertRule(hostId, HostChecks.SCRIPT_CHECK, "/", 0f, "WARNING", "0m", target = scriptId.toString())
+                }
+                withTimeout(15_000) {
+                    while (host.scriptStarted.count > 0) {
+                        withContext(main) { model.refreshServer(hostId) }
+                        delay(200)
+                    }
+                }
+                val ruleId = repository.getAllRules().single().id
+                val script = repository.getAllScripts().single { it.id == scriptId }
+                withContext(main) { model.deleteQuickScript(script) }
+                withTimeout(15_000) {
+                    while (repository.getAllScripts().any { it.id == scriptId }) delay(50)
+                }
+                assertTrue("its script check went with it", repository.getAllRules().none { it.id == ruleId })
+
+                gate.countDown()
+                val raised = withTimeoutOrNull(5_000) {
+                    while (repository.getActiveAlerts().none { it.serverId == hostId }) delay(50)
+                }
+                assertNull("no incident for the deleted script's rule", raised)
+                assertTrue(repository.getActiveAlerts().isEmpty())
+                val manager = application.getSystemService(NotificationManager::class.java)
+                assertNull(
+                    "nor a notification",
+                    shadowOf(manager).getNotification(alertNotificationId(ruleId, hostId)),
+                )
+            } finally {
+                gate.countDown()
+            }
+        }
+    }
+
+    /**
+     * Backgrounding the app pauses host checks between checks: a round already running finishes
+     * the check in flight (its exec cannot be un-sent), but the next check in the round never
+     * reaches the host while probing is stopped.
+     */
+    @Test
+    fun stoppingPausesHostChecksBetweenChecks() {
+        val gate = CountDownLatch(1)
+        val host = AnsweringHost(scriptGate = gate)
+        withModel(host) { repository, model, hostId ->
+            try {
+                val first = saveScript(repository, "First check", "check-backups one")
+                val second = saveScript(repository, "Second check", "check-backups two")
+                withContext(main) {
+                    model.addAlertRule(hostId, HostChecks.SCRIPT_CHECK, "/", 0f, "WARNING", "0m", target = first.toString())
+                    model.addAlertRule(hostId, HostChecks.SCRIPT_CHECK, "/", 0f, "WARNING", "0m", target = second.toString())
+                }
+                withTimeout(15_000) {
+                    while (host.scriptStarted.count > 0) {
+                        withContext(main) { model.refreshServer(hostId) }
+                        delay(200)
+                    }
+                }
+                model.setTelemetryProbingStopped(true)
+                gate.countDown()
+                delay(4_000)
+                assertEquals("only the check in flight ran", 1, host.scriptRuns.get())
+                assertTrue(
+                    "the next check in the round never reached the host",
+                    host.commands.none { "check-backups two" in it },
+                )
+            } finally {
+                gate.countDown()
+                model.setTelemetryProbingStopped(false)
+            }
+        }
+    }
+
+    /**
      * A forwarded alert whose first delivery fails with a server error is retried from the
      * settings as they stand when the retry comes: switching forwarding off in between stops it.
      */
@@ -614,11 +702,15 @@ class HostCheckAlertsRobolectricTest {
      * exit 2. It keeps every command it was sent. Given [probeGate], the host-check probe answers
      * only once the gate opens.
      */
-    private class AnsweringHost(private val probeGate: CountDownLatch? = null) : FakeTransport() {
+    private class AnsweringHost(
+        private val probeGate: CountDownLatch? = null,
+        private val scriptGate: CountDownLatch? = null,
+    ) : FakeTransport() {
         val probeRuns = AtomicInteger()
         val probeStarted = CountDownLatch(1)
         val metricsRuns = AtomicInteger()
         val scriptRuns = AtomicInteger()
+        val scriptStarted = CountDownLatch(1)
         val commands = ConcurrentLinkedQueue<String>()
         val backupInputs = ConcurrentLinkedQueue<String>()
         val registryChecks = AtomicInteger()
@@ -643,6 +735,8 @@ class HostCheckAlertsRobolectricTest {
                 }
                 "check-backups" in command -> {
                     scriptRuns.incrementAndGet()
+                    scriptStarted.countDown()
+                    scriptGate?.await(10, TimeUnit.SECONDS)
                     "SSH Error: command failed (2): nas is 3 days old"
                 }
                 "echo '@FAILED'" in command -> {

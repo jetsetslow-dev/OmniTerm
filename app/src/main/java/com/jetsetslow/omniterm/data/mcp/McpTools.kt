@@ -226,7 +226,10 @@ class McpTools(private val backend: McpBackend) {
         known.firstOrNull { it.default.isEmpty() && values[it.name].isNullOrEmpty() }?.let {
             throw McpToolError("${script.name} needs a value for ${it.name}")
         }
-        execute(script, hostsFor(args), values, caller, script.name, shown = ScriptParams.preview(script.command, values), requiresAnyCommand = false)
+        execute(
+            script, hostsFor(args), values, caller, script.name,
+            shown = ScriptParams.preview(script.command, values), requiresAnyCommand = false, savedScriptId = script.id,
+        )
     }
 
     private val runCommand = McpTool(
@@ -261,6 +264,7 @@ class McpTools(private val backend: McpBackend) {
         action: String,
         shown: String,
         requiresAnyCommand: Boolean,
+        savedScriptId: Int? = null,
     ): McpToolResult {
         val approved = backend.approve(
             McpApprovalRequest(caller.clientName, action, hosts.map { it.name }, shown, backend.dangerHits(shown)),
@@ -287,7 +291,21 @@ class McpTools(private val backend: McpBackend) {
                     "${if (dropped.size == 1) "is" else "are"} no longer shared with AI assistants",
             )
         }
-        val result = backend.run(script, stillShared, values, caller.clientName)
+        // The approval preview showed this saved script's command; the wait for the answer can
+        // outlast an edit or a delete on the phone, so the row is re-read by id now and only
+        // the exact command that was approved may run. A typed command (no saved id) was shown
+        // verbatim and needs no re-read.
+        val scriptToRun = if (savedScriptId != null) {
+            val current = backend.scripts().find { it.id == savedScriptId }
+                ?: throw McpToolError("The saved script was deleted while this run waited for approval, so nothing ran")
+            if (current.command != script.command) {
+                throw McpToolError("The saved script changed while this run waited for approval, so nothing ran")
+            }
+            current
+        } else {
+            script
+        }
+        val result = backend.run(scriptToRun, stillShared, values, caller.clientName)
         result.error?.let { throw McpToolError(it) }
         val droppedNote = dropped.takeIf { it.isNotEmpty() }?.let {
             "Not run (no longer shared with AI assistants): ${it.joinToString(", ") { srv -> srv.name }}"

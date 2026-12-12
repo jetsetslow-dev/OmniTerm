@@ -4639,7 +4639,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
 
                 val currentServers = repository.getAllServers()
-                if (currentServers.isEmpty()) { startDeviceChecks(); delay(deviceCheckIntervalMs()); continue }
+                if (currentServers.isEmpty()) { startDeviceChecks(); sleepUntilProbingStopsFlips(deviceCheckIntervalMs()); continue }
 
                 // Backgrounded: no SSH probes and no stored samples, but the phone-side due
                 // checks (endpoint and device rounds) keep their own pace — they are due-gated
@@ -4650,7 +4650,10 @@ class AppViewModel @JvmOverloads constructor(
                 if (telemetryProbingStopped.value) {
                     startEndpointChecks()
                     startDeviceChecks()
-                    withTimeoutOrNull(telemetryIntervalMs.coerceAtLeast(1_000L)) {
+                    // Sleep until the next due phone-side check (or one interval, when nothing
+                    // is scheduled): offering rounds every interval while stopped re-read the
+                    // rules each time for nothing, since the rounds themselves are due-gated.
+                    withTimeoutOrNull(nextStoppedSleepMs()) {
                         telemetryProbingStopped.first { !it }
                     }
                     continue
@@ -4685,7 +4688,7 @@ class AppViewModel @JvmOverloads constructor(
                 // written fresh status/metrics before the widget re-reads the DB.
                 refreshHomeWidgets(delayMs = 10_000)
 
-                delay(telemetryIntervalMs)
+                sleepUntilProbingStopsFlips(telemetryIntervalMs)
             }
         }
     }
@@ -4700,8 +4703,22 @@ class AppViewModel @JvmOverloads constructor(
      *  instead of a misleading Offline. */
     val probedServerIds = androidx.compose.runtime.mutableStateMapOf<Int, Boolean>()
 
-    private suspend fun probeServer(srv: ServerEntity) {
+    /**
+     * Probes [srv] and records its sample. An automatic probe (the poll loop and the paths that
+     * re-check on the user's behalf) is gated here, at the probe itself, on the host's current
+     * stored auto-refresh choice: a host turned off after this probe was launched — or whose
+     * caller's copy is stale — is not reached and stores no sample. A manual probe ([refreshServer],
+     * the per-host Retry and pull) passes [manual] and reaches the host even while its auto
+     * refresh is off; what it finds still raises no alert ([evaluateAlertRules] re-reads the
+     * choice under the alert lock). The sample is gated again in [recordTelemetrySample], because
+     * an automatic probe already in flight when the choice flips must not land its reading either.
+     */
+    private suspend fun probeServer(srv: ServerEntity, manual: Boolean = false) {
         telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
+            if (!manual) {
+                val current = repository.getServerById(srv.id) ?: return@withLock
+                if (!current.autoRefresh) return@withLock
+            }
             var completed = false
             val revisionAtStart = sshRevision(srv.id)
             try {
@@ -4718,7 +4735,7 @@ class AppViewModel @JvmOverloads constructor(
                 telemetryProbeLimiter.withPermit {
                     if (directRtt >= 0) {
                         noteTunnelDown(srv.id, null)
-                        probeServerInner(srv, directRtt)
+                        probeServerInner(srv, directRtt, manual = manual)
                     } else {
                         // A direct probe can be invalid (proxy/jump host) or simply produce a false
                         // negative on a multi-address/filtered network. Try the real configured SSH
@@ -4746,7 +4763,7 @@ class AppViewModel @JvmOverloads constructor(
                             }
                         } else {
                             noteTunnelDown(srv.id, null)
-                            probeServerInner(srv, sshRtt, osProbe)
+                            probeServerInner(srv, sshRtt, osProbe, manual = manual)
                         }
                     }
                 }
@@ -4806,7 +4823,15 @@ class AppViewModel @JvmOverloads constructor(
     fun offlineLabel(serverId: Int): String =
         if (serverId in tunnelDownReasons) getApplication<Application>().getString(R.string.offline_tunnel_down) else "Offline"
 
-    private suspend fun probeServerInner(srv: ServerEntity, rtt: Int, preloadedOsProbe: String? = null) {
+    private suspend fun probeServerInner(srv: ServerEntity, rtt: Int, preloadedOsProbe: String? = null, manual: Boolean = false) {
+        // An automatic probe that was in flight when its host's auto refresh was turned off (or
+        // the app was backgrounded, which stops automatic probing) reaches no further: the choice
+        // is re-read here, not trusted from the copy the probe started with, and the sample gate
+        // in recordTelemetrySample drops the reading even if this check races the flip.
+        if (!manual) {
+            val current = repository.getServerById(srv.id) ?: return
+            if (!current.autoRefresh || telemetryProbingStopped.value) return
+        }
         // Capture the selected host once: the live `selectedServerId` can change on the main thread
         // while this IO poll is in flight, and we must not attribute this host's metrics to whatever
         // host happens to be selected when the (slow) probe finally completes.
@@ -5324,12 +5349,16 @@ class AppViewModel @JvmOverloads constructor(
                     val scriptName = repository.getAllScripts().find { it.id == r.runbookScriptId }?.name ?: r.metricName
                     AlertRunbooks.start(
                         getApplication(), repository, r.id, subject.id,
+                        // The script this incident's rule names right now, snapshotted into the
+                        // job: editing the rule before the job runs must not swap the script, and
+                        // deleting it must refuse instead of running another. The cooldown is
+                        // elapsed-and-boot based inside AlertRunbooks, so no clock is passed here.
+                        scriptId = r.runbookScriptId,
                         failureNotice = AlertRunbooks.FailureNotice(
                             scriptName = scriptName,
                             by = getApplication<android.app.Application>().getString(R.string.alert_runbook_by, r.metricName, subject.name),
                             policy = RunNotify.of(r.runbookNotify),
                         ),
-                        now = now,
                     )
                 }
                 forwardAlertOpened(r, subject, currentValue ?: 0f, now, notificationTarget, notificationText)
@@ -5506,7 +5535,39 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * How long the stopped telemetry loop sleeps before offering the phone-side rounds again:
+     * until the earliest due endpoint/device check, capped at one telemetry interval (and at
+     * least a second, so a due time in the past cannot spin the loop). The rounds are due-gated
+     * themselves; this only stops the loop waking each interval to offer them.
+     */
+    /**
+     * Sleeps up to [ms] like `delay(ms)`, but wakes at once when [telemetryProbingStopped] flips
+     * either way. A plain delay captures the interval at entry (the 15 s default, if the loop's
+     * first cycle beats the settings load), and a stop/start flip inside that sleep was only
+     * noticed when it expired — resume then waited out the remainder (measured ~8.5 s in the
+     * full test suite, where the settings load reliably loses that race). Waking on the flip
+     * sends the loop back to its top, where the stopped branch (or the probes) take over.
+     */
+    private suspend fun sleepUntilProbingStopsFlips(ms: Long) {
+        val wasStopped = telemetryProbingStopped.value
+        withTimeoutOrNull(ms) {
+            telemetryProbingStopped.first { it != wasStopped }
+        }
+    }
+
+    private fun nextStoppedSleepMs(): Long {
+        val interval = telemetryIntervalMs.coerceAtLeast(1_000L)
+        val nextDue = (endpointChecksDueAt.values + deviceChecksDueAt.values).minOrNull() ?: return interval
+        return (nextDue - System.currentTimeMillis()).coerceIn(1_000L, interval)
+    }
+
     private suspend fun runHostChecks(srv: ServerEntity, disks: List<DiskUsage>) {
+        // Paused with automatic probing: a LatestRun round queued before the app was
+        // backgrounded does no SSH work while stopped (its due time is left untouched, so the
+        // first sample after resume checks at once), and a round the stop catches mid-way
+        // pauses between checks below rather than running on to the end.
+        if (telemetryProbingStopped.value) return
         // Due again before the rules are read: a rule added meanwhile clears this, so the run
         // queued behind this one checks it now rather than a minute later.
         val dueAt = System.currentTimeMillis() + hostCheckIntervalMs()
@@ -7919,24 +7980,126 @@ class AppViewModel @JvmOverloads constructor(
 
     fun deleteQuickScript(script: QuickScriptEntity) {
         safeScope.launch {
-            repository.deleteScript(script)
+            alertStateMutex.withLock { deleteScriptLocked(script) }
         }
     }
 
     /**
-     * Replace the seeded preset scripts for one preset family with a pristine copy of [presets].
-     *
-     * Identity is the row's [QuickScriptEntity.presetKey], so a preset the user renamed or edited is
-     * still recognised as ours: enabling deletes every previously seeded row and re-inserts the
-     * defaults (an OFF→ON cycle is the documented "reset to defaults" gesture), while user-created
-     * scripts — which carry a null presetKey — are never touched.
+     * Deletes [script] and its alert-side footprint, with [alertStateMutex] held (every caller
+     * takes it). The repository cascade deletes the Script Check rules that ran [script] and
+     * their open incidents in its own transaction, but it cannot cancel their notifications or
+     * forget their breach windows — and without the mutex, a sample being applied concurrently
+     * (metric samples carry snapshot rule objects) could reopen an incident for a rule that is
+     * going, or post its notification after the delete. So the doomed rules and their incidents
+     * are collected first, their history is resolved exactly as [closeAlertsForRule] does, and
+     * after the cascade commits each incident's notification is cleared and each rule's breach
+     * window forgotten. The preset reseed/remove paths delete through this same helper under
+     * the same lock, so a genuine delete and a preset swap are equally race-safe.
      */
-    private suspend fun reseedPresetScripts(presets: List<QuickScriptEntity>) {
+    private suspend fun deleteScriptLocked(script: QuickScriptEntity, keepGrants: Boolean = false) {
+        val doomedRuleIds = repository.getAllRules()
+            .filter { it.metricName == HostChecks.SCRIPT_CHECK && ScriptChecks.scriptId(it) == script.id }
+            .map { it.id }
+        val doomedAlerts = repository.getActiveAlerts().filter { it.ruleId in doomedRuleIds }
+        doomedAlerts.forEach { recordAlertHistory(it, "resolved") }
+        if (keepGrants) repository.deleteScriptKeepingGrants(script) else repository.deleteScript(script)
+        doomedAlerts.forEach { clearAlertNotification(it.ruleId, it.serverId) }
+        doomedRuleIds.forEach { ruleId ->
+            alertBreachTracker.forgetRule(ruleId)
+            resetEndpointChecks(ruleId)
+        }
+        // The schedules that ran it are switched off by the cascade; their waiting jobs go too,
+        // or Android would still fire them (the runner then refuses and says so, every time).
+        repository.fleetSchedules().filter { it.scriptId == script.id }
+            .forEach { FleetSchedules.cancel(getApplication(), it.id) }
+    }
+
+    /** Where a removed preset script's dependents were, so turning presets back on puts them back: its row id, its tokens, its schedules, and which of those were on. */
+    private data class PresetTombstone(
+        val scriptId: Int,
+        val grantIds: List<Int>,
+        val scheduleIds: List<Int>,
+        val enabledScheduleIds: List<Int>,
+    )
+
+    private fun encodePresetTombstones(tombstones: Map<String, PresetTombstone>): String =
+        tombstones.entries.joinToString("\n") { (key, saved) ->
+            listOf(key, saved.scriptId, saved.grantIds.joinToString(","), saved.scheduleIds.joinToString(","), saved.enabledScheduleIds.joinToString(","))
+                .joinToString("|")
+        }
+
+    private fun decodePresetTombstones(raw: String?): Map<String, PresetTombstone> = raw.orEmpty()
+        .lineSequence()
+        .mapNotNull { line ->
+            val parts = line.split("|")
+            val key = parts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val scriptId = parts.getOrNull(1)?.toIntOrNull() ?: return@mapNotNull null
+            fun ids(index: Int) = parts.getOrNull(index).orEmpty().split(",").mapNotNull { it.toIntOrNull() }
+            key to PresetTombstone(scriptId, ids(2), ids(3), ids(4))
+        }
+        .toMap()
+
+    /** How many tokens and schedules use one preset family's scripts: what its OFF takes out (dormant, ready to restore). */
+    suspend fun fleetPresetOffCounts(): Pair<Int, Int> = presetOffCounts(builtInFleetPresets)
+
+    /** [fleetPresetOffCounts] for the homelab presets. */
+    suspend fun homelabPresetOffCounts(): Pair<Int, Int> = presetOffCounts(homelabPresetScripts)
+
+    private suspend fun presetOffCounts(presets: List<QuickScriptEntity>): Pair<Int, Int> {
         val keys = presets.mapNotNull { it.presetKey }.toSet()
-        repository.getAllScripts()
-            .filter { it.presetKey in keys }
-            .forEach { repository.deleteScript(it) }
-        for (preset in presets) repository.insertScript(preset)
+        val ids = repository.getAllScripts().filter { it.presetKey in keys }.map { it.id }.toSet()
+        if (ids.isEmpty()) return 0 to 0
+        val tokens = repository.getAutomationGrants().count { it.scriptId in ids }
+        val schedules = repository.fleetSchedules().count { it.scriptId in ids }
+        return tokens to schedules
+    }
+
+    /**
+     * Replace the seeded preset scripts for one preset family with a pristine copy of [presets],
+     * under the row ids they already have where they have one — so tokens and schedules pointing
+     * at a preset survive the reset instead of the old delete-and-reinsert having revoked and
+     * switched off everything a built-in script ever had (an OFF→ON cycle is the documented
+     * "reset to defaults" gesture). A preset OFF removed its row: where its old id is still free
+     * the script comes back under it, and where another script took the id in between, the
+     * tombstone's own tokens and schedules are re-pointed at the fresh row. User-created scripts
+     * — which carry a null presetKey — are never touched, and a taken id is never replaced.
+     * Returns the schedules to switch back on and re-arm (the caller does that outside the
+     * transaction this runs in).
+     */
+    private suspend fun reseedPresetScripts(presets: List<QuickScriptEntity>, tombstoneKey: String): List<Int> {
+        val keys = presets.mapNotNull { it.presetKey }.toSet()
+        val byKey = repository.getAllScripts().filter { it.presetKey in keys }.groupBy { it.presetKey!! }
+        val tombstones = decodePresetTombstones(repository.getSetting(tombstoneKey))
+        val rearm = mutableListOf<Int>()
+        for (preset in presets) {
+            val key = preset.presetKey ?: continue
+            val sameKey = byKey[key].orEmpty().sortedBy { it.id }
+            if (sameKey.isNotEmpty()) {
+                repository.insertScript(preset.copy(id = sameKey.first().id))
+                sameKey.drop(1).forEach { deleteScriptLocked(it) }
+                continue
+            }
+            val saved = tombstones[key]
+            val idTaken = saved != null && repository.getAllScripts().any { it.id == saved.scriptId }
+            if (saved != null && !idTaken) {
+                repository.insertScript(preset.copy(id = saved.scriptId))
+                rearm += saved.enabledScheduleIds
+            } else {
+                repository.insertScript(preset)
+                if (saved != null) {
+                    val newId = repository.getAllScripts().firstOrNull { it.presetKey == key }?.id
+                    if (newId != null) {
+                        saved.grantIds.forEach { repository.setAutomationGrantScript(it, newId) }
+                        saved.scheduleIds.forEach { scheduleId ->
+                            repository.fleetSchedule(scheduleId)?.let { repository.saveFleetSchedule(it.copy(scriptId = newId)) }
+                        }
+                        rearm += saved.enabledScheduleIds
+                    }
+                }
+            }
+        }
+        repository.deleteSetting(tombstoneKey)
+        return rearm
     }
 
     /**
@@ -7952,21 +8115,52 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Remove the seeded rows for one preset family, keeping the user's own scripts. */
-    private suspend fun removePresetScripts(presets: List<QuickScriptEntity>) {
+    /**
+     * Remove the seeded rows for one preset family, keeping the user's own scripts — and, dormant,
+     * the tokens and schedules that used the presets ([PresetTombstone] remembers where they were,
+     * so ON restores them). Their script-check rules and runbook offers go with the rows, as a
+     * genuine delete's do; a token that runs meanwhile is refused for the missing script.
+     */
+    private suspend fun removePresetScripts(presets: List<QuickScriptEntity>, tombstoneKey: String) {
         val keys = presets.mapNotNull { it.presetKey }.toSet()
-        repository.getAllScripts()
-            .filter { it.presetKey in keys }
-            .forEach { repository.deleteScript(it) }
+        val rows = repository.getAllScripts().filter { it.presetKey in keys }
+        val grants = repository.getAutomationGrants()
+        val schedules = repository.fleetSchedules()
+        val tombstones = rows.mapNotNull { row ->
+            val key = row.presetKey ?: return@mapNotNull null
+            val its = schedules.filter { it.scriptId == row.id }
+            key to PresetTombstone(
+                scriptId = row.id,
+                grantIds = grants.filter { it.scriptId == row.id }.map { it.id },
+                scheduleIds = its.map { it.id },
+                enabledScheduleIds = its.filter { it.enabled }.map { it.id },
+            )
+        }.toMap()
+        repository.insertSetting(tombstoneKey, encodePresetTombstones(tombstones))
+        rows.forEach { deleteScriptLocked(it, keepGrants = true) }
     }
 
     fun toggleFleetPresets(enabled: Boolean) {
         fleetPresetsEnabled = enabled
         safeScope.launch {
-            repository.inTransaction {
-                repository.insertSetting("fleet_presets", enabled.toString())
-                if (enabled) reseedPresetScripts(builtInFleetPresets)
-                else removePresetScripts(builtInFleetPresets)
+            // The alert lock is taken outside the transaction (mutex, then database, as alert
+            // evaluation takes it): preset deletes go through deleteScriptLocked, whose
+            // notification and breach-window cleanup must not race a sample being applied.
+            var rearm = emptyList<Int>()
+            alertStateMutex.withLock {
+                rearm = repository.inTransaction {
+                    repository.insertSetting("fleet_presets", enabled.toString())
+                    if (enabled) reseedPresetScripts(builtInFleetPresets, FLEET_PRESET_TOMBSTONES)
+                    else {
+                        removePresetScripts(builtInFleetPresets, FLEET_PRESET_TOMBSTONES)
+                        emptyList()
+                    }
+                }
+            }
+            // Schedules OFF switched off and ON brought back: on again, with their next run armed.
+            rearm.forEach { scheduleId ->
+                repository.setFleetScheduleEnabled(scheduleId, true)
+                FleetSchedules.apply(getApplication(), repository, scheduleId)
             }
         }
     }
@@ -22472,8 +22666,15 @@ class AppViewModel @JvmOverloads constructor(
                             val threshold = o.optDouble("thresholdValue", 0.0).toFloat()
                             // A window that does not parse would read as "now"; clamp it to the
                             // editor's minimum instead, as triggerWindowMs does when reading it.
-                            val window = o.optString("triggerWindow", "5m")
-                                .takeIf { triggerWindowMinutes(it)?.let { minutes -> minutes >= 0 } == true } ?: "2m"
+                            // One that parses but is absurd (a corrupt or hostile backup naming
+                            // a centuries-long window, which would never fire) is clamped to a
+                            // sane maximum of 30 days ([MAX_TRIGGER_WINDOW_MINUTES]).
+                            val windowMinutes = triggerWindowMinutes(o.optString("triggerWindow", "5m"))
+                            val window = if (windowMinutes == null || windowMinutes < 0) {
+                                "2m"
+                            } else {
+                                "${windowMinutes.coerceAtMost(MAX_TRIGGER_WINDOW_MINUTES)}m"
+                            }
                             val metric = o.optString("metricName")
                             val target = if (metric == HostChecks.SCRIPT_CHECK) {
                                 restoredScriptId(o.optJSONObject("targetScript"))?.toString().orEmpty()

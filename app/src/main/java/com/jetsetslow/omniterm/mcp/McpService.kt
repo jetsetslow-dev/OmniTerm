@@ -38,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -96,6 +97,8 @@ class McpService : Service() {
         /** The tunnel's id in [SshTunnelManager]: negative, so no saved port forward can share it. */
         const val TUNNEL_ID = -47_821
         private const val TUNNEL_RETRY_MS = 30_000L
+        private const val LISTEN_RETRY_MIN_MS = 1_000L
+        private const val LISTEN_RETRY_MAX_MS = 30_000L
         /** At most one refused request is recorded per this, so a flood cannot churn the record. */
         private const val REFUSED_RECORD_GAP_MS = 5_000L
 
@@ -118,6 +121,10 @@ class McpService : Service() {
     private var server: McpHttpServer? = null
     private var watching: Job? = null
     private var tunnelJob: Job? = null
+    private var listenRetryJob: Job? = null
+
+    /** Whether the last bind failed (port in use); the retry loop below keeps trying. */
+    @Volatile private var listenFailed = false
     @Volatile private var lastRefusedRecord = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -145,7 +152,6 @@ class McpService : Service() {
     /** Follows the settings: a new token or host list applies at once, a new port or tunnel restarts. */
     private fun watchSettings(): Job = scope.launch {
         var applied: McpConfig? = null
-        var listenFailed = false
         repository.settingsFlow
             .map { rows -> McpConfig.from(rows.associate { it.key to it.value }) }
             .distinctUntilChanged()
@@ -157,15 +163,38 @@ class McpService : Service() {
                 }
                 val previous = applied
                 applied = next
-                // A failed bind (the port was in use) is retried on the next settings change, when
-                // the port may have freed, instead of waiting for a port change or a restart.
+                // A failed bind (the port was in use) is retried on a backoff loop below (and on
+                // the next settings change), when the port may have freed, instead of waiting
+                // for a port change or a restart: distinctUntilChanged alone meant a freed port
+                // was never retried while the settings stood still.
                 if (previous == null || next.port != previous.port || listenFailed) listenFailed = !listen(next)
+                if (listenFailed) scheduleListenRetry()
                 if (previous == null || next.port != previous.port ||
                     next.tunnelHostId != previous.tunnelHostId || next.tunnelPort != previous.tunnelPort
                 ) {
                     keepTunnel(next)
                 }
             }
+    }
+
+    /**
+     * Retries a failed bind with exponential backoff (1s doubling to 30s) while the server is
+     * enabled, so a port freed by whatever held it is picked up without any settings change.
+     * Stops when a bind succeeds, when the settings turn the server off (the collector then
+     * stops the service), or with the service scope. One loop at a time, however often the
+     * collector notices the failure.
+     */
+    private fun scheduleListenRetry() {
+        if (listenRetryJob?.isActive == true) return
+        listenRetryJob = scope.launch {
+            var backoffMs = LISTEN_RETRY_MIN_MS
+            while (isActive && listenFailed) {
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(LISTEN_RETRY_MAX_MS)
+                if (!config.enabled) break
+                listenFailed = !listen(config)
+            }
+        }
     }
 
     /** Listens on [next]'s port; true when it bound, false when the port stayed in use. */
@@ -318,7 +347,9 @@ class McpService : Service() {
 
     override fun onDestroy() {
         McpApprovals.denyAll()
-        server?.stop()
+        listenRetryJob?.cancel()
+        listenRetryJob = null
+        server?.close()
         server = null
         SshTunnelManager.stop(TUNNEL_ID)
         scope.cancel()

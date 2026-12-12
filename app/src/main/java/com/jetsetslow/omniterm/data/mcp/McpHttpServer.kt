@@ -35,9 +35,10 @@ class McpHttpServer(
     private val onRefused: (status: Int) -> Unit = {},
     private val onError: (Throwable) -> Unit = {},
 ) {
-    private val scope = CrashGuard.scope("MCP server connections", Dispatchers.IO)
+    private var scope = CrashGuard.scope("MCP server connections", Dispatchers.IO)
     private val slots = Semaphore(MAX_CONNECTIONS)
     @Volatile private var socket: ServerSocket? = null
+    @Volatile private var acceptThread: Thread? = null
 
     /** The port it listens on, or null when it is stopped. */
     val port: Int? get() = socket?.takeUnless { it.isClosed }?.localPort
@@ -45,17 +46,50 @@ class McpHttpServer(
     /** Starts listening on 127.0.0.1:[port] (0 picks a free one) and returns the port. */
     fun start(port: Int): Int {
         socket?.takeUnless { it.isClosed }?.let { return it.localPort }
+        // A scope cancelled by close() is replaced, so the same instance can listen again.
+        if (scope.coroutineContext[kotlinx.coroutines.Job]?.isActive != true) {
+            scope = CrashGuard.scope("MCP server connections", Dispatchers.IO)
+        }
         val server = ServerSocket()
         server.reuseAddress = true
-        server.bind(InetSocketAddress(LOOPBACK, port), BACKLOG)
+        try {
+            server.bind(InetSocketAddress(LOOPBACK, port), BACKLOG)
+        } catch (failure: Throwable) {
+            // A failed bind (port in use) must not leak the socket: the caller's retry loop
+            // would otherwise accumulate one open fd per attempt until GC notices.
+            runCatching { server.close() }
+            throw failure
+        }
         socket = server
-        Thread({ accept(server) }, "omniterm-mcp-accept").apply { isDaemon = true }.start()
+        acceptThread = Thread({ accept(server) }, "omniterm-mcp-accept").apply { isDaemon = true }
+        acceptThread?.start()
         return server.localPort
     }
 
+    /**
+     * Closes only the listener: no new connections are accepted, but calls already in flight
+     * keep their connection scope and finish (their replies, approvals and runs are not cut
+     * off because the port moved or the server rebinds). [close] is the terminal form.
+     */
     fun stop() {
         runCatching { socket?.close() }
         socket = null
+        // Closing the listener does not free the port at once while the accept thread is
+        // blocked in accept(): the JDK releases the fd only once that thread wakes and
+        // returns, which under load can lag the close by milliseconds (measured: immediate
+        // rebind fails ~a quarter of the time, succeeds once the accept thread has exited).
+        // Join it (bounded) so "stopped" really means the port is bindable again — a rebind
+        // to the same port right after a port change depends on it.
+        val thread = acceptThread
+        acceptThread = null
+        if (thread != null && thread !== Thread.currentThread()) {
+            runCatching { thread.join(ACCEPT_JOIN_TIMEOUT_MS) }
+        }
+    }
+
+    /** [stop], and cancel the connection scope: in-flight calls are cut off. For good. */
+    fun close() {
+        stop()
         scope.cancel()
     }
 
@@ -264,6 +298,8 @@ class McpHttpServer(
         private const val BACKLOG = 16
         private const val READ_TIMEOUT_MS = 15_000
         private const val DRAIN_TIMEOUT_MS = 1_000
+        /** Bounded wait for the accept thread to leave its poll after [stop] closes the listener. */
+        private const val ACCEPT_JOIN_TIMEOUT_MS = 2_000L
 
         /**
          * 127.0.0.1 by number: Android's getLoopbackAddress() is ::1, where neither the SSH tunnel
