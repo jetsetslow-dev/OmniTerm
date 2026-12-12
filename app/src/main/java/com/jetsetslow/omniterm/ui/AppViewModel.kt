@@ -4359,8 +4359,9 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Telemetry refresh cadence (user-customisable), and the wall-clock start of the most recent
-     *  cycle, so the UI can show a "next refresh in N" countdown that stays in sync with the poller.
-     *  The running loop reads this each iteration, so changes take effect from the next cycle. */
+     *  telemetry cycle or manual probe ([refreshServer], [refreshAllServers]), so the UI's
+     *  "Updated N s ago" label stays in sync with both. The running loop reads the interval each
+     *  iteration, so changes take effect from the next cycle. */
     var telemetryIntervalMs by mutableStateOf(15_000L); private set
     var lastTelemetryStartMs by mutableStateOf(System.currentTimeMillis()); private set
     /** Day bucket (epoch days) of the last metrics prune; pruning runs once per day, not per cycle. */
@@ -5532,7 +5533,13 @@ class AppViewModel @JvmOverloads constructor(
                 return@launch
             }
             allowHostKeyPromptAgain(srv)
-            probeServer(srv)
+            // The user's own refresh of this host: it reaches the host even with its auto
+            // refresh off, and records the reading (alert evaluation still raises nothing).
+            // The "Updated … ago" label tracks manual probes too, so stamp the probe start
+            // here, as the automatic cycle does at its start. The probe is async, so the
+            // label may lead completion by seconds — the same approximation already made.
+            withContext(Dispatchers.Main) { lastTelemetryStartMs = System.currentTimeMillis() }
+            probeServer(srv, manual = true)
             doneRechecking(listOf(serverId))
             val refreshed = repository.getServerById(serverId)
             val failure = when {
@@ -6833,6 +6840,10 @@ class AppViewModel @JvmOverloads constructor(
             withContext(Dispatchers.Main) {
                 isRefreshing = true
                 manualRefreshError = null
+                // Stamp the pull itself: the restarted poller's first cycle is not due yet
+                // (and may be held back entirely while probing is stopped), so the
+                // "Updated … ago" label would otherwise lag this manual refresh.
+                lastTelemetryStartMs = System.currentTimeMillis()
             }
             try {
                 // Hosts with auto refresh off are left as they are: a pull refreshes the others.

@@ -152,7 +152,7 @@ fun FleetSummaryBar(viewModel: AppViewModel, srvList: List<ServerEntity>) {
                     Text("· " + stringResource(R.string.critical_count, critical), fontSize = 12.sp, color = OmniTheme.status.error, fontWeight = FontWeight.Bold)
                 }
             }
-            UpdatedAgoText(viewModel.lastTelemetryStartMs)
+            UpdatedAgoText(viewModel.lastTelemetryStartMs, intervalMs = viewModel.telemetryIntervalMs)
         }
     }
 }

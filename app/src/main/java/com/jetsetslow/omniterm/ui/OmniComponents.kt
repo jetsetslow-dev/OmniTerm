@@ -289,6 +289,13 @@ fun HealthScoreText(score: Int, modifier: Modifier = Modifier) {
  * host bar shows words instead of rings). [short] drops the "Updated" word for crowded bars
  * (toolbars, host bars). The tick is scoped to this leaf and runs at the display's own
  * 1-second cadence, so it never recomposes the host screen around it.
+ *
+ * When [intervalMs] is set, the configured refresh cadence rides along ("Updated 3 s ago ·
+ * every 15 s", or "3s ago · 15s" when short), in the visible text and in the semantics
+ * description alike. [intervalMs] is read fresh on every composition, so changing the setting
+ * updates the label live. It is the configured interval: while the activity is stopped or
+ * battery saver pauses the poller, the cadence pauses too, which is acceptable here because
+ * the label is only visible in the foreground.
  */
 @Composable
 fun UpdatedAgoText(
@@ -296,6 +303,7 @@ fun UpdatedAgoText(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     short: Boolean = false,
+    intervalMs: Long? = null,
 ) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     SafeLaunchedEffect(lastStartMs) {
@@ -305,7 +313,16 @@ fun UpdatedAgoText(
         }
     }
     val secs = ((now - lastStartMs).coerceAtLeast(0) / 1000).toInt()
-    val text = stringResource(if (short) R.string.updated_seconds_ago_short else R.string.updated_seconds_ago, secs)
+    val base = stringResource(if (short) R.string.updated_seconds_ago_short else R.string.updated_seconds_ago, secs)
+    val text = if (intervalMs == null) {
+        base
+    } else {
+        val secondUnit = stringResource(R.string.updated_interval_second_unit)
+        val minuteUnit = stringResource(if (short) R.string.updated_interval_minute_unit_short else R.string.updated_interval_minute_unit)
+        val duration = formatIntervalDuration(intervalMs, short, secondUnit, minuteUnit)
+        val cadence = if (short) duration else stringResource(R.string.updated_every, duration)
+        "$base · $cadence"
+    }
     Text(
         text,
         color = color,
@@ -315,6 +332,24 @@ fun UpdatedAgoText(
         overflow = TextOverflow.Ellipsis,
         modifier = modifier.semantics { contentDescription = text },
     )
+}
+
+/**
+ * A telemetry interval as a readable duration for [UpdatedAgoText]'s cadence: seconds under a
+ * minute ("15 s", or "15s" when [short]), then minutes ("1 min" / "1m", "1 min 30 s" /
+ * "1m30s"). The unit labels come from resources at the call site, so this stays a pure,
+ * JVM-testable formatter with no hardcoded wording of its own. [ageText]'s minute-based
+ * [formatAge] does not fit the 5–300 s settings range, hence this small helper.
+ */
+internal fun formatIntervalDuration(intervalMs: Long, short: Boolean, secondUnit: String, minuteUnit: String): String {
+    val totalSeconds = (intervalMs.coerceAtLeast(0) / 1000).toInt()
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return when {
+        minutes == 0 -> if (short) "$seconds$secondUnit" else "$seconds $secondUnit"
+        seconds == 0 -> if (short) "$minutes$minuteUnit" else "$minutes $minuteUnit"
+        else -> if (short) "$minutes$minuteUnit$seconds$secondUnit" else "$minutes $minuteUnit $seconds $secondUnit"
+    }
 }
 
 /** A list's empty state: the standard centred muted message (phase 4), instead of blank space. */

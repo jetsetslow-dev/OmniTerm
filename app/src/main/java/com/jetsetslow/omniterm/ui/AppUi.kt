@@ -2373,7 +2373,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                     Text(stringResource(R.string.online_2, onlineHosts, totalHosts), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui)
                     // The freshness count lives here, not in the search toolbar: crowded out
                     // of the field's width, the placeholder wrapped to two lines there.
-                    UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true)
+                    UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true, intervalMs = viewModel.telemetryIntervalMs)
                 }
             }
 

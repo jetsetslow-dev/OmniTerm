@@ -71,7 +71,7 @@ fun MonitorScreen(viewModel: AppViewModel) {
                 }
             },
             trailingContent = {
-                UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true)
+                UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true, intervalMs = viewModel.telemetryIntervalMs)
                 IconButton(onClick = { showRebootDialog = true }, enabled = srv.status == "online", modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
                 }
