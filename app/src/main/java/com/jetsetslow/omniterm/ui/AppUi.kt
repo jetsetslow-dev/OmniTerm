@@ -2525,18 +2525,57 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 },
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
+                                            // Name and address share their line (owner, 2026-12-12);
+                                            // latency, score and actions moved below it.
                                             Text(
                                                 text = server.name,
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontFamily = OmniFonts.ui,
                                                 fontSize = 16.sp,
                                                 color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 2,
+                                                maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "${HostDisplay.userAtHost(server)}:${server.port}",
+                                                fontSize = 13.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
                                             )
                                         }
+                                        IconButton(onClick = { selectedForActionSheet = server }, modifier = Modifier.testTag("server.actions.${server.id}")) {
+                                            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions))
+                                        }
+                                    }
 
+                                    // The group and tags, under the name/address line in a neutral
+                                    // colour so they no longer compete with the actions.
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TunnelRouteBadge(server.id)
+                                        server.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            OmniBadge(groupName, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        // The first few tags; search finds a host by any of them.
+                                        HostTags.parse(server.tags).take(HOST_CARD_TAGS).forEach { tag ->
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            OmniBadge("#$tag", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+
+                                    // Latency, health score and the quick actions, on their own
+                                    // line under the name/address instead of crowding the name.
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             val probed = viewModel.probedServerIds.containsKey(server.id)
                                             AutoRefreshMark(server.autoRefresh, Modifier.testTag("server.autoRefresh.${server.id}"))
@@ -2560,7 +2599,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             ) {
                                                 HealthScoreText(score = viewModel.currentHealthScore(server))
                                             }
-                                            if (server.status == "online") {
+                                        }
+                                        if (server.status == "online") {
+                                            Row {
                                                 IconButton(onClick = {
                                                     viewModel.selectedServerId = server.id
                                                     viewModel.connectTerminal()
@@ -2578,36 +2619,6 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                     Icon(Icons.Filled.FolderOpen, contentDescription = stringResource(R.string.open_host_files))
                                                 }
                                             }
-                                            IconButton(onClick = { selectedForActionSheet = server }, modifier = Modifier.testTag("server.actions.${server.id}")) {
-                                                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions))
-                                            }
-                                        }
-                                    }
-
-                                    // Host line + the group tag, kept together below the name in a
-                                    // neutral colour so the tag no longer competes with the actions.
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "${HostDisplay.userAtHost(server)}:${server.port}",
-                                            fontSize = 14.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        TunnelRouteBadge(server.id, modifier = Modifier.padding(start = 8.dp))
-                                        server.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            OmniBadge(groupName, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        // The first few tags; search finds a host by any of them.
-                                        HostTags.parse(server.tags).take(HOST_CARD_TAGS).forEach { tag ->
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            OmniBadge("#$tag", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
 
