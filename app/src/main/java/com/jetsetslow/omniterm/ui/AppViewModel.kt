@@ -8065,8 +8065,18 @@ class AppViewModel @JvmOverloads constructor(
         // restored counters with this phone's pre-restore ones. Like saveSetting's jobs,
         // the epoch travels with the write and persistSettingNow refuses on mismatch.
         val epoch = settingWrites.discardEpoch()
+        val values = pinThrottleValues()
         withContext(NonCancellable) {
-            pinThrottleValues().forEach { (key, value) -> persistSettingNow(key, value, epoch) }
+            // Register all four overlay values BEFORE the first insert suspends. Awaited
+            // sequential writes otherwise open a window where a settings emission lands with
+            // the elapsed deadline stored but the boot row still at the previous write's "-1":
+            // the collector reseats pinLockout=(deadline, null), which lapses as unthrottled
+            // until the boot write's emission is collected — a correct-PIN guess in that
+            // window would be accepted inside the lockout. Pre-registering makes every
+            // emission carry the complete (attempts, elapsed, boot) set, as the old
+            // saveSetting burst did when its four launches registered in one main turn.
+            values.forEach { (key, value) -> settingWrites.saving(key, value) }
+            values.forEach { (key, value) -> persistSettingNow(key, value, epoch) }
         }
     }
 
