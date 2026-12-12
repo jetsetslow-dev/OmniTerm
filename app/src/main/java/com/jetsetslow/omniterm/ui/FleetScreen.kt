@@ -589,11 +589,11 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
         }
 
         if (commandPresets.isNotEmpty()) {
-            LazyRow(
+            OverflowLazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             ) {
-                items(commandPresets) { preset ->
+                uniqueItems(commandPresets, key = { it.id }) { preset ->
                     FilterChip(
                         selected = activePreset?.id == preset.id,
                         onClick = {

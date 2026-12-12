@@ -1254,6 +1254,7 @@
     <string name="ping_count_check_hint">"Sent one a second each time the check runs. With more than one, the check shows how many were lost; it alerts on their average time, or when none replied."</string>
     <string name="tunnel_badge_description">"Connected through tunnel %1$s"</string>
     <string name="multi_select">"Multi-select"</string>
+    <string name="select_file">"Select"</string>
     <string name="add_server">"Add server"</string>
     <string name="actions">"Actions"</string>
     <string name="temp_2">"TEMP"</string>

@@ -3,6 +3,9 @@ package com.jetsetslow.omniterm.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -53,9 +56,13 @@ internal fun TerminalTypingPicker(viewModel: AppViewModel) {
                 }
                 sessions.forEach { session ->
                     val reason = typing.exclusion(session)
+                    // The row itself is the checkbox (one TalkBack stop with state); the boxed
+                    // control inside is drawn only, with no semantics of its own.
                     Row(Modifier.fillMaxWidth().testTag("terminal.typing.pick.${session.id}")
-                        .clickable { picked = if (session.id in picked) picked - session.id else picked + session.id }) {
-                        Checkbox(checked = session.id in picked, onCheckedChange = null)
+                        .toggleable(value = session.id in picked, role = Role.Checkbox) { on ->
+                            picked = if (on) picked + session.id else picked - session.id
+                        }) {
+                        Checkbox(checked = session.id in picked, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
                         Column(Modifier.weight(1f).padding(start = 8.dp)) {
                             Text(session.serverName)
                             Text(reason?.let { stringResource(R.string.typing_left_out, it) }

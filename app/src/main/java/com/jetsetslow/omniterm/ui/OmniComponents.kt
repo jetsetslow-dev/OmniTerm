@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -48,6 +51,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -486,7 +490,10 @@ fun OmniActionButton(
 ) {
     val cdMod = if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier
     val effectiveRole = if (small && role == OmniButtonRole.Filled) OmniButtonRole.Tonal else role
-    val buttonModifier = modifier.then(cdMod).defaultMinSize(minHeight = if (small) 36.dp else 44.dp)
+    // Small keeps a dense 40.dp visual height; the interactive-size floor lifts the touch
+    // target to 48.dp (non-small was already 44.dp visual, likewise floored to 48.dp).
+    val buttonModifier = modifier.then(cdMod).defaultMinSize(minHeight = if (small) 40.dp else 44.dp)
+        .minimumInteractiveComponentSize()
     val padding = PaddingValues(horizontal = if (small) 10.dp else 14.dp, vertical = 4.dp)
     val textStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = if (small) 11.sp else 13.sp)
     when (effectiveRole) {
@@ -697,7 +704,7 @@ fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNaviga
                 Modifier
                     .weight(1f)
                     .defaultMinSize(minHeight = 48.dp) // a11y touch-target floor
-                    .clickable { onNavigate(item.key) }
+                    .selectable(selected = active, role = Role.Tab) { onNavigate(item.key) }
                     .padding(top = 6.dp, bottom = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -711,7 +718,7 @@ fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNaviga
                 ) {
                     Icon(
                         item.icon,
-                        contentDescription = item.label,
+                        contentDescription = null,
                         tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
@@ -778,6 +785,7 @@ fun OmniLandscapeNav(
         Box(
             Modifier
                 .fillMaxWidth()
+                .minimumInteractiveComponentSize()
                 .height(40.dp)
                 .clickable(onClickLabel = stringResource(R.string.servers_home)) { onHome() },
             contentAlignment = Alignment.Center,
@@ -1133,11 +1141,18 @@ private fun HostPickerRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // One control for the whole row, like CheckboxRow: the row carries the checkbox/radio
+    // semantics and state, and the inner control below is decorative only.
+    val rowToggle = if (singleSelect) {
+        Modifier.selectable(selected = checked, enabled = enabled, role = Role.RadioButton) { onClick() }
+    } else {
+        Modifier.toggleable(value = checked, enabled = enabled, role = Role.Checkbox) { onClick() }
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
-            .clickable(enabled = enabled) { onClick() }
+            .then(rowToggle)
             .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1158,9 +1173,9 @@ private fun HostPickerRow(
             Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         if (singleSelect) {
-            androidx.compose.material3.RadioButton(selected = checked, onClick = null, enabled = enabled)
+            androidx.compose.material3.RadioButton(selected = checked, onClick = null, enabled = enabled, modifier = Modifier.clearAndSetSemantics {})
         } else {
-            androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+            androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.clearAndSetSemantics {})
         }
     }
 }

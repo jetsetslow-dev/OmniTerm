@@ -23,11 +23,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -74,13 +77,21 @@ private fun CompactSftpIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    checked: Boolean? = null,
+    onCheckedChange: ((Boolean) -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    // A checked toggle carries checkbox semantics (state included); a plain button is clickable.
+    val action = if (checked != null && onCheckedChange != null) {
+        Modifier.toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange)
+    } else {
+        Modifier.clickable(enabled = enabled, onClick = onClick)
+    }
     Box(
         modifier = modifier
-            .size(36.dp)
+            .size(48.dp)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, onClick = onClick),
+            .then(action),
         contentAlignment = Alignment.Center,
         content = content,
     )
@@ -94,8 +105,10 @@ private fun CompactSftpIconToggleButton(
     content: @Composable BoxScope.() -> Unit,
 ) {
     CompactSftpIconButton(
-        onClick = { onCheckedChange(!checked) },
+        onClick = {},
         modifier = modifier,
+        checked = checked,
+        onCheckedChange = onCheckedChange,
         content = content,
     )
 }
@@ -974,6 +987,8 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 existingNames = viewModel.shareEntries.map { it.name },
                 confirm = confirm,
                 onPaste = { viewModel.pasteIntoShare() },
+                destShareId = share.id,
+                destDir = viewModel.sharePath,
             )
             Spacer(Modifier.height(8.dp))
         }
@@ -1095,6 +1110,8 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 OverflowLazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), state = listState) {
                     uniqueItems(displayedFiles, key = { it.name }) { file ->
                         val isSelected = file.name in viewModel.shareSelected
+                        val selectLabel = stringResource(R.string.select_file)
+                        val multiSelectLabel = stringResource(R.string.multi_select)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1108,7 +1125,22 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                         }
                                     },
                                     onLongClick = { viewModel.shareToggleSelect(file.name) },
+                                    onLongClickLabel = multiSelectLabel,
                                 )
+                                // Inside the combinedClickable so the action merges into its node:
+                                // a parent semantics node cannot merge a merging clickable child.
+                                // Outside selection mode this mirrors the long-press; inside it a
+                                // plain tap already toggles, so no custom action is offered.
+                                .semantics {
+                                    if (!selectionMode) {
+                                        customActions = listOf(
+                                            CustomAccessibilityAction(selectLabel) {
+                                                viewModel.shareToggleSelect(file.name)
+                                                true
+                                            },
+                                        )
+                                    }
+                                }
                                 .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1215,8 +1247,11 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                             menuForName = null
                                             confirm.ask(
                                                 confirm.str(R.string.delete_4, file.name),
-                                                if (file.isDirectory) confirm.str(R.string.deletes_this_folder_on_the_share)
-                                                else confirm.str(R.string.deletes_this_file_on_the_share),
+                                                when {
+                                                    file.isSymbolicLink -> confirm.str(R.string.deletes_this_link_on_the_share)
+                                                    file.isDirectory -> confirm.str(R.string.deletes_this_folder_on_the_share)
+                                                    else -> confirm.str(R.string.deletes_this_file_on_the_share)
+                                                },
                                                 confirmLabel = confirm.str(R.string.delete),
                                             ) { viewModel.shareDelete(file) }
                                         },
@@ -1555,7 +1590,7 @@ internal fun NetworkShareDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { useHttps = !useHttps }
+                            .toggleable(value = useHttps, role = Role.Switch) { useHttps = it }
                             .padding(vertical = 4.dp)
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -1566,7 +1601,7 @@ internal fun NetworkShareDialog(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Switch(checked = useHttps, onCheckedChange = null)
+                        Switch(checked = useHttps, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
                     }
                     if (!useHttps && !anonymous) {
                         PlainHttpWarning(stringResource(R.string.webdav_without_https_sends_password))
@@ -1577,9 +1612,9 @@ internal fun NetworkShareDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = protocol != "SFTP") {
-                            anonymous = !anonymous
-                            if (anonymous) {
+                        .toggleable(value = anonymous, enabled = protocol != "SFTP", role = Role.Checkbox) { on ->
+                            anonymous = on
+                            if (on) {
                                 authProfileId = null
                                 username = ""
                                 password = ""
@@ -1591,6 +1626,7 @@ internal fun NetworkShareDialog(
                         checked = anonymous,
                         onCheckedChange = null,
                         enabled = protocol != "SFTP",
+                        modifier = Modifier.clearAndSetSemantics {},
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.anonymous_guest_login))
@@ -1604,7 +1640,7 @@ internal fun NetworkShareDialog(
                         )
                     }
                     Text(stringResource(R.string.credential_profile), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OverflowLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
                             FilterChip(
                                 selected = authProfileId == null,
@@ -2337,6 +2373,8 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 existingNames = viewModel.sftpEntries.map { it.name },
                 confirm = confirm,
                 onPaste = { viewModel.pasteIntoSftp() },
+                destServerId = viewModel.selectedServerId,
+                destDir = viewModel.sftpPath,
             )
         }
 
@@ -2478,6 +2516,8 @@ fun SftpFilesTab(viewModel: AppViewModel) {
             ) {
                 uniqueItems(displayedFiles, key = { it.name }) { file ->
                     val isSelected = file.name in viewModel.sftpSelected
+                    val selectLabel = stringResource(R.string.select_file)
+                    val multiSelectLabel = stringResource(R.string.multi_select)
                     // Direction A: hairline file rows (the ShareBrowser row pattern), not cards.
                     Column(modifier = Modifier.fillMaxWidth().animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects())) {
                         Row(
@@ -2493,7 +2533,22 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                         }
                                     },
                                     onLongClick = { viewModel.sftpToggleSelect(file.name) },
+                                    onLongClickLabel = multiSelectLabel,
                                 )
+                                // Inside the combinedClickable so the action merges into its node:
+                                // a parent semantics node cannot merge a merging clickable child.
+                                // Outside selection mode this mirrors the long-press; inside it a
+                                // plain tap already toggles, so no custom action is offered.
+                                .semantics {
+                                    if (!selectionMode) {
+                                        customActions = listOf(
+                                            CustomAccessibilityAction(selectLabel) {
+                                                viewModel.sftpToggleSelect(file.name)
+                                                true
+                                            },
+                                        )
+                                    }
+                                }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -2994,7 +3049,7 @@ private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, 
                         Text(file.name, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         if (!file.isDirectory) Text(formatBytes(file.size), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Box {
-                            IconButton(onClick = { menu = true }, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = { menu = true }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions), modifier = Modifier.size(16.dp))
                             }
                             OverflowDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -3163,7 +3218,7 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
                                     color = accent,
                                 )
                                 if (item.status == SftpTransferStatus.InProgress) {
-                                    IconButton(onClick = { viewModel.cancelSftpTransfer(item.id) }, modifier = Modifier.size(28.dp)) {
+                                    IconButton(onClick = { viewModel.cancelSftpTransfer(item.id) }, modifier = Modifier.size(48.dp)) {
                                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_transfer), tint = OmniTheme.status.warn, modifier = Modifier.size(16.dp))
                                     }
                                 }
@@ -3804,6 +3859,8 @@ private fun NewNameDialog(@StringRes title: Int, @StringRes label: Int, onDismis
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (valid) onCreate(name.trim()) }),
                 colors = omniTextFieldColors(),
+                isError = nameError != null,
+                supportingText = nameError?.let { message -> { Text(message) } },
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
             )
         },
