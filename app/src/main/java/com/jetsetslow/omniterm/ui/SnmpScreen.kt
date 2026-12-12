@@ -161,7 +161,7 @@ private fun SnmpDeviceCard(
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono,
                     )
                 }
-                OmniActionButton(stringResource(R.string.snmp_poll), onPoll, small = true, enabled = !polling, modifier = Modifier.testTag("snmp.poll.${device.id}"))
+                OmniActionButton(stringResource(R.string.snmp_poll), onPoll, small = true, enabled = !polling, loading = polling, modifier = Modifier.testTag("snmp.poll.${device.id}"))
                 Spacer(Modifier.width(6.dp))
                 OmniActionButton(stringResource(R.string.edit), onEdit, small = true, modifier = Modifier.testTag("snmp.edit.${device.id}"))
                 Spacer(Modifier.width(6.dp))

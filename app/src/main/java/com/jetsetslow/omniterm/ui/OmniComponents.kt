@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -468,6 +469,8 @@ enum class OmniButtonRole { Filled, Tonal, Text, Destructive }
  * or destructive button (its content takes the readable tone on it); tonal buttons tint toward
  * it. Pass [enabled] = false while the action cannot run: the button greys out and ignores taps
  * instead of looking ready. Minimum heights keep these tappable without inflating dense rows.
+ * Pass [loading] = true while the action runs (with [enabled] = false): a spinner precedes the
+ * label inside the same button, so the button itself shows its work.
  */
 @Composable
 fun OmniActionButton(
@@ -479,6 +482,7 @@ fun OmniActionButton(
     small: Boolean = false,
     contentDescription: String? = null,
     enabled: Boolean = true,
+    loading: Boolean = false,
 ) {
     val cdMod = if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier
     val effectiveRole = if (small && role == OmniButtonRole.Filled) OmniButtonRole.Tonal else role
@@ -493,7 +497,7 @@ fun OmniActionButton(
             shape = OmniShapes.control,
             colors = statusButtonColors(containerColor),
             contentPadding = padding,
-        ) { Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        ) { OmniActionButtonLabel(label, textStyle, loading) }
         OmniButtonRole.Tonal -> FilledTonalButton(
             onClick = onClick,
             modifier = buttonModifier,
@@ -504,7 +508,7 @@ fun OmniActionButton(
                 contentColor = containerColor,
             ),
             contentPadding = padding,
-        ) { Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        ) { OmniActionButtonLabel(label, textStyle, loading) }
         OmniButtonRole.Text -> TextButton(
             onClick = onClick,
             modifier = buttonModifier,
@@ -512,8 +516,18 @@ fun OmniActionButton(
             shape = OmniShapes.control,
             colors = ButtonDefaults.textButtonColors(contentColor = containerColor),
             contentPadding = padding,
-        ) { Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        ) { OmniActionButtonLabel(label, textStyle, loading) }
     }
+}
+
+/** The label of an [OmniActionButton], preceded by a spinner while its action is running. */
+@Composable
+private fun OmniActionButtonLabel(label: String, style: TextStyle, loading: Boolean) {
+    if (loading) {
+        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+        Spacer(Modifier.width(6.dp))
+    }
+    Text(label, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /**

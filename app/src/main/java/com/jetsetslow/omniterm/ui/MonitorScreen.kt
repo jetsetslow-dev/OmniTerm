@@ -361,7 +361,11 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = { viewModel.loadCron() }, enabled = !viewModel.cronLoading) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            if (viewModel.cronLoading) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.reload), fontSize = 12.sp)
                         }

@@ -118,7 +118,7 @@ private fun ProxmoxServerCard(
                     }
                     Text("${server.host}:${server.port} · ${server.tokenId}", fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                OmniActionButton(stringResource(R.string.proxmox_refresh), { viewModel.refreshProxmox(server) }, small = true, enabled = view?.loading != true, modifier = Modifier.testTag("proxmox.refresh.${server.id}"))
+                OmniActionButton(stringResource(R.string.proxmox_refresh), { viewModel.refreshProxmox(server) }, small = true, enabled = view?.loading != true, loading = view?.loading == true, modifier = Modifier.testTag("proxmox.refresh.${server.id}"))
                 Spacer(Modifier.width(6.dp))
                 OmniActionButton(stringResource(R.string.edit), onEdit, small = true, modifier = Modifier.testTag("proxmox.edit.${server.id}"))
                 Spacer(Modifier.width(6.dp))

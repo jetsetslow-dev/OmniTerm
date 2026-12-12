@@ -1408,6 +1408,20 @@ internal fun NetworkShareDialog(
         }
     }
 
+    // Computed once per recomposition, so Save's gate and the messages shown on the fields agree.
+    // validateDraft() returns its first failing reason, in the order address, port, SMB share,
+    // SFTP/username, tunnel; each field below shows that reason only when it is the first failure,
+    // and any reason no field owns (SFTP anonymous, the tunnel) is shown under the fields instead.
+    // Before this, the reason was only written to errorText by Save's click — unreachable while
+    // Save stayed disabled — so an invalid draft just looked like a mysteriously dead button.
+    val shareProtocol = protocol.uppercase(Locale.ROOT)
+    val addressMissing = address.isBlank()
+    val portInvalid = shareProtocol != "CUSTOM" && portError(portText) != null
+    val smbShareMissing = shareProtocol == "SMB" && sharePath.trim().trim('/').isBlank()
+    val usernameMissing = !anonymous && authProfileId == null && username.isBlank()
+    val draftError = validateDraft()
+    val fieldErrorShown = addressMissing || portInvalid || smbShareMissing || usernameMissing
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) stringResource(R.string.add_network_share) else stringResource(R.string.edit_network_share)) },
@@ -1462,11 +1476,12 @@ internal fun NetworkShareDialog(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text(stringResource(R.string.address)) }, modifier = Modifier.weight(1f), singleLine = true, colors = omniTextFieldColors())
+                    OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text(stringResource(R.string.address)) }, modifier = Modifier.weight(1f), singleLine = true, colors = omniTextFieldColors(), isError = addressMissing, supportingText = if (addressMissing) draftError?.let { message -> { Text(message) } } else null)
                     OutlinedTextField(
                         value = portText,
                         onValueChange = { portText = it.filter(Char::isDigit).take(5) },
                         isError = protocol.uppercase(Locale.ROOT) != "CUSTOM" && portError(portText) != null,
+                        supportingText = if (!addressMissing && portInvalid) draftError?.let { message -> { Text(message) } } else null,
                         label = { Text(stringResource(R.string.port)) },
                         modifier = Modifier.width(96.dp),
                         singleLine = true,
@@ -1474,7 +1489,7 @@ internal fun NetworkShareDialog(
                         colors = omniTextFieldColors(),
                     )
                 }
-                PathTextField(value = sharePath, onValueChange = { sharePath = it }, label = { Text(stringResource(R.string.share_path)) }, placeholder = { Text(stringResource(R.string.sharedfolder_or_exports_media)) }, modifier = Modifier.fillMaxWidth(), colors = omniTextFieldColors())
+                PathTextField(value = sharePath, onValueChange = { sharePath = it }, label = { Text(stringResource(R.string.share_path)) }, placeholder = { Text(stringResource(R.string.sharedfolder_or_exports_media)) }, modifier = Modifier.fillMaxWidth(), colors = omniTextFieldColors(), isError = smbShareMissing, supportingText = if (!addressMissing && !portInvalid && smbShareMissing) draftError?.let { message -> { Text(message) } } else null)
                 if (protocol == "WEBDAV") {
                     // Explicit rather than inferred from the port: Basic auth over plain HTTP on a
                     // nonstandard TLS port (Synology's 5006, say) would send the password unseen.
@@ -1551,7 +1566,7 @@ internal fun NetworkShareDialog(
                     if (authProfileId == null) {
                         Text(stringResource(R.string.saving_will_create_a_reusable_credential), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         OutlinedTextField(value = workgroup, onValueChange = { workgroup = it }, label = { Text(stringResource(R.string.workgroup_domain)) }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = omniTextFieldColors())
-                        OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(stringResource(R.string.username)) }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = omniTextFieldColors())
+                        OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(stringResource(R.string.username)) }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = omniTextFieldColors(), isError = usernameMissing, supportingText = if (!addressMissing && !portInvalid && !smbShareMissing && usernameMissing) draftError?.let { message -> { Text(message) } } else null)
                         OmniPasswordField(value = password, onValueChange = { password = it }, label = stringResource(R.string.password), modifier = Modifier.fillMaxWidth())
                     }
                 }
@@ -1566,16 +1581,16 @@ internal fun NetworkShareDialog(
                     problem = tunnelProblem,
                 )
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
-                errorText?.let {
+                (errorText ?: draftError?.takeIf { !fieldErrorShown })?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
                 }
             }
         },
         confirmButton = {
-            // Keep Save disabled while the draft is invalid; validateDraft() still runs on click so
-            // the reason is shown if anything slips through.
-            Button(enabled = validateDraft() == null, onClick = {
-                validateDraft()?.let {
+            // Keep Save disabled while the draft is invalid; the same computed draftError is shown
+            // on the offending field above, so the reason is visible before Save is ever tapped.
+            Button(enabled = draftError == null, onClick = {
+                draftError?.let {
                     errorText = it
                     return@Button
                 }
@@ -2852,8 +2867,15 @@ private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, 
             IconButton(onClick = { viewModel.paneBNavigateUp() }, enabled = viewModel.paneBPath.trim('/').isNotEmpty()) {
                 Icon(Icons.Filled.ArrowUpward, contentDescription = stringResource(R.string.up_one_folder))
             }
-            IconButton(onClick = { viewModel.loadPaneB(viewModel.paneBPath.ifBlank { null }) }) {
-                Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.refresh_2))
+            IconButton(
+                onClick = { viewModel.loadPaneB(viewModel.paneBPath.ifBlank { null }) },
+                enabled = viewModel.paneBServerId != null && !viewModel.paneBLoading,
+            ) {
+                if (viewModel.paneBLoading) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.refresh_2))
+                }
             }
         }
         Text(
@@ -2863,6 +2885,11 @@ private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, 
         )
         viewModel.paneBError?.let {
             Text(it, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(horizontal = 4.dp))
+        }
+        // With entries already showing, a reload keeps them and reports itself the way the
+        // primary pane does: a thin progress bar over the listing, not a blanking spinner.
+        if (viewModel.paneBLoading && viewModel.paneBEntries.isNotEmpty()) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
         when {
