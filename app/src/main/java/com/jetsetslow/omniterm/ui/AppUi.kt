@@ -3672,6 +3672,10 @@ fun AddServerSheet(
         (listOf("Default") + allServers.mapNotNull { it.groupName }).distinct()
     }
     val existingTags = remember(allServers) { HostTags.all(allServers) }
+    // Saved hosts offered as a jump/proxy host, never the host being edited (it cannot jump to itself).
+    val proxyHostCandidates = remember(allServers, serverToEdit?.id) {
+        allServers.filter { it.id != serverToEdit?.id }
+    }
 
     // Auth vars
     var authType by remember { mutableStateOf(src?.authType ?: "password") } // password, key, profile
@@ -3703,6 +3707,8 @@ fun AddServerSheet(
     var forgetProxyPassword by remember { mutableStateOf(false) }
     val hasStoredProxyPassword = !serverToEdit?.proxyPassword.isNullOrEmpty()
     var proxyKeyAlias by remember { mutableStateOf(src?.proxyKeyAlias ?: "") }
+    var showSavedProxyHostPicker by remember { mutableStateOf(false) }
+    var proxyHostPickedId by remember { mutableStateOf<Int?>(null) }
     var showGenerateKeyForHost by remember { mutableStateOf(false) }
     var showGenerateJumpKey by remember { mutableStateOf(false) }
     var showCreateProfileForHost by remember { mutableStateOf(false) }
@@ -4243,6 +4249,12 @@ fun AddServerSheet(
                             }
                         }
                         if (proxyType != "none") {
+                            if (proxyHostCandidates.isNotEmpty()) {
+                                TextButton(onClick = { showSavedProxyHostPicker = true }, modifier = Modifier.testTag("serverForm.proxyHost.pick")) {
+                                    Text(stringResource(R.string.use_a_saved_host), fontSize = 12.sp)
+                                }
+                                Spacer(Modifier.height(4.dp))
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(value = proxyHost, onValueChange = { proxyHost = it }, label = { Text(stringResource(R.string.proxy_host)) }, modifier = Modifier.weight(2f), singleLine = true)
                                 OutlinedTextField(
@@ -4296,6 +4308,34 @@ fun AddServerSheet(
             }
         },
     )
+
+    if (showSavedProxyHostPicker) {
+        HostPickerDialog(
+            title = stringResource(R.string.use_a_saved_host),
+            servers = proxyHostCandidates,
+            selectedIds = proxyHostPickedId?.let { setOf(it) } ?: emptySet(),
+            onToggle = { id ->
+                proxyHostCandidates.find { it.id == id }?.let { candidate ->
+                    proxyHostPickedId = id
+                    proxyHost = candidate.host
+                    proxyPort = candidate.port.toString()
+                    proxyUser = candidate.username
+                    proxyKeyAlias = candidate.authKeyAlias.orEmpty()
+                    // Never copy a stored password into the form. Also forget any previously
+                    // saved proxy password, so an edit does not keep it for a different jump host.
+                    proxyPassword = ""
+                    forgetProxyPassword = true
+                }
+                showSavedProxyHostPicker = false
+            },
+            singleSelect = true,
+            allHostsOption = false,
+            isSelectable = { true },
+            onSelectAll = null,
+            onClear = null,
+            onDismiss = { showSavedProxyHostPicker = false },
+        )
+    }
 
     if (showGenerateKeyForHost || showGenerateJumpKey) {
         GenerateKeyDialog(

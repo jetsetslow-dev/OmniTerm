@@ -2603,17 +2603,56 @@ private fun LanHostPickerDialog(
     )
 }
 
-/** Ping and Traceroute's target: pick a LAN host or type one. Shared with Port Scan's target. */
+/**
+ * Saved-host fill for a single text target (Ping/Traceroute/Port Scan, DNS, WHOIS): pick a host
+ * from the Servers list and its effective address fills the field — the tunnel address when the
+ * host is reached through a tunnel, else its direct address. Any saved host is pickable, online
+ * or not: these tools probe reachability themselves, so SSH state must not gate them. Manual
+ * typing stays untouched; editing the field away from the picked address clears the pick.
+ */
 @Composable
-private fun TargetHostFields(viewModel: AppViewModel) {
+private fun SavedHostTargetPicker(
+    viewModel: AppViewModel,
+    currentTarget: String,
+    onPick: (String) -> Unit,
+) {
+    val servers by viewModel.servers.collectAsStateWithLifecycle()
+    if (servers.isEmpty()) return
+    fun effectiveHost(srv: ServerEntity): String =
+        srv.tunnelHost.takeIf { srv.tunnelId != null && it.isNotBlank() } ?: srv.host
+    var pickedId by remember { mutableStateOf<Int?>(null) }
+    val picked = servers.firstOrNull { it.id == pickedId }
+    val selectedIds = if (picked != null && effectiveHost(picked) == currentTarget) setOf(picked.id) else emptySet()
+    HostPickerField(
+        label = stringResource(R.string.target_hosts),
+        servers = servers,
+        selectedIds = selectedIds,
+        singleSelect = true,
+        onToggle = { id ->
+            servers.find { it.id == id }?.let { srv ->
+                pickedId = id
+                onPick(effectiveHost(srv))
+            }
+        },
+    )
+}
+
+/** Ping and Traceroute's target: pick a LAN host, pick a saved host, or type one. Shared with Port Scan's target. */
+@Composable
+private fun TargetHostFields(
+    viewModel: AppViewModel,
+    targetLabelRes: Int = R.string.hostname_or_ip_address,
+    keyboardType: KeyboardType = KeyboardType.Uri,
+) {
     LanHostPicker(viewModel)
+    SavedHostTargetPicker(viewModel, viewModel.portScannerTarget) { viewModel.portScannerTarget = it }
     OutlinedTextField(
         value = viewModel.portScannerTarget,
         onValueChange = { viewModel.portScannerTarget = it },
-        label = { Text(stringResource(R.string.hostname_or_ip_address)) },
+        label = { Text(stringResource(targetLabelRes)) },
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
     )
 }
 
@@ -2713,14 +2752,10 @@ private fun TracerouteTab(viewModel: AppViewModel) {
 private fun PortScanTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        LanHostPicker(viewModel)
-
-        OutlinedTextField(
-            value = viewModel.portScannerTarget,
-            onValueChange = { viewModel.portScannerTarget = it },
-            label = { Text(stringResource(R.string.target_host_ip_scan_pointer)) },
-            modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone)
+        TargetHostFields(
+            viewModel,
+            targetLabelRes = R.string.target_host_ip_scan_pointer,
+            keyboardType = KeyboardType.Phone,
         )
 
         // Mirrors the ViewModel's filter: comma parts that parse in 1..65535, at least one of them.
@@ -5587,6 +5622,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SavedHostTargetPicker(viewModel, viewModel.dnsLookupTarget) { viewModel.dnsLookupTarget = it }
         OutlinedTextField(
             value = viewModel.dnsLookupTarget,
             onValueChange = { viewModel.dnsLookupTarget = it },
@@ -5673,6 +5709,7 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
 private fun WhoisTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SavedHostTargetPicker(viewModel, viewModel.whoisTarget) { viewModel.whoisTarget = it }
         OutlinedTextField(
             value = viewModel.whoisTarget,
             onValueChange = { viewModel.whoisTarget = it },

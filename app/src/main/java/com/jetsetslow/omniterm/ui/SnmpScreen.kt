@@ -292,6 +292,7 @@ private fun SnmpSnapshotView(id: Int, snap: SnmpDevices.Snapshot, rates: Map<Int
 /** Adds or edits a device. Secrets are shown hidden and saved encrypted. */
 @Composable
 internal fun SnmpDeviceDialog(viewModel: AppViewModel, start: SnmpDeviceEntity, onDone: () -> Unit) {
+    val savedServers by viewModel.servers.collectAsStateWithLifecycle()
     var d by remember { mutableStateOf(start) }
     var portText by remember { mutableStateOf(start.port.toString()) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -314,6 +315,7 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, start: SnmpDeviceEntity, 
         NameAddressPortFields(
             d.name, { d = d.copy(name = it) }, d.host, { d = d.copy(host = it) }, portText, { portText = it },
             stringResource(R.string.snmp_address), stringResource(R.string.snmp_port), "snmp",
+            savedServers = savedServers,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(d.version == 2, { d = d.copy(version = 2) }, label = { Text("v2c") }, modifier = Modifier.testTag("snmp.version.2"))
