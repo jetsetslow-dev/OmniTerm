@@ -188,16 +188,37 @@ class JschSftp(
         if (isDirectory) ch.rmdir(path) else ch.rm(path)
     }
 
+    /** The followed stat's size (JSch `stat`, unlike `lstat`, follows links); null on any failure. */
+    override suspend fun followedSize(path: String): Long? = withChannel { ch ->
+        runCatching { ch.stat(path).size }.getOrNull()
+    }
+
+    /** Whether the followed stat is a directory; null on any failure (dangling link, no answer). */
+    override suspend fun followedIsDirectory(path: String): Boolean? = withChannel { ch ->
+        runCatching { ch.stat(path).isDir }.getOrNull()
+    }
+
+    /**
+     * Read [path] as UTF-8 text, failing rather than truncating when it exceeds [maxBytes].
+     * Callers that edit the result write it back over the original, so returning a silent prefix
+     * would destroy the tail of the file on save. Reading one byte past the cap proves the file
+     * is over it while still costing at most maxBytes + 1 bytes of memory, not the file size.
+     * Throws [IOException] when the file is larger than [maxBytes].
+     */
     suspend fun readText(path: String, maxBytes: Int = 512 * 1024): String = withChannel(retryBlockOnStaleSession = true) { ch ->
         ch.get(path).use { input ->
-            // Stop reading at the cap instead of buffering the whole file first — opening a
-            // multi-GB file for editing must cost at most maxBytes of memory, not the file size.
-            val out = java.io.ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
+            val cap = maxBytes.coerceAtLeast(0)
+            val out = java.io.ByteArrayOutputStream(minOf(cap, 64 * 1024))
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            while (out.size() < maxBytes) {
-                val read = input.read(buffer, 0, minOf(buffer.size, maxBytes - out.size()))
+            while (out.size() <= cap) {
+                val remaining = cap + 1 - out.size()
+                if (remaining <= 0) break
+                val read = input.read(buffer, 0, minOf(buffer.size, remaining))
                 if (read < 0) break
                 out.write(buffer, 0, read)
+            }
+            if (out.size() > cap) {
+                throw IOException("File is too large to read as text (over $cap bytes).")
             }
             String(out.toByteArray(), Charsets.UTF_8)
         }

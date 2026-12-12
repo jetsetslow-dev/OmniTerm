@@ -14720,7 +14720,10 @@ class AppViewModel @JvmOverloads constructor(
     /** The open share editor's unsaved text, kept here so locking or a rotation cannot lose it. */
     val shareEditorDraft = EditorDraftSlot()
     var shareSaving by mutableStateOf(false); private set
-    private val shareEditMaxBytes = 5L * 1024 * 1024   // guard against opening a huge binary as text
+    // The one editor limit for both browsers (TEXT_EDITOR_MAX_BYTES, 5 MiB). The listing size
+    // below is only an early hint; the download itself is capped and byte-checked, so a file
+    // whose listing under-reports its size is still refused instead of being truncated/buffered.
+    private val shareEditMaxBytes = TEXT_EDITOR_MAX_BYTES
 
     fun openShareFileForEdit(file: SftpFile) {
         val share = browsingShare ?: return
@@ -14736,9 +14739,7 @@ class AppViewModel @JvmOverloads constructor(
             shareError = null
             try {
                 val bytes = withContext(Dispatchers.IO) {
-                    val out = java.io.ByteArrayOutputStream()
-                    browserClient(share).downloadTo(remotePath, out)
-                    out.toByteArray()
+                    browserClient(share).downloadTextForEditor(remotePath, shareEditMaxBytes)
                 }
                 if (browsingShare?.id != share.id) {
                     shareError = "Share changed while opening ${file.name} — file not opened."
@@ -14963,23 +14964,44 @@ class AppViewModel @JvmOverloads constructor(
             shareError = null
             try {
                 val bytes = text.toByteArray(Charsets.UTF_8)
-                withContext(Dispatchers.IO) {
-                    browserClient(share).uploadStream(
-                        remotePath,
-                        java.io.ByteArrayInputStream(bytes),
-                        bytes.size.toLong(),
-                    )
+                // Stage-then-commit like every transfer upload: the destination is replaced only
+                // once the whole edit sits in the staging sibling, so a failed save leaves the
+                // original file intact (a direct overwrite destroyed it mid-write).
+                val client = browserClient(share)
+                val stagedPath = transferStagingPath(remotePath)
+                var committed = false
+                try {
+                    withContext(Dispatchers.IO) {
+                        client.uploadStream(
+                            stagedPath,
+                            java.io.ByteArrayInputStream(bytes),
+                            bytes.size.toLong(),
+                        )
+                    }
+                    withContext(Dispatchers.IO) { commitStagedRemoteFile(client, stagedPath, remotePath) }
+                    committed = true
+                } finally {
+                    if (!committed) discardStagedFile(client, stagedPath)
                 }
                 if (browsingShare?.id != share.id) return@launch
                 val parent = remotePath.substringBeforeLast('/', "/").ifBlank { "/" }
+                // Re-stat the destination actually committed to (remotePath's name, not the
+                // possibly-decoded display name): a save that landed under a wrong name must not
+                // close as success. A missing/unlistable destination keeps the editor open with
+                // the draft intact instead of reporting "Saved (size unconfirmed)".
+                val destName = remotePath.substringAfterLast('/')
                 val landed = withContext(Dispatchers.IO) {
-                    runCatching { browserClient(share).list(parent).firstOrNull { it.name == file.name } }.getOrNull()
+                    runCatching { browserClient(share).list(parent).firstOrNull { it.name == destName } }.getOrNull()
                 }
-                if (landed != null && landed.size != bytes.size.toLong()) {
+                if (landed == null) {
+                    shareError = "Save could not be confirmed: \"$destName\" was not found at the destination after saving. Your edits are kept here — try saving again."
+                    return@launch
+                }
+                if (landed.size != bytes.size.toLong()) {
                     shareError = "Save not confirmed: remote shows ${landed.size} bytes, expected ${bytes.size}. Your edits are kept here — try saving again."
                     return@launch
                 }
-                shareStatus = if (landed == null) "Saved ${file.name} (size unconfirmed)" else "Saved ${file.name}"
+                shareStatus = "Saved ${file.name}"
                 onSaved()
                 loadShareDir(sharePath, clearError = false)
             } catch (e: CancellationException) {
@@ -15287,18 +15309,54 @@ class AppViewModel @JvmOverloads constructor(
      * Protocols do not agree on rename-overwrite semantics, so an existing file is moved aside,
      * the stage is installed, and the old file is deleted only after that succeeds. A failed commit
      * restores the old name best-effort and always removes the staging artifact.
+     *
+     * Recovery first: if a previous commit died between its two renames, the destination is
+     * missing and its only copy is the hidden ".previous" backup beside it. That backup is
+     * renamed back before this commit proceeds (and is never janitor-swept), so the visible file
+     * reappears instead of staying hidden. A failed install likewise attempts to rename the
+     * backup back, and a failed restore is thrown (surfaced by the caller's transfer error),
+     * never swallowed silently. Internal (not private) as the seam for commit-recovery tests.
      */
-    private suspend fun commitStagedRemoteFile(client: RemoteFsClient, stagedPath: String, destPath: String) {
+    internal suspend fun commitStagedRemoteFile(client: RemoteFsClient, stagedPath: String, destPath: String) {
         val parent = destPath.substringBeforeLast('/', "").ifBlank { "/" }
         val destName = destPath.substringAfterLast('/')
-        val exists = client.list(parent).any { it.name == destName && !it.isDirectory }
-        val backupPath = if (exists) transferStagingPath("$destPath.previous") else null
+        val listing = client.list(parent)
+        var exists = listing.any { it.name == destName && !it.isDirectory }
         try {
+            if (!exists) {
+                val orphan = listing.firstOrNull { !it.isDirectory && isCommitBackupFor(it.name, destName) }
+                if (orphan != null) {
+                    val orphanPath = joinPath(parent, orphan.name)
+                    try {
+                        withContext(NonCancellable) { client.rename(orphanPath, destPath, false) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        throw java.io.IOException(
+                            "Could not restore the previous version of \"$destName\" from its hidden backup before committing: ${e.message}. The backup is kept at \"$orphanPath\".",
+                            e,
+                        )
+                    }
+                    exists = true
+                }
+            }
+            val backupPath = if (exists) transferStagingPath("$destPath.previous") else null
             if (backupPath != null) client.rename(destPath, backupPath, false)
             try {
                 client.rename(stagedPath, destPath, false)
             } catch (e: Exception) {
-                if (backupPath != null) runCatching { client.rename(backupPath, destPath, false) }
+                if (backupPath != null) {
+                    val restored = runCatching {
+                        withContext(NonCancellable) { client.rename(backupPath, destPath, false) }
+                    }
+                    val restoreFailure = restored.exceptionOrNull()
+                    if (restoreFailure != null && e !is CancellationException) {
+                        throw java.io.IOException(
+                            "Installing the staged file for \"$destName\" failed (${e.message}), and restoring its previous version also failed (${restoreFailure.message}). The original is kept as hidden backup \"$backupPath\".",
+                            e,
+                        )
+                    }
+                }
                 throw e
             }
             if (backupPath != null) runCatching { client.delete(backupPath, false) }
@@ -15312,13 +15370,72 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
+     * Restore commit backups in a just-loaded listing: where a ".previous" backup's destination
+     * is missing from [entries] (a commit died between its renames), rename the backup back to
+     * the visible name and substitute it in the returned listing. A backup whose destination is
+     * present, or whose restore rename fails, is left untouched — the janitor never sweeps it, so
+     * it stays recoverable on the next load/commit. Internal as the seam for recovery tests.
+     */
+    internal suspend fun recoverCommitBackups(client: RemoteFsClient, dir: String, entries: List<SftpFile>): List<SftpFile> {
+        val present = entries.mapTo(mutableSetOf<String>()) { it.name }
+        val recovered = ArrayList<SftpFile>(entries.size)
+        for (entry in entries) {
+            val destName = commitBackupDestName(entry.name)
+            if (destName == null || entry.isDirectory || destName in present) {
+                recovered += entry
+                continue
+            }
+            try {
+                client.rename(joinPath(dir, entry.name), joinPath(dir, destName), false)
+                recovered += entry.copy(name = destName)
+                present += destName
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Leave the backup in place (never swept) for the next load/commit to retry.
+                recovered += entry
+            }
+        }
+        return recovered
+    }
+
+    /**
+     * Create [destPath] for a folder copy, or fail the copy. A directory that is already there
+     * is fine — a paste merges into an existing folder, and several protocols refuse MKCOL/MKD
+     * for an existing collection — but anything else that leaves no folder at the destination
+     * must fail here instead of streaming files into the void and reporting the tree as copied
+     * (an empty tree whose mkdir failed used to report "Copied 1 of 1").
+     */
+    private suspend fun ensureDestinationDirectory(dest: RemoteFsClient, destPath: String) {
+        try {
+            dest.mkdir(destPath)
+            return
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val parent = destPath.substringBeforeLast('/', "").ifBlank { "/" }
+            val name = destPath.substringAfterLast('/')
+            val existing = try {
+                dest.list(parent).firstOrNull { it.name == name }
+            } catch (listError: CancellationException) {
+                throw listError
+            } catch (listError: Exception) {
+                null
+            }
+            if (existing?.isDirectory == true) return
+            throw java.io.IOException("Could not create destination folder \"$destPath\": ${e.message ?: "mkdir failed"}", e)
+        }
+    }
+
+    /**
      * Recursively copy a directory tree between two endpoints. Creates [destPath], then walks
      * [srcPath] breadth-first, streaming each file with [streamCopyBetween] and recursing into
      * subfolders. Each file is one row in the transfer log; [crossPasteProgress] shows the
      * running per-folder position. Returns the number of files copied. A symlink loop is bounded
-     * by [maxDepth] rather than followed forever.
+     * by [maxDepth] rather than followed forever. Internal (not private) as the seam for
+     * ShareCopyIntegrity tests.
      */
-    private suspend fun copyTreeBetween(
+    internal suspend fun copyTreeBetween(
         src: RemoteFsClient,
         srcPath: String,
         dest: RemoteFsClient,
@@ -15348,7 +15465,11 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 val stagedChildDest = transferStagingPath(childDest)
                 try {
-                    val copied = streamCopyBetween(src, childSrc, dest, stagedChildDest, entry.size, transferId)
+                    val copied = streamCopyBetween(
+                        src, childSrc, dest, stagedChildDest, expectedSize, transferId,
+                        skipSourceRestateSizeCheck = skipRestate,
+                    )
+                    if (transferId in cancelledTransferIds) throw TransferCancelledException()
                     commitStagedRemoteFile(dest, stagedChildDest, childDest)
                     finishSftpTransfer(transferId, SftpTransferStatus.Success, copied, copied, "Copied $copied bytes")
                     files++
@@ -16146,9 +16267,23 @@ class AppViewModel @JvmOverloads constructor(
             sftpError = null
             try {
                 val path = joinPath(directory, file.name)
+                // Early hint only: the listing size may under-report (e.g. a symlink), so both
+                // read paths below still enforce the same one editor limit on the bytes actually
+                // read — over the limit is refused, never opened as a truncated prefix that a
+                // save would write back over the whole original.
+                if (file.size > TEXT_EDITOR_MAX_BYTES) {
+                    sftpError = "File is too large to edit in-app (${file.size} bytes; limit $TEXT_EDITOR_MAX_BYTES bytes)."
+                    return@launch
+                }
                 val text = if (sudo) {
-                    // SFTP can't elevate; read protected files with `sudo cat` over an exec channel.
-                    val out = executeSshCommand(srv, RemoteCommands.sudoReadCommand(path, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword))
+                    // SFTP can't elevate; read protected files with `sudo … head` over an exec
+                    // channel. `head -c` caps the transfer at limit + 1 bytes (the exec result is
+                    // otherwise unbounded), and the refusal check below rejects anything over.
+                    val boundedRead = RemoteCommands.sudoShWrap(
+                        "printf '%s\\n' '${RemoteCommands.SUDO_OUTPUT_MARKER}'; head -c ${TEXT_EDITOR_MAX_BYTES + 1L} -- ${shellQuote(path)}",
+                        srv.sudoPassword,
+                    )
+                    val out = executeSshCommand(srv, boundedRead, stdin = RemoteCommands.sudoStdin(srv.sudoPassword))
                     sftpReadError(out)?.let { sftpError = it; return@launch }
                     // Everything before the marker is sudo's, not the file's. Without this the
                     // lecture sudo prints on first use is prepended to the file, shown in the
@@ -16158,12 +16293,17 @@ class AppViewModel @JvmOverloads constructor(
                         return@launch
                     }
                 } else {
-                    sftpClientFor(srv).readText(path)
+                    // Cap at limit + 1 so an over-limit file is detected from the bytes actually
+                    // read (readText throws past the cap; exactly limit + 1 bytes is caught by
+                    // the check below) — never opened as its truncated prefix, which a save
+                    // would then write back over the whole original.
+                    sftpClientFor(srv).readText(path, (TEXT_EDITOR_MAX_BYTES + 1L).toInt())
                 }
                 if (!isSftpLocation(srv.id, directory, sudo)) {
                     sftpError = "Folder changed while opening ${file.name} — file not opened."
                     return@launch
                 }
+                textEditorOpenRefusal(text)?.let { sftpError = it; return@launch }
                 edittingSftpFilePath = path
                 edittingSftpFile = file.copy(content = text)
             } catch (e: CancellationException) { throw e }
@@ -16930,10 +17070,12 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Save an edited file and confirm it persisted. We write the new content, then read the remote
-     * file size back and compare it to the bytes we sent — only on a match do we report success and
-     * close the editor. A mismatch (or transport error) keeps the editor open with an error so the
-     * user never loses their edits to a silently-failed save.
+     * Save an edited file and confirm it persisted. The new content goes to a staging sibling
+     * first and is committed over the destination only once complete (see
+     * [commitStagedRemoteFile]), so a failed save leaves the original intact instead of destroying
+     * it mid-write. We then read the remote file size back and compare it to the bytes we sent —
+     * only on a match do we report success and close the editor. A mismatch (or transport error)
+     * keeps the editor open with an error so the user never loses their edits to a silently-failed save.
      */
     fun sftpSaveText(file: SftpFile, content: String, onSaved: () -> Unit = {}) {
         val srv = selectedServer
@@ -16946,23 +17088,67 @@ class AppViewModel @JvmOverloads constructor(
                 val dest = edittingSftpFilePath.ifBlank { joinPath(sftpPath, file.name) }
                 val expected = content.toByteArray(Charsets.UTF_8).size.toLong()
                 val reported = if (sudo && srv != null) {
-                    // SFTP put can't write a protected path. Put a temp copy in a writable dir, then
-                    // sudo-copy it into place and read the size back as root to confirm persistence.
+                    // SFTP put can't write a protected path. Put a temp copy in a writable dir,
+                    // verify it complete, then let root stage-then-commit it beside the destination
+                    // (RemoteCommands.sudoInstallFile, as a Fleet push does) and read the size back
+                    // as root — the old direct sudo `cp -f` over dest destroyed the original when
+                    // the copy failed part-way.
                     val tmp = "/tmp/.omniterm_save_${System.currentTimeMillis()}"
-                    client.writeText(tmp, content)
-                    val script = "cp -f -- ${shellQuote(tmp)} ${shellQuote(dest)} && wc -c < ${shellQuote(dest)}; rm -f -- ${shellQuote(tmp)}"
-                    val out = executeSshCommand(srv, RemoteCommands.sudoShWrap(script, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword)).trim()
-                    sftpExecError(out)?.let { throw java.io.IOException(it) }
-                    out.lineSequence().lastOrNull { it.trim().toLongOrNull() != null }?.trim()?.toLongOrNull() ?: -1L
+                    var installed = false
+                    try {
+                        val stagedSize = client.writeText(tmp, content)
+                        if (stagedSize >= 0L && stagedSize != expected) {
+                            throw java.io.IOException("Save not confirmed: staged temp shows $stagedSize bytes, expected $expected.")
+                        }
+                        val script = RemoteCommands.sudoInstallFile(tmp, dest, file.name) +
+                            "; wc -c < ${shellQuote(dest)}"
+                        val out = executeSshCommand(srv, RemoteCommands.sudoShWrap(script, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword)).trim()
+                        if (RemoteCommands.sudoPushedPath(out) == null) {
+                            throw java.io.IOException(
+                                RemoteCommands.sudoRefusal(out) ?: sftpExecError(out)
+                                    ?: out.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }?.removePrefix("SSH Error:")?.trim()
+                                    ?: "Sudo save failed.",
+                            )
+                        }
+                        installed = true
+                        out.lineSequence().lastOrNull { it.trim().toLongOrNull() != null }?.trim()?.toLongOrNull() ?: -1L
+                    } finally {
+                        if (!installed) discardStagedFile(client, tmp)
+                    }
                 } else {
-                    client.writeText(dest, content)
+                    val stagedPath = transferStagingPath(dest)
+                    var committed = false
+                    try {
+                        val stagedSize = client.writeText(stagedPath, content)
+                        if (stagedSize >= 0L && stagedSize != expected) {
+                            throw java.io.IOException("Save not confirmed: staged file shows $stagedSize bytes, expected $expected.")
+                        }
+                        commitStagedRemoteFile(client, stagedPath, dest)
+                        committed = true
+                        // Re-stat the destination after the commit: the staged file's size proves
+                        // only what was uploaded, not what landed at dest. Confirmed means the
+                        // destination itself reports the expected size.
+                        val destParent = dest.substringBeforeLast('/', "").ifBlank { "/" }
+                        val destName = dest.substringAfterLast('/')
+                        val landed = try {
+                            client.list(destParent).firstOrNull { it.name == destName }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            throw java.io.IOException("Save could not be confirmed: could not stat \"$destName\" at the destination (${e.message}).", e)
+                        }
+                        landed?.size ?: throw java.io.IOException("Save could not be confirmed: \"$destName\" was not found at the destination after saving.")
+                    } finally {
+                        if (!committed) discardStagedFile(client, stagedPath)
+                    }
                 }
                 val tag = sudoTag()
                 if (reported < 0L) {
-                    // Couldn't stat afterwards; the write itself didn't throw, so treat as saved but
-                    // tell the user we couldn't independently confirm the byte count.
-                    sftpStatus = "Saved \"${file.name}\"$tag (size unconfirmed)"
-                    onSaved()
+                    // No destination size could be read back (the sudo path's `wc -c` produced
+                    // none): do not close as saved on an unconfirmed byte count — keep the
+                    // editor open with the draft intact.
+                    sftpError = "Save could not be confirmed: the destination size could not be read back. " +
+                        "Your edits are kept here — try saving again."
                 } else if (reported == expected) {
                     sftpStatus = "Saved \"${file.name}\"$tag — $reported bytes confirmed on remote"
                     onSaved()

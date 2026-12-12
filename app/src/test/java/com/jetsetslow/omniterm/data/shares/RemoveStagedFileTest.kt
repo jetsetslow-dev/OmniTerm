@@ -80,4 +80,56 @@ class RemoveStagedFileTest {
         assertEquals(5, server.calls.count { it == "delete" })
         assertEquals(STAGED_FILE_RETRY_MS.sum(), currentTime)
     }
+
+    // ── Listing janitor: staging files a dead process left behind ──
+
+    private fun staged(name: String, ageSeconds: Long, isDirectory: Boolean = false, nowSeconds: Long): SftpFile =
+        SftpFile(
+            name = name,
+            isDirectory = isDirectory,
+            size = 1,
+            modDate = "",
+            modTimeSeconds = if (ageSeconds < 0L) 0L else nowSeconds - ageSeconds,
+        )
+
+    @Test
+    fun `only stale staging files are swept, never fresh, plain, directory or undated entries`() {
+        val nowSeconds = 1_800_000_000L
+        val nowMs = nowSeconds * 1000L
+        val entries = listOf(
+            staged(".old.bin.omniterm-part-aaa", 7_200L, nowSeconds = nowSeconds),
+            staged(".new.bin.omniterm-part-bbb", 60L, nowSeconds = nowSeconds),
+            staged("plain-old.bin", 7_200L, nowSeconds = nowSeconds),
+            staged(".dir.omniterm-part-ccc", 7_200L, isDirectory = true, nowSeconds = nowSeconds),
+            staged(".exact.bin.omniterm-part-ddd", 3_600L, nowSeconds = nowSeconds),
+            staged(".unknown.omniterm-part-eee", -1L, nowSeconds = nowSeconds),
+            // Commit backups are never swept, however old: after a death between the commit
+            // renames, one may be the only copy of the file. Both backup name shapes excluded.
+            staged(".old.bin.previous.omniterm-part-fff", 7_200L, nowSeconds = nowSeconds),
+            staged(".other.bin.omniterm-part-ggg.previous", 7_200L, nowSeconds = nowSeconds),
+        )
+        assertEquals(
+            listOf("/fixture/.old.bin.omniterm-part-aaa"),
+            staleStagedFilePaths("/fixture", entries, nowMs),
+        )
+        assertEquals(
+            listOf("/.old.bin.omniterm-part-aaa"),
+            staleStagedFilePaths("/", entries, nowMs),
+        )
+    }
+
+    @Test
+    fun `the sweep deletes what it can and ignores every failure`() = runTest {
+        val nowSeconds = 1_800_000_000L
+        val entries = listOf(
+            staged(".old.bin.omniterm-part-aaa", 7_200L, nowSeconds = nowSeconds),
+            staged(".old2.bin.omniterm-part-bbb", 7_200L, nowSeconds = nowSeconds),
+        )
+        // First delete is refused (423-style), the second goes: the sweep must not throw, and
+        // must still try the second file after the first failure.
+        val server = Server(refusals = 1) { emptyList() }
+        server.sweepStaleStagedFiles("/fixture", entries, nowSeconds * 1000L)
+        assertEquals(2, server.calls.count { it == "delete" })
+        assertEquals(false, server.present)
+    }
 }
