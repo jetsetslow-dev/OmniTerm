@@ -1,0 +1,230 @@
+package com.jetsetslow.omniterm
+
+import android.app.Application
+import androidx.lifecycle.ViewModelStore
+import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.WolTargetEntity
+import com.jetsetslow.omniterm.data.ssh.SshCredentials
+import com.jetsetslow.omniterm.data.ssh.SshTransport
+import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jetsetslow.omniterm.ui.AppViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+
+/**
+ * Sending a magic packet through the view model: the bytes on a loopback socket are the real
+ * packet (102 bytes, 108 with a SecureOn password), an invalid target reports failure and
+ * sends nothing, and a second wake while one is in flight is told so instead of vanishing.
+ * Saving validates in the open: the error comes back to the caller and no row is written.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class WakeOnLanRobolectricTest {
+    @get:Rule val keystore = TestAndroidKeyStore()
+
+    private val mac = "00:11:22:33:44:55"
+    private val macBytes = byteArrayOf(0x00, 0x11, 0x22, 0x33, 0x44, 0x55)
+
+    @Test
+    fun thePacketOnTheWireIsTheMagicPacket() = withModel { model, _ ->
+        receiver().use { socket ->
+            val results = CopyOnWriteArrayList<Boolean>()
+            withContext(main) { model.triggerWol(target(port = socket.localPort)) { results.add(it) } }
+            waitForResult(results)
+            assertEquals(listOf(true), results.toList())
+            val packet = receive(socket)
+            assertEquals(102, packet.size)
+            assertArrayEquals(ByteArray(6) { 0xff.toByte() }, packet.copyOfRange(0, 6))
+            for (repeat in 0 until 16) {
+                assertArrayEquals(macBytes, packet.copyOfRange(6 + repeat * 6, 12 + repeat * 6))
+            }
+        }
+    }
+
+    @Test
+    fun aSecureOnPasswordAppendsSixBytes() = withModel { model, _ ->
+        receiver().use { socket ->
+            val results = CopyOnWriteArrayList<Boolean>()
+            withContext(main) {
+                model.triggerWol(target(port = socket.localPort, secureOn = "a1b2c3d4e5f6")) { results.add(it) }
+            }
+            waitForResult(results)
+            assertEquals(listOf(true), results.toList())
+            val packet = receive(socket)
+            assertEquals(108, packet.size)
+            assertArrayEquals(
+                byteArrayOf(0xa1.toByte(), 0xb2.toByte(), 0xc3.toByte(), 0xd4.toByte(), 0xe5.toByte(), 0xf6.toByte()),
+                packet.copyOfRange(102, 108),
+            )
+        }
+    }
+
+    @Test
+    fun anInvalidTargetReportsFailureAndSendsNothing() = withModel { model, _ ->
+        receiver().use { socket ->
+            val results = CopyOnWriteArrayList<Boolean>()
+            withContext(main) { model.triggerWol(target(port = socket.localPort, mac = "not-a-mac")) { results.add(it) } }
+            waitForResult(results)
+            assertEquals(listOf(false), results.toList())
+            assertNoPacket(socket)
+
+            withContext(main) { model.triggerWol(target(port = socket.localPort, broadcast = "")) { results.add(it) } }
+            waitForResult(results, count = 2)
+            assertEquals(listOf(false, false), results.toList())
+            assertNoPacket(socket)
+        }
+    }
+
+    @Test
+    fun aSecondWakeWhileOneIsInFlightIsToldItDidNotSend() = withModel { model, _ ->
+        receiver().use { socket ->
+            val results = CopyOnWriteArrayList<Boolean>()
+            withContext(main) {
+                model.triggerWol(target(port = socket.localPort)) { results.add(it) }
+                // wolSendRunning is set synchronously by the first call, so this second wake
+                // is refused at once — its callback must fire with false, not be swallowed.
+                model.triggerWol(target(port = socket.localPort)) { results.add(it) }
+            }
+            waitForResult(results, count = 2)
+            assertEquals("the retry is refused, the first goes out", listOf(false, true), results.sorted())
+            // Only the first wake reached the wire.
+            receive(socket)
+            assertNoPacket(socket, timeoutMs = 700)
+        }
+    }
+
+    @Test
+    fun savingAnInvalidTargetReturnsTheReasonAndWritesNothing() = withModel { model, repository ->
+        val error = withContext(main) { model.addWolTarget("pc", "bad-mac", "127.0.0.1", "", 9, "") }
+        assertNotNull(error)
+        assertTrue(repository.getAllWolTargets().isEmpty())
+
+        val saved = withContext(main) {
+            model.addWolTarget("pc", mac, "127.0.0.1", "127.0.0.1", 9, "", secureOnPassword = "A1B2C3D4E5F6")
+        }
+        assertNull(saved)
+        withTimeout(5_000) {
+            while (repository.getAllWolTargets().isEmpty()) delay(50)
+        }
+        val stored = repository.getAllWolTargets().single()
+        assertEquals("a1b2c3d4e5f6", stored.secureOnPassword)
+
+        // An invalid edit is refused the same way, and the stored target is untouched.
+        val editError = withContext(main) {
+            model.updateWolTarget(stored, "pc", mac, "127.0.0.1", "", 9, "", secureOnPassword = "a1b2")
+        }
+        assertNotNull(editError)
+        delay(300)
+        assertEquals("a1b2c3d4e5f6", repository.getAllWolTargets().single().secureOnPassword)
+    }
+
+    private lateinit var main: ExecutorCoroutineDispatcher
+
+    private fun target(
+        port: Int,
+        mac: String = this.mac,
+        broadcast: String = "127.0.0.1",
+        secureOn: String? = null,
+    ) = WolTargetEntity(
+        name = "pc", macAddress = mac, broadcastIp = broadcast, ipAddress = "127.0.0.1",
+        port = port, secureOnPassword = secureOn,
+    )
+
+    private fun receiver(): DatagramSocket =
+        DatagramSocket(0, InetAddress.getLoopbackAddress()).apply { soTimeout = 5_000 }
+
+    private fun receive(socket: DatagramSocket): ByteArray {
+        val buffer = ByteArray(2048)
+        val packet = DatagramPacket(buffer, buffer.size)
+        socket.receive(packet)
+        return packet.data.copyOf(packet.length)
+    }
+
+    private fun assertNoPacket(socket: DatagramSocket, timeoutMs: Int = 700) {
+        socket.soTimeout = timeoutMs
+        try {
+            receive(socket)
+            org.junit.Assert.fail("no packet should have been sent")
+        } catch (expected: SocketTimeoutException) {
+            // Nothing arrived, as it should not have.
+        } finally {
+            socket.soTimeout = 5_000
+        }
+    }
+
+    private suspend fun waitForResult(results: List<Boolean>, count: Int = 1) {
+        withTimeout(10_000) {
+            while (results.size < count) delay(25)
+        }
+    }
+
+    private fun withModel(body: suspend (AppViewModel, AppRepository) -> Unit) = runBlocking {
+        main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val db = AppDatabase.getDatabase(application)
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repository = AppRepository(db)
+            val model = withContext(main) { AppViewModel(application, QuietTransport()) }
+            store.put("test", model)
+            body(model, repository)
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /** No host is contacted: these tests only save settings and send loopback UDP. */
+    private class QuietTransport : SshTransport {
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String =
+            "Linux\n/bin/bash\n"
+
+        override suspend fun execStream(
+            creds: SshCredentials,
+            command: String,
+            stdin: String?,
+            onChunk: suspend (String) -> Unit,
+        ): String = exec(creds, command, stdin)
+
+        override suspend fun testConnection(creds: SshCredentials): String? = null
+
+        override suspend fun openShell(
+            creds: SshCredentials,
+            cols: Int,
+            rows: Int,
+            onPhaseChange: ((String) -> Unit)?,
+        ): TerminalSession = error("No shell is opened in these tests")
+    }
+}

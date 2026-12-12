@@ -264,6 +264,32 @@ internal val ANDROID_TRACEROUTE_BINARIES = listOf(
     "/system/xbin/traceroute",
 )
 
+/** Overall bound for the binary traceroute path, all invocations together. */
+internal const val TRACEROUTE_BINARY_TIMEOUT_MS = 120_000L
+
+/** The hop number a traceroute output [line] carries (its first field), or null when it has none. */
+internal fun tracerouteHopNumber(line: String): Int? {
+    val trimmed = line.trimStart()
+    val digits = trimmed.takeWhile { it.isDigit() }
+    if (digits.isEmpty() || trimmed.length == digits.length || !trimmed[digits.length].isWhitespace()) return null
+    return digits.toIntOrNull()
+}
+
+/**
+ * True when a traceroute invocation's [lines] show it never traced: no hop line was parsed and it
+ * either printed usage/an option error or exited non-zero. A binary that starts but rejects flags
+ * (for example `-m`) does exactly this, so the caller tries the bare invocation instead of
+ * presenting the usage text as the trace.
+ */
+internal fun looksLikeTracerouteRejected(lines: List<String>, exitCode: Int?): Boolean {
+    if (lines.any { tracerouteHopNumber(it) != null }) return false
+    if (exitCode != null && exitCode != 0) return true
+    return lines.any { line ->
+        val lower = line.lowercase(Locale.ROOT)
+        "usage" in lower || "option" in lower
+    }
+}
+
 /**
  * Network Tools subtab indices. Named because several surfaces now jump straight to a tool with a
  * target already loaded (the Host Scan action sheet, pull-to-refresh, launcher shortcuts), and bare
@@ -2663,6 +2689,37 @@ class AppViewModel @JvmOverloads constructor(
     var portScannerRange by mutableStateOf("22,80,443,3000,5432,6379,8080,9000")
     var isPortScannerScanning by mutableStateOf(false)
     val portScannerResults = mutableStateListOf<Pair<Int, String>>()
+    var portScannerError by mutableStateOf<String?>(null)
+    private var portScanJob: Job? = null
+
+    /** Sockets a scan is blocked on right now; a stop closes them so no probe outlives it. */
+    private val portProbeSockets = java.util.concurrent.ConcurrentHashMap.newKeySet<java.net.Socket>()
+
+    /** How one port is probed; tests put in their own (the [portProbe] seam's sibling). */
+    internal var portScanProbe: (String, Int) -> String =
+        { target, port -> probePort(target, port, trackedSockets = portProbeSockets) }
+
+    /** Bound for resolving a scan target's hostname once, before any port is probed. */
+    private val portScanResolveTimeoutMs = 3_000L
+
+    /**
+     * Resolves [target] to the address every probe dials, or null when it cannot be resolved.
+     * A hostname is resolved ONCE for the whole scan — probing resolves per port otherwise, and an
+     * unresolvable name paid that unbounded wait for every port and reported each as "Closed".
+     * The lookup rides [LanHostnameResolver.boundedReverseDns]'s abandoned-thread bound (its
+     * forward-direction twin: the JDK resolver takes no timeout and ignores interruption), and an
+     * IP literal needs no lookup at all.
+     */
+    internal var portScanResolveHost: suspend (String) -> String? = { target ->
+        val clean = target.trim().removeSurrounding("[", "]")
+        if (isIpAddress(clean)) {
+            clean
+        } else {
+            LanHostnameResolver.boundedReverseDns(clean, portScanResolveTimeoutMs) { host ->
+                runCatching { java.net.InetAddress.getByName(host).hostAddress }.getOrNull()
+            }
+        }
+    }
 
     // DNS LOOKUP MODULE
     var dnsLookupTarget by mutableStateOf("")
@@ -2670,12 +2727,28 @@ class AppViewModel @JvmOverloads constructor(
     var isDnsLookupRunning by mutableStateOf(false)
     val dnsLookupResults = mutableStateListOf<DnsRecord>()
     var dnsLookupError by mutableStateOf<String?>(null)
+    private var dnsLookupJob: Job? = null
+
+    /** The UDP/TCP socket a lookup is blocked on right now; a stop closes it. */
+    @Volatile private var dnsActiveSocket: AutoCloseable? = null
+
+    /** How a raw DNS query is answered; tests put in their own. */
+    internal var dnsRawQuery: suspend (ByteArray) -> ByteArray =
+        { query -> resolveDnsRaw(query) { dnsActiveSocket = it } }
 
     // WHOIS MODULE
     var whoisTarget by mutableStateOf("")
     var isWhoisRunning by mutableStateOf(false)
     var whoisResult by mutableStateOf("")
     var whoisError by mutableStateOf<String?>(null)
+    private var whoisJob: Job? = null
+
+    /** The socket a WHOIS query is blocked on right now; a stop closes it. */
+    @Volatile private var whoisSocket: java.net.Socket? = null
+
+    /** How one WHOIS server is asked; tests put in their own. */
+    internal var whoisQuery: (String, String) -> String =
+        { server, target -> queryWhoisServer(server, target) { whoisSocket = it } }
 
     // SPEED TEST MODULE — HTTP download throughput against a chosen URL. Self-contained (no SSH
     // host needed); complements the SSH-driven iperf option below.
@@ -2706,6 +2779,16 @@ class AppViewModel @JvmOverloads constructor(
     var speedTestLatencyMs by mutableStateOf<Long?>(null)
     private var speedTestJob: Job? = null
 
+    /**
+     * The connection a speed test is downloading over right now. Cancelling the coroutine does not
+     * interrupt its blocking stream read, so a stop disconnects this connection to end the read —
+     * a trickling server would otherwise keep downloading after Stop.
+     */
+    @Volatile private var activeSpeedTestConnection: java.net.HttpURLConnection? = null
+
+    /** The stream the running download is blocked reading; a stop closes it with the connection. */
+    @Volatile private var activeSpeedTestInput: java.io.InputStream? = null
+
     // Single session-cached LAN sweep, shared by EVERYTHING that scans the local network: the Host
     // Scan tab and every host picker (Ping / Traceroute / Port Scan / Wake-on-LAN). All surfaces read
     // the rich ScannedHost directly. Whichever screen scans first fills the cache for all the others,
@@ -2717,9 +2800,14 @@ class AppViewModel @JvmOverloads constructor(
     var isLanScanInProgress by mutableStateOf(false)
         private set
 
-    // When the shared cache was last filled. Pickers reuse cached results only while they're fresh;
-    // past this window a "Scan LAN" tap re-sweeps so a tool never acts on a stale view of the network.
+    // When the shared cache was last filled, and which subnet that completed sweep covered.
+    // Pickers reuse cached results only while they're fresh for the phone's current subnet; past
+    // this window (or on another subnet) a "Scan LAN" tap re-sweeps so a tool never acts on a
+    // stale view of the network. A completed sweep that found nothing is still a completed sweep:
+    // its empty result is fresh too, so a picker does not re-sweep on every open.
     var lastLanScanTime by mutableStateOf(0L)
+        private set
+    var lastLanScanCidr by mutableStateOf<String?>(null)
         private set
     private val lanScanFreshnessMs = 5 * 60 * 1000L // 5 minutes
 
@@ -2770,18 +2858,29 @@ class AppViewModel @JvmOverloads constructor(
     /** The phone's networks, read as a scan starts ([AndroidLanLinks]); replaced by tests. */
     internal var lanLinks: suspend () -> List<LanNetwork.Link> = { AndroidLanLinks.read(getApplication()) }
 
-    /** True when the shared LAN cache holds results recent enough to reuse without re-scanning. */
-    fun isLanScanFresh(): Boolean =
-        hostScanResults.isNotEmpty() && System.currentTimeMillis() - lastLanScanTime < lanScanFreshnessMs
+    /**
+     * True when a sweep completed within the freshness window. [cidr] is its subnet signature:
+     * when given, the completed sweep must have covered that subnet. An empty completed sweep
+     * counts — it is a result, not the absence of one.
+     */
+    fun isLanScanFresh(cidr: String? = null): Boolean =
+        lastLanScanCidr != null &&
+            (cidr == null || cidr == lastLanScanCidr) &&
+            System.currentTimeMillis() - lastLanScanTime < lanScanFreshnessMs
 
     /**
      * Run the shared LAN sweep and cache it for every screen, unless a usable cached sweep already
      * exists and [force] is false — in which case the cache is reused without re-scanning. Pass
      * [force] = true when the user explicitly taps Scan/Rescan. A scan already in flight is joined,
-     * so concurrent callers from different tabs coalesce onto the one sweep.
+     * so concurrent callers from different tabs coalesce onto the one sweep. Freshness is judged
+     * against the phone's current subnet, so moving networks re-sweeps even inside the window.
      */
     suspend fun refreshLanScan(force: Boolean = false) {
-        if (!force && isLanScanFresh()) return
+        if (!force && isLanScanFresh()) {
+            val currentCidr = (LanNetwork.scope(lanLinks()) as? LanNetwork.Scope.Subnet)?.cidr
+            if (currentCidr != null && isLanScanFresh(currentCidr)) return
+            // Another subnet (or none now): fall through and let the sweep cover it, or refuse.
+        }
         startLanScan()?.join()
     }
 
@@ -2827,6 +2926,7 @@ class AppViewModel @JvmOverloads constructor(
         val found = lanScanFound.values.sortedWith(scannedOrder)
         hostScanResults = found
         lastLanScanTime = 0L
+        lastLanScanCidr = null
         lanScanOutcome = progress?.let { LanScanOutcome.Cancelled(it.done, it.total, found.size, it.cidr) }
         lanScanProgress = null
         isLanScanInProgress = false
@@ -2878,6 +2978,7 @@ class AppViewModel @JvmOverloads constructor(
             if (!current()) return
             hostScanResults = found
             lastLanScanTime = System.currentTimeMillis()
+            lastLanScanCidr = scope.cidr
             lanScanOutcome = LanScanOutcome.Found(found.size, scope.cidr)
             succeeded = true
         } finally {
@@ -7414,24 +7515,36 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    fun addWolTarget(name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String) {
-        safeScope.launch {
-            if (name.isBlank() || !isValidMac(mac) || broadcast.isBlank() || port !in 1..65535) return@launch
-            val tar = WolTargetEntity(
-                name = name.trim(),
-                macAddress = mac.trim(),
-                broadcastIp = broadcast,
-                ipAddress = ip.trim(),
-                port = port,
-                notes = notes
-            )
-            repository.insertWolTarget(tar)
-        }
+    /**
+     * Saves a new WoL target, or returns why it cannot be saved (and saves nothing). Validating
+     * here, synchronously, is the point: the editor used to dismiss as if the target had been
+     * saved while this dropped invalid input on the floor — now it stays open on the reason.
+     */
+    fun addWolTarget(
+        name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String,
+        secureOnPassword: String = "",
+    ): String? {
+        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it }
+        val tar = WolTargetEntity(
+            name = name.trim(),
+            macAddress = mac.trim(),
+            broadcastIp = broadcast.trim(),
+            ipAddress = ip.trim(),
+            port = port,
+            notes = notes,
+            secureOnPassword = WakeOnLan.normalizeSecureOn(secureOnPassword),
+        )
+        safeScope.launch { repository.insertWolTarget(tar) }
+        return null
     }
 
-    fun updateWolTarget(target: WolTargetEntity, name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String) {
+    /** Edits [target] in place (same id, same last-woken time), or returns why it cannot. */
+    fun updateWolTarget(
+        target: WolTargetEntity, name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String,
+        secureOnPassword: String = "",
+    ): String? {
+        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it }
         safeScope.launch {
-            if (name.isBlank() || !isValidMac(mac) || broadcast.isBlank() || port !in 1..65535) return@launch
             repository.insertWolTarget(
                 target.copy(
                     name = name.trim(),
@@ -7745,9 +7858,10 @@ class AppViewModel @JvmOverloads constructor(
     // to be re-typed into each tab. These all switch to the owning tab and START the action, because
     // the user already expressed intent by choosing it from the host's action sheet.
     //
-    // Each one stops an in-flight run of the same tool first: startPing/startTraceroute are no-ops
-    // while running, so without this the second host a user picked would silently show the first
-    // host's output.
+    // Each one stops an in-flight run of the same tool first and JOINS it before starting the new
+    // run: the start functions are no-ops while a run is still going, and a merely-stopped run's
+    // last writes (its finally clearing the running flag, a late result) would otherwise land in
+    // the new target's tab or swallow the new start entirely.
 
     private fun openNetworkTab(tab: Int) {
         activeNetworkTab = tab
@@ -7772,8 +7886,11 @@ class AppViewModel @JvmOverloads constructor(
     fun tracerouteTargetFromScan(ip: String) {
         portScannerTarget = ip
         openNetworkTab(NetworkTab.TRACEROUTE)
-        stopTraceroute()
-        startTraceroute(ip)
+        safeScope.launch {
+            stopTraceroute()
+            tracerouteJob?.join()
+            startTraceroute(ip)
+        }
     }
 
     /**
@@ -7789,21 +7906,33 @@ class AppViewModel @JvmOverloads constructor(
             portScannerRange = (existing + knownOpenPorts).distinct().sorted().joinToString(",")
         }
         openNetworkTab(NetworkTab.PORT_SCAN)
-        runPortScanner()
+        safeScope.launch {
+            stopPortScanner()
+            portScanJob?.join()
+            runPortScanner()
+        }
     }
 
     /** Resolve [target] on the DNS Lookup tab. */
     fun dnsLookupTargetFromScan(target: String) {
         dnsLookupTarget = target
         openNetworkTab(NetworkTab.DNS_LOOKUP)
-        runDnsLookup()
+        safeScope.launch {
+            stopDnsLookup()
+            dnsLookupJob?.join()
+            runDnsLookup()
+        }
     }
 
     /** Look [target] up on the WHOIS tab. */
     fun whoisTargetFromScan(target: String) {
         whoisTarget = target
         openNetworkTab(NetworkTab.WHOIS)
-        runWhois()
+        safeScope.launch {
+            stopWhois()
+            whoisJob?.join()
+            runWhois()
+        }
     }
 
     /**
@@ -7813,6 +7942,23 @@ class AppViewModel @JvmOverloads constructor(
      */
     var pendingWolPrefill by mutableStateOf<ScannedWolDevice?>(null)
 
+    /**
+     * The directed broadcast a WoL editor should prefill for a scanned [ip]: the broadcast of
+     * the last scan's subnet at its real prefix, when [ip] lies in it (a /23's broadcast is not
+     * the ".255" a /24 guess makes, and a /16's is not under the host's third octet); otherwise
+     * [WakeOnLan.directedBroadcast] of the address alone — its documented /24 fallback. An IPv6
+     * address has no broadcast, so it prefills blank for the user to fill in rather than a
+     * fabricated address.
+     */
+    internal fun wolBroadcastFor(ip: String): String {
+        if (ip.trim().trim('[', ']').contains(':')) return ""
+        val cidr = lastLanScanCidr
+        if (cidr != null && LanNetwork.contains(cidr, ip)) {
+            LanNetwork.broadcastForCidr(cidr)?.let { return it }
+        }
+        return WakeOnLan.directedBroadcast(ip) ?: ""
+    }
+
     /** Send a scanned host to the WoL tab's Add dialog. Only meaningful when its MAC is known. */
     fun addWolTargetFromScan(host: ScannedHost) {
         pendingWolPrefill = ScannedWolDevice(
@@ -7820,6 +7966,7 @@ class AppViewModel @JvmOverloads constructor(
             mac = host.mac,
             ip = host.ip,
             isOnline = host.isOnline,
+            broadcastIp = wolBroadcastFor(host.ip),
         )
         openNetworkTab(NetworkTab.WAKE_ON_LAN)
     }
@@ -7985,22 +8132,27 @@ class AppViewModel @JvmOverloads constructor(
     // caller can show honest user feedback (a Toast) — never claim "sent" when validation or the socket
     // send failed.
     fun triggerWol(target: WolTargetEntity, onResult: ((Boolean) -> Unit)? = null) {
-        if (wolSendRunning) return
+        // A second wake while one is in flight is a failure the caller must hear about (its
+        // Toast would otherwise never appear), not a silent drop. Callers are on the main
+        // thread, as in the launch below, so invoking here keeps the same threading.
+        if (wolSendRunning) {
+            onResult?.invoke(false)
+            return
+        }
         wolSendRunning = true
         safeScope.launch {
             try {
-                if (!isValidMac(target.macAddress) || target.port !in 1..65535 || target.broadcastIp.isBlank()) {
+                // WakeOnLan.packet is null for an invalid MAC or SecureOn password: built
+                // here (not on IO) so validation failure reports without touching a socket.
+                val bytes = if (target.port in 1..65535 && target.broadcastIp.isNotBlank()) {
+                    WakeOnLan.packet(target.macAddress, target.secureOnPassword)
+                } else null
+                if (bytes == null) {
                     onResult?.invoke(false)
                     return@launch
                 }
                 val ok = try {
                     kotlinx.coroutines.withContext(Dispatchers.IO) {
-                        val macBytes = getMacBytes(target.macAddress)
-                        val bytes = ByteArray(6 + 16 * macBytes.size)
-                        for (i in 0..5) bytes[i] = 0xff.toByte()
-                        for (i in 6 until bytes.size step macBytes.size) {
-                            System.arraycopy(macBytes, 0, bytes, i, macBytes.size)
-                        }
                         val address = java.net.InetAddress.getByName(target.broadcastIp)
                         val packet = java.net.DatagramPacket(bytes, bytes.size, address, target.port)
                         // `use` so a throwing send() cannot leak the socket.
@@ -12706,9 +12858,32 @@ class AppViewModel @JvmOverloads constructor(
      * not needed on, the host is direct, and null lets it run.
      */
     private suspend fun pingRefusal(target: String, check: HostCheck, host: ServerEntity? = null): String? {
+        val app = getApplication<Application>()
+        return tunnelRefusal(target, host) { name ->
+            when (check) {
+                HostCheck.Ping -> app.getString(R.string.ping_through_tunnel_unavailable, name)
+                HostCheck.Traceroute -> app.getString(R.string.traceroute_through_tunnel_unavailable, name)
+            }
+        }
+    }
+
+    /**
+     * Why a phone-side probe of [target] must not run now, in the words [refused] makes from the
+     * tunnel's name, or null when it may. A saved host matches [target] at its direct address or
+     * at its tunnel address (the saved-host pickers fill a tunnel host's tunnel address into the
+     * shared target fields, so matching only the direct one would let tunnel addresses through);
+     * refused when every saved host it matches is reached only through its tunnel here — one
+     * saved without a tunnel is a host reached directly. [host] asks about that host alone.
+     */
+    private suspend fun tunnelRefusal(target: String, host: ServerEntity? = null, refused: (String) -> String): String? {
         val address = target.trim().removeSurrounding("[", "]")
-        val saved = host?.let(::listOf) ?: repository.getAllServers()
-            .filter { it.host.trim().removeSurrounding("[", "]").equals(address, ignoreCase = true) }
+        fun ServerEntity.atAddress(): Boolean {
+            val direct = this.host.trim().removeSurrounding("[", "]")
+            val tunnelled = this.tunnelHost.trim().removeSurrounding("[", "]")
+            return direct.equals(address, ignoreCase = true) ||
+                (this.tunnelId != null && tunnelled.isNotEmpty() && tunnelled.equals(address, ignoreCase = true))
+        }
+        val saved = host?.let(::listOf) ?: repository.getAllServers().filter { it.atAddress() }
         if (saved.isEmpty()) return null
         var through: Int? = null
         for (srv in saved) {
@@ -12716,11 +12891,7 @@ class AppViewModel @JvmOverloads constructor(
             if (through == null) through = tunnel
         }
         val name = through?.let { repository.getTunnel(it)?.name } ?: "its VPN tunnel"
-        val app = getApplication<Application>()
-        return when (check) {
-            HostCheck.Ping -> app.getString(R.string.ping_through_tunnel_unavailable, name)
-            HostCheck.Traceroute -> app.getString(R.string.traceroute_through_tunnel_unavailable, name)
-        }
+        return refused(name)
     }
 
     private fun noteSeen(serverId: Int, at: Long) {
@@ -12859,47 +13030,132 @@ class AppViewModel @JvmOverloads constructor(
         tracerouteRunning = true
         tracerouteLines = emptyList()
         tracerouteJob = safeScope.launch(Dispatchers.IO) {
+            var watch: Job? = null
             try {
                 // A trace from the phone goes direct, so a host reached only through its tunnel gets none.
                 pingRefusal(target, HostCheck.Traceroute, saved)?.let { refused ->
                     withContext(Dispatchers.Main) { tracerouteLines = listOf(refused) }
                     return@launch
                 }
+                // What was measured stops applying when the network does, as PingRun watches:
+                // home Wi-Fi to mobile data turns a tunnel host's direct trace into one it must
+                // never send.
+                val network = CurrentWifi.state.value
+                watch = launch {
+                    CurrentWifi.state.drop(1).first { it != network }
+                    stopTraceroute()
+                }
                 // Prefer numeric, capped hops, then a bare invocation when flags are unsupported.
                 // Every candidate is an absolute trusted system path; never search an inherited PATH.
-                var process: Process? = null
+                // A candidate counts only when hop lines arrive: a binary that starts but rejects
+                // its flags prints usage instead, so its output is buffered until the first hop
+                // proves it traced, and a no-hop invocation falls through to the next candidate.
+                // The whole binary path (all candidates together) is bounded by one deadline.
                 val commandsToTry = ANDROID_TRACEROUTE_BINARIES.flatMap { binary ->
                     listOf(
                         listOf(binary, "-n", "-m", "30", target),
                         listOf(binary, target),
                     )
                 }
+                val deadlineNanos = System.nanoTime() + TRACEROUTE_BINARY_TIMEOUT_MS * 1_000_000L
+                var traced = false
+                var timedOut = false
                 for (cmd in commandsToTry) {
-                    try {
-                        process = ProcessBuilder(cmd).redirectErrorStream(true).start()
+                    if (!isActive) break
+                    if (System.nanoTime() >= deadlineNanos) {
+                        timedOut = true
                         break
+                    }
+                    val process = try {
+                        ProcessBuilder(cmd).redirectErrorStream(true).start()
                     } catch (_: java.io.IOException) {
-                        // ignore and try next
+                        continue
+                    }
+                    tracerouteProcess = process
+                    // A stop that landed before this assignment destroyed nothing, so re-check
+                    // before entering the uninterruptible read loop.
+                    if (!isActive) {
+                        process.destroy()
+                        break
+                    }
+                    val buffered = mutableListOf<String>()
+                    var hopsSeen = false
+                    var watchdogFired = false
+                    // The read below blocks in readLine(), which cancellation cannot interrupt,
+                    // so the overall deadline destroys the process instead (as stopTraceroute does).
+                    val watchdog = launch {
+                        delay(msUntil(deadlineNanos).coerceAtLeast(1L))
+                        watchdogFired = true
+                        process.destroy()
+                    }
+                    try {
+                        val reader = process.inputStream.bufferedReader()
+                        while (isActive) {
+                            val line = try {
+                                reader.readLine()
+                            } catch (_: java.io.IOException) {
+                                process.destroy()
+                                null
+                            } ?: break
+                            if (line.isBlank()) continue
+                            if (!hopsSeen && tracerouteHopNumber(line) == null) {
+                                buffered += line
+                                continue
+                            }
+                            val publish = if (hopsSeen) listOf(line) else buffered + line
+                            hopsSeen = true
+                            buffered.clear()
+                            withContext(Dispatchers.Main) {
+                                tracerouteLines = (tracerouteLines + publish).takeLast(200)
+                            }
+                        }
+                    } catch (_: java.io.IOException) {
+                        process.destroy()
+                    }
+                    val exitCode = try {
+                        // Bounded: a process that closed its output before exiting must not hang
+                        // the trace here now that its watchdog is about to be stood down.
+                        if (process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                            process.exitValue()
+                        } else {
+                            process.destroy()
+                            null
+                        }
+                    } catch (_: InterruptedException) {
+                        null
+                    } finally {
+                        watchdog.cancel()
+                    }
+                    if (tracerouteProcess === process) tracerouteProcess = null
+                    if (!isActive) break
+                    if (watchdogFired) {
+                        timedOut = true
+                        traced = hopsSeen
+                        break
+                    }
+                    if (hopsSeen) {
+                        traced = true
+                        break
+                    }
+                    if (!looksLikeTracerouteRejected(buffered, exitCode)) {
+                        // No hops and nothing that reads as a rejection (a header alone): still
+                        // not a trace, so the next candidate gets its chance before the fallback.
+                        continue
                     }
                 }
-                if (process == null) {
-                    // No traceroute binary (the common case on Android — toybox doesn't ship one):
-                    // step the TTL manually with single-shot pings instead of giving up.
+                if (!isActive) return@launch
+                if (timedOut) {
+                    withContext(Dispatchers.Main) {
+                        tracerouteLines = tracerouteLines + "Traceroute timed out after ${TRACEROUTE_BINARY_TIMEOUT_MS / 1000} seconds."
+                    }
+                    return@launch
+                }
+                if (!traced) {
+                    // No usable traceroute binary (the common case on Android — toybox doesn't
+                    // ship one, or it rejected even the bare invocation): step the TTL manually
+                    // with single-shot pings instead of giving up.
                     pingSteppedTraceroute(target)
                     return@launch
-                }
-                tracerouteProcess = process
-                // A stop that landed before this assignment destroyed nothing, so re-check before
-                // entering the uninterruptible read loop.
-                if (!isActive) {
-                    process.destroy()
-                    return@launch
-                }
-                val reader = process.inputStream.bufferedReader()
-                while (isActive) {
-                    val line = reader.readLine() ?: break
-                    if (line.isBlank()) continue
-                    withContext(Dispatchers.Main) { tracerouteLines = (tracerouteLines + line).takeLast(200) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -12912,6 +13168,7 @@ class AppViewModel @JvmOverloads constructor(
                     tracerouteLines = tracerouteLines + "traceroute failed: ${e.message}"
                 }
             } finally {
+                watch?.cancel()
                 tracerouteProcess?.destroy()
                 tracerouteProcess = null
                 withContext(NonCancellable + Dispatchers.Main) { tracerouteRunning = false }
@@ -12932,7 +13189,7 @@ class AppViewModel @JvmOverloads constructor(
      */
     private suspend fun pingSteppedTraceroute(target: String) {
         withContext(Dispatchers.Main) {
-            tracerouteLines = listOf("ICMP trace via TTL-stepped ping (no traceroute binary on this device)")
+            tracerouteLines = listOf("ICMP trace via TTL-stepped ping (no usable traceroute binary on this device)")
         }
         var reached = false
         for (ttl in 1..30) {
@@ -17192,10 +17449,11 @@ class AppViewModel @JvmOverloads constructor(
             .distinct()
         if (ports.isEmpty()) return
         if (isPortScannerScanning) return
+        portScannerError = null
         isPortScannerScanning = true
         portScannerResults.clear()
 
-        safeScope.launch {
+        portScanJob = safeScope.launch {
             val operationId = "port-scan-${UUID.randomUUID()}"
             LongOperationNotifications.start(
                 getApplication(),
@@ -17205,30 +17463,55 @@ class AppViewModel @JvmOverloads constructor(
             )
             var succeeded = false
             try {
-                val results = withContext(Dispatchers.IO) {
+                tunnelRefusal(target) { name ->
+                    "Port Scan through $name isn't available yet. This host is reached only through that VPN tunnel here, and a scan from the phone would go to its tunnel address directly."
+                }?.let { refused ->
+                    portScannerError = refused
+                    return@launch
+                }
+                // Resolve the hostname once, bounded, before probing: an unresolvable target is
+                // one clear error here, not a per-port "Closed" after a stall per port.
+                val resolvedTarget = withTimeoutOrNull(portScanResolveTimeoutMs + 1_000L) {
+                    portScanResolveHost(target)
+                }
+                if (resolvedTarget.isNullOrBlank()) {
+                    portScannerError = "Could not resolve $target. Check the host name or address and scan again."
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
                     val limiter = Semaphore(32)
                     ports.map { port ->
                         async {
                             limiter.withPermit {
                                 val status = try {
-                                    probePort(target, port)
+                                    portScanProbe(resolvedTarget, port)
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: Exception) {
                                     "Closed"
                                 }
-                                port to status
+                                // Publish each port as its probe completes, so a scan stopped
+                                // halfway keeps what it found instead of discarding it all.
+                                withContext(Dispatchers.Main) {
+                                    if (isActive) portScannerResults.add(port to status)
+                                }
                             }
                         }
-                    }.awaitAll().sortedBy { it.first }
+                    }.awaitAll()
                 }
-                portScannerResults.addAll(results)
+                portScannerResults.sortBy { it.first }
                 succeeded = true
             } finally {
                 isPortScannerScanning = false
                 LongOperationNotifications.finish(getApplication(), operationId, succeeded)
             }
         }
+    }
+
+    /** Stops a running scan at once: the job is cancelled and every socket it blocks on closed. */
+    fun stopPortScanner() {
+        portProbeSockets.forEach { socket -> runCatching { socket.close() } }
+        portScanJob?.cancel()
     }
 
     // DNS LOOKUP MODULE
@@ -17240,27 +17523,57 @@ class AppViewModel @JvmOverloads constructor(
         dnsLookupError = null
         dnsLookupResults.clear()
 
-        safeScope.launch {
+        dnsLookupJob = safeScope.launch {
             try {
+                tunnelRefusal(target) { name ->
+                    "DNS Lookup through $name isn't available yet. This host is reached only through that VPN tunnel here, and a lookup from the phone would send its tunnel address to a public resolver."
+                }?.let { refused ->
+                    dnsLookupError = refused
+                    return@launch
+                }
                 val type = when (dnsLookupType.uppercase()) {
                     "A" -> 1
                     "NS" -> 2
                     "CNAME" -> 5
+                    "PTR" -> 12
                     "MX" -> 15
                     "TXT" -> 16
                     "AAAA" -> 28
                     else -> 1
                 }
-                val queryBytes = serializeDnsQuery(target, type, java.security.SecureRandom().nextInt(0x10000))
-                val response = resolveDnsRaw(queryBytes)
+                // A PTR query names an address, not a host: the wire name is its reverse form
+                // (8.8.8.8 -> 8.8.8.8.in-addr.arpa), so PTR is only offered for IP-literal targets.
+                val queryName = if (type == 12) {
+                    reverseDnsName(target) ?: run {
+                        dnsLookupError = "PTR lookup needs an IPv4 or IPv6 address."
+                        return@launch
+                    }
+                } else {
+                    // The name goes on the wire in ASCII (IDN): the helper EndpointChecks' DNS
+                    // checks use also rejects a name no query can carry. Its server is ignored here.
+                    EndpointChecks.dnsTarget(target, "8.8.8.8")?.first ?: run {
+                        dnsLookupError = "Enter a valid domain name or hostname."
+                        return@launch
+                    }
+                }
+                val queryBytes = serializeDnsQuery(queryName, type, java.security.SecureRandom().nextInt(0x10000))
+                // One deadline for the whole lookup, whichever leg answers: the timeout cancels
+                // the coroutine, which cancels the system resolver's CancellationSignal (wired in
+                // systemDnsRawQuery) and stops the fallback legs between attempts.
+                val response = withTimeoutOrNull(DNS_LOOKUP_TIMEOUT_MS) { dnsRawQuery(queryBytes) }
+                if (response == null) {
+                    dnsLookupError = "DNS Lookup timed out."
+                    return@launch
+                }
                 val results = parseDnsResponse(response, response.size)
                 dnsLookupResults.addAll(results)
                 if (results.isEmpty()) {
-                    dnsLookupError = "No records found."
+                    dnsLookupError = dnsNoRecordsMessage(dnsRcode(response, response.size))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!isActive) throw CancellationException("DNS lookup stopped")
                 dnsLookupError = "DNS Lookup failed: ${e.message}"
             } finally {
                 isDnsLookupRunning = false
@@ -17275,7 +17588,7 @@ class AppViewModel @JvmOverloads constructor(
      * hardcoded 8.8.8.8 UDP query "did nothing" on many phone networks. Direct UDP against public
      * resolvers, then TCP 53 (for networks that drop UDP DNS), remain as fallbacks.
      */
-    private suspend fun resolveDnsRaw(query: ByteArray): ByteArray {
+    private suspend fun resolveDnsRaw(query: ByteArray, trackSocket: (AutoCloseable) -> Unit = {}): ByteArray {
         if (Build.VERSION.SDK_INT >= 29) {
             try {
                 return systemDnsRawQuery(query)
@@ -17288,13 +17601,19 @@ class AppViewModel @JvmOverloads constructor(
         var lastError: Exception? = null
         return withContext(Dispatchers.IO) {
             for (server in listOf("8.8.8.8", "1.1.1.1")) {
+                if (!isActive) throw CancellationException("DNS lookup stopped")
                 try {
-                    return@withContext udpDnsQuery(server, query)
+                    return@withContext udpDnsQuery(server, query, trackSocket = trackSocket)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     lastError = e
                 }
+                if (!isActive) throw CancellationException("DNS lookup stopped")
                 try {
-                    return@withContext tcpDnsQuery(server, query)
+                    return@withContext tcpDnsQuery(server, query, trackSocket)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     lastError = e
                 }
@@ -17340,18 +17659,9 @@ class AppViewModel @JvmOverloads constructor(
             )
         }
 
-    private fun udpDnsQuery(server: String, query: ByteArray): ByteArray =
-        java.net.DatagramSocket().use { socket ->
-            socket.soTimeout = 4000
-            socket.send(java.net.DatagramPacket(query, query.size, java.net.InetAddress.getByName(server), 53))
-            val buf = ByteArray(4096)
-            val packet = java.net.DatagramPacket(buf, buf.size)
-            socket.receive(packet)
-            packet.data.copyOf(packet.length)
-        }
-
-    private fun tcpDnsQuery(server: String, query: ByteArray): ByteArray =
+    private fun tcpDnsQuery(server: String, query: ByteArray, trackSocket: (AutoCloseable) -> Unit = {}): ByteArray =
         java.net.Socket().use { socket ->
+            trackSocket(socket)
             socket.connect(java.net.InetSocketAddress(server, 53), 4000)
             socket.soTimeout = 4000
             val out = java.io.DataOutputStream(socket.getOutputStream())
@@ -17374,22 +17684,29 @@ class AppViewModel @JvmOverloads constructor(
         whoisError = null
         whoisResult = ""
 
-        safeScope.launch {
+        whoisJob = safeScope.launch {
             try {
+                tunnelRefusal(target) { name ->
+                    "WHOIS Lookup through $name isn't available yet. This host is reached only through that VPN tunnel here, and a lookup from the phone would send its tunnel address to a public WHOIS server."
+                }?.let { refused ->
+                    whoisError = refused
+                    return@launch
+                }
                 val initialServer = if (isIpAddress(target)) "whois.arin.net" else "whois.iana.org"
                 val firstResponse = withContext(Dispatchers.IO) {
-                    queryWhoisServer(initialServer, target)
+                    whoisQuery(initialServer, target)
                 }
                 val referral = extractReferralServer(firstResponse)
 
                 val finalResponse = if (referral != null) {
                     try {
                         withContext(Dispatchers.IO) {
-                            queryWhoisServer(referral, target)
+                            whoisQuery(referral, target)
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        if (!isActive) throw CancellationException("WHOIS lookup stopped")
                         firstResponse + "\n\n[Warning: Failed to query referred server '$referral': ${e.message}]"
                     }
                 } else {
@@ -17410,10 +17727,22 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Stops a running lookup at once: its socket is closed, then its job cancelled. */
+    fun stopWhois() {
+        runCatching { whoisSocket?.close() }
+        whoisJob?.cancel()
+    }
+
     // SPEED TEST MODULE
     fun cancelSpeedTest() {
         if (!isSpeedTestRunning) return
         activeSpeedTestOperationId?.let(cancelledSpeedTestOperationIds::add)
+        // Close the stream and disconnect first: the download's blocking read ignores coroutine
+        // cancellation, so closing what it reads from is what actually ends a trickling
+        // download. The generation guard on the body's UI writes keeps any late byte from
+        // landing after a restart.
+        runCatching { activeSpeedTestInput?.close() }
+        runCatching { activeSpeedTestConnection?.disconnect() }
         speedTestJob?.cancel()
         speedTestJob = null
         isSpeedTestRunning = false
@@ -20222,67 +20551,211 @@ class AppViewModel @JvmOverloads constructor(
     private fun jsonNullableBoolean(obj: org.json.JSONObject, key: String): Boolean? = BackupHistory.nullableBoolean(obj, key)
 }
 
-internal fun activeHttpProbe(target: String, port: Int): String {
-    return try {
-        java.net.Socket().use { socket ->
-            socket.connect(java.net.InetSocketAddress(target, port), 1000)
-            socket.soTimeout = 1500
-            val out = socket.getOutputStream()
-            val request = "GET / HTTP/1.1\r\nHost: $target\r\nConnection: close\r\n\r\n"
-            out.write(request.toByteArray(Charsets.UTF_8))
-            out.flush()
+/** Ports probed with an HTTP request first: the ones a web service usually answers on. */
+internal val HTTP_PROBE_PORTS = setOf(80, 443, 8080, 3000, 8000)
 
-            val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
-            val statusLine = reader.readLine()
-            var serverHeader: String? = null
-            if (statusLine != null) {
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    val l = line ?: break
-                    if (l.isBlank()) break
-                    if (l.startsWith("Server:", ignoreCase = true)) {
-                        serverHeader = l.substring("Server:".length).trim()
-                    }
-                }
-                buildString {
-                    append("Open (HTTP: ${statusLine.trim()}")
-                    if (serverHeader != null) {
-                        append("; Server: $serverHeader")
-                    }
-                    append(")")
-                }
-            } else {
-                "Open"
-            }
+/** Milliseconds left until [deadlineNanos], or 0 once it has passed. */
+private fun msUntil(deadlineNanos: Long): Long =
+    ((deadlineNanos - System.nanoTime()) / 1_000_000L).coerceAtLeast(0L)
+
+/**
+ * Reads up to [maxBytes] from [socket] until EOF, [deadlineNanos] passes, or [complete] accepts
+ * what arrived. The socket timeout is refreshed from that same overall deadline before every
+ * read, so a peer trickling a byte at a time cannot stretch the wait past it (a fixed soTimeout
+ * would restart on every arriving byte). On timeout the bytes read so far are returned; other
+ * read failures return what arrived, or propagate when nothing did.
+ */
+private fun readSocketBounded(
+    socket: java.net.Socket,
+    deadlineNanos: Long,
+    maxBytes: Int,
+    complete: (ByteArray) -> Boolean = { false },
+): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(1024)
+    val input = socket.getInputStream()
+    while (out.size() < maxBytes) {
+        val remaining = msUntil(deadlineNanos)
+        if (remaining <= 0L) break
+        socket.soTimeout = remaining.toInt().coerceAtLeast(1)
+        val n = try {
+            input.read(buf, 0, minOf(buf.size, maxBytes - out.size()))
+        } catch (_: java.net.SocketTimeoutException) {
+            break
+        } catch (e: java.io.IOException) {
+            if (out.size() == 0) throw e
+            break
         }
-    } catch (e: Exception) {
-        "Open"
+        if (n < 0) break
+        if (n == 0) continue
+        out.write(buf, 0, n)
+        if (complete(out.toByteArray())) break
+    }
+    return out.toByteArray()
+}
+
+/** True when [bytes] hold a complete HTTP head (the blank line that ends the headers). */
+private fun containsHttpHeadEnd(bytes: ByteArray): Boolean {
+    val text = String(bytes, Charsets.ISO_8859_1)
+    return "\r\n\r\n" in text || "\n\n" in text
+}
+
+/**
+ * Connects a socket to [target]:[port] within [deadlineNanos] (at most [connectCapMs] for the
+ * connect itself), or null when refused, timed out or unreachable. A socket handed back is
+ * registered in [trackedSockets] so a stop can close it mid-read; the caller removes and closes
+ * it. A failed connect closes it here.
+ */
+private fun connectSocket(
+    target: String,
+    port: Int,
+    deadlineNanos: Long,
+    connectCapMs: Int,
+    trackedSockets: MutableSet<java.net.Socket>?,
+): java.net.Socket? {
+    val socket = java.net.Socket()
+    trackedSockets?.add(socket)
+    val timeoutMs = msUntil(deadlineNanos).toInt().coerceAtLeast(1).coerceAtMost(connectCapMs)
+    return try {
+        socket.connect(java.net.InetSocketAddress(target, port), timeoutMs)
+        socket
+    } catch (_: Exception) {
+        trackedSockets?.remove(socket)
+        runCatching { socket.close() }
+        null
     }
 }
 
-internal fun probePort(target: String, port: Int): String {
-    val isHttpPort = port in listOf(80, 443, 8080, 3000, 8000)
-    if (isHttpPort) {
-        return activeHttpProbe(target, port)
-    }
-
-    // A successful connect() means the port is open, full stop. The banner grab below is
-    // enrichment only — many services stay silent until the client speaks (they send no banner),
-    // and a read timeout or reset AFTER connecting must never downgrade the result to "Closed".
-    return try {
-        java.net.Socket().use { socket ->
-            socket.connect(java.net.InetSocketAddress(target, port), 800)
-            socket.soTimeout = 1000
-            val banner = try {
-                socket.getInputStream().bufferedReader(Charsets.UTF_8).readLine()
-            } catch (_: Exception) {
-                null
-            }
-            if (!banner.isNullOrBlank()) "Open (Banner: ${banner.trim()})" else "Open"
+/**
+ * Probes [target]:[port] as HTTP. Only an established connection counts as "Open" — a refused,
+ * timed-out or unreachable connect is "Closed". Once connected the request/response read is
+ * enrichment only (a silent or trickling server still reports "Open", with whatever status line
+ * arrived), bounded by one overall [deadlineMs] covering connect and read together.
+ */
+internal fun activeHttpProbe(
+    target: String,
+    port: Int,
+    deadlineMs: Long = 2_500L,
+    trackedSockets: MutableSet<java.net.Socket>? = null,
+): String {
+    val deadline = System.nanoTime() + deadlineMs * 1_000_000L
+    val socket = connectSocket(target, port, deadline, connectCapMs = 1000, trackedSockets) ?: return "Closed"
+    try {
+        try {
+            val out = socket.getOutputStream()
+            out.write("GET / HTTP/1.1\r\nHost: $target\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+            out.flush()
+        } catch (_: Exception) {
+            return "Open"
         }
-    } catch (_: Exception) {
-        "Closed"
+        val head = try {
+            readSocketBounded(socket, deadline, maxBytes = 8192) { containsHttpHeadEnd(it) }
+        } catch (_: Exception) {
+            return "Open"
+        }
+        if (head.isEmpty()) return "Open"
+        val lines = String(head, Charsets.UTF_8).lineSequence().toList()
+        val statusLine = lines.firstOrNull()?.trim().orEmpty()
+        if (statusLine.isEmpty()) return "Open"
+        val serverHeader = lines.drop(1)
+            .firstOrNull { it.startsWith("Server:", ignoreCase = true) }
+            ?.substringAfter(":")?.trim()
+        return buildString {
+            append("Open (HTTP: $statusLine")
+            if (!serverHeader.isNullOrEmpty()) append("; Server: $serverHeader")
+            append(")")
+        }
+    } finally {
+        trackedSockets?.remove(socket)
+        runCatching { socket.close() }
     }
+}
+
+/**
+ * Whether [target]:[port] answers, within one overall [deadlineMs]. A successful connect() means
+ * the port is open, full stop — a read timeout or reset AFTER connecting must never downgrade it
+ * to "Closed", and the banner/HTTP read below is enrichment only, bounded by the same deadline so
+ * a trickling or silent service cannot stall the scan. [forceHttp] exists for tests, which probe
+ * loopback ports no real service owns.
+ */
+internal fun probePort(
+    target: String,
+    port: Int,
+    deadlineMs: Long = 2_500L,
+    trackedSockets: MutableSet<java.net.Socket>? = null,
+    forceHttp: Boolean = port in HTTP_PROBE_PORTS,
+): String {
+    if (forceHttp) return activeHttpProbe(target, port, deadlineMs, trackedSockets)
+
+    val deadline = System.nanoTime() + deadlineMs * 1_000_000L
+    val socket = connectSocket(target, port, deadline, connectCapMs = 800, trackedSockets) ?: return "Closed"
+    return try {
+        val bannerDeadline = minOf(deadline, System.nanoTime() + 1_000_000_000L)
+        val bytes = try {
+            readSocketBounded(socket, bannerDeadline, maxBytes = 512) { received ->
+                received.any { it == '\n'.code.toByte() }
+            }
+        } catch (_: Exception) {
+            ByteArray(0)
+        }
+        val banner = String(bytes, Charsets.UTF_8).lineSequence().firstOrNull()?.trim()
+        if (!banner.isNullOrBlank()) "Open (Banner: $banner)" else "Open"
+    } finally {
+        trackedSockets?.remove(socket)
+        runCatching { socket.close() }
+    }
+}
+
+/**
+ * One UDP DNS exchange with [server]:[port]: sends [query] and returns the matching reply — same
+ * source address and port, same query id, QR bit set — skipping anything else, so a stray or
+ * spoofed packet cannot answer for the server (the rule EndpointChecks' DNS check follows). The
+ * whole exchange is bounded by [timeoutMs] however many stray packets arrive.
+ */
+internal fun udpDnsQuery(
+    server: String,
+    query: ByteArray,
+    port: Int = 53,
+    timeoutMs: Long = 4_000L,
+    trackSocket: (AutoCloseable) -> Unit = {},
+): ByteArray {
+    val serverAddress = java.net.InetAddress.getByName(server)
+    val id = ((query[0].toInt() and 0xFF) shl 8) or (query[1].toInt() and 0xFF)
+    val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+    return java.net.DatagramSocket().use { socket ->
+        trackSocket(socket)
+        socket.send(java.net.DatagramPacket(query, query.size, serverAddress, port))
+        val buf = ByteArray(4096)
+        while (true) {
+            val remaining = msUntil(deadline)
+            if (remaining <= 0L) throw java.net.SocketTimeoutException("DNS lookup timed out")
+            socket.soTimeout = remaining.toInt().coerceAtLeast(1)
+            val packet = java.net.DatagramPacket(buf, buf.size)
+            socket.receive(packet)
+            if (packet.length < 12 || packet.address != serverAddress || packet.port != port) continue
+            val replyId = ((buf[0].toInt() and 0xFF) shl 8) or (buf[1].toInt() and 0xFF)
+            val isResponse = buf[2].toInt() and 0x80 != 0
+            if (replyId != id || !isResponse) continue
+            return@use packet.data.copyOf(packet.length)
+        }
+        error("unreachable: the loop above only exits by returning the matching reply")
+    }
+}
+
+/** The rcode in a DNS response header (0 NOERROR, incl. NODATA; 3 NXDOMAIN), or -1 when truncated. */
+internal fun dnsRcode(data: ByteArray, length: Int): Int =
+    if (length < 4 || data.size < 4) -1 else data[3].toInt() and 0x0F
+
+/** The whole DNS Lookup tab's budget, whichever resolver leg answers. */
+internal const val DNS_LOOKUP_TIMEOUT_MS = 15_000L
+
+/** Why an answer holding no records says so: NXDOMAIN is not NODATA. */
+internal fun dnsNoRecordsMessage(rcode: Int): String = when (rcode) {
+    3 -> "No such domain (NXDOMAIN): the name does not exist."
+    2 -> "The DNS server could not answer (SERVFAIL)."
+    5 -> "The DNS server refused the query (REFUSED)."
+    0 -> "No records found."
+    else -> "No records found. (DNS error $rcode)"
 }
 
 
@@ -20302,11 +20775,68 @@ internal fun isIpAddress(target: String): Boolean {
     }
 }
 
-internal fun queryWhoisServer(server: String, target: String): String {
-    return java.net.Socket(cleanWhoisServerUri(server), 43).use { socket ->
-        socket.soTimeout = 5000
-        socket.getOutputStream().write(("$target\r\n").toByteArray(Charsets.US_ASCII))
-        socket.getInputStream().bufferedReader().readText()
+/**
+ * The reverse-DNS query name for an IP-literal [target], or null when it is no IP address:
+ * IPv4 `8.8.8.8` becomes `8.8.8.8.in-addr.arpa`, IPv6 becomes its reversed nibbles under
+ * `ip6.arpa`. A zone suffix (`fe80::1%wlan0`) names an interface, not a global address, so no
+ * reverse name exists for it.
+ */
+internal fun reverseDnsName(target: String): String? {
+    val unbracketed = target.trim().removeSurrounding("[", "]")
+    if ('%' in unbracketed) return null
+    val trimmed = unbracketed
+    if (LanNetwork.isIpv4Address(trimmed)) {
+        return trimmed.split('.').asReversed().joinToString(".") + ".in-addr.arpa"
+    }
+    if (!trimmed.contains(':')) return null
+    val address = try {
+        java.net.InetAddress.getByName(trimmed)
+    } catch (_: Exception) {
+        return null
+    }
+    if (address !is java.net.Inet6Address) return null
+    val nibbles = address.address.flatMap { byte -> listOf((byte.toInt() shr 4) and 0xF, byte.toInt() and 0xF) }
+    return nibbles.asReversed().joinToString(".") { it.toString(16) } + ".ip6.arpa"
+}
+
+/**
+ * Asks WHOIS [server] about [target] and returns its answer. The connect and the read share one
+ * overall deadline ([readDeadlineMs] — a per-read timeout alone would let a trickling server run
+ * forever), and the body is capped at [maxBytes]. [port] is a test seam: production dials the
+ * cleaned server at 43 (referral cleaning strips any port a referral names), tests point it at a
+ * loopback server. [trackSocket] hands the socket to a stop button's owner before connecting.
+ */
+internal fun queryWhoisServer(
+    server: String,
+    target: String,
+    port: Int = 43,
+    connectTimeoutMs: Int = 5_000,
+    readDeadlineMs: Long = 10_000L,
+    maxBytes: Int = 64 * 1024,
+    trackSocket: (java.net.Socket) -> Unit = {},
+): String {
+    val deadline = System.nanoTime() + readDeadlineMs * 1_000_000L
+    val socket = java.net.Socket()
+    trackSocket(socket)
+    try {
+        val connectMs = minOf(connectTimeoutMs, msUntil(deadline).toInt().coerceAtLeast(1))
+        socket.connect(java.net.InetSocketAddress(cleanWhoisServerUri(server), port), connectMs)
+        val out = socket.getOutputStream()
+        out.write(("$target\r\n").toByteArray(Charsets.US_ASCII))
+        out.flush()
+        val body = readSocketBounded(socket, deadline, maxBytes)
+        if (body.isEmpty()) {
+            // An empty body at the deadline is a timeout; an empty body long before it is a server
+            // that closed the connection without answering — say which, not "timed out" for both.
+            if (msUntil(deadline) <= 0L) {
+                throw java.net.SocketTimeoutException("WHOIS lookup timed out")
+            }
+            throw java.io.IOException("WHOIS server returned no data (it closed the connection without answering)")
+        }
+        val text = String(body, Charsets.UTF_8)
+        return if (body.size >= maxBytes) text + "\n[Response truncated]" else text
+    } finally {
+        runCatching { socket.close() }
     }
 }
 

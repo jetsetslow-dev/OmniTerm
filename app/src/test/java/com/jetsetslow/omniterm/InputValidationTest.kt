@@ -5,6 +5,7 @@ import com.jetsetslow.omniterm.ui.MeasurementSystem
 import com.jetsetslow.omniterm.ui.alertPingCountError
 import com.jetsetslow.omniterm.ui.alertTargetError
 import com.jetsetslow.omniterm.ui.alertThresholdError
+import com.jetsetslow.omniterm.ui.broadcastIpError
 import com.jetsetslow.omniterm.ui.countError
 import com.jetsetslow.omniterm.ui.macAddressError
 import com.jetsetslow.omniterm.ui.percentError
@@ -65,11 +66,24 @@ class InputValidationTest {
     fun `mac address accepts colon and hyphen forms`() {
         assertNull(macAddressError("AA:BB:CC:DD:EE:FF"))
         assertNull(macAddressError("aa-bb-cc-dd-ee-ff"))
+        // Mixed separators normalize to one form, so the editor and the view model agree.
+        assertNull(macAddressError("AA:BB-CC:DD-EE:FF"))
         assertNull(macAddressError(" 00:11:22:33:44:55 "))
         assertNotNull(macAddressError("AA:BB:CC:DD:EE"))
         assertNotNull(macAddressError("AA:BB:CC:DD:EE:GG"))
         assertNotNull(macAddressError("AABBCCDDEEFF"))
         assertNotNull(macAddressError("zz"))
+    }
+
+    @Test
+    fun `a wol broadcast must be an ipv4 dotted quad`() {
+        assertNull(broadcastIpError("192.168.1.255"))
+        assertNull(broadcastIpError(" 10.0.0.255 "))
+        assertNotNull(broadcastIpError(""))
+        assertNotNull(broadcastIpError("nas.lan"))
+        assertNotNull(broadcastIpError("192.168.1.300"))
+        assertNotNull(broadcastIpError("192.168.1"))
+        assertNotNull(broadcastIpError("fe80::1"))
     }
 
     @Test

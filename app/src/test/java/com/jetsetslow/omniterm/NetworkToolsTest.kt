@@ -382,4 +382,266 @@ class NetworkToolsTest {
         assertFalse(hop.reachedDestination)
         assertEquals(" 7  *", hop.line)
     }
+
+    // ── WHOIS: bounded connect, overall read deadline, capped body (loopback servers) ──
+
+    private fun whoisServeOnce(handler: (java.net.Socket) -> Unit): Pair<java.net.ServerSocket, Int> {
+        val server = java.net.ServerSocket(0)
+        Thread {
+            try {
+                server.accept().use(handler)
+            } catch (_: Exception) {
+                // Closed by the test when the query is done.
+            }
+        }.apply { isDaemon = true }.start()
+        return server to server.localPort
+    }
+
+    @Test
+    fun whoisReturnsTheServersAnswer() {
+        val (server, port) = whoisServeOnce { socket ->
+            socket.getOutputStream().write("Domain Name: EXAMPLE.COM\r\n".toByteArray(Charsets.US_ASCII))
+            socket.getOutputStream().flush()
+        }
+        server.use {
+            assertEquals(
+                "Domain Name: EXAMPLE.COM\r\n",
+                queryWhoisServer("127.0.0.1", "example.com", port = port),
+            )
+        }
+    }
+
+    @Test
+    fun whoisServerThatNeverAnswersTimesOutAtTheDeadline() {
+        val (server, port) = whoisServeOnce { Thread.sleep(4_000) }
+        server.use {
+            val started = System.nanoTime()
+            try {
+                queryWhoisServer("127.0.0.1", "example.com", port = port, connectTimeoutMs = 1_000, readDeadlineMs = 700)
+                fail("a silent WHOIS server must time out, not hang")
+            } catch (_: java.net.SocketTimeoutException) {
+                // Expected.
+            }
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue("timed out within the deadline, took ${elapsedMs}ms", elapsedMs < 2_500)
+        }
+    }
+
+    @Test
+    fun whoisServerThatClosesWithoutAnsweringSaysNoDataNotTimedOut() {
+        // Read the query, then close gracefully (FIN): the client sees an immediate EOF, long
+        // before its deadline — that is no-data, not a timeout.
+        val (server, port) = whoisServeOnce { socket ->
+            socket.getInputStream().read(ByteArray(64))
+        }
+        server.use {
+            val started = System.nanoTime()
+            try {
+                queryWhoisServer("127.0.0.1", "example.com", port = port, connectTimeoutMs = 1_000, readDeadlineMs = 5_000)
+                fail("an empty WHOIS answer must not be reported as success")
+            } catch (e: java.net.SocketTimeoutException) {
+                fail("an immediate EOF is not a timeout: ${e.message}")
+            } catch (e: java.io.IOException) {
+                assertTrue("no-data wording: ${e.message}", e.message.orEmpty().contains("no data"))
+            }
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue("returned at the EOF, not the deadline, took ${elapsedMs}ms", elapsedMs < 2_500)
+        }
+    }
+
+    @Test
+    fun whoisBodyIsCappedAndMarkedTruncated() {
+        val (server, port) = whoisServeOnce { socket ->
+            val out = socket.getOutputStream()
+            try {
+                while (true) {
+                    out.write('a'.code)
+                    out.flush()
+                    Thread.sleep(5)
+                }
+            } catch (_: Exception) {
+                // The query hung up at its cap.
+            }
+        }
+        server.use {
+            val started = System.nanoTime()
+            val result = queryWhoisServer(
+                "127.0.0.1", "example.com", port = port, readDeadlineMs = 5_000, maxBytes = 128,
+            )
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertEquals("a".repeat(128) + "\n[Response truncated]", result)
+            assertTrue("returned at the cap, took ${elapsedMs}ms", elapsedMs < 2_500)
+        }
+    }
+
+    @Test
+    fun whoisTrickleThatNeverEndsStillReturnsAtTheDeadline() {
+        val (server, port) = whoisServeOnce { socket ->
+            val out = socket.getOutputStream()
+            try {
+                while (true) {
+                    Thread.sleep(30)
+                    out.write('b'.code)
+                    out.flush()
+                }
+            } catch (_: Exception) {
+                // The query hung up at its deadline.
+            }
+        }
+        server.use {
+            val started = System.nanoTime()
+            val result = queryWhoisServer(
+                "127.0.0.1", "example.com", port = port, readDeadlineMs = 700, maxBytes = 64 * 1024,
+            )
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue("partial body returned: '$result'", result.isNotEmpty() && result.all { it == 'b' })
+            assertTrue("returned within the deadline, took ${elapsedMs}ms", elapsedMs < 2_500)
+        }
+    }
+
+    // ── DNS rcode: NXDOMAIN is not NODATA ──
+
+    /** A response header (qd=1, an=0) plus the question for [name], QR set, rcode in [flags]. */
+    private fun dnsHeaderOnlyResponse(name: String, flags: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val dos = java.io.DataOutputStream(out)
+        dos.writeShort(0x1234)
+        dos.writeShort(flags)
+        dos.writeShort(1)
+        dos.writeShort(0)
+        dos.writeShort(0)
+        dos.writeShort(0)
+        for (label in name.split(".")) {
+            dos.writeByte(label.length)
+            dos.write(label.toByteArray(Charsets.US_ASCII))
+        }
+        dos.writeByte(0)
+        dos.writeShort(1)
+        dos.writeShort(1)
+        dos.flush()
+        return out.toByteArray()
+    }
+
+    @Test
+    fun nxdomainIsSurfacedAsItsOwnMessage() {
+        val response = dnsHeaderOnlyResponse("nope.example", 0x8003) // QR, rcode 3
+        assertEquals(3, dnsRcode(response, response.size))
+        assertTrue(parseDnsResponse(response, response.size).isEmpty())
+        assertEquals("No such domain (NXDOMAIN): the name does not exist.", dnsNoRecordsMessage(3))
+    }
+
+    @Test
+    fun nodataStaysNoRecordsFound() {
+        val response = dnsHeaderOnlyResponse("example.com", 0x8180) // QR, RD/RA, rcode 0
+        assertEquals(0, dnsRcode(response, response.size))
+        assertTrue(parseDnsResponse(response, response.size).isEmpty())
+        assertEquals("No records found.", dnsNoRecordsMessage(0))
+    }
+
+    @Test
+    fun reverseDnsNamesAreBuiltForIpv4AndIpv6LiteralsOnly() {
+        assertEquals("8.8.8.8.in-addr.arpa", reverseDnsName("8.8.8.8"))
+        assertEquals("9.2.0.192.in-addr.arpa", reverseDnsName("[192.0.2.9]"))
+        assertEquals("1" + ".0".repeat(23) + ".8.b.d.0.1.0.0.2.ip6.arpa", reverseDnsName("2001:db8::1"))
+        assertNull(reverseDnsName("example.com"))
+        assertNull(reverseDnsName("999.1.1.1"))
+        assertNull(reverseDnsName("fe80::1%wlan0"))
+        assertNull(reverseDnsName(""))
+    }
+
+    @Test
+    fun ptrAnswersParseAsTheirHostName() {
+        // QR, qd=1, an=1; question 9.2.0.192.in-addr.arpa PTR, answer pointer + PTR "host.example".
+        val out = ByteArrayOutputStream()
+        val dos = java.io.DataOutputStream(out)
+        dos.writeShort(0x1234)
+        dos.writeShort(0x8180)
+        dos.writeShort(1)
+        dos.writeShort(1)
+        dos.writeShort(0)
+        dos.writeShort(0)
+        for (label in listOf("9", "2", "0", "192", "in-addr", "arpa")) {
+            dos.writeByte(label.length)
+            dos.write(label.toByteArray(Charsets.US_ASCII))
+        }
+        dos.writeByte(0)
+        dos.writeShort(12)
+        dos.writeShort(1)
+        dos.writeShort(0xC00C)
+        dos.writeShort(12)
+        dos.writeShort(1)
+        dos.writeInt(60)
+        val rdata = ByteArrayOutputStream()
+        for (label in listOf("host", "example")) {
+            rdata.write(label.length)
+            rdata.write(label.toByteArray(Charsets.US_ASCII))
+        }
+        rdata.write(0)
+        val rdataBytes = rdata.toByteArray()
+        dos.writeShort(rdataBytes.size)
+        dos.write(rdataBytes)
+        dos.flush()
+        val response = out.toByteArray()
+        val records = parseDnsResponse(response, response.size)
+        assertEquals(1, records.size)
+        assertEquals("9.2.0.192.in-addr.arpa", records[0].name)
+        assertEquals("PTR", records[0].type)
+        assertEquals("host.example", records[0].value)
+        assertEquals(60L, records[0].ttl)
+    }
+
+    @Test
+    fun tracerouteUsageOutputIsNotMistakenForHops() {
+        assertEquals(1, tracerouteHopNumber(" 1  192.168.1.1  0.5 ms"))
+        assertEquals(12, tracerouteHopNumber("12  * * *"))
+        assertNull(tracerouteHopNumber("traceroute to example.com (93.184.216.34), 30 hops max"))
+        assertNull(tracerouteHopNumber("Usage: traceroute [-46dFITUnrv58] host"))
+        // A binary that rejected its flags: usage text, no hops, non-zero exit.
+        assertTrue(looksLikeTracerouteRejected(listOf("Usage: traceroute [-46dFITUnrv58] host", "traceroute: unknown option: m"), 1))
+        assertTrue(looksLikeTracerouteRejected(listOf("traceroute: bad option"), 0))
+        assertTrue(looksLikeTracerouteRejected(listOf("traceroute: unknown host nope.invalid"), 1))
+        // A real trace (header plus hops) is never a rejection, whatever the exit code.
+        assertFalse(looksLikeTracerouteRejected(listOf("traceroute to x", " 1  10.0.0.1 1 ms"), 0))
+        assertFalse(looksLikeTracerouteRejected(listOf("traceroute to x", " 1  10.0.0.1 1 ms"), 1))
+    }
+
+    @Test
+    fun udpDnsRejectsWrongSourceAndWrongIdReplies() {
+        val query = serializeDnsQuery("example.com", 1, 0x1234)
+        fun reply(id: Int): ByteArray = byteArrayOf(
+            (id shr 8).toByte(), id.toByte(), 0x81.toByte(), 0x80.toByte(),
+            0, 1, 0, 0, 0, 0, 0, 0,
+        )
+        val server = java.net.DatagramSocket(0, java.net.InetAddress.getByName("127.0.0.1"))
+        val correct = reply(0x1234)
+        val thread = Thread {
+            try {
+                val buf = ByteArray(512)
+                val incoming = java.net.DatagramPacket(buf, buf.size)
+                server.receive(incoming)
+                val from = incoming.address
+                val fromPort = incoming.port
+                // Right id, wrong source port: must be skipped.
+                java.net.DatagramSocket(0, java.net.InetAddress.getByName("127.0.0.1")).use { stray ->
+                    stray.send(java.net.DatagramPacket(reply(0x1234), 12, from, fromPort))
+                }
+                Thread.sleep(60)
+                // Right source, wrong query id: must be skipped.
+                server.send(java.net.DatagramPacket(reply(0x9999), 12, from, fromPort))
+                Thread.sleep(60)
+                // The matching reply.
+                server.send(java.net.DatagramPacket(correct, correct.size, from, fromPort))
+            } catch (_: Exception) {
+                // Closed by the test.
+            }
+        }.apply { isDaemon = true }
+        thread.start()
+        try {
+            val answer = udpDnsQuery("127.0.0.1", query, port = server.localPort, timeoutMs = 3_000)
+            assertArrayEquals(correct, answer)
+        } finally {
+            server.close()
+            thread.join(1_000)
+        }
+    }
 }

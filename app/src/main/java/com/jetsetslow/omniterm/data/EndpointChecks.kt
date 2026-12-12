@@ -255,8 +255,10 @@ object EndpointChecks {
      * through a VPN tunnel, [tunnel] opens sockets through it and [tunnelHost] is the host's address
      * there: TCP and certificate checks of the host's own address go through the tunnel, and checks
      * the tunnel cannot carry yet (ping, DNS, web) are not run against it at all, because a
-     * tunnelled host is never dialled directly; [tunnelName] names that tunnel in the reason. Checks
-     * of any other address run as usual. A ping check pings through [pings].
+     * tunnelled host is never dialled directly; [tunnelName] names that tunnel in the reason. A
+     * target that names the host by its tunnel address is its own address too — the same match the
+     * phone-side tools' tunnel refusal makes — so it is tunnelled or refused the same way, never
+     * dialled directly. Checks of any other address run as usual. A ping check pings through [pings].
      */
     fun run(
         rule: AlertRuleEntity,
@@ -267,7 +269,13 @@ object EndpointChecks {
         tunnelName: String = "",
         pings: PingEngine = phonePingEngine(),
     ): Result {
-        val own = { candidate: String -> tunnel != null && candidate.trim().removeSurrounding("[", "]").equals(hostAddress.trim(), ignoreCase = true) }
+        val ownAddress = { candidate: String ->
+            val address = candidate.trim().removeSurrounding("[", "]")
+            address.equals(hostAddress.trim().removeSurrounding("[", "]"), ignoreCase = true) ||
+                (tunnelHost.isNotBlank() &&
+                    address.equals(tunnelHost.trim().removeSurrounding("[", "]"), ignoreCase = true))
+        }
+        val own = { candidate: String -> tunnel != null && ownAddress(candidate) }
         val dialAs = { candidate: String -> if (own(candidate) && tunnelHost.isNotBlank()) tunnelHost.trim() else candidate }
         return when (rule.metricName) {
         TLS_EXPIRY -> {
@@ -463,14 +471,15 @@ object EndpointChecks {
      */
     fun dnsLookup(name: String, server: String, port: Int, timeoutMs: Int): Pair<Float, String?> {
         val started = System.nanoTime()
+        // One overall deadline for both queries and every stray packet in between: the alert path
+        // holds a check permit while this runs, so nothing here may outlive it.
+        val deadlineNanos = started + timeoutMs * 1_000_000L
         return try {
             DatagramSocket().use { socket ->
                 val address = InetAddress.getByName(server)
                 for (type in intArrayOf(DNS_TYPE_A, DNS_TYPE_AAAA)) {
-                    val left = timeoutMs - ((System.nanoTime() - started) / 1_000_000L).toInt()
-                    if (left <= 0) throw SocketTimeoutException("timed out")
-                    socket.soTimeout = left
-                    val (rcode, answers) = dnsExchange(socket, address, port, name, type)
+                    if (System.nanoTime() >= deadlineNanos) throw SocketTimeoutException("timed out")
+                    val (rcode, answers) = dnsExchange(socket, address, port, name, type, deadlineNanos)
                     if (rcode != 0) return -(100f + rcode) to null
                     if (answers > 0) return (System.nanoTime() - started) / 1_000_000f to null
                 }
@@ -489,13 +498,25 @@ object EndpointChecks {
     /**
      * One query and its reply: the reply's rcode and answer count. Replies from another address,
      * or to another query id, are skipped, so a stray or spoofed packet cannot answer for the server.
+     * The receive timeout is refreshed from [deadlineNanos] before every read, so a stream of stray
+     * packets cannot restart it and hold the exchange (and its caller's permit) past the deadline.
      */
-    private fun dnsExchange(socket: DatagramSocket, server: InetAddress, port: Int, name: String, type: Int): Pair<Int, Int> {
+    private fun dnsExchange(
+        socket: DatagramSocket,
+        server: InetAddress,
+        port: Int,
+        name: String,
+        type: Int,
+        deadlineNanos: Long,
+    ): Pair<Int, Int> {
         val id = SecureRandom().nextInt(0x10000)
         val query = serializeDnsQuery(name, type, id)
         socket.send(DatagramPacket(query, query.size, server, port))
         val buffer = ByteArray(1500)
         while (true) {
+            val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L)
+            if (remainingMs <= 0L) throw SocketTimeoutException("timed out")
+            socket.soTimeout = remainingMs.toInt().coerceAtLeast(1)
             val reply = DatagramPacket(buffer, buffer.size)
             socket.receive(reply) // a SocketTimeoutException, an IOException, once soTimeout passes
             if (reply.length < 12 || reply.address != server || reply.port != port) continue

@@ -1940,14 +1940,14 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                         }
                         Spacer(Modifier.height(8.dp))
 
-                        LazyVerticalGrid(
+                        OverflowLazyVerticalGrid(
                             columns = GridCells.Fixed(2),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)
                         ) {
                             grouped.forEach { (category, items) ->
-                                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                                item(key = "category-$category", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                                     Text(
                                         text = category,
                                         fontWeight = FontWeight.Bold,
@@ -1956,7 +1956,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                         modifier = Modifier.padding(top = 8.dp)
                                     )
                                 }
-                                items(items) { s ->
+                                items(items, key = { it.id }) { s ->
                                     OmniCard(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1978,7 +1978,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                                 )
                                                 IconButton(
                                                     onClick = { editScript = s },
-                                                    modifier = Modifier.size(24.dp)
+                                                    modifier = Modifier.size(48.dp)
                                                 ) {
                                                     Icon(Icons.Filled.Edit, "Edit script", tint = OmniTheme.status.info, modifier = Modifier.size(16.dp))
                                                 }
@@ -1988,7 +1988,7 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                                             viewModel.deleteQuickScript(s)
                                                         }
                                                     },
-                                                    modifier = Modifier.size(24.dp)
+                                                    modifier = Modifier.size(48.dp)
                                                 ) {
                                                     Icon(Icons.Filled.Delete, "Delete script", tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
                                                 }
@@ -2721,6 +2721,8 @@ private fun PingTab(viewModel: AppViewModel) {
 @Composable
 private fun TracerouteTab(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
+    // A trace runs while this tab is on screen, and stops when it goes (as Ping does).
+    StopPingWhenLeft { viewModel.stopTraceroute() }
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TargetHostFields(viewModel)
         Button(
@@ -2789,17 +2791,33 @@ private fun PortScanTab(viewModel: AppViewModel) {
 
         Button(
             onClick = {
-                dismissKeyboard()
-                viewModel.runPortScanner()
+                if (viewModel.isPortScannerScanning) {
+                    viewModel.stopPortScanner()
+                } else {
+                    dismissKeyboard()
+                    viewModel.runPortScanner()
+                }
             },
             modifier = Modifier.fillMaxWidth().testTag("portScan.start"),
-            enabled = viewModel.portScannerTarget.isNotBlank() && rangeValid && !viewModel.isPortScannerScanning
+            enabled = viewModel.isPortScannerScanning || (viewModel.portScannerTarget.isNotBlank() && rangeValid)
         ) {
             if (viewModel.isPortScannerScanning) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.stop))
             } else {
                 Text(stringResource(R.string.initiate_range_scan))
             }
+        }
+
+        if (viewModel.portScannerError != null) {
+            Text(
+                text = viewModel.portScannerError ?: "",
+                color = OmniTheme.status.error,
+                fontSize = 13.sp,
+                fontFamily = OmniFonts.mono,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
         }
 
         SelectionContainer(modifier = Modifier.weight(1f)) {
@@ -2896,6 +2914,13 @@ private fun WolTab(viewModel: AppViewModel) {
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                                if (target.lastWokenTime > 0L) {
+                                    Text(
+                                        stringResource(R.string.wol_last_woken, formatShortDateTime(target.lastWokenTime)),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2940,20 +2965,29 @@ private fun WolTab(viewModel: AppViewModel) {
         // re-initializes the fields.
         val seedName = target?.name ?: prefill?.name ?: ""
         val seedMac = target?.macAddress ?: prefill?.mac ?: ""
-        val seedBroadcastIp = target?.broadcastIp ?: prefill?.ip?.substringBeforeLast('.')?.plus(".255") ?: "192.168.1.255"
+        // The scanned subnet's real directed broadcast, threaded through the prefill by
+        // wolBroadcastFor (its /24 fallback for an IPv4 host with no known scan prefix, and
+        // blank for an IPv6 host, which has no broadcast). The old default only with no host.
+        val seedBroadcastIp = target?.broadcastIp ?: prefill?.broadcastIp ?: "192.168.1.255"
         val seedIpAddress = target?.ipAddress ?: prefill?.ip ?: ""
         val seedPort = (target?.port ?: 9).toString()
         val seedNotes = target?.notes ?: ""
+        val seedSecureOn = target?.secureOnPassword ?: ""
         var name by remember(target, prefill) { mutableStateOf(seedName) }
         var mac by remember(target, prefill) { mutableStateOf(seedMac) }
         var broadcastIp by remember(target, prefill) { mutableStateOf(seedBroadcastIp) }
         var ipAddress by remember(target, prefill) { mutableStateOf(seedIpAddress) }
         var port by remember(target, prefill) { mutableStateOf(seedPort) }
         var notes by remember(target, prefill) { mutableStateOf(seedNotes) }
+        var secureOnPassword by remember(target, prefill) { mutableStateOf(seedSecureOn) }
+        // Why the view model refused the last save; shown here and the editor stays open.
+        var saveError by remember(target, prefill) { mutableStateOf<String?>(null) }
         // A malformed MAC makes the magic packet unroutable, and a blank port used to fall back to 9
         // silently -- both save a target that simply never wakes the machine.
         val macError = macAddressError(mac)
+        val broadcastError = broadcastIpError(broadcastIp)
         val wolPortError = portError(port)
+        val secureOnFieldError = secureOnError(secureOnPassword)
         fun dismissEditor() {
             showAddWol = false
             editingTarget = null
@@ -2961,7 +2995,7 @@ private fun WolTab(viewModel: AppViewModel) {
         }
         val discardSubject = stringResource(R.string.discard_subject_wol_target)
         val dirty = name != seedName || mac != seedMac || broadcastIp != seedBroadcastIp ||
-            ipAddress != seedIpAddress || port != seedPort || notes != seedNotes
+            ipAddress != seedIpAddress || port != seedPort || notes != seedNotes || secureOnPassword != seedSecureOn
         fun attemptDismissEditor() {
             if (dirty) {
                 confirm.askDiscardUnsavedEdits(discardSubject) { dismissEditor() }
@@ -2984,7 +3018,15 @@ private fun WolTab(viewModel: AppViewModel) {
                         isError = mac.isNotEmpty() && macError != null,
                         supportingText = macError?.takeIf { mac.isNotEmpty() }?.let { { Text(it) } },
                     )
-                    OutlinedTextField(value = broadcastIp, onValueChange = { broadcastIp = it }, label = { Text(stringResource(R.string.broadcast_ip_network_segment)) }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+                    OutlinedTextField(
+                        value = broadcastIp,
+                        onValueChange = { broadcastIp = it },
+                        label = { Text(stringResource(R.string.broadcast_ip_network_segment)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        isError = broadcastIp.isNotEmpty() && broadcastError != null,
+                        supportingText = broadcastError?.takeIf { broadcastIp.isNotEmpty() }?.let { { Text(it) } },
+                    )
                     OutlinedTextField(value = ipAddress, onValueChange = { ipAddress = it }, label = { Text(stringResource(R.string.host_ip_address_for_online_status)) }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true)
                     OutlinedTextField(
                         value = port,
@@ -2996,22 +3038,36 @@ private fun WolTab(viewModel: AppViewModel) {
                         isError = wolPortError != null,
                         supportingText = wolPortError?.let { { Text(it) } },
                     )
+                    OutlinedTextField(
+                        value = secureOnPassword,
+                        onValueChange = { secureOnPassword = it },
+                        label = { Text(stringResource(R.string.wol_secure_on_password)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        isError = secureOnFieldError != null,
+                        supportingText = secureOnFieldError?.let { { Text(it) } },
+                    )
                     OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+                    saveError?.let { error ->
+                        Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         val wolPort = port.trim().toIntOrNull() ?: return@Button
-                        if (target == null) {
-                            viewModel.addWolTarget(name, mac, broadcastIp, ipAddress, wolPort, notes)
+                        // Only a save the view model accepted dismisses: a refusal stays
+                        // open here, on the reason, instead of pretending the target saved.
+                        val error = if (target == null) {
+                            viewModel.addWolTarget(name, mac, broadcastIp, ipAddress, wolPort, notes, secureOnPassword)
                         } else {
-                            viewModel.updateWolTarget(target, name, mac, broadcastIp, ipAddress, wolPort, notes)
+                            viewModel.updateWolTarget(target, name, mac, broadcastIp, ipAddress, wolPort, notes, secureOnPassword)
                         }
-                        dismissEditor()
+                        if (error == null) dismissEditor() else saveError = error
                     },
                     enabled = name.isNotBlank() && broadcastIp.isNotBlank() &&
-                        macError == null && wolPortError == null,
+                        macError == null && broadcastError == null && wolPortError == null && secureOnFieldError == null,
                 ) {
                     Text(if (target == null) stringResource(R.string.add_configuration) else stringResource(R.string.save_changes_2))
                 }
@@ -3086,6 +3142,7 @@ private fun WolLanScanner(viewModel: AppViewModel, onPick: (AppViewModel.Scanned
                         mac = host?.mac ?: "",
                         ip = ip,
                         isOnline = host?.isOnline ?: true,
+                        broadcastIp = viewModel.wolBroadcastFor(ip),
                     )
                 )
                 showPicker = false
@@ -3102,6 +3159,14 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
     ConfirmHost(confirm)
     val keysList by viewModel.keys.collectAsStateWithLifecycle()
     val profilesList by viewModel.profiles.collectAsStateWithLifecycle()
+    // For the delete dialogs' dependent-host counts: deleting stays allowed after the warning,
+    // and the hosts left behind then fail naming the missing credential (HostCredentials.build).
+    val serversList by viewModel.servers.collectAsStateWithLifecycle()
+    fun usingSuffix(count: Int): String = when (count) {
+        0 -> " No saved host uses it."
+        1 -> " 1 saved host uses it."
+        else -> " $count saved hosts use it."
+    }
     var showCreateKey by remember { mutableStateOf(false) }
     var showCreateProfile by remember { mutableStateOf(false) }
     var showImportKeyDialog by remember { mutableStateOf(false) }
@@ -3172,7 +3237,9 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                     Icon(Icons.Filled.Edit, "Edit profile", tint = OmniTheme.status.info)
                                 }
                                 IconButton(onClick = {
-                                    confirm.ask(confirm.str(R.string.delete_profile), confirm.str(R.string.delete_credential_profile_hosts_using_it, profile.profileName), confirmLabel = confirm.str(R.string.delete)) {
+                                    val detail = confirm.str(R.string.delete_credential_profile_hosts_using_it, profile.profileName) +
+                                        usingSuffix(hostsUsingProfileCount(serversList, profile.id))
+                                    confirm.ask(confirm.str(R.string.delete_profile), detail, confirmLabel = confirm.str(R.string.delete)) {
                                         viewModel.deleteProfile(profile)
                                     }
                                 }) {
@@ -3212,7 +3279,9 @@ fun AuthKeysToolView(viewModel: AppViewModel) {
                                     Icon(Icons.Filled.Edit, "Edit key", tint = OmniTheme.status.accent)
                                 }
                                 IconButton(onClick = {
-                                    confirm.ask(confirm.str(R.string.delete_key), confirm.str(R.string.delete_ssh_key_from_omniterm_hosts, key.alias), confirmLabel = confirm.str(R.string.delete)) {
+                                    val detail = confirm.str(R.string.delete_ssh_key_from_omniterm_hosts, key.alias) +
+                                        usingSuffix(hostsUsingKeyCount(serversList, profilesList, key.alias))
+                                    confirm.ask(confirm.str(R.string.delete_key), detail, confirmLabel = confirm.str(R.string.delete)) {
                                         viewModel.deleteKey(key)
                                     }
                                 }) {
@@ -4206,6 +4275,8 @@ private fun BackupHostSelectionList(
 fun SettingsToolView(viewModel: AppViewModel) {
     var pinSetupInput by remember { mutableStateOf("") }
     var pinSetupConfirmInput by remember { mutableStateOf("") }
+    var pinSetupCurrentInput by remember { mutableStateOf("") }
+    var pinSetupCurrentError by remember { mutableStateOf<String?>(null) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showSaveAuth by remember { mutableStateOf(false) }
     val confirm = rememberConfirm()
@@ -4961,8 +5032,13 @@ fun SettingsToolView(viewModel: AppViewModel) {
         fun closePinDialog() {
             pinSetupInput = ""
             pinSetupConfirmInput = ""
+            pinSetupCurrentInput = ""
+            pinSetupCurrentError = null
             showPinDialog = false
         }
+        // Changing a PIN that already exists asks for the current one first (verified in the
+        // ViewModel); setting the first PIN keeps the plain new-PIN form.
+        val hasExistingPin = !viewModel.savedPin.isNullOrBlank()
         val pinLengthValid = pinSetupInput.length in 4..8
         val pinMismatch = pinSetupConfirmInput.isNotEmpty() && pinSetupConfirmInput != pinSetupInput
         AlertDialog(
@@ -4970,6 +5046,24 @@ fun SettingsToolView(viewModel: AppViewModel) {
             title = { Text(stringResource(R.string.configure_security_pin)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (hasExistingPin) {
+                        OutlinedTextField(
+                            value = pinSetupCurrentInput,
+                            onValueChange = {
+                                pinSetupCurrentInput = it.filter(Char::isDigit).take(8)
+                                pinSetupCurrentError = null
+                            },
+                            label = { Text(stringResource(R.string.current_pin)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            visualTransformation = PasswordVisualTransformation(),
+                            isError = pinSetupCurrentError != null,
+                            supportingText = pinSetupCurrentError?.let { error ->
+                                { Text(error) }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("settings.pinSetupCurrent")
+                        )
+                    }
                     OutlinedTextField(
                         value = pinSetupInput,
                         onValueChange = { pinSetupInput = it.filter(Char::isDigit).take(8) },
@@ -5004,13 +5098,21 @@ fun SettingsToolView(viewModel: AppViewModel) {
             },
             confirmButton = {
                 Button(
-                    enabled = pinLengthValid && pinSetupConfirmInput == pinSetupInput,
+                    enabled = pinLengthValid && pinSetupConfirmInput == pinSetupInput &&
+                        (!hasExistingPin || pinSetupCurrentInput.isNotEmpty()),
                     onClick = {
                         if (pinLengthValid && pinSetupConfirmInput == pinSetupInput) {
-                            viewModel.savePinConfiguration(pinSetupInput)
-                            draftAppLock = true  // prevent applyDrafts from calling removeSecurityPin()
-                            draftBiometrics = false
-                            closePinDialog()
+                            val error = viewModel.savePinConfiguration(
+                                pinSetupInput,
+                                if (hasExistingPin) pinSetupCurrentInput else null,
+                            )
+                            if (error == null) {
+                                draftAppLock = true  // prevent applyDrafts from calling removeSecurityPin()
+                                draftBiometrics = false
+                                closePinDialog()
+                            } else {
+                                pinSetupCurrentError = error
+                            }
                         }
                     }
                 ) {
@@ -5640,7 +5742,10 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
 @Composable
 private fun DnsLookupTab(viewModel: AppViewModel) {
     var dropdownExpanded by remember { mutableStateOf(false) }
-    val dnsTypes = listOf("A", "AAAA", "MX", "CNAME", "TXT", "NS")
+    // PTR names an address's reverse record, so it is only offered for an IP-literal target;
+    // runDnsLookup builds the reverse query name (in-addr.arpa / ip6.arpa) for it.
+    val dnsTypes = listOf("A", "AAAA", "MX", "CNAME", "TXT", "NS") +
+        if (isIpAddress(viewModel.dnsLookupTarget)) listOf("PTR") else emptyList()
     val dismissKeyboard = rememberDismissKeyboard()
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -5682,16 +5787,20 @@ private fun DnsLookupTab(viewModel: AppViewModel) {
 
         Button(
             onClick = {
-                dismissKeyboard()
-                viewModel.runDnsLookup()
+                if (viewModel.isDnsLookupRunning) {
+                    viewModel.stopDnsLookup()
+                } else {
+                    dismissKeyboard()
+                    viewModel.runDnsLookup()
+                }
             },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = viewModel.dnsLookupTarget.isNotBlank() && !viewModel.isDnsLookupRunning
+            modifier = Modifier.fillMaxWidth().testTag("dns.start"),
+            enabled = viewModel.isDnsLookupRunning || viewModel.dnsLookupTarget.isNotBlank()
         ) {
             if (viewModel.isDnsLookupRunning) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.querying))
+                Text(stringResource(R.string.stop))
             } else {
                 Text(stringResource(R.string.run_dns_query))
             }
@@ -5743,16 +5852,20 @@ private fun WhoisTab(viewModel: AppViewModel) {
 
         Button(
             onClick = {
-                dismissKeyboard()
-                viewModel.runWhois()
+                if (viewModel.isWhoisRunning) {
+                    viewModel.stopWhois()
+                } else {
+                    dismissKeyboard()
+                    viewModel.runWhois()
+                }
             },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = viewModel.whoisTarget.isNotBlank() && !viewModel.isWhoisRunning
+            modifier = Modifier.fillMaxWidth().testTag("whois.start"),
+            enabled = viewModel.isWhoisRunning || viewModel.whoisTarget.isNotBlank()
         ) {
             if (viewModel.isWhoisRunning) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.querying))
+                Text(stringResource(R.string.stop))
             } else {
                 Text(stringResource(R.string.run_whois_query))
             }
