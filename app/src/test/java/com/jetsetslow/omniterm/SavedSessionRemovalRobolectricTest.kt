@@ -133,24 +133,30 @@ class SavedSessionRemovalRobolectricTest {
     fun selectAllSelectsOnlyTheHostsTheGroupFilterShows() = withSavedSession(
         before = { repository ->
             repository.insertServer(ServerEntity(
-                name = "Work fixture", host = "work.invalid", username = "fixture", groupName = "Work",
+                name = "Work fixture", host = "work.invalid", username = "fixture", groupName = "Work", tags = "db",
             ))
             repository.insertServer(ServerEntity(
-                name = "Lab fixture", host = "lab.invalid", username = "fixture", groupName = "Lab",
+                name = "Lab fixture", host = "lab.invalid", username = "fixture", groupName = "Lab", tags = "web",
             ))
         },
     ) { model, repository, _, _ ->
         awaitTrue { model.servers.value.size == 3 }
         val workId = repository.getAllServers().single { it.groupName == "Work" }.id
         onMain {
-            model.selectedGroupChip = "Work"
+            model.selectedGroupChips = setOf("Work")
             model.selectAllServers()
         }
         // Owner, 2026-12-12: with a group filter showing, Select All selected hosts the
         // filter hid. It must select exactly the visible hosts.
         assertEquals(setOf(workId), model.selectedServerIdsForBulk.toSet())
         onMain {
-            model.selectedGroupChip = "All"
+            model.selectedGroupChips = emptySet()
+            model.selectedTagChips = setOf("db")
+            model.selectAllServers()
+        }
+        assertEquals("a tag filter narrows Select All too", setOf(workId), model.selectedServerIdsForBulk.toSet())
+        onMain {
+            model.clearServerFilters()
             model.selectAllServers()
         }
         assertEquals(3, model.selectedServerIdsForBulk.size)

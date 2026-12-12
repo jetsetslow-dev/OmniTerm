@@ -2109,7 +2109,7 @@ fun isToolSubScreen(screen: Screen): Boolean {
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ServersMainView(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
@@ -2134,6 +2134,7 @@ fun ServersMainView(viewModel: AppViewModel) {
     var showBulkGroupDialog by remember { mutableStateOf(false) }
     var bulkGroupName by remember { mutableStateOf("") }
     var showBulkEditDialog by remember { mutableStateOf(false) }
+    var showServerFilter by remember { mutableStateOf(false) }
     var scoreDialogServer by remember { mutableStateOf<ServerEntity?>(null) }
     val hostLimitReached = viewModel.hasHostLimit && srvList.size >= viewModel.hostLimit
     val wolTargets by viewModel.wolTargets.collectAsStateWithLifecycle()
@@ -2161,14 +2162,29 @@ fun ServersMainView(viewModel: AppViewModel) {
         }
     }
 
+    // Filter vocabularies and counts, shared by the title line, the active-filter row and
+    // the filter dialog, so none of the three can drift from the others.
+    val totalHosts = srvList.size
+    val onlineHosts = srvList.count { it.status == "online" }
+    // A host with auto refresh off is offline only when a check the user asked for found it so.
+    val offlineHosts = srvList.count { it.status == "offline" && (it.autoRefresh || viewModel.probedServerIds.containsKey(it.id)) }
+    // "Other" is the residual the first two chips don't cover: connecting hosts and
+    // auto-refresh-off hosts that were never probed (they are not proven offline).
+    val otherHosts = totalHosts - onlineHosts - offlineHosts
+    val statusChips = listOf(
+        Triple("All", stringResource(R.string.term_sessions_all_hosts), totalHosts),
+        Triple("Online", stringResource(R.string.online_3), onlineHosts),
+        Triple("Offline", stringResource(R.string.offline), offlineHosts),
+        Triple("Other", stringResource(R.string.servers_chip_other), otherHosts),
+    )
+    val distinctGroups = remember(srvList) {
+        srvList.mapNotNull { it.groupName?.takeIf { group -> group.isNotBlank() } }.distinct().sorted()
+    }
+    val distinctTags = remember(srvList) { HostTags.all(srvList) }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Direction A: a title line with the online count; the counts themselves live
-            // on the status filter chips below (no stat-strip banner).
-            val totalHosts = srvList.size
-            val onlineHosts = srvList.count { it.status == "online" }
-            // A host with auto refresh off is offline only when a check the user asked for found it so.
-            val offlineHosts = srvList.count { it.status == "offline" && (it.autoRefresh || viewModel.probedServerIds.containsKey(it.id)) }
+            // Direction A: a title line with the online count and the freshness count.
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2183,32 +2199,43 @@ fun ServersMainView(viewModel: AppViewModel) {
                 }
             }
 
-            // Search and Multi-Select action buttons
+            // Filter, sort and Multi-Select actions. Filtering lives behind the funnel
+            // (owner, 2026-12-12: hundreds of hosts need more than a search box and two
+            // chip rows); active filters show as removable chips under this toolbar.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
-                    value = viewModel.serverSearchText,
-                    onValueChange = { viewModel.serverSearchText = it },
-                    // Search covers name, address, group and tags (hostMatchesSearch); say so
-                    // here, where the owner looks for it, not only in the matching code.
-                    placeholder = { Text(stringResource(R.string.servers_search_placeholder)) },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.search)) },
-                    trailingIcon = {
-                        if (viewModel.serverSearchText.isNotEmpty()) {
-                            IconButton(onClick = { viewModel.serverSearchText = "" }) {
-                                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear))
-                            }
+                Box {
+                    IconButton(
+                        onClick = { showServerFilter = true },
+                        modifier = Modifier.testTag("servers.filter"),
+                    ) {
+                        Icon(
+                            Icons.Filled.FilterList,
+                            contentDescription = stringResource(R.string.servers_filter_title),
+                            tint = if (viewModel.activeServerFilterCount > 0) MaterialTheme.colorScheme.primary else OmniTheme.status.muted,
+                        )
+                    }
+                    if (viewModel.activeServerFilterCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(16.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                viewModel.activeServerFilterCount.toString(),
+                                fontSize = 9.sp,
+                                lineHeight = 9.sp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
                         }
-                    },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    shape = RoundedCornerShape(8.dp),
-                    colors = omniTextFieldColors()
-                )
+                    }
+                }
                 Spacer(modifier = Modifier.width(8.dp))
                 // One entry per order, with an arrow on the one in use; a second tap turns it round (owner, 2026-12-08).
                 SortMenu(
@@ -2246,37 +2273,47 @@ fun ServersMainView(viewModel: AppViewModel) {
                 )
             }
 
-            // Horizontal Filters: status chips with counts, then group chips.
-            val distinctGroups = remember(srvList) { listOf("All") + srvList.mapNotNull { it.groupName }.distinct() }
-            // "Other" is the residual the first two chips don't cover: connecting hosts and
-            // auto-refresh-off hosts that were never probed (they are not proven offline).
-            val otherHosts = totalHosts - onlineHosts - offlineHosts
-            val statusChips = listOf(
-                Triple("All", stringResource(R.string.term_sessions_all_hosts), totalHosts),
-                Triple("Online", stringResource(R.string.online_3), onlineHosts),
-                Triple("Offline", stringResource(R.string.offline), offlineHosts),
-                Triple("Other", stringResource(R.string.servers_chip_other), otherHosts),
-            )
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(statusChips) { (value, label, count) ->
-                    FilterChip(
-                        selected = viewModel.serversStatusChip == value,
-                        onClick = { viewModel.serversStatusChip = value },
-                        label = { Text("$label ($count)") },
-                    )
-                }
-                items(distinctGroups) { grp ->
-                    val selected = viewModel.selectedGroupChip == grp
-                    FilterChip(
-                        selected = selected,
-                        onClick = { viewModel.selectedGroupChip = grp },
-                        label = { Text(if (grp == "All") stringResource(R.string.all_groups) else grp) }
-                    )
+            // Active filters, removable here; the full controls live behind the funnel above.
+            if (viewModel.activeServerFilterCount > 0) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (viewModel.serverSearchText.isNotBlank()) {
+                        ActiveFilterChip(
+                            label = "“${viewModel.serverSearchText.trim()}”",
+                            tag = "servers.filter.active.search",
+                        ) { viewModel.serverSearchText = "" }
+                    }
+                    if (viewModel.serversStatusChip != "All") {
+                        ActiveFilterChip(
+                            label = when (viewModel.serversStatusChip) {
+                                "Online" -> stringResource(R.string.online_3)
+                                "Offline" -> stringResource(R.string.offline)
+                                else -> stringResource(R.string.servers_chip_other)
+                            },
+                            tag = "servers.filter.active.status",
+                        ) { viewModel.serversStatusChip = "All" }
+                    }
+                    viewModel.selectedGroupChips.forEach { group ->
+                        ActiveFilterChip(
+                            label = group,
+                            tag = "servers.filter.active.group.$group",
+                        ) { viewModel.selectedGroupChips = viewModel.selectedGroupChips - group }
+                    }
+                    viewModel.selectedTagChips.forEach { tag ->
+                        ActiveFilterChip(
+                            label = "#$tag",
+                            tag = "servers.filter.active.tag.$tag",
+                        ) { viewModel.selectedTagChips = viewModel.selectedTagChips - tag }
+                    }
+                    TextButton(
+                        onClick = { viewModel.clearServerFilters() },
+                        modifier = Modifier.testTag("servers.filter.clear_all"),
+                    ) { Text(stringResource(R.string.clear)) }
                 }
             }
 
@@ -2311,7 +2348,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                             Button(
                                 enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
                                 onClick = {
-                                    bulkGroupName = viewModel.selectedGroupChip.takeUnless { it == "All" }.orEmpty()
+                                    bulkGroupName = viewModel.selectedGroupChips.singleOrNull().orEmpty()
                                     showBulkGroupDialog = true
                                 }
                             ) { Text(stringResource(R.string.group)) }
@@ -2343,15 +2380,17 @@ fun ServersMainView(viewModel: AppViewModel) {
             // Srv Cards Layout Feed. derivedStateOf caches the filter/sort across unrelated
             // recompositions; it recomputes when the list, search, group or sort inputs change,
             // or when the health/live snapshot reads inside the sort lambdas change.
-            val filteredList by remember(srvList, viewModel.serverSearchText, viewModel.selectedGroupChip, viewModel.serversStatusChip, viewModel.hostSort, viewModel.hostSortDirection) {
+            val filteredList by remember(srvList, viewModel.serverSearchText, viewModel.selectedGroupChips, viewModel.selectedTagChips, viewModel.serversTagsMatchAll, viewModel.serversStatusChip, viewModel.hostSort, viewModel.hostSortDirection) {
                 derivedStateOf {
                     sortHosts(
                         filterHosts(
                             srvList,
                             searchText = viewModel.serverSearchText,
-                            groupChip = viewModel.selectedGroupChip,
+                            groups = viewModel.selectedGroupChips,
                             statusChip = viewModel.serversStatusChip,
                             probedIds = viewModel.probedServerIds.keys,
+                            tags = viewModel.selectedTagChips,
+                            tagsAll = viewModel.serversTagsMatchAll,
                         ),
                         viewModel.hostSort,
                         health = { viewModel.currentHealthScore(it) },
@@ -2420,7 +2459,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         .padding(horizontal = 12.dp)
                         .testTag("hosts.list"),
                     state = rememberTopAnchoredLazyListState(
-                        order = Triple(HostOrder(viewModel.hostSort, viewModel.hostSortDirection), viewModel.serverSearchText, viewModel.selectedGroupChip),
+                        order = Triple(HostOrder(viewModel.hostSort, viewModel.hostSortDirection), viewModel.serverSearchText, viewModel.selectedGroupChips),
                         keys = filteredList.map { it.id },
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -3396,6 +3435,120 @@ fun ServersMainView(viewModel: AppViewModel) {
                 },
             )
         }
+
+        if (showServerFilter) {
+            AlertDialog(
+                onDismissRequest = { showServerFilter = false },
+                title = { Text(stringResource(R.string.servers_filter_title)) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = viewModel.serverSearchText,
+                            onValueChange = { viewModel.serverSearchText = it },
+                            // Search covers name, address, group and tags (hostMatchesSearch).
+                            placeholder = { Text(stringResource(R.string.servers_search_placeholder)) },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.search)) },
+                            trailingIcon = {
+                                if (viewModel.serverSearchText.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.serverSearchText = "" }) {
+                                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("servers.filter.search"),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = omniTextFieldColors(),
+                        )
+                        Text(stringResource(R.string.servers_filter_status), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            statusChips.forEach { (value, label, count) ->
+                                FilterChip(
+                                    selected = viewModel.serversStatusChip == value,
+                                    onClick = { viewModel.serversStatusChip = value },
+                                    label = { Text("$label ($count)") },
+                                    modifier = Modifier.testTag("servers.filter.status.$value"),
+                                )
+                            }
+                        }
+                        if (distinctGroups.isNotEmpty()) {
+                            Text(stringResource(R.string.groups), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                distinctGroups.forEach { group ->
+                                    val picked = group in viewModel.selectedGroupChips
+                                    ElevatedFilterChip(
+                                        selected = picked,
+                                        onClick = {
+                                            viewModel.selectedGroupChips = if (picked) {
+                                                viewModel.selectedGroupChips - group
+                                            } else {
+                                                viewModel.selectedGroupChips + group
+                                            }
+                                        },
+                                        label = { Text("$group (${srvList.count { it.groupName == group }})") },
+                                        modifier = Modifier.testTag("servers.filter.group.$group"),
+                                    )
+                                }
+                            }
+                        }
+                        Text(stringResource(R.string.tags), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        if (distinctTags.isEmpty()) {
+                            Text(stringResource(R.string.broadcast_no_tags), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                distinctTags.forEach { tag ->
+                                    val picked = viewModel.selectedTagChips.any { it.equals(tag, ignoreCase = true) }
+                                    ElevatedFilterChip(
+                                        selected = picked,
+                                        onClick = {
+                                            viewModel.selectedTagChips = if (picked) {
+                                                viewModel.selectedTagChips.filterNot { it.equals(tag, ignoreCase = true) }.toSet()
+                                            } else {
+                                                viewModel.selectedTagChips + tag
+                                            }
+                                        },
+                                        label = { Text("$tag (${srvList.count { HostTags.has(it, tag) }})") },
+                                        modifier = Modifier.testTag("servers.filter.tag.$tag"),
+                                    )
+                                }
+                            }
+                            if (viewModel.selectedTagChips.size > 1) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(stringResource(R.string.broadcast_tags_match), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    FilterChip(
+                                        selected = !viewModel.serversTagsMatchAll,
+                                        onClick = { viewModel.serversTagsMatchAll = false },
+                                        label = { Text(stringResource(R.string.broadcast_tags_any)) },
+                                        modifier = Modifier.testTag("servers.filter.tags.any"),
+                                    )
+                                    FilterChip(
+                                        selected = viewModel.serversTagsMatchAll,
+                                        onClick = { viewModel.serversTagsMatchAll = true },
+                                        label = { Text(stringResource(R.string.broadcast_tags_all)) },
+                                        modifier = Modifier.testTag("servers.filter.tags.all"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showServerFilter = false }) { Text(stringResource(R.string.done)) }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { viewModel.clearServerFilters() },
+                        modifier = Modifier.testTag("servers.filter.clear_all.dialog"),
+                    ) { Text(stringResource(R.string.clear)) }
+                },
+            )
+        }
     }
 }
 
@@ -4279,6 +4432,20 @@ private fun AutoRefreshOffLine(viewModel: AppViewModel, server: ServerEntity) {
 }
 
 /** The Hosts list's sort fields ([SortMenu]): each order's own way is the one it always had. */
+/** One active Servers filter, shown under the toolbar so it can be seen and taken off. */
+@Composable
+internal fun ActiveFilterChip(label: String, tag: String, onRemove: () -> Unit) {
+    FilterChip(
+        selected = true,
+        onClick = onRemove,
+        label = { Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        trailingIcon = {
+            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear), modifier = Modifier.size(14.dp))
+        },
+        modifier = Modifier.testTag(tag),
+    )
+}
+
 /**
  * One switch in the bulk-edit dialog: a tick applies on, a cross off, and the dash (the start)
  * changes nothing. Tapping cycles dash → on → off → dash, back to changing nothing.

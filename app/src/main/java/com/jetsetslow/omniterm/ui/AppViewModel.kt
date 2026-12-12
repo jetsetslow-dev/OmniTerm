@@ -517,19 +517,23 @@ internal fun sortHosts(
 
 /**
  * The hosts the Servers tab's filters show: [searchText] matched as in [hostMatchesSearch], the
- * [groupChip] group ("All" shows every group), and the [statusChip] split — "Online" only online
+ * picked [groups] (none picked shows every group), the picked [tags] (every one when [tagsAll],
+ * any otherwise; none picked shows every tag), and the [statusChip] split — "Online" only online
  * hosts, "Offline" only probed-offline ones (status offline and either auto-refresh on or
  * [probedIds] holding the id, the count the tab has always shown), "Other" the rest, anything
  * else no status filter. This is the one definition of the visible list: the tab renders it
  * and Select All selects it, so the two cannot disagree (owner, 2026-12-12: with a group
- * filter showing, Select All selected the hosts the filter hid).
+ * filter showing, Select All selected the hosts the filter hid). Multi-pick groups and tags
+ * are for fleets of hundreds, where one group or one typed tag at a time is not enough.
  */
 internal fun filterHosts(
     hosts: List<ServerEntity>,
     searchText: String,
-    groupChip: String?,
+    groups: Set<String>,
     statusChip: String,
     probedIds: Set<Int>,
+    tags: Set<String> = emptySet(),
+    tagsAll: Boolean = false,
 ): List<ServerEntity> = hosts.filter { host ->
     val probedOffline = host.status == "offline" && (host.autoRefresh || host.id in probedIds)
     val matchesStatus = when (statusChip) {
@@ -539,7 +543,8 @@ internal fun filterHosts(
         else -> true
     }
     hostMatchesSearch(host, searchText) &&
-        (groupChip == "All" || host.groupName == groupChip) &&
+        (groups.isEmpty() || host.groupName in groups) &&
+        (tags.isEmpty() || if (tagsAll) tags.all { HostTags.has(host, it) } else tags.any { HostTags.has(host, it) }) &&
         matchesStatus
 }
 
@@ -2003,10 +2008,30 @@ class AppViewModel @JvmOverloads constructor(
     var isMultiSelectMode by mutableStateOf(false)
     val selectedServerIdsForBulk = mutableStateListOf<Int>()
     var serverSearchText by mutableStateOf("")
-    var selectedGroupChip by mutableStateOf<String?>("All")
+    /** Groups the Servers filter shows; empty shows every group. Several may be picked. */
+    var selectedGroupChips by mutableStateOf<Set<String>>(emptySet())
+    /** Tags the Servers filter shows; empty shows every tag. Several may be picked. */
+    var selectedTagChips by mutableStateOf<Set<String>>(emptySet())
+    /** Tag filter: a host must carry every picked tag (true) or any of them (false). */
+    var serversTagsMatchAll by mutableStateOf(false)
 
     /** Servers status chip filter: "All", "Online" or "Offline" (the chips carry the counts). */
     var serversStatusChip by mutableStateOf("All")
+
+    /** How many filters are narrowing the Servers list: search, status, each group, each tag. */
+    val activeServerFilterCount: Int
+        get() = (if (serverSearchText.isNotBlank()) 1 else 0) +
+            (if (serversStatusChip != "All") 1 else 0) +
+            selectedGroupChips.size + selectedTagChips.size
+
+    /** Clears every Servers filter back to the whole fleet. */
+    fun clearServerFilters() {
+        serverSearchText = ""
+        serversStatusChip = "All"
+        selectedGroupChips = emptySet()
+        selectedTagChips = emptySet()
+        serversTagsMatchAll = false
+    }
 
     // MONITOR SCREEN METRIC HISTORY & EXPANSION STATE
     /** Index into [MonitorTab.entries]. */
@@ -7966,9 +7991,11 @@ class AppViewModel @JvmOverloads constructor(
     private fun visibleServers(): List<ServerEntity> = filterHosts(
         hosts = servers.value,
         searchText = serverSearchText,
-        groupChip = selectedGroupChip,
+        groups = selectedGroupChips,
         statusChip = serversStatusChip,
         probedIds = probedServerIds.keys,
+        tags = selectedTagChips,
+        tagsAll = serversTagsMatchAll,
     )
 
     /** Selects exactly the hosts the tab's filters show — never ones a filter hides. */

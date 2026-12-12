@@ -85,10 +85,10 @@ class HostListTest {
             host(2, "bravo").copy(groupName = "Work"),
             host(3, "charlie").copy(groupName = "Lab"),
         )
-        fun shown(group: String?) = filterHosts(grouped, "", group, "All", emptySet()).map { it.name }
-        assertEquals(listOf("alpha", "charlie"), shown("Lab"))
-        assertEquals(listOf("alpha", "bravo", "charlie"), shown("All"))
-        assertEquals(emptyList<String>(), shown("Missing"))
+        fun shown(groups: Set<String>) = filterHosts(grouped, "", groups, "All", emptySet()).map { it.name }
+        assertEquals(listOf("alpha", "charlie"), shown(setOf("Lab")))
+        assertEquals(listOf("alpha", "bravo", "charlie"), shown(emptySet()))
+        assertEquals(emptyList<String>(), shown(setOf("Missing")))
     }
 
     @Test
@@ -100,7 +100,7 @@ class HostListTest {
             host(4, "delta", status = "offline"),
             host(5, "echo", status = "connecting"),
         )
-        fun shown(status: String) = filterHosts(mixed, "", "All", status, probedIds = setOf(4)).map { it.name }
+        fun shown(status: String) = filterHosts(mixed, "", emptySet(), status, probedIds = setOf(4)).map { it.name }
         assertEquals(listOf("alpha"), shown("Online"))
         // Offline means probed-offline: auto-refresh on, or probed (charlie is neither).
         assertEquals(listOf("bravo", "delta"), shown("Offline"))
@@ -112,11 +112,11 @@ class HostListTest {
     fun `search still finds by name through the shared filter`() {
         assertEquals(
             listOf("bravo"),
-            filterHosts(hosts, "BRAV", "All", "All", emptySet()).map { it.name },
+            filterHosts(hosts, "BRAV", emptySet(), "All", emptySet()).map { it.name },
         )
         assertEquals(
             emptyList<String>(),
-            filterHosts(hosts, "bravo", "Lab", "All", emptySet()).map { it.name },
+            filterHosts(hosts, "bravo", setOf("Lab"), "All", emptySet()).map { it.name },
         )
     }
 
@@ -128,13 +128,31 @@ class HostListTest {
             host(2, "bravo").copy(groupName = "Work", tags = "web"),
             host(3, "charlie").copy(groupName = "Lab", tags = "cache"),
         )
-        fun shown(query: String) = filterHosts(grouped, query, "All", "All", emptySet()).map { it.name }
+        fun shown(query: String) = filterHosts(grouped, query, emptySet(), "All", emptySet()).map { it.name }
         assertEquals(listOf("alpha", "charlie"), shown("lab"))
         assertEquals(listOf("alpha"), shown("prod"))
         assertEquals(listOf("alpha"), shown("#db"))
         // A group or tag word only counts on its own host: bravo is neither Lab nor db.
         assertEquals(listOf("bravo"), shown("work"))
         assertEquals(emptyList<String>(), shown("missing"))
+    }
+
+    @Test
+    fun `several groups and tags can narrow together`() {
+        // Owner, 2026-12-12: hundreds of hosts need multi-pick groups and tags, not one at a time.
+        val fleet = listOf(
+            host(1, "alpha").copy(groupName = "Lab", tags = "db, prod"),
+            host(2, "bravo").copy(groupName = "Work", tags = "db"),
+            host(3, "charlie").copy(groupName = "Lab", tags = "web"),
+            host(4, "delta").copy(groupName = "Play", tags = "db, prod"),
+        )
+        fun names(groups: Set<String>, tags: Set<String> = emptySet(), tagsAll: Boolean = false) =
+            filterHosts(fleet, "", groups, "All", emptySet(), tags = tags, tagsAll = tagsAll).map { it.name }
+        assertEquals(listOf("alpha", "bravo", "charlie"), names(setOf("Lab", "Work")))
+        assertEquals(listOf("alpha", "bravo", "charlie", "delta"), names(emptySet(), tags = setOf("db", "web")))
+        assertEquals(listOf("alpha", "delta"), names(emptySet(), tags = setOf("db", "prod"), tagsAll = true))
+        assertEquals(listOf("alpha"), names(setOf("Lab"), tags = setOf("prod")))
+        assertEquals(emptyList<String>(), names(setOf("Lab"), tags = setOf("db", "web"), tagsAll = true))
     }
 
     @Test

@@ -251,6 +251,8 @@
     <string name="not_now">"Not now"</string>
     <string name="hostname_or_ip">"Hostname or IP"</string>
     <string name="servers_search_placeholder">"Host, group or tag"</string>
+    <string name="servers_filter_title">"Filter hosts"</string>
+    <string name="servers_filter_status">"Status"</string>
     <string name="free_play_store_build_is_limited">"Free Play Store build is limited to 1 saved host. Unlock OmniTerm to add more."</string>
     <string name="select_all">"Select All"</string>
     <string name="bulk_edit_hosts">"Edit"</string>

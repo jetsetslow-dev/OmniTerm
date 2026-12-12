@@ -52,6 +52,10 @@ class E2eBulkHostEditTest {
                 vm.navigateTo(Screen.Servers)
             }
             composeRule.waitForIdle()
+            // The filter panel opens in place of the old always-on search field and chip rows.
+            composeRule.onNodeWithTag("servers.filter").performClick()
+            composeRule.onNodeWithTag("servers.filter.search").assertExists()
+            composeRule.onNodeWithText("Done").performClick()
             composeRule.onNodeWithText(HOST).performScrollTo().performSemanticsAction(SemanticsActions.OnLongClick)
             composeRule.waitUntil(10_000) { vm.isMultiSelectMode }
             composeRule.onNodeWithTag("bulk.edit").assertExists()
