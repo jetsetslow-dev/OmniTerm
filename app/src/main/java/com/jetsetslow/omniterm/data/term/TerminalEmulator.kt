@@ -160,6 +160,16 @@ class TerminalEmulator(
      */
     @Volatile var colorQueryResponder: ((background: Boolean) -> Int)? = null
 
+    /**
+     * Receives OSC 52 clipboard *set* operations (`OSC 52 ; <selection> ; <base64>`) decoded
+     * to text. Set operations only: an OSC 52 query (`...;?`) is never answered through this
+     * (or at all — the remote must not read the phone clipboard back) and an empty set is
+     * ignored rather than clearing the phone clipboard. Null (the default) drops sets
+     * silently. The UI layer performs the actual clipboard write and toasts only after it
+     * lands; this emulator only hands over the text.
+     */
+    @Volatile var clipboardSetResponder: ((String) -> Unit)? = null
+
     // ─────────────────────────────────────────────────────────────────────────
     // Public API
     // ─────────────────────────────────────────────────────────────────────────
@@ -623,22 +633,34 @@ class TerminalEmulator(
 
     private fun osc(c: Char) {
         // OSC string terminated by BEL or ST (ESC \). The payload is buffered only so a colour
-        // query can be recognised (see [dispatchOscColourQuery]); titles and every other OSC
-        // payload are consumed and ignored, exactly as before. CAN/SUB cancel with no dispatch.
+        // query or an OSC 52 clipboard set can be recognised (see [dispatchOsc]); titles and
+        // every other OSC payload are consumed and ignored, exactly as before. CAN/SUB cancel
+        // with no dispatch.
         when {
-            c.code == 0x07 -> { dispatchOscColourQuery(); state = State.GROUND }          // BEL
-            oscEscSeen && c == '\\' -> { dispatchOscColourQuery(); state = State.GROUND } // ST
+            c.code == 0x07 -> { dispatchOsc(); state = State.GROUND }          // BEL
+            oscEscSeen && c == '\\' -> { dispatchOsc(); state = State.GROUND } // ST
             c.code == 0x18 || c.code == 0x1A -> {
                 oscPayload.setLength(0); oscMalformed = false; state = State.GROUND
             }
             else -> {
                 if (oscEscSeen) {
                     // ESC not followed by '\' is not ST: the byte is still consumed as OSC
-                    // text (as before), but the payload can no longer be a clean query.
+                    // text (as before), but the payload can no longer be a clean query/set.
                     oscMalformed = true
                 } else if (c.code in 0x20..0x7E) {
-                    if (oscPayload.length >= MAX_CONTROL_SEQUENCE_CHARS) oscMalformed = true
-                    else oscPayload.append(c)
+                    if (c == ' ' && osc52InProgress()) {
+                        // Whitespace inside an OSC 52 base64 blob (a sender wrapping its
+                        // lines) is tolerated by dropping it, so the encoded cap below
+                        // counts only base64 chars.
+                    } else if (oscPayload.length >= oscPayloadLimit()) {
+                        oscMalformed = true // past the cap: consumed-and-discarded from here
+                    } else {
+                        oscPayload.append(c)
+                    }
+                } else if (c.code == 0x09 || c.code == 0x0A || c.code == 0x0D) {
+                    // TAB/LF/CR: base64 line wrapping, tolerated (dropped) only once the
+                    // payload is recognisably OSC 52; anywhere else it is stray C0 as before.
+                    if (!osc52InProgress()) oscMalformed = true
                 } else if (c.code != 0x1B) {
                     oscMalformed = true // stray C0/DEL inside the string: consumed, not a query
                 }
@@ -648,16 +670,42 @@ class TerminalEmulator(
     }
 
     /**
+     * True while the buffered OSC payload is still, or already, an OSC 52 prefix: empty is
+     * false (a leading blank stays malformed as before), then "5", "52" and finally anything
+     * starting "52;". O(1) — it runs for every buffered char.
+     */
+    private fun osc52InProgress(): Boolean {
+        if (oscPayload.isEmpty() || oscPayload[0] != '5') return false
+        if (oscPayload.length == 1) return true
+        if (oscPayload[1] != '2') return false
+        return oscPayload.length == 2 || oscPayload[2] == ';'
+    }
+
+    /**
+     * How many chars this OSC may buffer before it is malformed. Only a recognisable OSC 52
+     * payload may pass [MAX_CONTROL_SEQUENCE_CHARS] (up to [MAX_OSC52_PAYLOAD_CHARS]); every
+     * other OSC — colour queries included — still malforms at the small cap, unchanged.
+     */
+    private fun oscPayloadLimit(): Int =
+        if (osc52InProgress()) MAX_OSC52_PAYLOAD_CHARS else MAX_CONTROL_SEQUENCE_CHARS
+
+    /** Terminator reached: hand the buffered payload to the colour and clipboard dispatchers. */
+    private fun dispatchOsc() {
+        val payload = oscPayload.toString()
+        val malformed = oscMalformed
+        oscPayload.setLength(0); oscMalformed = false; oscEscSeen = false
+        if (malformed) return
+        dispatchOscColourQuery(payload)
+        dispatchOscClipboardSet(payload)
+    }
+
+    /**
      * OSC 10/11 colour queries (`11;?`, `11?`): ask [colorQueryResponder] and reply
      * `ESC ] 11 ; rgb:RR/GG/BB BEL` (10 for the foreground) through the same bounded
      * [reply] queue as the DA/CPR answers. A null responder, a set operation, any other OSC
      * code and any malformed payload stay unanswered.
      */
-    private fun dispatchOscColourQuery() {
-        val payload = oscPayload.toString()
-        val malformed = oscMalformed
-        oscPayload.setLength(0); oscMalformed = false; oscEscSeen = false
-        if (malformed) return
+    private fun dispatchOscColourQuery(payload: String) {
         val background = when (payload) {
             "10?", "10;?" -> false
             "11?", "11;?" -> true
@@ -670,6 +718,49 @@ class TerminalEmulator(
         reply(
             "\u001B]$code;rgb:${hex((argb shr 16) and 0xFF)}/${hex((argb shr 8) and 0xFF)}/${hex(argb and 0xFF)}\u0007"
         )
+    }
+
+    /**
+     * OSC 52 clipboard *set* (`52;<selection>;<base64>`, also the two-part `52;<base64>`):
+     * decode the base64 to UTF-8 text and hand it to [clipboardSetResponder]. A query
+     * (`...;?`) is ignored completely — never answered, so the remote cannot read the phone
+     * clipboard — and an empty set is ignored rather than clearing it. Accepted selections
+     * are empty, `c`, `p`, `s`, `q` and `0`..`7` (single char); anything else, invalid
+     * base64, and payloads past the encoded/decoded caps are ignored whole, never truncated
+     * into a partial invoke. Transport-agnostic: any session feeding this emulator (tmux or
+     * a plain shell) gets exactly this behaviour.
+     */
+    private fun dispatchOscClipboardSet(payload: String) {
+        if (!payload.startsWith("52;")) return
+        val rest = payload.substring(3)
+        val separator = rest.indexOf(';')
+        val selection = if (separator < 0) "" else rest.substring(0, separator)
+        val data = if (separator < 0) rest else rest.substring(separator + 1)
+        val selectionOk = selection.isEmpty() ||
+            (selection.length == 1 && (selection[0] in "cpsq" || selection[0] in '0'..'7'))
+        if (!selectionOk) return
+        if (data.isEmpty() || data == "?") return // query: never reply; empty: never clear
+        val responder = clipboardSetResponder ?: return
+        // Whitespace was dropped while buffering; strip defensively so the encoded cap below
+        // counts base64 chars only, exactly as specified.
+        val cleaned = data.filterNot { it == ' ' || it == '\t' || it == '\n' || it == '\r' }
+        if (cleaned.length > MAX_OSC52_ENCODED_CHARS) return
+        // Tolerate unpadded producers by restoring canonical padding for the strict decoder
+        // (a leftover length of 1 mod 4 stays invalid there and is ignored).
+        val remainder = cleaned.length % 4
+        val normalized = if (remainder == 0) cleaned else cleaned + "=".repeat(4 - remainder)
+        val decoded = decodeBase64Strict(normalized) ?: return
+        if (decoded.size > MAX_OSC52_DECODED_BYTES) return
+        // UTF-8 with replacement on malformed sequences: acceptable for clipboard text, and
+        // the size caps above already bound the allocation.
+        val text = String(decoded, Charsets.UTF_8)
+        try {
+            responder(text)
+        } catch (e: Exception) {
+            // Swallowed on purpose: the responder (a UI clipboard write) must never break
+            // the parse loop that shares this feed — a throw here would kill the session's
+            // output reader. The UI layer reports its own write failures to the user.
+        }
     }
 
     private fun csi(c: Char) {
@@ -1514,6 +1605,20 @@ class TerminalEmulator(
             (ASCII_FIRST + index).toChar().toString()
         }
         private const val MAX_CONTROL_SEQUENCE_CHARS = 1024
+
+        /**
+         * OSC 52 caps. The decoded cap matches the UI layer's one-clipboard-write byte cap
+         * (`TERMINAL_FULL_CAPTURE_MAX_BYTES` in ui/TerminalBufferText.kt, kept for Binder
+         * headroom) — the same number restated here because this data-layer emulator must
+         * not import ui. The encoded cap is that many bytes in base64:
+         * ceil(900_000 / 3) * 4. The payload buffer may hold the encoded cap plus the
+         * longest accepted prefix ("52;" + one selection char + ";"); dispatch enforces the
+         * exact encoded cap on the data alone, and past the payload cap the sequence is
+         * malformed and consume-and-discarded, so memory stays bounded either way.
+         */
+        private const val MAX_OSC52_DECODED_BYTES = 900_000
+        private const val MAX_OSC52_ENCODED_CHARS = 1_200_000
+        private const val MAX_OSC52_PAYLOAD_CHARS = MAX_OSC52_ENCODED_CHARS + 5
         private const val MAX_INTERMEDIATES = 4
         private const val MAX_PARAMETER = 65_535
 

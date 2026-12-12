@@ -102,6 +102,167 @@ class TerminalEmulatorTest {
         assertEquals(null, e.takeReplies())
     }
 
+    private fun b64(text: String): String =
+        java.util.Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8))
+
+    /**
+     * OSC 52 sets (any selection, BEL- or ST-terminated, split across chunks) hand the decoded
+     * text to the responder and never produce a reply. These feeds are plain byte streams:
+     * the emulator dispatch is transport-agnostic, so a tmux pane and a plain SSH shell feed
+     * it identically.
+     */
+    @Test
+    fun osc52SetInvokesResponderOnBelAndSt() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        // No responder: the set is dropped silently, nothing printed, no reply.
+        e.feedStr("${esc}]52;c;${b64("dropped")}$bel")
+        assertEquals(null, e.takeReplies())
+        e.clipboardSetResponder = { received.add(it) }
+        e.feedStr("${esc}]52;c;${b64("bel-text")}$bel")
+        e.feedStr("${esc}]52;p;${b64("héllo 🙂")}${esc}\\")
+        val splitEncoded = b64("split-text")
+        e.feedStr("${esc}]52;s;${splitEncoded.substring(0, 4)}")
+        e.feedStr("${splitEncoded.substring(4)}${esc}\\")
+        assertEquals(listOf("bel-text", "héllo 🙂", "split-text"), received)
+        assertEquals(null, e.takeReplies())
+        assertEquals("", rowText(e, 0))
+    }
+
+    /** Accepted selections: c/p/s/q, 0..7, empty (three-part), and the two-part form. */
+    @Test
+    fun osc52SelectionVariantsInvokeResponder() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        val cases = listOf(
+            "52;c;${b64("one")}",
+            "52;p;${b64("two")}",
+            "52;s;${b64("three")}",
+            "52;q;${b64("four")}",
+            "52;0;${b64("five")}",
+            "52;7;${b64("six")}",
+            "52;;${b64("seven")}",
+            "52;${b64("eight")}",
+        )
+        cases.forEach { e.feedStr("${esc}]$it$bel") }
+        assertEquals(
+            listOf("one", "two", "three", "four", "five", "six", "seven", "eight"),
+            received,
+        )
+        assertEquals(null, e.takeReplies())
+    }
+
+    /** Queries, empty sets, invalid base64 and unaccepted selections never invoke or reply. */
+    @Test
+    fun osc52QueryEmptyAndInvalidNeverInvoke() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        val valid = b64("hello")
+        val payloads = listOf(
+            "52;c;?", "52;p;?", "52;0;?", "52;;?", "52;?", // queries: never answered
+            "52;c;", "52;;", "52;", // empty sets: never clear the phone clipboard
+            "52;c;!!!not-base64!!!", "52;c;A", // invalid base64
+            "52;x;$valid", "52;8;$valid", "52;cc;$valid", // unaccepted selections
+        )
+        payloads.forEach { e.feedStr("${esc}]$it$bel") }
+        assertEquals(emptyList<String>(), received)
+        assertEquals(null, e.takeReplies())
+        assertEquals("", rowText(e, 0))
+    }
+
+    /** Base64 wrapped with spaces/newlines (as line-wrapping senders emit) still decodes. */
+    @Test
+    fun osc52WhitespaceWrappedDataIsTolerated() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        val wrapped = b64("line-wrapped payload").chunked(4).joinToString("\n ")
+        e.feedStr("${esc}]52;c;$wrapped$bel")
+        assertEquals(listOf("line-wrapped payload"), received)
+    }
+
+    /** CAN/SUB cancel the OSC string with no dispatch, exactly as for colour queries. */
+    @Test
+    fun osc52CancelledByCanAndSubNeverInvokes() {
+        val e = TerminalEmulator(80, 24)
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        e.feedStr("${esc}]52;c;${b64("cancelled")}\u0018")
+        e.feedStr("${esc}]52;c;${b64("subbed")}\u001Aafter")
+        assertEquals(emptyList<String>(), received)
+        assertEquals("after", rowText(e, 0))
+    }
+
+    /**
+     * An OSC 52 payload past the 1024-char control-sequence cap still works, a non-52 OSC
+     * past it stays malformed and unanswered, and a colour query still answers afterwards.
+     */
+    @Test
+    fun osc52PayloadBeyond1024WorksOtherOscStaysMalformed() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        e.colorQueryResponder = { 0xFF112233.toInt() }
+        val bigText = "a".repeat(2048)
+        e.feedStr("${esc}]52;c;${b64(bigText)}$bel")
+        assertEquals(listOf(bigText), received)
+        // Non-52 OSC well past 1024 chars: malformed, unanswered, unprinted.
+        e.feedStr("${esc}]11;?" + "x".repeat(2000) + bel)
+        assertEquals(null, e.takeReplies())
+        // ...and the colour query still answers after the oversized OSC 52.
+        e.feedStr("${esc}]11;?$bel")
+        assertEquals("${esc}]11;rgb:11/22/33$bel", e.takeReplies()?.decodeToString())
+        assertEquals("", rowText(e, 0))
+    }
+
+    /** More than 900,000 decoded bytes' worth of base64 is ignored whole, never truncated. */
+    @Test
+    fun osc52OversizedDecodedPayloadNeverInvokes() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        // Two-part form; 1,200,002 encoded chars exceeds the 1,200,000 cap for 900,000 bytes.
+        e.feedStr("${esc}]52;" + "A".repeat(1_200_002) + bel + "ok")
+        assertEquals(emptyList<String>(), received)
+        assertEquals(null, e.takeReplies())
+        assertEquals("ok", rowText(e, 0))
+    }
+
+    /** An unterminated oversized OSC 52 stream is discarded boundedly; the parser recovers. */
+    @Test
+    fun osc52UnterminatedOversizedStreamIsDiscardedAndParserRecovers() {
+        val e = TerminalEmulator(80, 24)
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        e.feedStr("${esc}]52;c;" + "A".repeat(1_300_000))
+        e.feedStr("\u0018alive") // CAN ends the runaway sequence with no dispatch
+        assertEquals(emptyList<String>(), received)
+        assertEquals("alive", rowText(e, 0))
+    }
+
+    /** A throwing responder is swallowed: later text (and later sets) still process. */
+    @Test
+    fun osc52ResponderThrowingDoesNotBreakParser() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        e.clipboardSetResponder = { throw RuntimeException("clipboard boom") }
+        e.feedStr("${esc}]52;c;${b64("hello")}${bel}after")
+        assertEquals("after", rowText(e, 0))
+        assertEquals(null, e.takeReplies())
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        e.feedStr("${esc}]52;c;${b64("again")}$bel")
+        assertEquals(listOf("again"), received)
+    }
+
     @Test
     fun unreadRepliesStayBounded() {
         val e = TerminalEmulator(80, 24)

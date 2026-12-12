@@ -443,11 +443,22 @@ fun ShellScreen(viewModel: AppViewModel) {
     val colorQueryBgArgb = colorQueryPalette.background.toArgb()
     val colorQueryFgArgb = colorQueryPalette.foreground.toArgb()
     val sessionsForColorQueries = viewModel.activeSessions.toList()
+    // OSC 52 clipboard sets (TerminalEmulator.clipboardSetResponder): installed in the same
+    // session-id-keyed effect below, for every active session alike — plain SSH shells,
+    // QuickConnect and multi-pane sessions sit in activeSessions next to persistent tmux
+    // ones, and nothing here gates on session type. Remote-initiated sets copy through the
+    // same helper as a user copy (toast only after the write lands); OSC 52 queries are
+    // never answered, so the remote cannot read the phone clipboard back. This ShellScreen-
+    // level instance (the pane-level one in PaneTerminalContent serves the copy dialogs)
+    // keeps background sessions writable too; it is remembered by clipboard/scope/context/
+    // resources, so capturing this instance in the effect is stable.
+    val copyWithConfirmation = rememberCopyWithConfirmation()
     SafeLaunchedEffect(colorQueryBgArgb, colorQueryFgArgb, sessionsForColorQueries.map { it.id }) {
         sessionsForColorQueries.forEach { session ->
             session.emulator.colorQueryResponder = { background ->
                 if (background) colorQueryBgArgb else colorQueryFgArgb
             }
+            session.emulator.clipboardSetResponder = { text -> copyWithConfirmation(text) }
         }
     }
     // The header identifies exactly the focused terminal. Do not fall back to the other split pane
