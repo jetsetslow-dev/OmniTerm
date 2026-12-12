@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -1956,67 +1955,72 @@ fun QuickScriptsToolView(viewModel: AppViewModel) {
                                         modifier = Modifier.padding(top = 8.dp)
                                     )
                                 }
-                                items(items, key = { it.id }) { s ->
-                                    OmniCard(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 84.dp)
-                                            .combinedClickable(
-                                                onClick = { editScript = s },
-                                                onLongClick = { editScript = s }
-                                            )
-                                    ) {
-                                        Column(modifier = Modifier.padding(12.dp)) {
-                                            Row(verticalAlignment = Alignment.Top) {
-                                                Text(
-                                                    text = "${s.emoji} ${s.name}",
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 14.sp,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                IconButton(
+                                // LazyGridScope has no uniqueItems helper (that one is for LazyListScope), so
+                                // uniquify the ids with LazyKeys and emit one keyed item per script, in order.
+                                val scriptKeys = LazyKeys.uniqueKeys(items.map { it.id })
+                                items.forEachIndexed { index, s ->
+                                    item(key = scriptKeys[index]) {
+                                        OmniCard(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 84.dp)
+                                                .combinedClickable(
                                                     onClick = { editScript = s },
-                                                    modifier = Modifier.size(48.dp)
-                                                ) {
-                                                    Icon(Icons.Filled.Edit, "Edit script", tint = OmniTheme.status.info, modifier = Modifier.size(16.dp))
+                                                    onLongClick = { editScript = s }
+                                                )
+                                        ) {
+                                            Column(modifier = Modifier.padding(12.dp)) {
+                                                Row(verticalAlignment = Alignment.Top) {
+                                                    Text(
+                                                        text = "${s.emoji} ${s.name}",
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 14.sp,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    IconButton(
+                                                        onClick = { editScript = s },
+                                                        modifier = Modifier.size(48.dp)
+                                                    ) {
+                                                        Icon(Icons.Filled.Edit, "Edit script", tint = OmniTheme.status.info, modifier = Modifier.size(16.dp))
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            confirm.ask(confirm.str(R.string.delete_script), confirm.str(R.string.delete_quick_script, s.name), confirmLabel = confirm.str(R.string.delete)) {
+                                                                viewModel.deleteQuickScript(s)
+                                                            }
+                                                        },
+                                                        modifier = Modifier.size(48.dp)
+                                                    ) {
+                                                        Icon(Icons.Filled.Delete, "Delete script", tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
+                                                    }
                                                 }
-                                                IconButton(
-                                                    onClick = {
-                                                        confirm.ask(confirm.str(R.string.delete_script), confirm.str(R.string.delete_quick_script, s.name), confirmLabel = confirm.str(R.string.delete)) {
-                                                            viewModel.deleteQuickScript(s)
-                                                        }
-                                                    },
-                                                    modifier = Modifier.size(48.dp)
-                                                ) {
-                                                    Icon(Icons.Filled.Delete, "Delete script", tint = OmniTheme.status.error, modifier = Modifier.size(16.dp))
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    if (s.availableForQuick) OmniBadge("Quick", color = OmniTheme.status.ok)
+                                                    if (s.availableForFleet) OmniBadge("Fleet", color = OmniTheme.status.info)
+                                                    if (!s.targetOs.equals("Any", ignoreCase = true)) OmniBadge(s.targetOs, color = OmniTheme.status.warn)
+                                                    if (!s.targetSystem.equals("Any", ignoreCase = true)) OmniBadge(s.targetSystem, color = OmniTheme.status.accent)
                                                 }
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                if (s.availableForQuick) OmniBadge("Quick", color = OmniTheme.status.ok)
-                                                if (s.availableForFleet) OmniBadge("Fleet", color = OmniTheme.status.info)
-                                                if (!s.targetOs.equals("Any", ignoreCase = true)) OmniBadge(s.targetOs, color = OmniTheme.status.warn)
-                                                if (!s.targetSystem.equals("Any", ignoreCase = true)) OmniBadge(s.targetSystem, color = OmniTheme.status.accent)
-                                            }
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(
-                                                text = s.command,
-                                                fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontFamily = OmniFonts.mono,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (s.notes.isNotBlank()) {
+                                                Spacer(Modifier.height(4.dp))
                                                 Text(
-                                                    text = s.notes,
+                                                    text = s.command,
                                                     fontSize = 10.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                                                    fontFamily = OmniFonts.mono,
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
+                                                if (s.notes.isNotBlank()) {
+                                                    Text(
+                                                        text = s.notes,
+                                                        fontSize = 10.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
                                             }
                                         }
                                     }

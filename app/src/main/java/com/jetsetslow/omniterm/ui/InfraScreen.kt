@@ -548,7 +548,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                                     modifier = Modifier.fillMaxWidth().padding(start = 12.dp).height(560.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    items(stack.services, key = { it.name }) { service ->
+                                    uniqueItems(stack.services, key = { it.name }) { service ->
                                         StackServiceCard(viewModel, stack, service, canCompose, host, confirm, containerConfirm) {
                                             scaleTarget = ScaleTarget(stack, service, host)
                                         }
