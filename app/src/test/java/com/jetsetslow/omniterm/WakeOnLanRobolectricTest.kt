@@ -126,7 +126,7 @@ class WakeOnLanRobolectricTest {
         assertTrue(repository.getAllWolTargets().isEmpty())
 
         val saved = withContext(main) {
-            model.addWolTarget("pc", mac, "192.168.1.255", "127.0.0.1", 9, "", secureOnPassword = "A1B2C3D4E5F6")
+            model.addWolTarget("pc", mac, "192.168.1.255", "127.0.0.1", 9, "", secureOnPassword = "A1B2C3D4E5F6") // gitleaks:allow -- fake SecureOn test-fixture password, not a real credential
         }
         assertNull(saved)
         withTimeout(5_000) {

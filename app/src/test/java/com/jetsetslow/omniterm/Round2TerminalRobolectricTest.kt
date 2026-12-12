@@ -185,7 +185,7 @@ class Round2TerminalRobolectricTest {
                 goodId = repo.insertServer(
                     ServerEntity(
                         name = "Good", host = "good.invalid", username = "fixture",
-                        groupName = "Old", authPassword = "fixturepass123",
+                        groupName = "Old", authPassword = "fixturepass123", // gitleaks:allow -- fake test fixture password, not a real credential
                     ),
                 ).toInt()
             },
