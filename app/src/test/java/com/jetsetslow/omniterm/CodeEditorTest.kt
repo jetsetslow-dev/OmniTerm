@@ -393,10 +393,10 @@ class CodeEditorTest {
 
     // The gate leak: a find cancelled while still queued behind a running task never runs
     // its callable, so the permit must come back from FutureTask.done() — exactly once —
-    // or no find ever runs again. Replace-all must share the gate meanwhile: while the
-    // queued find holds it, replace-all is refused at once, never queued behind the worker.
+    // or no find ever runs again. Replace-all runs on its own lane meanwhile: while the
+    // queued find holds the find gate, replace-all still completes on the replace lane.
     @Test
-    fun cancelledQueuedFindReleasesTheGateAndReplaceAllSharesIt() = runBlocking {
+    fun cancelledQueuedFindReleasesItsLaneGateAndReplaceAllRunsOnItsOwnLane() = runBlocking {
         // Start from a free worker/gate even if a catastrophic test ran just before.
         val idleDeadline = System.nanoTime() + 30_000L * 1_000_000
         var idle: CodeFindResult? = null
@@ -410,7 +410,7 @@ class CodeEditorTest {
 
         val occupied = CountDownLatch(1)
         val releaseLatch = CountDownLatch(1)
-        CodeFindWorker.executor.execute {
+        CodeFindWorker.find.executor.execute {
             occupied.countDown()
             releaseLatch.await(15, TimeUnit.SECONDS)
         }
@@ -423,10 +423,10 @@ class CodeEditorTest {
                 )
             }
             val gateDeadline = System.nanoTime() + 5_000L * 1_000_000
-            while (CodeFindWorker.gate.availablePermits() != 0 && System.nanoTime() < gateDeadline) {
+            while (CodeFindWorker.find.gate.availablePermits() != 0 && System.nanoTime() < gateDeadline) {
                 delay(10)
             }
-            assertEquals("queued find holds the gate", 0, CodeFindWorker.gate.availablePermits())
+            assertEquals("queued find holds the gate", 0, CodeFindWorker.find.gate.availablePermits())
 
             val replaceStarted = System.nanoTime()
             val replacedWhileBusy = computeCodeReplaceAll(
@@ -434,8 +434,11 @@ class CodeEditorTest {
                 caseSensitive = false, useRegex = false, timeoutMs = 10_000,
             )
             val replaceElapsedMs = (System.nanoTime() - replaceStarted) / 1_000_000
-            assertNull("replace-all behind the gate is refused, not queued", replacedWhileBusy)
-            assertTrue("refused at once, took ${replaceElapsedMs}ms", replaceElapsedMs < 5_000)
+            assertEquals(
+                "replace-all runs on its own lane while the find lane is occupied",
+                "baz bar baz", replacedWhileBusy,
+            )
+            assertTrue("completed at once, took ${replaceElapsedMs}ms", replaceElapsedMs < 5_000)
 
             queued.cancel()
             try {
@@ -444,9 +447,17 @@ class CodeEditorTest {
             } catch (expected: CancellationException) {
                 // expected
             }
+            // Await the permit itself, not a fixed instant: on a loaded 1-CPU runner the
+            // cancelling thread can be starved past the awaited child's completion, with
+            // done()'s release landing just after (PR #205 repeat job: expected:<1> but
+            // was:<0> at this assert). The contract is that the permit comes back.
+            val permitDeadline = System.nanoTime() + 5_000L * 1_000_000
+            while (CodeFindWorker.find.gate.availablePermits() != 1 && System.nanoTime() < permitDeadline) {
+                delay(10)
+            }
             assertEquals(
                 "done() hands the permit back for a task that never ran",
-                1, CodeFindWorker.gate.availablePermits(),
+                1, CodeFindWorker.find.gate.availablePermits(),
             )
         } finally {
             releaseLatch.countDown()
@@ -457,7 +468,30 @@ class CodeEditorTest {
             caseSensitive = false, useRegex = false, timeoutMs = 5_000,
         )
         assertEquals(CodeFindResult(2, listOf(0 to 3, 4 to 7), invalid = false), result)
-        assertEquals(1, CodeFindWorker.gate.availablePermits())
+        assertEquals(1, CodeFindWorker.find.gate.availablePermits())
+        assertEquals(1, CodeFindWorker.replace.gate.availablePermits())
+    }
+
+    // Regression for the PR #205 repeat-job failure (expected:<baz bar baz> but was:<null>):
+    // a catastrophic replace-all abandons its lane thread, and the next normal replace-all
+    // must not be refused by that abandonment. The lane replaces the written-off thread
+    // (budget permitting), so the corrected replace runs at once; the poll only absorbs
+    // the case where earlier tests already spent the lane's abandonment budget, in which
+    // case it waits for a stuck thread to exit and free the lane — the same recovery the
+    // find lane's poll above awaits, not a fixed compute deadline.
+    @Test
+    fun normalReplaceAllCompletesAfterACatastrophicReplaceAll() = runBlocking {
+        val abandoned = computeCodeReplaceAll(
+            text = "a".repeat(24) + "b", query = "((a+)+)+$", replacement = "x",
+            caseSensitive = true, useRegex = true, timeoutMs = 200,
+        )
+        assertNull("the catastrophic replace-all is refused", abandoned)
+        val deadline = System.nanoTime() + 30_000L * 1_000_000
+        var result: String? = null
+        while (System.nanoTime() < deadline && result == null) {
+            result = computeCodeReplaceAll("foo bar foo", "foo", "baz", caseSensitive = false, useRegex = false)
+        }
+        assertEquals("baz bar baz", result)
     }
 
     @Test

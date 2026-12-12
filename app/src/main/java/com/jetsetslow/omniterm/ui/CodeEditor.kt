@@ -84,10 +84,12 @@ import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Reusable monospace code editor with a line-number gutter and a collapsible find / find-and-replace
@@ -1028,54 +1030,131 @@ internal const val CODE_FIND_TIMEOUT_MS = 800L
 internal const val CODE_REPLACE_ALL_TIMEOUT_MS = 2_000L
 
 /**
- * The find/replace-all worker: ONE dedicated daemon thread, never the shared
+ * The find and replace-all workers: dedicated daemon threads, never the shared
  * [Dispatchers.Default] pool. A timeout cannot interrupt a catastrophic regex running
  * there — `withTimeoutOrNull` only stops waiting — so on the shared pool every debounced
  * keystroke could strand a Default worker forever, starving PIN verify, terminal find and
- * everything else on that pool. Here the expendable thread is the only casualty.
+ * everything else on that pool. Here the expendable threads are the only casualties.
  *
- * [gate] admits one computation at a time (find and replace-all alike) and is released exactly
- * once: when its callable actually exits, not when the waiter times out — and, for a task
- * cancelled before it ever starts, from `FutureTask.done()`. While an abandoned computation
- * still occupies the thread, new computations are skipped (reported as a timed-out search)
- * instead of queueing — so at most one abandoned computation/thread ever accumulates, and a
- * later normal find runs as soon as the stuck one ends.
+ * Find and replace-all are separate [GatedWorker] lanes, so a computation abandoned in one
+ * lane cannot starve the other (a stuck find must not refuse a user's Replace-all, and a
+ * stuck Replace-all must not refuse the next find). Within a lane the gate admits one
+ * computation at a time and its permit is released exactly once — when the callable exits,
+ * when an abandoned lane thread is replaced (below), or, for a task cancelled before it ever
+ * starts, from `FutureTask.done()`.
+ *
+ * Abandonment: when a waiter's bound passes on a *started* task, the lane thread is written
+ * off and replaced with a fresh executor, and the permit is handed to the next computation —
+ * so normal work resumes at once instead of waiting for an exponential regex to end (which
+ * may be never). Replacement is budgeted: at most [GatedWorker.MAX_ABANDONED] written-off
+ * threads per lane may still be spinning; beyond that the lane keeps the permit held by the
+ * stuck computation (new work is skipped, reported as a timed-out search/replace) until one
+ * of them actually exits, at which point the budget — and the lane — recovers. This bounds
+ * the damage a debounced catastrophic pattern can do to a couple of spinning daemon threads
+ * while still letting the corrected query/replace through after a single abandonment.
  */
 internal object CodeFindWorker {
-    val gate = Semaphore(1)
-    val executor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "omniterm-code-find").apply { isDaemon = true }
-    }
+    val find = GatedWorker("omniterm-code-find")
+    val replace = GatedWorker("omniterm-code-replace")
 
     /**
-     * Submits [work] without ever queueing behind a computation that still holds the gate:
-     * returns null at once when the gate is taken. The permit is released exactly once. A task
-     * cancelled while it is still queued behind a running one never runs its callable, so a
-     * release in the callable's `finally` would lose the permit forever; [GatedFutureTask.done]
-     * covers that case. A task cancelled while running is different: `FutureTask` transitions
-     * state and fires `done()` from the cancelling thread while an interrupt-ignoring regex is
-     * still occupying the worker, so `done()` must not release then — `run()`'s `finally`
-     * releases when the callable actually exits, keeping one abandoned computation the maximum.
+     * One lane: a single-thread executor behind a one-permit gate, with budgeted thread
+     * replacement on abandonment (see [CodeFindWorker]).
      */
-    fun <T> submitGated(work: Callable<T>): FutureTask<T>? {
-        if (!gate.tryAcquire()) return null
-        val task = GatedFutureTask(work) { gate.release() }
-        return try {
-            executor.execute(task)
-            task
-        } catch (e: RuntimeException) {
-            task.cancel(false)
+    class GatedWorker(private val threadName: String) {
+        val gate = Semaphore(1)
+
+        @Volatile
+        var executor: ExecutorService = newWorkerExecutor()
+            private set
+
+        /** Written-off threads still spinning in a catastrophic computation. */
+        private val abandoned = AtomicInteger(0)
+
+        private fun newWorkerExecutor(): ExecutorService =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, threadName).apply { isDaemon = true }
+            }
+
+        /**
+         * Submits [work] without ever queueing behind a computation that still holds the gate:
+         * returns null at once when the gate is taken. The permit is released exactly once. A
+         * task cancelled while it is still queued never runs its callable, so a release in the
+         * callable's `finally` would lose the permit forever; [GatedFutureTask.done] covers
+         * that case. A task cancelled while running is different: `FutureTask` transitions
+         * state and fires `done()` from the cancelling thread while an interrupt-ignoring
+         * regex is still occupying the worker, so `done()` must not release then — the lane's
+         * budgeted replacement ([abandon]) or the callable's own exit releases it instead.
+         */
+        fun <T> submitGated(work: Callable<T>): GatedFutureTask<T>? {
+            if (!gate.tryAcquire()) return null
+            val task = GatedFutureTask(work, this)
+            return try {
+                executor.execute(task)
+                task
+            } catch (e: RuntimeException) {
+                task.cancel(false)
+                task.releaseOnce()
+                throw e
+            }
+        }
+
+        /**
+         * Gives up on [task] (its waiter's bound passed): cancels it with interrupt and, if it
+         * had started and this lane still has replacement budget, writes its thread off —
+         * swapping in a fresh executor and releasing the permit so the next computation runs
+         * on the new thread while the abandoned regex spins on its own. If the budget is
+         * spent, the permit stays with the stuck computation until it exits.
+         */
+        fun abandon(task: GatedFutureTask<*>) {
+            task.cancel(true)
+            if (!task.started.get()) {
+                // Never ran (still queued): done() already handed the permit back.
+                task.releaseOnce()
+                return
+            }
+            if (task.isDone) return
+            if (!task.countedAbandoned.compareAndSet(false, true)) return
+            if (task.finished.get()) {
+                // Exited just as the waiter gave up: un-count and keep the current thread.
+                if (task.countedAbandoned.compareAndSet(true, false)) abandoned.decrementAndGet()
+                task.releaseOnce()
+                return
+            }
+            if (abandoned.incrementAndGet() > MAX_ABANDONED) {
+                // No budget: un-count this task and leave the permit with it until it exits
+                // (its run() finally releases it), as an unreplaced lane always behaved.
+                abandoned.decrementAndGet()
+                task.countedAbandoned.compareAndSet(true, false)
+                return
+            }
+            synchronized(this) {
+                val retired = executor
+                executor = newWorkerExecutor()
+                retired.shutdownNow()
+            }
             task.releaseOnce()
-            throw e
+        }
+
+        /** A written-off thread finally exited: its budget slot is free again. */
+        internal fun abandonedThreadExited(task: GatedFutureTask<*>) {
+            if (task.countedAbandoned.compareAndSet(true, false)) abandoned.decrementAndGet()
+        }
+
+        companion object {
+            /** Max written-off threads still spinning per lane (plus the live worker). */
+            const val MAX_ABANDONED = 1
         }
     }
 
-    /** A [FutureTask] that hands its gate permit back exactly once, queued or running. */
+    /** A [FutureTask] that hands its lane permit back exactly once, queued or running. */
     class GatedFutureTask<T>(
         work: Callable<T>,
-        private val releaseGate: () -> Unit,
+        private val lane: GatedWorker,
     ) : FutureTask<T>(work) {
-        private val started = AtomicBoolean(false)
+        val started = AtomicBoolean(false)
+        val finished = AtomicBoolean(false)
+        val countedAbandoned = AtomicBoolean(false)
         private val released = AtomicBoolean(false)
 
         override fun run() {
@@ -1083,7 +1162,9 @@ internal object CodeFindWorker {
             try {
                 super.run()
             } finally {
+                finished.set(true)
                 releaseOnce()
+                lane.abandonedThreadExited(this)
             }
         }
 
@@ -1093,18 +1174,20 @@ internal object CodeFindWorker {
         }
 
         fun releaseOnce() {
-            if (released.compareAndSet(false, true)) releaseGate()
+            if (released.compareAndSet(false, true)) lane.gate.release()
         }
     }
 }
 
 /**
- * Runs [findMatches] on the dedicated [CodeFindWorker] thread bounded by [timeoutMs], for
- * the async find above. Returns null when the bound passes (or when a previous computation
- * still occupies the worker: skipped, never queued), an invalid-result for a pattern that
- * does not compile. On timeout the future is cancelled with interrupt; a regex that ignores
- * interrupts keeps the worker (and the gate) until it ends on its own. Cancellation of the
- * caller propagates the same way.
+ * Runs [findMatches] on the find lane's dedicated thread bounded by [timeoutMs], for the
+ * async find above. Returns null when the bound passes (or when a previous computation
+ * still occupies the lane: skipped, never queued), an invalid-result for a pattern that
+ * does not compile. On timeout the lane abandons the task (see [CodeFindWorker]): a regex
+ * that ignores interrupts keeps only its written-off thread, and the next find runs on the
+ * replacement thread — unless the lane's abandonment budget is spent, in which case finds
+ * are skipped until the stuck computation ends. Cancellation of the caller propagates the
+ * same way.
  */
 internal suspend fun computeCodeFindMatches(
     generation: Int,
@@ -1115,7 +1198,7 @@ internal suspend fun computeCodeFindMatches(
     timeoutMs: Long = CODE_FIND_TIMEOUT_MS,
 ): CodeFindResult? {
     if (query.isEmpty()) return CodeFindResult(generation, emptyList(), invalid = false)
-    val future = CodeFindWorker.submitGated(Callable {
+    val future = CodeFindWorker.find.submitGated(Callable {
         findMatches(text, query, caseSensitive, useRegex)
     }) ?: return null
     try {
@@ -1129,12 +1212,12 @@ internal suspend fun computeCodeFindMatches(
             }
         }
         if (matches == null) {
-            future.cancel(true)
+            CodeFindWorker.find.abandon(future)
             return null
         }
         return CodeFindResult(generation, matches, invalid = false)
     } catch (e: CancellationException) {
-        future.cancel(true)
+        CodeFindWorker.find.abandon(future)
         throw e
     } catch (e: ExecutionException) {
         return CodeFindResult(generation, emptyList(), invalid = true)
@@ -1159,11 +1242,13 @@ internal fun replaceAllMatches(
     }
 
 /**
- * [replaceAllMatches] on the same dedicated worker and through the same gate as find, bounded
- * by [timeoutMs]: null when the bound passes or the gate is already held (the caller splices
- * nothing and says so; never queued behind a catastrophic find), the pattern's own throw when
- * it does not compile. A catastrophic pattern therefore cannot hang Replace-all on Main — or
- * anywhere else — forever, nor occupy the sole worker thread while a find waits.
+ * [replaceAllMatches] on the replace lane's dedicated thread, bounded by [timeoutMs]: null
+ * when the bound passes or the lane gate is already held (the caller splices nothing and
+ * says so; never queued behind a catastrophic find, which runs on its own lane), the
+ * pattern's own throw when it does not compile. On timeout the lane abandons the task (see
+ * [CodeFindWorker]), so a corrected pattern's Replace-all runs on the replacement thread
+ * instead of waiting for the catastrophic regex to end. A catastrophic pattern therefore
+ * cannot hang Replace-all on Main — or anywhere else — forever.
  */
 internal suspend fun computeCodeReplaceAll(
     text: String,
@@ -1173,7 +1258,7 @@ internal suspend fun computeCodeReplaceAll(
     useRegex: Boolean,
     timeoutMs: Long = CODE_REPLACE_ALL_TIMEOUT_MS,
 ): String? {
-    val future = CodeFindWorker.submitGated(Callable {
+    val future = CodeFindWorker.replace.submitGated(Callable {
         replaceAllMatches(text, query, replacement, caseSensitive, useRegex)
     }) ?: return null
     try {
@@ -1186,10 +1271,10 @@ internal suspend fun computeCodeReplaceAll(
                 }
             }
         }
-        if (replaced == null) future.cancel(true)
+        if (replaced == null) CodeFindWorker.replace.abandon(future)
         return replaced
     } catch (e: CancellationException) {
-        future.cancel(true)
+        CodeFindWorker.replace.abandon(future)
         throw e
     } catch (e: ExecutionException) {
         throw e.cause ?: e
