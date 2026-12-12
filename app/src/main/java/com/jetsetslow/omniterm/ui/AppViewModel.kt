@@ -104,6 +104,7 @@ import com.jetsetslow.omniterm.data.ssh.SkKeyType
 import com.jetsetslow.omniterm.data.ssh.SshKeyMaterial
 import com.jetsetslow.omniterm.data.ssh.SshWire
 import com.jetsetslow.omniterm.data.ssh.sshCommandExit
+import com.jetsetslow.omniterm.data.ssh.sshCommandOutput
 import com.jetsetslow.omniterm.data.fido.SecurityKeyCtap
 import com.yubico.yubikit.core.application.CommandState
 import com.yubico.yubikit.fido.ctap.Ctap2Session
