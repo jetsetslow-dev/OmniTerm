@@ -15,7 +15,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -35,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -67,6 +72,23 @@ import kotlinx.coroutines.withContext
  * nothing has used it for a while; the phone's own VPN is never used, and nothing else on the phone
  * goes through it.
  */
+/** One kind in the Add-tunnel chooser: the whole row is the tap target. */
+@Composable
+private fun TunnelKindRow(label: String, tag: String, onPick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onPick)
+            .padding(horizontal = 12.dp, vertical = 14.dp)
+            .testTag(tag),
+    ) {
+        Text(label, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @Composable
 fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
     val tunnels by viewModel.tunnels.collectAsStateWithLifecycle()
@@ -81,6 +103,7 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
     var editing by remember { mutableStateOf<TunnelEntity?>(null) }
     // The kind of tunnel being added, or null.
     var adding by remember { mutableStateOf<String?>(null) }
+    var choosingKind by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<TunnelEntity?>(null) }
 
     ToolScaffold(viewModel, stringResource(R.string.vpn_title), header = !inPopup) {
@@ -89,19 +112,11 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.vpn_intro), fontSize = 13.sp)
                     Text(stringResource(R.string.vpn_never_direct), fontSize = 12.sp, color = OmniTheme.status.warn)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Button(onClick = { adding = TunnelKinds.WIREGUARD }, modifier = Modifier.testTag("vpn.add")) {
-                            Text(stringResource(R.string.vpn_add_wireguard))
-                        }
-                        Button(onClick = { adding = TunnelKinds.TAILSCALE }, modifier = Modifier.testTag("vpn.add.tailscale")) {
-                            Text(stringResource(R.string.vpn_add_tailscale))
-                        }
-                        Button(onClick = { adding = TunnelKinds.NEBULA }, modifier = Modifier.testTag("vpn.add.nebula")) {
-                            Text(stringResource(R.string.vpn_add_nebula))
-                        }
-                        Button(onClick = { adding = TunnelKinds.CLOUDFLARE_ACCESS }, modifier = Modifier.testTag("vpn.add.access")) {
-                            Text(stringResource(R.string.vpn_add_access))
-                        }
+                    // One Add tunnel entry; the kind is picked next (owner, 2026-12-12:
+                    // four rival add buttons read as clutter, not as a choice).
+                    Button(onClick = { choosingKind = true }, modifier = Modifier.testTag("vpn.add")) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Text(stringResource(R.string.vpn_add_tunnel))
                     }
                 }
             }
@@ -124,6 +139,37 @@ fun VpnTunnelsToolView(viewModel: AppViewModel, inPopup: Boolean = false) {
                 )
             }
         }
+    }
+
+    if (choosingKind) {
+        AlertDialog(
+            onDismissRequest = { choosingKind = false },
+            title = { Text(stringResource(R.string.vpn_add_tunnel)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TunnelKindRow(stringResource(R.string.vpn_add_wireguard), "vpn.add.wireguard") {
+                        choosingKind = false
+                        adding = TunnelKinds.WIREGUARD
+                    }
+                    TunnelKindRow(stringResource(R.string.vpn_add_tailscale), "vpn.add.tailscale") {
+                        choosingKind = false
+                        adding = TunnelKinds.TAILSCALE
+                    }
+                    TunnelKindRow(stringResource(R.string.vpn_add_nebula), "vpn.add.nebula") {
+                        choosingKind = false
+                        adding = TunnelKinds.NEBULA
+                    }
+                    TunnelKindRow(stringResource(R.string.vpn_add_access), "vpn.add.access") {
+                        choosingKind = false
+                        adding = TunnelKinds.CLOUDFLARE_ACCESS
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { choosingKind = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
     }
 
     val kind = editing?.kind ?: adding

@@ -2265,6 +2265,7 @@
     <string name="vpn_direct_wifi_blocked">"OmniTerm may not read the Wi-Fi's name yet, so this tunnel is always used. Tap Edit to allow it."</string>
     <string name="vpn_direct_now">"On “%1$s” now: its hosts connect directly."</string>
     <string name="vpn_host_direct_on_wifi">"Except on %1$s: the tunnel is not needed there, and the host connects directly at its address above."</string>
+    <string name="vpn_add_tunnel">"Add tunnel"</string>
     <string name="vpn_add_wireguard">"Add WireGuard tunnel"</string>
     <string name="vpn_add_tailscale">"Add Tailscale tunnel"</string>
     <string name="vpn_none_yet">"No VPN tunnels yet."</string>

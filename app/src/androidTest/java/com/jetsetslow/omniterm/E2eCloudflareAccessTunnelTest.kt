@@ -79,8 +79,10 @@ class E2eCloudflareAccessTunnelTest {
         val screenshotsBlocked = rule.allowE2eScreenshots(vm)
         try {
             rule.runOnUiThread { vm.isAppLocked = false; vm.navigateTo(Screen.VpnTunnels) }
-            rule.waitUntil(15_000) { shown("vpn.add.access") }
-            rule.onNodeWithTag("vpn.add.access").performScrollTo().performClick()
+            rule.waitUntil(15_000) { shown("vpn.add") }
+            rule.onNodeWithTag("vpn.add").performClick()
+            rule.waitUntil(10_000) { shown("vpn.add.access") }
+            rule.onNodeWithTag("vpn.add.access").performClick()
             rule.onNodeWithTag("vpn.access.privacy").assert(hasText("third party", substring = true))
             rule.onNodeWithTag("vpn.name").performTextInput(label)
             rule.onNodeWithTag("vpn.access.id").performScrollTo().assert(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Password)).performTextInput(settings.clientId)
