@@ -709,6 +709,134 @@ class ShareIntegrityRobolectricTest {
         }
     }
 
+    // ── Round-2 audit fixes ──
+
+    @Test
+    fun deleteTreeSkipsAnEscapingWebDavEntryAndSparesTheSiblingOutside() = withModel { model, _, _ ->
+        // A WebDAV folder listing a file whose wire segment is ..%2Fevil: decoded "../evil".
+        // Joining the decoded name deleted /evil OUTSIDE the folder; the walk must skip the
+        // entry, report it by name, delete the folder's real contents, and spare the sibling.
+        val fake = FakeFsClient(
+            files = mutableMapOf(
+                "/folder/ok.txt" to "ok".toByteArray(),
+                "/evil" to "sibling".toByteArray(),
+            ),
+            dirs = mutableSetOf("/", "/folder"),
+        )
+        fake.phantomEntries["/folder"] = listOf(
+            SftpFile(
+                name = "../evil", isDirectory = false, size = 4L, modDate = "",
+                encodedName = "..%2Fevil",
+            ),
+        )
+        val failure = runCatching { model.deleteTree(fake, "/folder") }.exceptionOrNull()
+        assertTrue("expected the skipped entry to be reported, got $failure", failure is IOException)
+        assertTrue("report names the entry: ${failure?.message}", failure?.message.orEmpty().contains("../evil"))
+        assertTrue("sibling outside the tree intact", fake.files.containsKey("/evil"))
+        assertFalse("real contents deleted", fake.files.containsKey("/folder/ok.txt"))
+        assertFalse("folder itself removed", fake.dirs.contains("/folder"))
+    }
+
+    @Test
+    fun shareSearchWalkFindsEntriesUnderEncodedFolderSegments() = withModel { model, _, _ ->
+        // Flat WebDAV folder x%2Fy (displayed x/y): traversal descends by the encoded segment
+        // and reports hits in operation form, while matching on decoded names.
+        val fake = FakeFsClient(dirs = mutableSetOf("/", "/dav"))
+        fake.phantomEntries["/dav"] = listOf(
+            SftpFile(
+                name = "x/y", isDirectory = true, size = 0L, modDate = "",
+                encodedName = "x%2Fy",
+            ),
+            SftpFile(
+                name = "a/b.txt", isDirectory = false, size = 1L, modDate = "",
+                encodedName = "a%2Fb.txt",
+            ),
+        )
+        fake.phantomEntries["/dav/x%2Fy"] = listOf(
+            SftpFile(name = "needle.txt", isDirectory = false, size = 1L, modDate = ""),
+        )
+        val walk = model.collectShareSearchHits(fake, "/dav", { it.contains("needle") || it.contains("b.txt") })
+        assertTrue("walk completed: $walk", walk != null)
+        assertEquals(
+            setOf("/dav/x%2Fy/needle.txt", "/dav/a%2Fb.txt"),
+            walk!!.hits.map { it.path }.toSet(),
+        )
+        assertFalse(walk.truncated)
+    }
+
+    @Test
+    fun shareSearchWalkStopsAtItsWallClockDeadline() = withModel { model, _, _ ->
+        // Each listing takes 60 ms; a 150 ms deadline must end the walk truncated instead of
+        // visiting the whole chain (the walk previously had counts but no clock).
+        val fake = FakeFsClient(dirs = mutableSetOf("/"))
+        fake.listDelayMs = 60L
+        var dir = "/d0"
+        fake.dirs += dir
+        for (i in 0..7) {
+            fake.phantomEntries[dir] = listOf(SftpFile("d${i + 1}", true, 0L, ""))
+            dir = "$dir/d${i + 1}"
+            fake.dirs += dir
+        }
+        val deadline = System.nanoTime() + 150_000_000L
+        val walk = model.collectShareSearchHits(
+            fake, "/d0", { true },
+            deadlineNanos = deadline,
+        )
+        assertTrue("walk ran: $walk", walk != null)
+        assertTrue("deadline truncates: $walk", walk!!.truncated)
+    }
+
+    @Test
+    fun findHitsDecodeBase64PathsIncludingNonUtf8Names() = withModel { model, _, _ ->
+        // The current reader emits b64:<base64 of raw path bytes>: a valid UTF-8 name decodes
+        // exactly, and a Latin-1 byte name (0xE9) falls back byte-preserving instead of the
+        // exec channel's U+FFFD replacement characters.
+        fun b64(path: String): String =
+            "b64:" + java.util.Base64.getEncoder().encodeToString(path.toByteArray(Charsets.UTF_8))
+        val latin1Path = "/home/caf\u00e9.txt"
+        val latin1Bytes = byteArrayOf(
+            '/'.code.toByte(), 'h'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(), 'e'.code.toByte(), '/'.code.toByte(),
+            'c'.code.toByte(), 'a'.code.toByte(), 'f'.code.toByte(), 0xE9.toByte(), '.'.code.toByte(),
+            't'.code.toByte(), 'x'.code.toByte(), 't'.code.toByte(),
+        )
+        val latin1Record = "b64:" + java.util.Base64.getEncoder().encodeToString(latin1Bytes)
+        val out = "f\t${b64("/home/a file.txt")}\u0000" +
+            "f\t$latin1Record\u0000" +
+            "d\t${b64("/home/adir")}\u0000"
+        val hits = model.parseFindZeroHits(out, base = "/home")
+        assertEquals(listOf("/home/a file.txt", latin1Path, "/home/adir"), hits.map { it.path })
+        assertEquals(listOf(false, false, true), hits.map { it.isDirectory })
+    }
+
+    @Test
+    fun newShareDraftIdentityIncludesProtocolAndPort() = withModel { model, main, _ ->
+        // Two scan-configures for the same address on different ports are different shares:
+        // keying a new draft on address alone reused the first draft (and its password) for
+        // the second. The refusal must now protect it instead.
+        val ftp21 = NetworkShareEntity(
+            name = "ftp-a", protocol = "FTP", address = "10.0.0.5", port = 21,
+            sharePath = "", username = "u", password = "pw-a", anonymous = false,
+        )
+        val ftp2121 = NetworkShareEntity(
+            name = "ftp-b", protocol = "FTP", address = "10.0.0.5", port = 2121,
+            sharePath = "", username = "u", password = "pw-b", anonymous = false,
+        )
+        withContext(main) {
+            assertTrue(model.beginShareDialog(ftp21))
+            assertEquals("FTP:10.0.0.5:21", model.shareDialogDraft!!.draftKey.removePrefix("share:new:"))
+            // Same address, different port: refused while the first draft is open.
+            assertFalse(model.beginShareDialog(ftp2121))
+            assertEquals(21, model.shareDialogDraft?.portText?.toIntOrNull())
+            assertTrue(
+                "refusal: ${model.shareDialogSaveError}",
+                model.shareDialogSaveError.orEmpty().contains("already open"),
+            )
+            model.dismissShareDialogDraft()
+            assertTrue(model.beginShareDialog(ftp2121))
+            assertEquals("FTP:10.0.0.5:2121", model.shareDialogDraft!!.draftKey.removePrefix("share:new:"))
+        }
+    }
+
     // ---- harness ----
 
     /** An in-memory [RemoteFsClient]; listings name direct children only, like the real ones. */
@@ -723,6 +851,12 @@ class ShareIntegrityRobolectricTest {
 
         /** When set, downloads return only this many bytes (a leg that ends early without throwing). */
         var truncateDownloadsTo: Int? = null
+
+        /** Extra synthetic listings by path (entries no file backs, e.g. a WebDAV %2F flat name). */
+        var phantomEntries: MutableMap<String, List<SftpFile>> = mutableMapOf()
+
+        /** Artificial latency per listing, for deadline walks. */
+        var listDelayMs: Long = 0L
 
         /** Parent whose first listing reports size 0 (an unknown-size listing), real sizes after. */
         var zeroSizeFirstListOf: String? = null
@@ -744,6 +878,7 @@ class ShareIntegrityRobolectricTest {
         override suspend fun home(): String = "/"
 
         override suspend fun list(path: String): List<SftpFile> {
+            if (listDelayMs > 0L) Thread.sleep(listDelayMs)
             val prefix = if (path == "/") "/" else "$path/"
             val names = sortedSetOf<String>()
             files.keys.forEach { key ->
@@ -759,7 +894,7 @@ class ShareIntegrityRobolectricTest {
                 if (key.startsWith(prefix) && rest.isNotEmpty() && '/' !in rest) names += rest
             }
             val unknownSizes = path == zeroSizeFirstListOf && zeroSizeConsumed.add(path)
-            return names.map { name ->
+            val derived = names.map { name ->
                 val child = prefix + name
                 val linkTarget = links[child]
                 val targetIsDirectory = linkTarget != null && resolveLink(child) in dirs
@@ -776,6 +911,7 @@ class ShareIntegrityRobolectricTest {
                     isSymbolicLink = linkTarget != null,
                 )
             }
+            return derived + (phantomEntries[path] ?: emptyList())
         }
 
         override suspend fun followedSize(path: String): Long? = files[resolveLink(path)]?.size?.toLong()

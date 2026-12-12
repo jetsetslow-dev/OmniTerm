@@ -98,7 +98,14 @@ class FtpFsClient(
         ftp = null
     }
 
-    private suspend fun <T> withFtp(block: (FTPClient) -> T): T = withContext(Dispatchers.IO) {
+    /**
+     * [retryOnDeadTransport] must be false for mkdir/rename/delete, mirroring SMB: an ambiguous
+     * failure (the server acted, then the transport died before the reply) retried would surface
+     * a misleading already-exists / not-found, and a multi-step recursive delete retried from
+     * the top would fail on the entries it already removed. Only idempotent reads retry once,
+     * on a dead transport only.
+     */
+    private suspend fun <T> withFtp(retryOnDeadTransport: Boolean = true, block: (FTPClient) -> T): T = withContext(Dispatchers.IO) {
         lock.withLock {
             var attempt = 0
             while (true) {
@@ -112,7 +119,7 @@ class FtpFsClient(
                     // always rebuild; retry only when the transport itself died mid-command.
                     val transportDead = !client.isConnected
                     teardownLocked()
-                    if (transportDead && attempt++ < 1) continue
+                    if (retryOnDeadTransport && transportDead && attempt++ < 1) continue
                     throw e
                 }
             }
@@ -182,15 +189,15 @@ class FtpFsClient(
     }
 
     override suspend fun mkdir(path: String) {
-        withFtp { it.check(it.makeDirectory(path), "mkdir") }
+        withFtp(retryOnDeadTransport = false) { it.check(it.makeDirectory(path), "mkdir") }
     }
 
     override suspend fun rename(oldPath: String, newPath: String, isDirectory: Boolean) {
-        withFtp { it.check(it.rename(oldPath, newPath), "rename") }
+        withFtp(retryOnDeadTransport = false) { it.check(it.rename(oldPath, newPath), "rename") }
     }
 
     override suspend fun delete(path: String, isDirectory: Boolean) {
-        withFtp { client ->
+        withFtp(retryOnDeadTransport = false) { client ->
             if (!isDirectory) {
                 // A file, or a symlink (the VM deletes links with isDirectory == false):
                 // DELE removes the link itself on servers that report symlinks via MLSD/LIST.

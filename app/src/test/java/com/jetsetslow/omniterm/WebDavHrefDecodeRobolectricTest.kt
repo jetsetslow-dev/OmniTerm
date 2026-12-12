@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import com.jetsetslow.omniterm.data.shares.WebDavFsClient
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -183,6 +184,65 @@ class WebDavHrefDecodeRobolectricTest {
                 ),
                 requestLines,
             )
+        }
+    }
+
+    /**
+     * Round-2 N9: a listing overall deadline. A server trickling one byte every 100 ms resets
+     * OkHttp's 30 s READ timeout on every chunk, so without the call-level watchdog the listing
+     * would hang for the whole promised body; with an 800 ms deadline seam it must fail fast.
+     */
+    @Test
+    fun `a trickling propfind body is abandoned at the listing deadline`() {
+        ServerSocket(0).use { server ->
+            val responder = thread(isDaemon = true) {
+                runCatching {
+                    server.accept().use { socket ->
+                        val reader = socket.getInputStream().bufferedReader()
+                        var contentLength = 0
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                contentLength = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        val body = CharArray(contentLength)
+                        var read = 0
+                        while (read < contentLength) {
+                            val chunk = reader.read(body, read, contentLength - read)
+                            if (chunk < 0) break
+                            read += chunk
+                        }
+                        val head = "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\n" +
+                            "Content-Length: 1000000\r\nConnection: close\r\n\r\n"
+                        val out = socket.getOutputStream()
+                        out.write(head.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                        // Trickle forever (until the client goes away): a byte every 100 ms.
+                        while (true) {
+                            out.write('x'.code)
+                            out.flush()
+                            Thread.sleep(100)
+                        }
+                    }
+                }
+            }
+            val client = WebDavFsClient(
+                host = "127.0.0.1",
+                port = server.localPort,
+                https = false,
+                username = "",
+                password = "",
+                anonymous = true,
+                listingTimeoutMs = 800L,
+            )
+            val started = System.nanoTime()
+            val failure = runCatching { runBlocking { client.list("/dav") } }.exceptionOrNull()
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue("listing failed: $failure", failure != null)
+            assertTrue("failed at the deadline, not the trickle (${elapsedMs}ms)", elapsedMs in 500..6_000)
+            responder.join(2_000)
         }
     }
 }

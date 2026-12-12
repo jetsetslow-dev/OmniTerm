@@ -75,13 +75,17 @@ import com.jetsetslow.omniterm.data.shares.TEXT_EDITOR_MAX_BYTES
 import com.jetsetslow.omniterm.data.carryUnreadableFlagFrom
 import com.jetsetslow.omniterm.data.decodeBookmarkPaths
 import com.jetsetslow.omniterm.data.encodeBookmarkPaths
-import com.jetsetslow.omniterm.data.shares.commitBackupDestName
+import com.jetsetslow.omniterm.data.shares.CommitBackupDispositionKind
+import com.jetsetslow.omniterm.data.shares.SUDO_SAVE_B64_BEGIN
+import com.jetsetslow.omniterm.data.shares.SUDO_SAVE_B64_END
+import com.jetsetslow.omniterm.data.shares.commitBackupDisposition
+import com.jetsetslow.omniterm.data.shares.commitBackupMayBeFor
 import com.jetsetslow.omniterm.data.shares.commitBackupSiblingName
+import com.jetsetslow.omniterm.data.shares.sudoSaveReadbackBytes
 import com.jetsetslow.omniterm.data.shares.decodeBase64Strict
 import com.jetsetslow.omniterm.data.shares.decodeUtf8Strict
 import com.jetsetslow.omniterm.data.shares.editorOpenRefusal
 import com.jetsetslow.omniterm.data.shares.downloadTextForEditor
-import com.jetsetslow.omniterm.data.shares.isCommitBackupFor
 import com.jetsetslow.omniterm.data.shares.knownStagedFilePaths
 import com.jetsetslow.omniterm.data.shares.orphanCommitBackupPaths
 import com.jetsetslow.omniterm.data.shares.removeStagedFile
@@ -563,6 +567,9 @@ const val TRANSFER_CANCELLED_AFTER_LANDING_MESSAGE = "Cancelled after landing"
 /** Cap on recursive SFTP search hits so a broad pattern can't flood the UI. */
 private const val SFTP_SEARCH_MAX_HITS = 200
 
+/** Wall-clock cap on one recursive share search (see collectShareSearchHits). */
+internal const val SHARE_SEARCH_TIMEOUT_MS = 60_000L
+
 /**
  * The recursive-search script: `find -print0` piped through a small python3 reader that caps
  * the hits, type-tags each (`d`/`f` + tab + path, NUL-separated — see parseFindZeroHits) and
@@ -574,7 +581,7 @@ private const val SFTP_SEARCH_MAX_HITS = 200
  */
 internal fun sftpFindSearchScript(base: String, pattern: String): String {
     val reader = """
-        import sys, os
+        import sys, os, base64
         limit = ${SFTP_SEARCH_MAX_HITS + 1}
         count = 0
         pending = b""
@@ -589,7 +596,10 @@ internal fun sftpFindSearchScript(base: String, pattern: String): String {
                 if not path:
                     continue
                 count += 1
-                out.write((b"d" if os.path.isdir(path) else b"f") + b"\t" + path + b"\x00")
+                # Base64 the raw path bytes: names that are not valid UTF-8 would be mangled by
+                # the exec channel text decode; encoded, they cross intact and are decoded
+                # locally (strictly, with a byte-preserving fallback) in parseFindZeroHits.
+                out.write((b"d" if os.path.isdir(path) else b"f") + b"\tb64:" + base64.b64encode(path) + b"\x00")
                 out.flush()
                 if count >= limit:
                     sys.exit(0)
@@ -1345,12 +1355,44 @@ data class RemoteFileRef(
     val shareId: Int? = null,
     val sourceLabel: String,
     val dir: String,
+    /** The decoded display name; path building uses [encodedName] on the source side. */
     val name: String,
     val isDirectory: Boolean,
     val size: Long = 0L,
     /** Staged entry is itself a symbolic link; see [com.jetsetslow.omniterm.data.SftpFile]. */
     val isSymbolicLink: Boolean = false,
+    /**
+     * The entry name in its source protocol's encoded segment form (WebDAV's flat
+     * `a%2Fb.txt`), captured at clip time. The source path must be rebuilt from it — the
+     * decoded display name would rebuild a nested `a/b.txt` and paste the wrong object.
+     */
+    val encodedName: String? = null,
 )
+
+/** Join one entry [name] segment under [base] (the ViewModel's private joinPath delegates here). */
+internal fun joinRemotePath(base: String, name: String): String =
+    if (base == "/" || base.isEmpty()) "/$name" else "$base/$name"
+
+/**
+ * True when a DECODED entry name would escape the folder it was listed in if joined as a path:
+ * it is "." or "..", or a ".." segment appears when split on either separator (../evil, a/../b).
+ * A flat WebDAV name like `a/b.txt` (decoded from `a%2Fb.txt`) does not escape and stays usable
+ * in its encoded form; the dangerous ones are skipped and reported by tree walks and pastes
+ * instead of being joined into a path outside the tree.
+ */
+internal fun decodedEntryNameEscapesFolder(name: String): Boolean =
+    name == "." || name == ".." || name.split('/', '\\').any { it == ".." }
+
+/** The operation path of a clipboard [ref] on its SOURCE endpoint (encoded segment form). */
+internal fun remoteRefSourcePath(ref: RemoteFileRef): String =
+    joinRemotePath(ref.dir, ref.encodedName ?: ref.name)
+
+/**
+ * The operation path of a clipboard [ref] on a DESTINATION in [destDir]: the encoded segment
+ * only when the destination protocol carries encoded segments (WebDAV), else the decoded name.
+ */
+internal fun remoteRefDestPath(ref: RemoteFileRef, destDir: String, destSegmentsEncoded: Boolean): String =
+    joinRemotePath(destDir, if (destSegmentsEncoded) ref.encodedName ?: ref.name else ref.name)
 
 /**
  * How many files inside a folder paste already exist at the destination (and so will be
@@ -16759,8 +16801,14 @@ class AppViewModel @JvmOverloads constructor(
         val tunnelHost: String,
         val lastChecked: Long,
         val lastStatus: String,
-        /** Which share this draft is for: its id, or 'new' + the address it opened from. Fixed at open. */
-        val draftKey: String = if (editingId > 0) "share:$editingId" else "share:new:$address",
+        /**
+         * Which share this draft is for: its id, or 'new' + protocol/address/port it opened
+         * from. Fixed at open. Protocol and port are part of a new draft's identity: two
+         * scan-configures for the same address on different ports/protocols are DIFFERENT
+         * shares, and keying on address alone let the second silently reuse (or refusal
+         * swallow) the first's draft.
+         */
+        val draftKey: String = if (editingId > 0) "share:$editingId" else "share:new:$protocol:$address:$portText",
     ) {
         fun toEntity(defaultPort: (String) -> Int): NetworkShareEntity = NetworkShareEntity(
             id = editingId,
@@ -16966,30 +17014,46 @@ class AppViewModel @JvmOverloads constructor(
                 withContext(Dispatchers.Main) { scanNetworkShares() }
                 return@launch
             }
-            checkSharesCapped(shares, markChecking = true)
-            withContext(Dispatchers.Main) { showNetworkShareMessage("Checked ${shares.size} share(s).") }
+            val ran = checkSharesCapped(shares, markChecking = true)
+            withContext(Dispatchers.Main) {
+                showNetworkShareMessage(
+                    if (ran) "Checked ${shares.size} share(s)." else "A share availability check is already running.",
+                )
+            }
         }
     }
+
+    /** Serializes availability sweeps: a manual refresh and the periodic probe never overlap. */
+    private val sharesCheckMutex = kotlinx.coroutines.sync.Mutex()
 
     /**
      * Checks every share, at most eight authenticated probes at a time however many are saved:
      * each opens its own connection, and a manual refresh-all used to launch them all at once.
+     * Every entry point (periodic probe, manual refresh, post-edit/moved recheck) goes through
+     * here: [sharesCheckMutex] refuses a second sweep while one runs (returns false) instead of
+     * doubling the probes against the same shares.
      */
-    private suspend fun checkSharesCapped(shares: List<NetworkShareEntity>, markChecking: Boolean) {
-        val semaphore = Semaphore(8)
-        coroutineScope {
-            shares.forEach { share ->
-                launch {
-                    semaphore.withPermit {
-                        if (markChecking) {
-                            repository.getAllNetworkShares().firstOrNull { it.id == share.id }?.let {
-                                repository.updateNetworkShare(it.copy(lastStatus = "checking"))
+    private suspend fun checkSharesCapped(shares: List<NetworkShareEntity>, markChecking: Boolean): Boolean {
+        if (!sharesCheckMutex.tryLock()) return false
+        try {
+            val semaphore = Semaphore(8)
+            coroutineScope {
+                shares.forEach { share ->
+                    launch {
+                        semaphore.withPermit {
+                            if (markChecking) {
+                                repository.getAllNetworkShares().firstOrNull { it.id == share.id }?.let {
+                                    repository.updateNetworkShare(it.copy(lastStatus = "checking"))
+                                }
                             }
+                            updateNetworkShareAvailability(share)
                         }
-                        updateNetworkShareAvailability(share)
                     }
                 }
             }
+            return true
+        } finally {
+            sharesCheckMutex.unlock()
         }
     }
 
@@ -17136,17 +17200,16 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Checks [shares] again now, each shown as being checked until it answers. */
+    /**
+     * Checks [shares] again now, each shown as being checked until it answers. Routed through
+     * [checkSharesCapped] like every other sweep: the old body launched one uncapped probe per
+     * share (a route change touching many shares opened them all at once) with no guard against
+     * overlapping a refresh already running.
+     */
     private suspend fun recheckShares(shares: List<NetworkShareEntity>) {
-        coroutineScope {
-            for (share in shares) {
-                launch {
-                    val current = repository.getAllNetworkShares().firstOrNull { it.id == share.id } ?: return@launch
-                    repository.updateNetworkShare(current.copy(lastStatus = "checking"))
-                    updateNetworkShareAvailability(current)
-                }
-            }
-        }
+        val ids = shares.mapTo(HashSet()) { it.id }
+        val current = repository.getAllNetworkShares().filter { it.id in ids }
+        checkSharesCapped(current, markChecking = true)
     }
 
     /** Whether [after] reaches the share another way than [before] did: its address, port, protocol or route. */
@@ -17837,6 +17900,7 @@ class AppViewModel @JvmOverloads constructor(
                     sourceLabel = shareEndpointLabel(share),
                     dir = sharePath.ifBlank { "/" },
                     name = f.name,
+                    encodedName = f.encodedName,
                     isDirectory = f.isDirectory,
                     size = f.size,
                     isSymbolicLink = f.isSymbolicLink,
@@ -17978,34 +18042,16 @@ class AppViewModel @JvmOverloads constructor(
         shareSearchJob = safeScope.launch {
             shareSearchRunning = true
             shareSearchResults = null
-            val hits = mutableListOf<SftpSearchHit>()
-            val maxHits = 500
-            var dirBudget = 4000
             try {
                 val client = browserClient(share)
                 val startPath = sharePath.ifBlank { "/" }
-                val queue = ArrayDeque<String>()
-                queue.add(startPath)
-                while (queue.isNotEmpty() && hits.size < maxHits && dirBudget > 0) {
-                    val dir = queue.removeFirst()
-                    dirBudget--
-                    val listing = try { client.list(dir) } catch (e: CancellationException) { throw e } catch (_: Exception) { continue }
-                    if (browsingShare?.id != share.id) return@launch
-                    for (f in listing) {
-                        val full = joinPath(dir, f.name)
-                        if (matcher(f.name)) {
-                            hits.add(SftpSearchHit(full, f.isDirectory))
-                            if (hits.size >= maxHits) { shareSearchTruncated = true; break }
-                        }
-                        // Never descend into a symbolic link: SMB reports a link-to-folder with
-                        // the directory attribute, and following it could walk (and report hits
-                        // from) a tree outside the share — or loop through a link cycle.
-                        if (f.isDirectory && !f.isSymbolicLink) queue.add(full)
-                    }
-                }
-                if (queue.isNotEmpty() && hits.size >= maxHits) shareSearchTruncated = true
+                val walk = collectShareSearchHits(
+                    client, startPath, matcher,
+                    isStale = { browsingShare?.id != share.id },
+                ) ?: return@launch
+                shareSearchTruncated = walk.truncated
                 if (shareSearchJob == coroutineContext[Job] && browsingShare?.id == share.id && sharePath.ifBlank { "/" } == startPath) {
-                    shareSearchResults = hits.sortedBy { it.path.lowercase(Locale.ROOT) }
+                    shareSearchResults = walk.hits.sortedBy { it.path.lowercase(Locale.ROOT) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -18018,16 +18064,71 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Glob → Regex for share wildcard search (mirrors the SFTP tab's globToRegex). */
-    private fun globToRegexVm(glob: String): Regex {
-        val sb = StringBuilder("(?i)")
-        for (c in glob) when (c) {
-            '*' -> sb.append(".*")
-            '?' -> sb.append('.')
-            '.', '(', ')', '+', '|', '^', '$', '@', '%', '{', '}', '[', ']', '\\' -> sb.append('\\').append(c)
-            else -> sb.append(c)
+    /** What a bounded share-search walk gathered; [truncated] marks any early stop (cap, budget or deadline). */
+    internal data class ShareSearchWalk(val hits: List<SftpSearchHit>, val truncated: Boolean)
+
+    /**
+     * The share-search traversal: breadth-first from [startPath], matching decoded display names
+     * but DESCENDING and reporting hits in encoded segment form (a flat WebDAV `a%2Fb.txt` is
+     * found and opened as the flat object, never as nested a/b.txt). Bounded three ways — hit
+     * cap, directory budget, and a wall-clock deadline ([SHARE_SEARCH_TIMEOUT_MS] from the
+     * walk's start unless [deadlineNanos] is given) checked before every listing, so a huge or
+     * slow tree stops with [ShareSearchWalk.truncated] instead of walking indefinitely. An entry
+     * whose decoded name escapes its folder is neither reported nor descended into. Returns null
+     * when [isStale] turned true mid-walk (the caller discards). Internal as the seam for tests.
+     */
+    internal suspend fun collectShareSearchHits(
+        client: RemoteFsClient,
+        startPath: String,
+        matcher: (String) -> Boolean,
+        maxHits: Int = 500,
+        dirBudget: Int = 4000,
+        deadlineNanos: Long = System.nanoTime() + SHARE_SEARCH_TIMEOUT_MS * 1_000_000L,
+        isStale: () -> Boolean = { false },
+    ): ShareSearchWalk? {
+        val hits = mutableListOf<SftpSearchHit>()
+        var truncated = false
+        var budget = dirBudget
+        val queue = ArrayDeque<String>()
+        queue.add(startPath)
+        while (queue.isNotEmpty() && hits.size < maxHits && budget > 0) {
+            if (System.nanoTime() >= deadlineNanos) {
+                truncated = true
+                break
+            }
+            val dir = queue.removeFirst()
+            budget--
+            val listing = try { client.list(dir) } catch (e: CancellationException) { throw e } catch (_: Exception) { continue }
+            if (isStale()) return null
+            for (f in listing) {
+                if (decodedEntryNameEscapesFolder(f.name)) continue
+                val full = joinPath(dir, f.encodedName ?: f.name)
+                if (matcher(f.name)) {
+                    hits.add(SftpSearchHit(full, f.isDirectory))
+                    if (hits.size >= maxHits) { truncated = true; break }
+                }
+                // Never descend into a symbolic link: SMB reports a link-to-folder with
+                // the directory attribute, and following it could walk (and report hits
+                // from) a tree outside the share — or loop through a link cycle.
+                if (f.isDirectory && !f.isSymbolicLink) queue.add(full)
+            }
         }
-        return Regex(sb.toString())
+        if (queue.isNotEmpty() && hits.size >= maxHits) truncated = true
+        return ShareSearchWalk(hits, truncated)
+    }
+
+    // The share wildcard search recompiles its glob per run; cache the last query's Regex.
+    private var cachedGlobQuery: String? = null
+    private var cachedGlobRegex: Regex? = null
+
+    /** Glob → Regex for share wildcard search: the shared [globToRegex], cached by query. */
+    private fun globToRegexVm(glob: String): Regex {
+        val cached = cachedGlobRegex
+        if (cached != null && cachedGlobQuery == glob) return cached
+        val compiled = globToRegex(glob)
+        cachedGlobQuery = glob
+        cachedGlobRegex = compiled
+        return compiled
     }
 
     // ── Share browser: in-app text file editing (parity with openSftpFileForEdit) ──
@@ -18224,8 +18325,10 @@ class AppViewModel @JvmOverloads constructor(
                 val target = withContext(Dispatchers.IO) {
                     val dir = java.io.File(appContext.cacheDir, "remote-previews")
                     dir.mkdirs()
-                    dir.listFiles()?.forEach { it.delete() }
-                    val safeName = name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "file" }
+                    // Unique name per open: a viewer still reading an earlier chooser's file
+                    // must never have it replaced under it, and two opens of same-named remote
+                    // files must not collide. Old files are pruned by count below, not wiped.
+                    val safeName = openWithCacheFileName(name, java.util.UUID.randomUUID().toString())
                     val file = java.io.File(dir, safeName)
                     try {
                         // Capped on the bytes actually arriving (the listing size is only a
@@ -18248,6 +18351,7 @@ class AppViewModel @JvmOverloads constructor(
                         file.delete()
                         throw e
                     }
+                    pruneOpenWithCache(dir)
                     file
                 }
                 val uri = androidx.core.content.FileProvider.getUriForFile(
@@ -18352,7 +18456,23 @@ class AppViewModel @JvmOverloads constructor(
                     shareError = "Save could not be confirmed: \"$destName\" was not found at the destination after saving. Your edits are kept here — try saving again."
                     return@launch
                 }
-                if (landed.size != bytes.size.toLong()) {
+                // Byte-compare the read-back (the editor limit bounds it): equal size with
+                // different bytes (a same-length corruption) must not close as saved. Reads
+                // back over the operation path, so a wrong-name landing already failed above.
+                // Past the limit the size check below remains the evidence.
+                if (bytes.size.toLong() <= TEXT_EDITOR_MAX_BYTES) {
+                    when (verifyRemoteBytesReadBack(browserClient(share), remotePath, bytes)) {
+                        true -> Unit
+                        false -> {
+                            shareError = "Save not confirmed: the file read back differs from what was saved (same-name replacement did not land byte-for-byte). Your edits are kept here — try saving again."
+                            return@launch
+                        }
+                        null -> {
+                            shareError = "Save could not be confirmed: the saved file could not be read back for comparison. Your edits are kept here — try saving again."
+                            return@launch
+                        }
+                    }
+                } else if (landed.size != bytes.size.toLong()) {
                     shareError = "Save not confirmed: remote shows ${landed.size} bytes, expected ${bytes.size}. Your edits are kept here — try saving again."
                     return@launch
                 }
@@ -18382,6 +18502,7 @@ class AppViewModel @JvmOverloads constructor(
             isDirectory = file.isDirectory,
             size = file.size,
             isSymbolicLink = file.isSymbolicLink,
+            encodedName = file.encodedName,
         )
         stageCrossRefs(listOf(ref), move)
         // A share staging replaces any same-server SFTP staging (the two would be ambiguous).
@@ -18471,8 +18592,21 @@ class AppViewModel @JvmOverloads constructor(
                     // finally-based advance so `continue` paths (self-paste, skipped folder) and
                     // failures all still count the item as processed for the "X of N" banner.
                     try {
-                    val srcPath = joinPath(ref.dir, ref.name)
-                    val destPath = joinPath(destDir, ref.name)
+                    // Segment forms per side: the source rebuilds from its encoded segment
+                    // (a flat WebDAV a%2Fb.txt), the destination takes the encoded segment only
+                    // when its protocol carries them, else the decoded display name. A decoded
+                    // name that escapes its folder (..%2Fevil) is skipped and reported rather
+                    // than joined into a path outside the tree on either side.
+                    val srcPath = remoteRefSourcePath(ref)
+                    val destPath = remoteRefDestPath(ref, destDir, destClient.pathSegmentsAreEncoded)
+                    if (decodedEntryNameEscapesFolder(ref.name) &&
+                        (ref.encodedName == null || !destClient.pathSegmentsAreEncoded)
+                    ) {
+                        if (firstErr == null) {
+                            firstErr = "${ref.name}: name escapes its folder — skipped, nothing was pasted"
+                        }
+                        continue
+                    }
                     if (srcPath == destPath && ((destShare != null && ref.shareId == destShare.id) || (destServer != null && ref.serverId == destServer.id))) {
                         continue  // pasted onto itself; nothing to do.
                     }
@@ -18845,7 +18979,12 @@ class AppViewModel @JvmOverloads constructor(
         var exists = listing.any { (it.name == destName || it.encodedName == destName) && !it.isDirectory }
         try {
             if (!exists) {
-                val orphan = listing.firstOrNull { !it.isDirectory && isCommitBackupFor(it.name, destName) }
+                // A long destination's backup embeds a TRUNCATED name: match it by prefix too
+                // (commitBackupMayBeFor), but restore only when exactly one backup qualifies —
+                // several prefix matches are ambiguous and the commit proceeds without touching
+                // them (the staged install below still lands; recovery surfaces the rest).
+                val orphanCandidates = listing.filter { !it.isDirectory && commitBackupMayBeFor(it.name, destName) }
+                val orphan = orphanCandidates.singleOrNull()
                 if (orphan != null) {
                     val orphanPath = joinPath(parent, orphan.name)
                     try {
@@ -18917,12 +19056,26 @@ class AppViewModel @JvmOverloads constructor(
                 // Best-effort: an undeletable orphan stays for a later listing, never fails this one.
             }
         }
+        // Names beside the backups, as listed (orphan deletions above already left the folder;
+        // excluding them here only matters if a deleted backup's name could pose as a destination).
         val present = entries.mapTo(mutableSetOf<String>()) { it.name }
+        present.removeAll(removedOrphans)
         val recovered = ArrayList<SftpFile>(entries.size)
         for (entry in entries) {
             if (entry.name in removedOrphans) continue
-            val destName = commitBackupDestName(entry.name)
-            if (destName == null || entry.isDirectory || destName in present) {
+            // Long destinations embed a TRUNCATED name in their backup: the disposition decides
+            // by the names actually present. DEST_PRESENT (exact, or the one longer prefixed
+            // name) keeps the backup listed — an aged one was deleted above as an orphan, a
+            // fresh one may still settle — and is NEVER renamed to the truncated embedded name.
+            // AMBIGUOUS_PREFIX / TRUNCATED_WITHOUT_MATCH likewise stay listed untouched: the
+            // backup remains visible (and unswept) for a human to judge, data never renamed
+            // onto a wrong name. Only a whole embedded name with its destination missing is
+            // renamed back.
+            val disposition = commitBackupDisposition(entry.name, present)
+            val destName = disposition?.destName
+            if (disposition == null || entry.isDirectory ||
+                disposition.kind != CommitBackupDispositionKind.RESTORE_TO_EMBEDDED || destName == null
+            ) {
                 recovered += entry
                 continue
             }
@@ -19142,14 +19295,23 @@ class AppViewModel @JvmOverloads constructor(
         val destByName = destEntries.associateBy { it.name }
         var count = 0
         for (entry in srcEntries) {
+            // An entry whose decoded name escapes its folder is never descended into (and its
+            // joined path would leave the tree): the overwrite count simply does not follow it.
+            if (decodedEntryNameEscapesFolder(entry.name)) continue
             val destEntry = destByName[entry.name] ?: continue
             when {
                 entry.isSymbolicLink -> if (!destEntry.isDirectory) count++
                 entry.isDirectory -> {
                     if (destEntry.isDirectory && !destEntry.isSymbolicLink) {
+                        // Each side takes its own segment form (encoded on WebDAV sides).
+                        val srcChild = joinPath(srcPath, entry.encodedName ?: entry.name)
+                        val destChild = joinPath(
+                            destPath,
+                            if (dest.pathSegmentsAreEncoded) destEntry.encodedName ?: entry.name else entry.name,
+                        )
                         count += countNestedCollecting(
-                            src, joinPath(srcPath, entry.name),
-                            dest, joinPath(destPath, entry.name),
+                            src, srcChild,
+                            dest, destChild,
                             depth + 1, maxDepth, budget,
                         )
                     }
@@ -19180,7 +19342,16 @@ class AppViewModel @JvmOverloads constructor(
             emptyList()
         }
         for (entry in entries) {
-            val child = joinPath(path, entry.name)
+            // Segment form first: a WebDAV flat entry's encodedName (a%2Fb.txt) rebuilds the
+            // flat object, while its decoded display name (a/b.txt) would delete a nested one.
+            // An entry whose DECODED name escapes this folder (..%2Fevil -> ../evil) is skipped
+            // and reported: joining it deleted a sibling OUTSIDE the tree being removed.
+            if (decodedEntryNameEscapesFolder(entry.name)) {
+                failures += "$path/${entry.encodedName ?: entry.name} " +
+                    "(skipped: decoded name \"${entry.name}\" escapes its folder)"
+                continue
+            }
+            val child = joinPath(path, entry.encodedName ?: entry.name)
             // A symbolic link is deleted as a link only — never listed or descended into, even
             // when the protocol reports the directory attribute for a link to a folder.
             if (entry.isDirectory && !entry.isSymbolicLink) {
@@ -19253,10 +19424,16 @@ class AppViewModel @JvmOverloads constructor(
                 val target = (path ?: paneBPath.ifBlank { client.home() }).ifBlank { "/" }
                 val listing = client.list(target)
                 if (paneBServerId != srv.id) return@launch
-                val knownSwept = sweepKnownStagedFiles(client, target, listing)
+                // Mirror the primary pane: a commit that died between its renames is recovered
+                // here too, so pane B never shows a file as missing behind a hidden backup.
+                val effectiveListing = recoverCommitBackups(client, target, listing)
+                if (paneBServerId != srv.id) return@launch
+                val knownSwept = sweepKnownStagedFiles(client, target, effectiveListing)
                 if (paneBServerId != srv.id) return@launch
                 paneBEntries = withContext(Dispatchers.IO) { sortEntriesBy(knownSwept, sftpSortOption) }
                 paneBPath = target
+                // Janitor, as the primary pane: stale staging from a dead process goes in the background.
+                sweepStaleStagedFilesAsync(client, target, listing) { paneBServerId == srv.id }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -19284,14 +19461,14 @@ class AppViewModel @JvmOverloads constructor(
             isDirectory = file.isDirectory,
             size = file.size,
             isSymbolicLink = file.isSymbolicLink,
+            encodedName = file.encodedName,
         )
         stageCrossRefs(listOf(ref), move)
         clearLocalSftpClipboard()
         sftpStatus = "${if (move) "Cut" else "Copied"} \"${file.name}\" from ${srv.name} — paste in the other pane"
     }
 
-    private fun joinPath(base: String, name: String): String =
-        if (base == "/" || base.isEmpty()) "/$name" else "$base/$name"
+    private fun joinPath(base: String, name: String): String = joinRemotePath(base, name)
 
     private val sftpSessionPaths = mutableMapOf<Int, String>()
 
@@ -19499,11 +19676,14 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Parse `find -print0` search output: NUL-separated records of `<d|f>\t<path>`. Paths are
-     * never trimmed — a name may legitimately start or end with a space or contain a newline,
-     * which is exactly what the old newline-delimited, trimmed parsing destroyed. `find` emits
-     * the base dir itself when it matches the pattern; it is skipped. Internal as the seam for
-     * the search-parsing tests.
+     * Parse `find -print0` search output: NUL-separated records of `<d|f>\t<path>`, where the
+     * current reader emits `<d|f>\tb64:<base64 of the raw path bytes>` so non-UTF-8 names cross
+     * the exec channel intact (decoded here strict-UTF-8 first, with a byte-preserving Latin-1
+     * fallback for names that are not UTF-8 at all). A record without the b64: tag is a literal
+     * path (older hosts/tests). Paths are never trimmed — a name may legitimately start or end
+     * with a space or contain a newline, which is exactly what the old newline-delimited,
+     * trimmed parsing destroyed. `find` emits the base dir itself when it matches the pattern;
+     * it is skipped. Internal as the seam for the search-parsing tests.
      */
     internal fun parseFindZeroHits(out: String, base: String): List<SftpSearchHit> =
         out.split('\u0000').mapNotNull { record ->
@@ -20144,6 +20324,7 @@ class AppViewModel @JvmOverloads constructor(
                         sourceLabel = srv.name,
                         dir = sftpPath.ifBlank { "/" },
                         name = f.name,
+                        encodedName = f.encodedName,
                         isDirectory = f.isDirectory,
                         size = f.size,
                         isSymbolicLink = f.isSymbolicLink,
@@ -21073,12 +21254,33 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
+     * Read [path] back and byte-compare it with [expected]: true on an exact match, false when
+     * the remote holds different (including longer) bytes, null when the read-back itself could
+     * not be performed (unconfirmed — the caller keeps the editor open either way). The read is
+     * capped at expected+1 so a grown remote cannot buffer unboundedly; callers only use this
+     * within the editor limit, so the comparison copy is bounded too.
+     */
+    private suspend fun verifyRemoteBytesReadBack(client: RemoteFsClient, path: String, expected: ByteArray): Boolean? {
+        val capped = CappedByteArrayOutputStream(expected.size.toLong() + 1L, "read-back longer than expected")
+        return try {
+            withContext(Dispatchers.IO) { client.downloadTo(path, capped) }
+            capped.toByteArray().contentEquals(expected)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (capped.size > expected.size.toLong()) false else null
+        }
+    }
+
+    /**
      * Save an edited file and confirm it persisted. The new content goes to a staging sibling
      * first and is committed over the destination only once complete (see
      * [commitStagedRemoteFile]), so a failed save leaves the original intact instead of destroying
-     * it mid-write. We then read the remote file size back and compare it to the bytes we sent —
-     * only on a match do we report success and close the editor. A mismatch (or transport error)
-     * keeps the editor open with an error so the user never loses their edits to a silently-failed save.
+     * it mid-write. We then read the destination back and byte-compare it with what we sent
+     * (within the editor limit; the sudo path reads back base64 as root) — only on an exact
+     * match do we report success and close the editor, so a same-size corruption cannot pass as
+     * saved. A mismatch (or transport error) keeps the editor open with an error so the user
+     * never loses their edits to a silently-failed save.
      */
     fun sftpSaveText(file: SftpFile, content: String, onSaved: () -> Unit = {}) {
         val srv = selectedServer
@@ -21116,7 +21318,22 @@ class AppViewModel @JvmOverloads constructor(
                             )
                         }
                         installed = true
-                        out.lineSequence().lastOrNull { it.trim().toLongOrNull() != null }?.trim()?.toLongOrNull() ?: -1L
+                        val readBack = sudoSaveReadbackBytes(out)
+                        when {
+                            withinReadbackLimit && readBack != null -> {
+                                val matches = readBack.contentEquals(expectedBytes)
+                                if (!matches) {
+                                    mismatchDetail = "the file installed as root reads back with different bytes"
+                                }
+                                matches
+                            }
+                            withinReadbackLimit -> null // no readable read-back: unconfirmed
+                            else -> {
+                                val wcSize = out.lineSequence().lastOrNull { it.trim().toLongOrNull() != null }?.trim()?.toLongOrNull() ?: -1L
+                                reported = wcSize
+                                if (wcSize < 0L) null else wcSize == expected
+                            }
+                        }
                     } finally {
                         if (!installed) discardStagedFile(client, tmp, saveDiscardProvider)
                     }
@@ -21142,23 +21359,36 @@ class AppViewModel @JvmOverloads constructor(
                         } catch (e: Exception) {
                             throw java.io.IOException("Save could not be confirmed: could not stat \"$destName\" at the destination (${e.message}).", e)
                         }
-                        landed?.size ?: throw java.io.IOException("Save could not be confirmed: \"$destName\" was not found at the destination after saving.")
+                        val landedSize = landed?.size
+                            ?: throw java.io.IOException("Save could not be confirmed: \"$destName\" was not found at the destination after saving.")
+                        reported = landedSize
+                        // Byte-compare within the editor limit (see verifyRemoteBytesReadBack);
+                        // past it, the destination size remains the evidence.
+                        if (withinReadbackLimit) {
+                            val matches = verifyRemoteBytesReadBack(client, dest, expectedBytes)
+                            if (matches == false) {
+                                mismatchDetail = "the saved file reads back with different bytes"
+                            }
+                            matches
+                        } else {
+                            landedSize == expected
+                        }
                     } finally {
                         if (!committed) discardStagedFile(client, stagedPath, saveDiscardProvider)
                     }
                 }
                 val tag = sudoTag()
-                if (reported < 0L) {
-                    // No destination size could be read back (the sudo path's `wc -c` produced
-                    // none): do not close as saved on an unconfirmed byte count — keep the
-                    // editor open with the draft intact.
-                    sftpError = "Save could not be confirmed: the destination size could not be read back. " +
+                if (confirmed == null) {
+                    // The destination could not be read back for comparison (no base64 tool on
+                    // the sudo path, or the read-back failed): do not close as saved on an
+                    // unconfirmed save — keep the editor open with the draft intact.
+                    sftpError = "Save could not be confirmed: the destination could not be read back for comparison. " +
                         "Your edits are kept here — try saving again."
-                } else if (reported == expected) {
-                    sftpStatus = "Saved \"${file.name}\"$tag — $reported bytes confirmed on remote"
+                } else if (confirmed) {
+                    sftpStatus = "Saved \"${file.name}\"$tag — $expected bytes confirmed on remote"
                     onSaved()
                 } else {
-                    sftpError = "Save not confirmed: remote shows $reported bytes, expected $expected. " +
+                    sftpError = "Save not confirmed: ${mismatchDetail ?: "remote shows $reported bytes, expected $expected"}. " +
                         "Your edits are kept here — try saving again."
                 }
             } catch (e: CancellationException) { throw e }
@@ -26584,6 +26814,34 @@ internal fun reverseDnsName(target: String): String? {
     if (address !is java.net.Inet6Address) return null
     val nibbles = address.address.flatMap { byte -> listOf((byte.toInt() shr 4) and 0xF, byte.toInt() and 0xF) }
     return nibbles.asReversed().joinToString(".") { it.toString(16) } + ".ip6.arpa"
+}
+
+/** How many downloaded "open with" cache files are kept before the oldest are pruned. */
+internal const val OPEN_WITH_CACHE_MAX_FILES = 20
+
+/**
+ * The cache file name for an "open with" download of [name] under [uniqueId]: the sanitized
+ * base and extension with the unique id between them, so successive opens never share (and
+ * never clobber) one path. The base is length-capped so the result stays a sane file name.
+ */
+internal fun openWithCacheFileName(name: String, uniqueId: String): String {
+    val safe = name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "file" }
+    val dot = safe.lastIndexOf('.')
+    val base = (if (dot > 0) safe.substring(0, dot) else safe).take(48).ifBlank { "file" }
+    val ext = if (dot > 0) safe.substring(dot).take(16) else ""
+    return "$base-$uniqueId$ext"
+}
+
+/**
+ * Prune [dir]'s files to the newest [maxFiles] by modification time (the just-written file is
+ * newest, so an open viewer keeps its file; only the oldest beyond the cap go). Best-effort:
+ * a file that cannot be deleted is left for the next prune.
+ */
+internal fun pruneOpenWithCache(dir: java.io.File, maxFiles: Int = OPEN_WITH_CACHE_MAX_FILES) {
+    val files = dir.listFiles()?.filter { it.isFile } ?: return
+    files.sortedByDescending { it.lastModified() }
+        .drop(maxFiles)
+        .forEach { runCatching { it.delete() } }
 }
 
 /**

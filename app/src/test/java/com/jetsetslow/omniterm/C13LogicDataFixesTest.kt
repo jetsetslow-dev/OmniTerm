@@ -124,20 +124,23 @@ class C13LogicDataFixesTest {
         assertTrue(payload!!.startsWith(RemoteCommands.SUDO_BASE64_MISSING_MARKER))
     }
 
-    // ── P2-7: null boot is a different boot ────────────────────────────────────────────────
+    // ── Runbook cooldown boots: null == null, regressed elapsed lapses ─────────────────────
 
     @Test
-    fun nullBootCountNeverMatchesAnotherBoot() {
-        assertFalse(AlertRunbooks.sameBoot(null, null))
+    fun nullBootCountMatchesItselfAndOnlyItself() {
+        assertTrue(AlertRunbooks.sameBoot(null, null))
         assertFalse(AlertRunbooks.sameBoot(null, 4))
         assertFalse(AlertRunbooks.sameBoot(4, null))
         assertFalse(AlertRunbooks.sameBoot(4, 5))
         assertTrue(AlertRunbooks.sameBoot(4, 4))
-        // A stamp persisted with unknown boot (b-1) decodes to null and so lapses: elapsed
-        // realtime resets at a reboot, so it must never be compared across one.
+        // A stamp persisted with unknown boot (b-1) decodes to null: it matches a later
+        // unknown boot, and the elapsed-regression guard (cooldownActive) lapses it across
+        // an unreported reboot instead.
         val decoded = AlertRunbooks.decodeCooldowns("1:2:e5000b-1")
         assertEquals(null, decoded[1 to 2]?.bootCount)
-        assertFalse(AlertRunbooks.sameBoot(decoded[1 to 2]?.bootCount, null))
+        assertTrue(AlertRunbooks.sameBoot(decoded[1 to 2]?.bootCount, null))
+        assertFalse(AlertRunbooks.cooldownActive(decoded[1 to 2]!!, elapsedNowMs = 4_000L, currentBoot = null))
+        assertTrue(AlertRunbooks.cooldownActive(decoded[1 to 2]!!, elapsedNowMs = 5_000L, currentBoot = null))
         assertTrue(AlertRunbooks.sameBoot(AlertRunbooks.decodeCooldowns("1:2:e5000b7")[1 to 2]?.bootCount, 7))
     }
 
@@ -202,7 +205,13 @@ class C13LogicDataFixesTest {
                 repeat(EndpointChecks.MAX_LOOKUP_THREADS * 3) {
                     assertNull(EndpointChecks.resolveBounded("blackhole.invalid", 60))
                 }
-                val resolverThreads = Thread.getAllStackTraces().keys.count { it.name == "endpoint-checks-resolver" }
+                // Count THIS pool instance only: a full-suite JVM also hosts the copies other
+                // Robolectric sandbox classloaders loaded, each with its own bounded pool whose
+                // threads carry that copy's prefix. The bare shared name summed them all (18
+                // against a cap of 8) although no single pool — the production bound — exceeded it.
+                val resolverThreads = Thread.getAllStackTraces().keys.count {
+                    it.name.startsWith(EndpointChecks.resolverThreadNamePrefix)
+                }
                 assertTrue(
                     "resolver threads $resolverThreads exceed the cap ${EndpointChecks.MAX_LOOKUP_THREADS}",
                     resolverThreads <= EndpointChecks.MAX_LOOKUP_THREADS,
@@ -298,12 +307,23 @@ class C13LogicDataFixesTest {
         val script = sftpFindSearchScript(base.absolutePath, "*.txt")
         val (exit, out) = runSh(script, base)
         assertEquals("script failed: $out", 0, exit)
+        // Records carry base64 path bytes (b64:) so non-UTF-8 names survive the exec channel;
+        // decode them back here to assert the paths themselves.
+        fun decode(record: String): String {
+            val payload = record.substringAfter('\t')
+            return if (payload.startsWith("b64:")) {
+                java.util.Base64.getDecoder().decode(payload.removePrefix("b64:")).toString(Charsets.UTF_8)
+            } else {
+                payload
+            }
+        }
         val hits = out.split('\u0000').filter { it.isNotEmpty() }
-        assertTrue("hits: $hits", hits.any { it == "f\t${base.absolutePath}/plain.txt" })
-        assertTrue("hits: $hits", hits.any { it == "f\t${base.absolutePath}/with space.txt" })
-        assertTrue("hits: $hits", hits.any { it == "f\t${base.absolutePath}/sub dir/nested.txt" })
-        assertTrue("newline name survives: $hits", hits.any { it == "f\t${base.absolutePath}/line\nbreak.txt" })
-        assertFalse("the base itself never matches *.txt anyway", out.contains("d\t${base.absolutePath}\u0000"))
+        val decodedHits = hits.map { it.substringBefore('\t') + "\t" + decode(it) }
+        assertTrue("hits: $decodedHits", decodedHits.any { it == "f\t${base.absolutePath}/plain.txt" })
+        assertTrue("hits: $decodedHits", decodedHits.any { it == "f\t${base.absolutePath}/with space.txt" })
+        assertTrue("hits: $decodedHits", decodedHits.any { it == "f\t${base.absolutePath}/sub dir/nested.txt" })
+        assertTrue("newline name survives: $decodedHits", decodedHits.any { it == "f\t${base.absolutePath}/line\nbreak.txt" })
+        assertFalse("the base itself never matches *.txt anyway", decodedHits.any { it == "d\t${base.absolutePath}" })
     }
 
     @Test

@@ -321,16 +321,19 @@ internal fun orphanCommitBackupPaths(
     maxAgeMs: Long = ORPHAN_COMMIT_BACKUP_SWEEP_MS,
 ): List<String> {
     val parent = dir.ifBlank { "/" }
-    val present = entries.mapTo(HashSet()) { it.name }
+    val present = entries.map { it.name }
     return entries
         .filter { entry ->
             if (entry.isDirectory || entry.modTimeSeconds <= 0L) {
                 false
             } else {
-                val destName = commitBackupDestName(entry.name)
-                destName != null &&
-                    destName in present &&
-                    (if (parent == "/") "/$destName" else "${parent.trimEnd('/')}/$destName") !in activeDestPaths &&
+                // DEST_PRESENT covers both the exact embedded name and — for a long destination
+                // whose embedded name was truncated at construction — the one present longer
+                // name it is a prefix of. The active-commit guard uses that full present name.
+                val disposition = commitBackupDisposition(entry.name, present)
+                disposition != null &&
+                    disposition.kind == CommitBackupDispositionKind.DEST_PRESENT &&
+                    (if (parent == "/") "/${disposition.destName}" else "${parent.trimEnd('/')}/${disposition.destName}") !in activeDestPaths &&
                     nowMs - entry.modTimeSeconds * 1000L > maxAgeMs
             }
         }
@@ -392,6 +395,80 @@ internal fun commitBackupDestName(name: String): String? {
 /** True when [name] is the commit backup of the file named [destName]. */
 internal fun isCommitBackupFor(name: String, destName: String): Boolean =
     commitBackupDestName(name) == destName
+
+/**
+ * How many UTF-8 bytes of a destination a standard commit-backup name embeds: the 255-byte
+ * entry budget minus the leading dot, the ".previous" marker and the staging suffix carrying a
+ * 36-char UUID. A destination longer than this is embedded truncated at a character boundary.
+ */
+internal const val COMMIT_BACKUP_EMBEDDED_BUDGET_BYTES =
+    MAX_ENTRY_NAME_BYTES - 1 - 9 - (15 + 36) // ".previous", ".omniterm-part-", 36-char UUID
+
+/**
+ * True when [embedded] (the destination name a backup embeds) is long enough that truncation at
+ * construction may have shortened it: at most one 4-byte character short of the budget — so a
+ * 198-byte CJK destination (embedded 192 bytes, budget 194) and a 255-byte one both count,
+ * while every shorter destination is embedded whole and recovered exactly.
+ */
+internal fun embeddedDestMayBeTruncated(embedded: String): Boolean =
+    embedded.toByteArray(Charsets.UTF_8).size > COMMIT_BACKUP_EMBEDDED_BUDGET_BYTES - 4
+
+/** What a listing should do with one commit backup, given the names present beside it. */
+internal enum class CommitBackupDispositionKind {
+    /** Its destination stands (exactly, or as the one longer prefixed name): orphan-eligible. */
+    DEST_PRESENT,
+
+    /** Its destination is missing and the embedded name is whole: rename the backup back to it. */
+    RESTORE_TO_EMBEDDED,
+
+    /** Truncated embedded name matching several present names: leave it untouched (and listed). */
+    AMBIGUOUS_PREFIX,
+
+    /** Truncated embedded name with no present match: its true name is unknowable; leave it. */
+    TRUNCATED_WITHOUT_MATCH,
+}
+
+/** [kind] plus, where one is known, the full destination name it was decided against. */
+internal data class CommitBackupDisposition(val kind: CommitBackupDispositionKind, val destName: String?)
+
+/**
+ * Decides [backupName]'s fate against [presentNames] (the folder's other entry names). The
+ * long-name trap this closes: prefix-matching a backup to its destination used to recover the
+ * TRUNCATED embedded name — renaming the only copy of a 198-byte file to a wrong visible name
+ * even though the real destination stood beside it. A present longer name the embedded prefix
+ * belongs to is therefore treated as the destination standing (orphan-delete), never as a
+ * rename target; several such candidates are ambiguous and the backup is left in place, listed,
+ * for a human to judge.
+ */
+internal fun commitBackupDisposition(backupName: String, presentNames: Collection<String>): CommitBackupDisposition? {
+    val embedded = commitBackupDestName(backupName) ?: return null
+    val present = presentNames.filter { it != backupName }
+    if (embedded in present) {
+        return CommitBackupDisposition(CommitBackupDispositionKind.DEST_PRESENT, embedded)
+    }
+    if (!embeddedDestMayBeTruncated(embedded)) {
+        return CommitBackupDisposition(CommitBackupDispositionKind.RESTORE_TO_EMBEDDED, embedded)
+    }
+    val prefixMatches = present.filter { it.startsWith(embedded) }
+    return when (prefixMatches.size) {
+        1 -> CommitBackupDisposition(CommitBackupDispositionKind.DEST_PRESENT, prefixMatches.single())
+        else -> if (prefixMatches.isEmpty()) {
+            CommitBackupDisposition(CommitBackupDispositionKind.TRUNCATED_WITHOUT_MATCH, null)
+        } else {
+            CommitBackupDisposition(CommitBackupDispositionKind.AMBIGUOUS_PREFIX, null)
+        }
+    }
+}
+
+/**
+ * True when [name] may be the commit backup OF [destName]: the embedded name is [destName]
+ * itself, or [destName] is the longer name a truncated embedded prefix belongs to. Callers that
+ * act (restore) must still require a single candidate — several prefix matches stay ambiguous.
+ */
+internal fun commitBackupMayBeFor(name: String, destName: String): Boolean {
+    val embedded = commitBackupDestName(name) ?: return false
+    return embedded == destName || (embeddedDestMayBeTruncated(embedded) && destName.startsWith(embedded))
+}
 
 // ── In-app text editor: one size limit and byte-accurate open guards for both browsers ────────
 
@@ -463,6 +540,26 @@ internal fun decodeBase64Strict(encoded: String): ByteArray? {
         index += 4
     }
     return out.copyOf(outIndex)
+}
+
+/** Markers framing a sudo editor save's base64 read-back of the installed file (see the VM's save). */
+internal const val SUDO_SAVE_B64_BEGIN = "__OT_SAVED_B64__"
+internal const val SUDO_SAVE_B64_END = "__OT_SAVED_B64_END__"
+
+/**
+ * The bytes a sudo save read back between [SUDO_SAVE_B64_BEGIN]/[SUDO_SAVE_B64_END], or null
+ * when the framing or the base64 is missing/unreadable (no base64 tool on the host, the install
+ * refused before the read-back, a truncated capture). Null means UNCONFIRMED to the caller —
+ * never a match: a save is only confirmed by byte-comparing what came back.
+ */
+internal fun sudoSaveReadbackBytes(output: String): ByteArray? {
+    val lines = output.lineSequence().map { it.trim() }.toList()
+    val begin = lines.indexOf(SUDO_SAVE_B64_BEGIN)
+    if (begin < 0) return null
+    val end = lines.indexOf(SUDO_SAVE_B64_END)
+    if (end <= begin) return null
+    val encoded = lines.subList(begin + 1, end).joinToString("") { it.filterNot(Char::isWhitespace) }
+    return decodeBase64Strict(encoded)
 }
 
 /**

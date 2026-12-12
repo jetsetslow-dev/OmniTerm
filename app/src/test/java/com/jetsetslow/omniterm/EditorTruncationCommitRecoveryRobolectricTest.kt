@@ -131,6 +131,69 @@ class EditorTruncationCommitRecoveryRobolectricTest {
         assertThat(freshFake.files.containsKey(orphanBackup)).isTrue()
     }
 
+    /**
+     * Round-2 N1: a 198-byte CJK destination embeds TRUNCATED (192 bytes) in its backup name.
+     * Listing recovery used to rename the backup to that truncated name even though the real
+     * destination stood beside it. Now: the standing long destination makes the aged backup an
+     * orphan (deleted); a fresh one is kept; ambiguous/truncated-without-match backups are
+     * left listed, untouched — never renamed onto a wrong name.
+     */
+    @Test
+    fun listingRecoveryNeverRenamesALongNameBackupToItsTruncatedEmbeddedName() = withModel { model, _, _ ->
+        val nowSeconds = System.currentTimeMillis() / 1000L
+        val destName = "界".repeat(66) // 198 UTF-8 bytes
+        val backupName = com.jetsetslow.omniterm.data.shares.commitBackupSiblingName(destName, "d".repeat(36))
+        val destPath = "/f/$destName"
+        val backupPath = "/f/$backupName"
+
+        // Aged backup, destination stands: orphan-deleted, destination byte-identical, and no
+        // truncated-name file ever appears.
+        val fake = CommitFake(mutableMapOf(destPath to "new".toByteArray(), backupPath to "old".toByteArray()))
+        val entries = listOf(
+            SftpFile(destName, false, 3L, "", nowSeconds),
+            SftpFile(backupName, false, 3L, "", nowSeconds - 7_200L),
+        )
+        val recovered = model.recoverCommitBackups(fake, "/f", entries)
+        assertThat(recovered.map { it.name }).containsExactly(destName)
+        assertThat(fake.files.keys).containsExactly(destPath)
+        assertThat(fake.files[destPath]!!.decodeToString()).isEqualTo("new")
+
+        // Fresh backup: kept listed, still never renamed (the truncated file must not appear).
+        val freshFake = CommitFake(mutableMapOf(destPath to "new".toByteArray(), backupPath to "old".toByteArray()))
+        val freshEntries = listOf(
+            SftpFile(destName, false, 3L, "", nowSeconds),
+            SftpFile(backupName, false, 3L, "", nowSeconds - 5L),
+        )
+        val kept = model.recoverCommitBackups(freshFake, "/f", freshEntries)
+        assertThat(kept.map { it.name }).containsExactly(destName, backupName)
+        assertThat(freshFake.files.keys).containsExactly(destPath, backupPath)
+
+        // Destination missing but embedded truncated: the true name is unknowable — the backup
+        // stays (listed, unswept) instead of being renamed to the truncated name.
+        val lonelyFake = CommitFake(mutableMapOf(backupPath to "old".toByteArray()))
+        val lonely = model.recoverCommitBackups(
+            lonelyFake, "/f",
+            listOf(SftpFile(backupName, false, 3L, "", nowSeconds - 7_200L)),
+        )
+        assertThat(lonely.map { it.name }).containsExactly(backupName)
+        assertThat(lonelyFake.files.keys).containsExactly(backupPath)
+
+        // Two present long names share the embedded prefix: ambiguous — left untouched.
+        val otherName = "界".repeat(65) + "亩"
+        val otherPath = "/f/$otherName"
+        val ambFake = CommitFake(
+            mutableMapOf(destPath to "new".toByteArray(), otherPath to "x".toByteArray(), backupPath to "old".toByteArray()),
+        )
+        val ambEntries = listOf(
+            SftpFile(destName, false, 3L, "", nowSeconds),
+            SftpFile(otherName, false, 1L, "", nowSeconds),
+            SftpFile(backupName, false, 3L, "", nowSeconds - 7_200L),
+        )
+        val ambRecovered = model.recoverCommitBackups(ambFake, "/f", ambEntries)
+        assertThat(ambRecovered.map { it.name }).containsExactly(destName, otherName, backupName)
+        assertThat(ambFake.files.keys).containsExactly(destPath, otherPath, backupPath)
+    }
+
     @Test
     fun stagedSizePreVerifyRefusesAShortStagedCopyBeforeAnyCommit() = withModel { model, _, _ ->
         // Staged copy landed short (3 of 5 bytes): the pre-commit check must refuse while the

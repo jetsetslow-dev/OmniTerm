@@ -152,6 +152,36 @@ class EndpointChecksTest {
     }
 
     @Test
+    fun aFetchAbandonsARedirectLoopInsteadOfFollowingItForever() {
+        // Redirects are followed by hand with a hard hop cap, each hop resolved inside the one
+        // deadline: a self-redirect must fail as too many redirects, not loop (the automatic
+        // follower's cap was its own, and its per-hop resolution was unbounded).
+        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        server.createContext("/loop") { it.responseHeaders.add("Location", "/loop"); it.sendResponseHeaders(302, -1); it.close() }
+        server.createContext("/chain") { ex ->
+            val hop = ex.requestURI.path.removePrefix("/chain").toIntOrNull() ?: 0
+            if (hop >= 3) {
+                ex.sendResponseHeaders(200, -1)
+            } else {
+                ex.responseHeaders.add("Location", "/chain${hop + 1}")
+                ex.sendResponseHeaders(302, -1)
+            }
+            ex.close()
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val (loopValue, loopProblem) = EndpointChecks.fetch("$base/loop", 5_000)
+            assertEquals(EndpointChecks.URL_NO_RESPONSE, loopValue)
+            assertTrue("loop problem: $loopProblem", loopProblem!!.contains("redirect"))
+            // A short chain inside the cap still lands.
+            assertTrue(EndpointChecks.fetch("$base/chain0", 5_000).first >= 0f)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun aDnsLookupEndsAtItsDeadlineDespiteAStreamOfStrayReplies() {
         // The server answers the query with wrong-id replies every 40ms for 3.5s. A fixed
         // per-receive timeout would restart on each stray packet and wait out the stream; the

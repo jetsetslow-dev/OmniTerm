@@ -1566,8 +1566,8 @@ object RemoteCommands {
             append("{ $resolver; } </dev/null")
             append(" && umask 077")
             append(" && mkdir -p $dir")
-            append(" && tmp=\$(mktemp ${dir}/.omniterm-compose.XXXXXX)")
-            append(" && err=\$(mktemp ${dir}/.omniterm-compose-err.XXXXXX)")
+            append(" && tmp=\$(mktemp ${dir}/.omniterm-compose.omniterm-part-XXXXXX)")
+            append(" && err=\$(mktemp ${dir}/.omniterm-compose-err.omniterm-part-XXXXXX)")
             append(" && trap 'rm -f \"\$tmp\" \"\$err\"' EXIT")
             append(" && { existed=0; [ -f $file ] && existed=1; true; }")
             // 2. stage the new contents next to the real file

@@ -13,6 +13,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import okhttp3.HttpUrl
@@ -43,6 +44,9 @@ class WebDavFsClient(
     private val password: String,
     private val anonymous: Boolean,
     route: ShareRoute = ShareRoute.DIRECT,
+    /** Overall listing deadline: a server trickling one byte at a time resets the 30 s read
+     * timeout on every chunk, so the call itself is cancelled when this passes. */
+    private val listingTimeoutMs: Long = LISTING_TIMEOUT_MS,
 ) : RemoteFsClient {
 
     /** Paths here carry encoded listing segments (see [urlFor]); display names are decoded. */
@@ -109,30 +113,43 @@ class WebDavFsClient(
             .method("PROPFIND", body)
             .header("Depth", "1")
             .build()
-        http.newCall(req).execute().use { resp ->
-            resp.failIfNotOk("list")
-            val respBody = resp.body ?: throw IOException("WebDAV list returned an empty body.")
-            // A listing is names and sizes, not content: cap it so a hostile or broken server
-            // cannot OOM the phone with an unbounded multistatus body.
-            if (respBody.contentLength() > MAX_PROPFIND_BYTES) {
-                throw IOException(
-                    "WebDAV list response is too large (${respBody.contentLength()} bytes, over the ${MAX_PROPFIND_BYTES}-byte limit).",
-                )
+        val call = http.newCall(req)
+        // Overall deadline watchdog: the per-read timeout restarts on every trickled chunk, so
+        // only cancelling the call bounds the whole listing (~60 s in production).
+        kotlinx.coroutines.coroutineScope {
+            val watchdog = launch {
+                kotlinx.coroutines.delay(listingTimeoutMs)
+                call.cancel()
             }
-            val xml = String(readCappedBytes(respBody.byteStream(), MAX_PROPFIND_BYTES), Charsets.UTF_8)
-            val self = path.trim('/')
-            parseMultistatus(xml)
-                .filter { it.path.trim('/') != self && it.name.isNotBlank() }
-                .map { e ->
-                    SftpFile(
-                        name = e.name,
-                        isDirectory = e.isDirectory,
-                        size = if (e.isDirectory) 0L else e.size,
-                        modDate = formatFsDate(e.modifiedMillis),
-                        modTimeSeconds = e.modifiedMillis / 1000,
-                        encodedName = e.encodedName,
-                    )
+            try {
+                call.execute().use { resp ->
+                    resp.failIfNotOk("list")
+                    val respBody = resp.body ?: throw IOException("WebDAV list returned an empty body.")
+                    // A listing is names and sizes, not content: cap it so a hostile or broken server
+                    // cannot OOM the phone with an unbounded multistatus body.
+                    if (respBody.contentLength() > MAX_PROPFIND_BYTES) {
+                        throw IOException(
+                            "WebDAV list response is too large (${respBody.contentLength()} bytes, over the ${MAX_PROPFIND_BYTES}-byte limit).",
+                        )
+                    }
+                    val xml = String(readCappedBytes(respBody.byteStream(), MAX_PROPFIND_BYTES), Charsets.UTF_8)
+                    val self = path.trim('/')
+                    parseMultistatus(xml)
+                        .filter { it.path.trim('/') != self && it.name.isNotBlank() }
+                        .map { e ->
+                            SftpFile(
+                                name = e.name,
+                                isDirectory = e.isDirectory,
+                                size = if (e.isDirectory) 0L else e.size,
+                                modDate = formatFsDate(e.modifiedMillis),
+                                modTimeSeconds = e.modifiedMillis / 1000,
+                                encodedName = e.encodedName,
+                            )
+                        }
                 }
+            } finally {
+                watchdog.cancel()
+            }
         }
     }
 
@@ -275,29 +292,7 @@ class WebDavFsClient(
      * href from a non-conforming server) fall back to the raw encoded segment instead of the
      * U+FFFD replacement characters a lossy decode would show and then act on.
      */
-    private fun percentDecodeSegment(segment: String): String {
-        val bytes = ByteArrayOutputStream(segment.length)
-        var i = 0
-        while (i < segment.length) {
-            val escaped = if (segment[i] == '%' && i + 2 < segment.length) segment.substring(i + 1, i + 3).toIntOrNull(16) else null
-            if (escaped != null) {
-                bytes.write(escaped)
-                i += 3
-            } else {
-                val codePoint = Character.codePointAt(segment, i)
-                bytes.write(String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8))
-                i += Character.charCount(codePoint)
-            }
-        }
-        val decoder = Charsets.UTF_8.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-        return try {
-            decoder.decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
-        } catch (e: CharacterCodingException) {
-            segment
-        }
-    }
+    private fun percentDecodeSegment(segment: String): String = decodeWebDavSegment(segment)
 
     private fun parseHttpDate(value: String): Long =
         runCatching {
@@ -307,6 +302,45 @@ class WebDavFsClient(
 
 /** A `%XX` escape inside one segment: the mark of an encoded (listing-derived) segment. */
 private val PERCENT_ESCAPE = Regex("%[0-9a-fA-F]{2}")
+
+/** Overall deadline of one WebDAV listing (see the watchdog in [WebDavFsClient.list]). */
+internal const val LISTING_TIMEOUT_MS = 60_000L
+
+/**
+ * Percent-decode one WebDAV path segment without form decoding ('+' stays a plus), keeping an
+ * invalid escape or non-UTF-8 bytes literally — the single decoder listing names are judged by.
+ */
+internal fun decodeWebDavSegment(segment: String): String {
+    val bytes = ByteArrayOutputStream(segment.length)
+    var i = 0
+    while (i < segment.length) {
+        val escaped = if (segment[i] == '%' && i + 2 < segment.length) segment.substring(i + 1, i + 3).toIntOrNull(16) else null
+        if (escaped != null) {
+            bytes.write(escaped)
+            i += 3
+        } else {
+            val codePoint = Character.codePointAt(segment, i)
+            bytes.write(String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8))
+            i += Character.charCount(codePoint)
+        }
+    }
+    val decoder = Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+    return try {
+        decoder.decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
+    } catch (e: CharacterCodingException) {
+        segment
+    }
+}
+
+/**
+ * [path]'s display form: each segment percent-decoded for the eye, while the path itself (used
+ * for navigation and operations) keeps its encoded segments — a flat `a%2Fb.txt` shows as
+ * `a/b.txt` but still opens the flat object.
+ */
+internal fun decodeWebDavPathForDisplay(path: String): String =
+    path.split('/').joinToString("/") { segment -> decodeWebDavSegment(segment) }
 
 /** The most a PROPFIND multistatus body may occupy before the listing is refused as too large. */
 internal const val MAX_PROPFIND_BYTES: Long = 8L * 1024 * 1024

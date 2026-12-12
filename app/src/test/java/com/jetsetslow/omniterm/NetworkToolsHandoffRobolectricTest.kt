@@ -186,7 +186,7 @@ class NetworkToolsHandoffRobolectricTest {
         val releaseOld = CountDownLatch(1)
         val asked = CopyOnWriteArrayList<String>()
         withContext(main) {
-            model.whoisQuery = { _, target ->
+            model.whoisQuery = { _, target, _ ->
                 asked += target
                 if (target == "old.example") {
                     enteredOld.complete(Unit)
@@ -207,6 +207,107 @@ class NetworkToolsHandoffRobolectricTest {
             assertFalse(model.isWhoisRunning)
             assertEquals("new whois text", model.whoisResult)
             assertEquals(listOf("old.example", "new.example"), asked.toList())
+        }
+    }
+
+    /**
+     * Round-2 N11: both WHOIS legs share ONE deadline. The referral leg must receive only what
+     * the first leg left of the budget — previously each leg got a fresh full timeout, so a
+     * slow first server plus a slow referral held the lookup for twice the budget.
+     */
+    @Test
+    fun whoisReferralLegSharesTheFirstLegsDeadline() = withModel { _, model, main, _ ->
+        val remainingSeen = CopyOnWriteArrayList<Long>()
+        withContext(main) {
+            model.whoisQuery = { server, _, remainingMs ->
+                remainingSeen += remainingMs
+                if (server == "whois.iana.org") {
+                    Thread.sleep(400)
+                    "Registrar WHOIS Server: whois.example\n"
+                } else {
+                    "referral text"
+                }
+            }
+            model.whoisTarget = "example.com"
+            model.runWhois()
+        }
+        waitWhileOnMain(main, 10_000) { model.isWhoisRunning }
+        withContext(main) {
+            assertFalse(model.isWhoisRunning)
+            assertEquals("referral text", model.whoisResult)
+            assertEquals(2, remainingSeen.size)
+            assertTrue("first leg budget: ${remainingSeen[0]}", remainingSeen[0] in 9_000..10_000)
+            assertTrue(
+                "referral leg got only the remainder (${remainingSeen[1]} after ${remainingSeen[0]})",
+                remainingSeen[1] < remainingSeen[0] - 200L && remainingSeen[1] > 0L,
+            )
+        }
+    }
+
+    /**
+     * Round-2 N12: when the DNS tab's overall timeout fires, the tracked socket is closed so a
+     * fallback leg blocked in receive() on an IO thread stops at once instead of lingering
+     * until its own per-leg timeout (coroutine cancellation alone cannot unblock it).
+     */
+    @Test
+    fun dnsLookupTimeoutClosesTheTrackedSocket() = withModel { _, model, main, _ ->
+        val socket = java.net.DatagramSocket()
+        withContext(main) {
+            model.dnsLookupTimeoutMs = 1_000L
+            model.dnsRawQuery = {
+                withContext(Dispatchers.IO) {
+                    model.dnsActiveSocket = socket
+                    val buf = ByteArray(64)
+                    socket.receive(java.net.DatagramPacket(buf, buf.size))
+                    ByteArray(12)
+                }
+            }
+            model.dnsLookupTarget = "example.com"
+            model.runDnsLookup()
+        }
+        val started = System.nanoTime()
+        waitWhileOnMain(main, 10_000) { model.isDnsLookupRunning }
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        withContext(main) {
+            assertFalse(model.isDnsLookupRunning)
+            assertTrue("timeout reported: ${model.dnsLookupError}", model.dnsLookupError.orEmpty().contains("timed out"))
+            assertTrue("tracked socket closed by the timeout watchdog", socket.isClosed)
+            assertTrue("lookup ended promptly (${elapsedMs}ms)", elapsedMs < 5_000)
+        }
+        runCatching { socket.close() }
+    }
+
+    /**
+     * Round-2 N20: a speed test resolves its endpoint through the bounded resolver BEFORE
+     * connecting, so a blackhole name fails inside the resolve budget instead of holding the
+     * test in HttpURLConnection's unbounded lookup.
+     */
+    @Test
+    fun speedTestFailsFastWhenTheEndpointCannotResolveInBudget() = withModel { _, model, main, _ ->
+        val originalLookup = com.jetsetslow.omniterm.data.EndpointChecks.addressLookup
+        com.jetsetslow.omniterm.data.EndpointChecks.addressLookup = {
+            Thread.sleep(30_000)
+            java.net.InetAddress.getByName("127.0.0.1")
+        }
+        try {
+            withContext(main) {
+                model.speedTestResolveTimeoutMs = 300L
+                model.speedTestUrl = "https://blackhole.invalid/big.bin"
+                model.runSpeedTest()
+            }
+            val started = System.nanoTime()
+            waitWhileOnMain(main, 10_000) { model.isSpeedTestRunning }
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            withContext(main) {
+                assertFalse(model.isSpeedTestRunning)
+                assertTrue(
+                    "resolve failure reported: ${model.speedTestError}",
+                    model.speedTestError.orEmpty().contains("resolve"),
+                )
+                assertTrue("failed inside the resolve budget (${elapsedMs}ms)", elapsedMs < 5_000)
+            }
+        } finally {
+            com.jetsetslow.omniterm.data.EndpointChecks.addressLookup = originalLookup
         }
     }
 
@@ -415,7 +516,7 @@ class NetworkToolsHandoffRobolectricTest {
             model.pingEngine = engine
             model.portScanProbe = { target, _ -> portProbed += target; "Open" }
             model.dnsRawQuery = { dnsCalls.incrementAndGet(); ByteArray(12) }
-            model.whoisQuery = { _, _ -> whoisCalls.incrementAndGet(); "should not happen" }
+            model.whoisQuery = { _, _, _ -> whoisCalls.incrementAndGet(); "should not happen" }
         }
 
         withContext(main) { model.startPing("10.9.0.7", 3) }

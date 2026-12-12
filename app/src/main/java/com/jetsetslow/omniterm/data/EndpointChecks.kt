@@ -99,6 +99,21 @@ object EndpointChecks {
      */
     internal const val MAX_LOOKUP_THREADS = 8
 
+    /**
+     * This pool instance's thread-name prefix. A full-suite JVM hosts several EndpointChecks
+     * copies — one per Robolectric sandbox classloader (plus the plain JVM one) — and each copy
+     * owns a pool bounded by [MAX_LOOKUP_THREADS]; every pool's threads used to share the one
+     * bare name, so counting threads by that name summed the sandboxes' live pools (18 seen
+     * against a cap of 8) even though no single pool had exceeded its bound. The prefix carries
+     * this copy's classloader identity, so a count scoped to the prefix measures exactly this
+     * pool, which is the bound production (one classloader) must — and does — hold.
+     */
+    internal val resolverThreadNamePrefix: String =
+        "endpoint-checks-resolver-" +
+            Integer.toHexString(System.identityHashCode(EndpointChecks::class.java.classLoader)) + "-"
+
+    private val lookupPoolThreadSequence = java.util.concurrent.atomic.AtomicInteger()
+
     private val lookupPool = java.util.concurrent.ThreadPoolExecutor(
         MAX_LOOKUP_THREADS,
         MAX_LOOKUP_THREADS,
@@ -106,7 +121,8 @@ object EndpointChecks {
         TimeUnit.SECONDS,
         java.util.concurrent.ArrayBlockingQueue(16),
         java.util.concurrent.ThreadFactory { runnable ->
-            Thread(runnable, "endpoint-checks-resolver").apply { isDaemon = true }
+            Thread(runnable, resolverThreadNamePrefix + lookupPoolThreadSequence.incrementAndGet())
+                .apply { isDaemon = true }
         },
         java.util.concurrent.ThreadPoolExecutor.AbortPolicy(),
     ).apply { allowCoreThreadTimeOut(true) }
@@ -433,43 +449,72 @@ object EndpointChecks {
     const val NOT_THROUGH_TUNNEL =
         "Not checked: this host is reached only through its VPN tunnel, and ping, DNS and web checks do not go through tunnels yet. TCP port and certificate checks do."
 
+    /** The most redirects one [fetch] follows by hand before giving up. */
+    internal const val MAX_FETCH_REDIRECTS = 5
+
+    private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
+
     /**
-     * Fetches [url] and returns its alert value with, on failure, why. Redirects are followed, any
+     * Fetches [url] and returns its alert value with, on failure, why. Redirects are followed
+     * MANUALLY (at most [MAX_FETCH_REDIRECTS] hops): the automatic follower resolved each hop's
+     * host with no deadline at all and after a fresh connect budget, so a redirect chain into a
+     * blackhole name held the caller far past [timeoutMs]. Here every hop resolves through
+     * [resolveBounded] against the same one deadline (whatever earlier hops consumed comes off
+     * the later budgets), and a chain longer than the cap is a failure, said plainly. Any final
      * status below 400 is an answer, and the body is never read.
      */
     fun fetch(url: String, timeoutMs: Int): Pair<Float, String?> {
         val started = System.nanoTime()
-        // The connection's own timeouts do not bound its name lookup, so resolve first inside
-        // the same budget: a blackhole DNS fails here instead of holding the caller past it.
-        val hostName = runCatching { URI(url).host }.getOrNull()
-        // One deadline for the whole fetch: whatever resolution consumed comes off the
-        // connect/read budgets instead of being granted again on top of them.
-        if (hostName != null && resolveBounded(hostName, remainingMs(started, timeoutMs.toLong())) == null) {
-            return URL_NO_RESPONSE to "could not resolve $hostName"
-        }
-        val conn = try {
-            URI(url).toURL().openConnection() as HttpURLConnection
-        } catch (e: Exception) {
-            return URL_NO_RESPONSE to (e.message ?: "invalid address")
-        }
-        return try {
-            val remaining = remainingMs(started, timeoutMs.toLong()).toInt().coerceAtLeast(1)
-            conn.connectTimeout = remaining
-            conn.readTimeout = remaining
-            conn.instanceFollowRedirects = true
-            conn.useCaches = false
-            conn.setRequestProperty("User-Agent", "OmniTerm URL check")
-            val status = conn.responseCode
-            val elapsedMs = (System.nanoTime() - started) / 1_000_000f
-            when {
-                status < 0 -> URL_NO_RESPONSE to "not an HTTP answer"
-                status >= 400 -> -status.toFloat() to conn.responseMessage?.takeIf { it.isNotBlank() }
-                else -> elapsedMs to null
+        var currentUrl = url
+        var redirects = 0
+        while (true) {
+            // The connection's own timeouts do not bound its name lookup, so resolve first inside
+            // the same budget: a blackhole DNS fails here instead of holding the caller past it.
+            val hostName = runCatching { URI(currentUrl).host }.getOrNull()
+            if (hostName != null && resolveBounded(hostName, remainingMs(started, timeoutMs.toLong())) == null) {
+                return URL_NO_RESPONSE to "could not resolve $hostName"
             }
-        } catch (e: IOException) {
-            URL_NO_RESPONSE to (e.message ?: e.javaClass.simpleName)
-        } finally {
-            conn.disconnect()
+            val conn = try {
+                URI(currentUrl).toURL().openConnection() as HttpURLConnection
+            } catch (e: Exception) {
+                return URL_NO_RESPONSE to (e.message ?: "invalid address")
+            }
+            val outcome: Pair<Float, String?>? = try {
+                val remaining = remainingMs(started, timeoutMs.toLong()).toInt().coerceAtLeast(1)
+                conn.connectTimeout = remaining
+                conn.readTimeout = remaining
+                conn.instanceFollowRedirects = false
+                conn.useCaches = false
+                conn.setRequestProperty("User-Agent", "OmniTerm URL check")
+                val status = conn.responseCode
+                val location = if (status in REDIRECT_STATUSES) conn.getHeaderField("Location") else null
+                if (status in REDIRECT_STATUSES && !location.isNullOrBlank()) {
+                    if (redirects >= MAX_FETCH_REDIRECTS) {
+                        URL_NO_RESPONSE to "too many redirects (over $MAX_FETCH_REDIRECTS)"
+                    } else {
+                        val next = runCatching { URI(currentUrl).resolve(location.trim()) }.getOrNull()
+                        if (next == null || next.scheme?.lowercase() !in setOf("http", "https")) {
+                            URL_NO_RESPONSE to "redirect to an unsupported address"
+                        } else {
+                            currentUrl = next.toString()
+                            redirects++
+                            null // follow the hop: loop with the same overall deadline
+                        }
+                    }
+                } else {
+                    val elapsedMs = (System.nanoTime() - started) / 1_000_000f
+                    when {
+                        status < 0 -> URL_NO_RESPONSE to "not an HTTP answer"
+                        status >= 400 -> -status.toFloat() to conn.responseMessage?.takeIf { it.isNotBlank() }
+                        else -> elapsedMs to null
+                    }
+                }
+            } catch (e: IOException) {
+                URL_NO_RESPONSE to (e.message ?: e.javaClass.simpleName)
+            } finally {
+                conn.disconnect()
+            }
+            if (outcome != null) return outcome
         }
     }
 
