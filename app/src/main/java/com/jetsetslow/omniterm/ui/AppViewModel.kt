@@ -2116,6 +2116,14 @@ class AppViewModel @JvmOverloads constructor(
     private val settingWriteJobs = mutableMapOf<String, Job>()
 
     /**
+     * In-flight preset-toggle jobs, so a restore can drain them like [settingWriteJobs]:
+     * a toggle queued behind the restore's transaction would otherwise apply its setting
+     * (and its script/rule deletions and reseeds) over the just-restored state. Completion
+     * can land on any thread, hence a concurrent set.
+     */
+    private val presetToggleJobs = java.util.concurrent.ConcurrentHashMap.newKeySet<Job>()
+
+    /**
      * Clock for the background lock timer: [android.os.SystemClock.elapsedRealtime] (CLOCK_BOOTTIME),
      * through [AppLockClock].
      *
@@ -9644,13 +9652,17 @@ class AppViewModel @JvmOverloads constructor(
 
     fun toggleFleetPresets(enabled: Boolean) {
         fleetPresetsEnabled = enabled
-        safeScope.launch {
+        trackPresetToggle(safeScope.launch {
             // The alert lock is taken outside the transaction (mutex, then database, as alert
             // evaluation takes it): preset deletes go through deleteScriptLocked, whose
             // notification and breach-window cleanup must not race a sample being applied.
             var rearm = emptyList<Int>()
             val postCommit = mutableListOf<() -> Unit>()
             alertStateMutex.withLock {
+                // A restore in progress owns this state: applying now would land this toggle
+                // over the restored setting and scripts. The settings collector puts the
+                // restored value on screen; the user can toggle again once it finishes.
+                if (backupRestoreRunning) return@withLock
                 rearm = repository.inTransaction {
                     repository.insertSetting("fleet_presets", enabled.toString())
                     if (enabled) reseedPresetScripts(builtInFleetPresets, FLEET_PRESET_TOMBSTONES, postCommit)
@@ -9688,10 +9700,12 @@ class AppViewModel @JvmOverloads constructor(
     /** Enable/disable the homelab preset scripts. Disabling removes the (default) presets, dormant tokens and schedules included (see [removePresetScripts]). */
     fun toggleHomelabPresets(enabled: Boolean) {
         homelabPresetsEnabled = enabled
-        safeScope.launch {
+        trackPresetToggle(safeScope.launch {
             var rearm = emptyList<Int>()
             val postCommit = mutableListOf<() -> Unit>()
             alertStateMutex.withLock {
+                // As toggleFleetPresets: a restore in progress owns this state.
+                if (backupRestoreRunning) return@withLock
                 rearm = repository.inTransaction {
                     repository.insertSetting("homelab_presets", enabled.toString())
                     if (enabled) reseedPresetScripts(homelabPresetScripts, HOMELAB_PRESET_TOMBSTONES, postCommit)
@@ -9739,8 +9753,10 @@ class AppViewModel @JvmOverloads constructor(
     /** Enable/disable the default alert rules across all current hosts. */
     fun toggleAlertPresets(enabled: Boolean) {
         alertPresetsEnabled = enabled
-        safeScope.launch {
+        trackPresetToggle(safeScope.launch {
             alertStateMutex.withLock {
+                // As toggleFleetPresets: a restore in progress owns this state.
+                if (backupRestoreRunning) return@withLock
                 repository.insertSetting("alert_presets", enabled.toString())
                 // Both branches clear the previously seeded rows by presetKey, so an OFF→ON cycle
                 // resets edited thresholds to the defaults instead of leaving a stale rule behind
@@ -17432,6 +17448,44 @@ class AppViewModel @JvmOverloads constructor(
         settingWriteJobs.clear()
         pending.forEach { it.cancel() }
         pending.forEach { it.join() }
+    }
+
+    /** Registers a preset-toggle [job] for the restore drain ([drainPendingPresetToggles]). */
+    private fun trackPresetToggle(job: Job) {
+        presetToggleJobs.add(job)
+        job.invokeOnCompletion { presetToggleJobs.remove(job) }
+    }
+
+    /**
+     * Cancels every preset toggle still in flight and waits for it to end, as
+     * [drainPendingSettingWrites] does for setting writes: a toggle landing after a restore
+     * would overwrite the restored preset setting and undo its scripts/rules. Runs at the
+     * restore's start, on main, BEFORE the restore takes alertStateMutex — a toggle queued
+     * on that mutex is cancelled out of its wait, and no backupRestoreMutex is ever taken
+     * inside alertStateMutex. A toggle started during the restore itself is refused by the
+     * toggles' own running-restore check instead.
+     */
+    private suspend fun drainPendingPresetToggles() {
+        val pending = presetToggleJobs.toList()
+        pending.forEach { it.cancel() }
+        pending.forEach { it.join() }
+    }
+
+    /**
+     * [persistSettingNow]'s clearing twin, awaited: deletes [key] unless a restore discarded
+     * pending writes after [epoch] was taken (the restored state wins). For the deploy
+     * intent, whose write and clear must both be durable at the point they run.
+     */
+    private suspend fun clearSettingNow(key: String, epoch: Int = settingWrites.discardEpoch()) {
+        var failed = true
+        try {
+            if (settingWrites.discardEpoch() == epoch) {
+                repository.deleteSetting(key)
+                failed = false
+            }
+        } finally {
+            settingWrites.ended(key, "", allSettings.value, failed)
+        }
     }
 
     /** [sshCommandFor] with the user a credential profile signs in as, for the ⋮ menu's copy. */
@@ -26513,6 +26567,22 @@ class AppViewModel @JvmOverloads constructor(
         SshHostKeyTrust.replaceEntries(merged)
     }
 
+    /**
+     * Merge-not-replace compensation for the crash-history store after a failed restore step,
+     * mirroring [compensateKnownHostsAfterFailedRestore]: undo only what this restore's own
+     * merge added (its pending entries that landed and were not already in the history),
+     * keep every entry now in the store — in particular one recorded while the restore ran,
+     * which a wholesale snapshot [CrashLog.replace] wiped — and re-add any pre-restore entry
+     * that has gone missing.
+     */
+    private fun compensateCrashLogsAfterFailedRestore(
+        before: List<CrashLog.Entry>,
+        pending: List<CrashLog.Entry>,
+        mergeAttempted: Boolean,
+    ) {
+        CrashLog.removeMerged(getApplication(), before, if (mergeAttempted) pending else emptyList())
+    }
+
     internal suspend fun finishBackupRestorePostCommit(
         success: Boolean,
         message: String,
@@ -27768,7 +27838,10 @@ class AppViewModel @JvmOverloads constructor(
             try {
                 // Setting writes queued before the restore must not land after it and overwrite the
                 // restored values: drain them (and their screen overlay) before anything is read.
+                // Preset toggles drain the same way: one still in flight would apply its
+                // setting and script/rule changes over the restored state.
                 drainPendingSettingWrites()
+                drainPendingPresetToggles()
                 val result = withContext(Dispatchers.IO) {
                     backupRestoreMutex.withLock {
                     try {
@@ -27787,6 +27860,7 @@ class AppViewModel @JvmOverloads constructor(
                         // taken before the transaction, for the compensation a failed apply attempts.
                         var pendingKnownHosts: Map<String, String> = emptyMap()
                         var knownHostsImportAttempted = false
+                        var crashLogsMergeAttempted = false
                         var pendingCrashLogs: List<CrashLog.Entry> = emptyList()
                         val txnState = BackupRestoreTxnState(selectedBackupServerIds)
                         try {
@@ -27824,12 +27898,15 @@ class AppViewModel @JvmOverloads constructor(
                             }
                         }
                         if (pendingCrashLogs.isNotEmpty()) {
+                            crashLogsMergeAttempted = true
                             try {
                                 CrashLog.merge(getApplication(), pendingCrashLogs)
                             } catch (e: Exception) {
                                 if (e is CancellationException) throw e
                                 deferredStoreFailures += "crash logs"
-                                runCatching { CrashLog.replace(getApplication(), crashLogsBefore) }
+                                runCatching {
+                                    compensateCrashLogsAfterFailedRestore(crashLogsBefore, pendingCrashLogs, mergeAttempted = true)
+                                }
                             }
                         }
                         if (deferredStoreFailures.isEmpty()) {
@@ -27846,13 +27923,15 @@ class AppViewModel @JvmOverloads constructor(
                         } catch (e: Throwable) {
                             // Room rolls its database transaction back. The external stores are
                             // applied only after the commit, so they still hold their pre-restore
-                            // snapshots; merge-compensate known hosts (never replace: a pin
-                            // verified while this restore ran must survive its failure) and
-                            // re-assert the crash history so a reported failure keeps neither.
+                            // snapshots; merge-compensate both (never replace: a pin verified, or
+                            // a crash recorded, while this restore ran must survive its failure,
+                            // and only this restore's own merged entries are undone).
                             runCatching {
                                 compensateKnownHostsAfterFailedRestore(knownHostsBefore, txnState.pendingKnownHosts, knownHostsImportAttempted)
                             }
-                            CrashLog.replace(getApplication(), crashLogsBefore)
+                            runCatching {
+                                compensateCrashLogsAfterFailedRestore(crashLogsBefore, pendingCrashLogs, crashLogsMergeAttempted)
+                            }
                             throw e
                         }
                     } catch (e: javax.crypto.AEADBadTagException) {

@@ -1097,6 +1097,96 @@ class HistoryBackupRobolectricTest {
         }
     }
 
+    /**
+     * A crash entry recorded while a restore runs survives that restore's failure:
+     * compensation is merge-not-replace (undoing only this restore's own merged entries,
+     * keeping concurrent extras), in both restore paths' shared primitive.
+     */
+    @Test
+    fun aFailedRestoreKeepsCrashEntriesRecordedWhileItRan() = withModel { model, main, repo, db ->
+        CrashLog.clear(application)
+        val now = System.currentTimeMillis()
+        val beforeAt = now - 3_000L
+        val concurrentAt = now - 2_000L
+        val backupAt = now - 1_000L
+        CrashLog.replace(application, listOf(CrashLog.Entry(beforeAt, "before crash")))
+        model.backupRestoreKnownHostsGate = {
+            CrashLog.merge(application, listOf(CrashLog.Entry(concurrentAt, "concurrent crash")))
+        }
+        try {
+            val backup = JSONObject()
+                .put("format", "omniterm-backup").put("schema", 5)
+                .put("servers", JSONArray().put(JSONObject()
+                    .put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                    .put("username", "admin").put("authType", "password")))
+                .put("crashLogs", JSONArray().put(JSONObject().put("t", backupAt).put("r", "backup crash")))
+                .put("quickScripts", JSONArray().put("bogus"))
+                .toString()
+
+            val (ok, message) = restoreResult(model, main, backup, BackupSelection(crashLogs = true), passphrase = "")
+            assertFalse(message, ok)
+            val times = CrashLog.all(application).map { it.timeMs }
+            assertTrue("the pre-restore entry stays", beforeAt in times)
+            assertTrue("the entry recorded mid-restore survives its failure", concurrentAt in times)
+            assertFalse("and the failed restore's own crash entry was never applied", backupAt in times)
+
+            // The deferred-apply path's primitive: a merge that landed is removed entry by
+            // entry on failure, again keeping the concurrent extra.
+            val backupEntry = CrashLog.Entry(backupAt, "backup crash")
+            CrashLog.merge(application, listOf(backupEntry))
+            CrashLog.removeMerged(
+                application,
+                before = listOf(CrashLog.Entry(beforeAt, "before crash")),
+                merged = listOf(backupEntry),
+            )
+            val afterCompensation = CrashLog.all(application).map { it.timeMs }
+            assertTrue(beforeAt in afterCompensation)
+            assertTrue("the concurrent extra survives the compensation too", concurrentAt in afterCompensation)
+            assertFalse("only this restore's merged entry is removed", backupAt in afterCompensation)
+        } finally {
+            model.backupRestoreKnownHostsGate = {}
+            CrashLog.clear(application)
+        }
+    }
+
+    /**
+     * A preset toggle started while a restore runs does not land over the restored state:
+     * queued behind the restore's transaction (or drained at its start), the final setting
+     * is the restore report's, and the toggle works again once the restore finishes.
+     */
+    @Test
+    fun aPresetToggleDuringARestoreDoesNotLandOverTheRestoredSetting() = withModel { model, main, repo, db ->
+        repo.insertSetting("fleet_presets", "true")
+        model.backupRestoreKnownHostsGate = {
+            withContext(main) { model.toggleFleetPresets(false) }
+            delay(500)
+        }
+        try {
+            val backup = JSONObject()
+                .put("format", "omniterm-backup").put("schema", 5)
+                .put("servers", JSONArray().put(JSONObject()
+                    .put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                    .put("username", "admin").put("authType", "password")))
+                .put("settings", JSONObject().put("fleet_presets", "true"))
+                .toString()
+
+            val (ok, message) = restoreResult(model, main, backup, BackupSelection(settings = true), passphrase = "")
+            assertTrue(message, ok)
+            assertEquals(
+                "the restored setting stands; the mid-restore toggle never landed",
+                "true",
+                repo.getSetting("fleet_presets"),
+            )
+
+            withContext(main) { model.toggleFleetPresets(false) }
+            withTimeout(10_000) {
+                while (repo.getSetting("fleet_presets") != "false") delay(50)
+            }
+        } finally {
+            model.backupRestoreKnownHostsGate = {}
+        }
+    }
+
     @Test
     fun restorePostCommitLockEngagesFirstAndThrowingStepsAreNoted() = withModel { model, _, _, _ ->
         val order = mutableListOf<String>()

@@ -63,7 +63,7 @@ class McpHttpServerTest {
      * handler returns) and returns that thread.
      */
     private class PendingApproval(
-        tokenHash: () -> String?,
+        tokenHash: suspend () -> String?,
         val approval: CompletableDeferred<Unit> = CompletableDeferred(),
         val started: CountDownLatch = CountDownLatch(1),
         val cancelled: AtomicBoolean = AtomicBoolean(false),

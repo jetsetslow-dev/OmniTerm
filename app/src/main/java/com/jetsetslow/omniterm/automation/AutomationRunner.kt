@@ -219,6 +219,16 @@ class AutomationRunner(
         // stops a run mid-flight when its grant is revoked, its hosts are unshared, or the like.
         shouldContinue: suspend (ServerEntity) -> String? = { null },
     ): Automation.RunResult {
+        // Centralised for every unattended caller of this runner (a grant, a schedule, an alert
+        // runbook, an approved MCP run): the host is re-read fresh before it runs and again after
+        // its OS probe (see attempt), so a host deleted, or switched to auto refresh off, while
+        // an earlier host was running is skipped here instead of being executed on the strength
+        // of the partition taken at the start. An approved MCP run is still automatic execution
+        // on the host, so it obeys the same two rules; the user can always run the script
+        // interactively from the terminal instead.
+        val guarded: suspend (ServerEntity) -> String? = { srv ->
+            unattendedHostNote(srv) ?: shouldContinue(srv)
+        }
         val started = clock()
         val deadline = started + runTimeoutMs
         val run = FleetRunEntity(
@@ -249,9 +259,9 @@ class AutomationRunner(
                 servers.map { srv ->
                     async {
                         val result = permits.withPermit {
-                            shouldContinue(srv)?.let { note ->
+                            guarded(srv)?.let { note ->
                                 Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true)
-                            } ?: runOn(script, srv, values, deadline, shouldContinue)
+                            } ?: runOn(script, srv, values, deadline, guarded)
                         }
                         result.also { hostResult ->
                             done[srv.id] = hostResult
@@ -275,6 +285,17 @@ class AutomationRunner(
     }
 
     private fun refused(reason: String) = Automation.RunResult(emptyList(), reason)
+
+    /**
+     * Why [srv] must not be run on unattended any more, from a fresh read of its row: it was
+     * deleted while this run was in progress, or its auto refresh was switched off. Null while
+     * it still exists with auto refresh on.
+     */
+    private suspend fun unattendedHostNote(srv: ServerEntity): String? {
+        val fresh = repository.getServerById(srv.id)
+            ?: return context.getString(R.string.unattended_host_deleted_mid_run)
+        return if (fresh.autoRefresh) null else context.getString(R.string.check_skipped_auto_refresh_off)
+    }
 
     companion object {
         /**

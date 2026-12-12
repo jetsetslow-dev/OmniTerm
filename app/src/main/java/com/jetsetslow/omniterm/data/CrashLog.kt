@@ -113,6 +113,29 @@ object CrashLog {
             .map { it.copy(report = redactSensitive(it.report)) }
     }
 
+    /**
+     * Merge-not-replace compensation for a failed backup-restore crash-log apply (the
+     * crash-history counterpart of the known-hosts compensation): remove only the entries
+     * this restore's own merge added — in [merged] but not already in [before] — and put
+     * back any [before] entry now missing. Every other entry in the store stays, in
+     * particular one recorded while the restore ran, which a wholesale [replace] of the
+     * pre-restore snapshot would wipe. Entries compare by timestamp and redacted report,
+     * exactly as [merge] stores them.
+     */
+    fun removeMerged(context: Context, before: List<Entry>, merged: List<Entry>) = synchronized(lock) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val beforeEntries = before.map { it.copy(report = redactSensitive(it.report)) }
+        val beforeTimes = beforeEntries.mapTo(HashSet()) { it.timeMs }
+        val mergedEntries = merged
+            .filter { it.timeMs !in beforeTimes }
+            .map { Entry(it.timeMs, redactSensitive(it.report)) }
+            .toSet()
+        val kept = read(prefs).filterNot { it in mergedEntries }
+        val presentTimes = kept.mapTo(HashSet()) { it.timeMs }
+        val restored = kept + beforeEntries.filter { it.timeMs !in presentTimes }
+        write(prefs, restored.sortedByDescending { it.timeMs }.take(MAX_ENTRIES), durable = true)
+    }
+
     /** Replace the crash-history snapshot when compensating a failed backup restore. */
     fun replace(context: Context, entries: List<Entry>) = synchronized(lock) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

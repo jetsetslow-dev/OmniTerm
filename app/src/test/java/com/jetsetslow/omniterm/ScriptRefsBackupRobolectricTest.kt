@@ -420,6 +420,135 @@ class ScriptRefsBackupRobolectricTest {
         }
     }
 
+    /**
+     * This phone may hold duplicate scripts under one category+name with different
+     * commands. The binding a rule, runbook, grant and schedule get is the row whose
+     * command matched the backup's — whichever duplicate that is — recorded during the
+     * script loop; when no duplicate matches, all four stay unbound (the grant dropped
+     * and named, the schedule left out and named).
+     */
+    @Test
+    fun duplicateLocalScriptsBindToTheCommandThatMatchesOnly() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        val repo = AppRepository(db)
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val model = withContext(main) { AppViewModel(application) }
+            store.put("backup", model)
+
+            fun scriptRef(name: String) = JSONObject().put("category", "General").put("name", name)
+            fun scriptRow(name: String, command: String) = JSONObject()
+                .put("name", name).put("command", command).put("category", "General")
+            val backup = JSONObject()
+                .put("format", "omniterm-backup").put("schema", 5)
+                .put(
+                    "servers", JSONArray().put(
+                        JSONObject().put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                            .put("username", "admin").put("authType", "password"),
+                    ),
+                )
+                .put("quickScripts", JSONArray().put(scriptRow("RefCheck", "backup-cmd")))
+                .put(
+                    "alertRules", JSONArray().put(
+                        JSONObject()
+                            .put("id", 21).put("serverId", 0).put("metricName", HostChecks.SCRIPT_CHECK)
+                            .put("thresholdValue", 0).put("severity", "WARNING").put("triggerWindow", "2m")
+                            .put("targetScript", scriptRef("RefCheck"))
+                            .put("runbookScript", scriptRef("RefCheck")),
+                    ),
+                )
+                .put(
+                    "automation", JSONObject().put(
+                        "grants", JSONArray().put(
+                            JSONObject()
+                                .put("script", scriptRef("RefCheck")).put("serverIds", JSONArray().put(7))
+                                .put("tokenHash", "c".repeat(64)).put("label", "Case token").put("createdAt", 1L),
+                        ),
+                    ),
+                )
+                .put(
+                    "fleetSchedules", JSONArray().put(
+                        JSONObject()
+                            .put("name", "Nightly case").put("script", scriptRef("RefCheck"))
+                            .put("mode", "Servers").put("serverIds", JSONArray().put(7))
+                            .put("groups", JSONArray()).put("tags", JSONArray()),
+                    ),
+                )
+                .toString()
+            val selection = BackupSelection.NONE.copy(servers = true, scripts = true, alertRules = true, automation = true)
+
+            suspend fun restoreOnce(): Pair<Boolean, String> {
+                val restored = CompletableDeferred<Pair<Boolean, String>>()
+                withContext(main) { model.restoreEncryptedBackup(backup, "", selection) { ok, message -> restored.complete(ok to message) } }
+                val outcome = withTimeout(15_000) { restored.await() }
+                waitWhileOnMain(main) { model.backupRestoreRunning }
+                return outcome
+            }
+
+            // (label, seeded (command, sortOrder) duplicates, which seed the backup command matches)
+            val scenarios = listOf(
+                Triple("matching-first", listOf("backup-cmd" to 0, "wrong-cmd" to 1), 0),
+                Triple("matching-second", listOf("wrong-cmd" to 0, "backup-cmd" to 1), 1),
+                Triple("matching-neither", listOf("wrong-a" to 0, "wrong-b" to 1), -1),
+            )
+            for ((label, seeds, matchingIndex) in scenarios) {
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+                seeds.forEach { (command, sortOrder) ->
+                    repo.insertScript(
+                        QuickScriptEntity(
+                            emoji = "LIN", name = "RefCheck", command = command, color = "cyan",
+                            category = "General", sortOrder = sortOrder,
+                        ),
+                    )
+                }
+                val seeded = seeds.map { (command, _) ->
+                    repo.getAllScripts().single { it.name == "RefCheck" && it.command == command }
+                }
+                val expectedId: Int? = matchingIndex.takeIf { it >= 0 }?.let { seeded[it].id }
+
+                val (ok, message) = restoreOnce()
+                assertTrue("$label: $message", ok)
+
+                val rule = repo.getAllRules().single { it.metricName == HostChecks.SCRIPT_CHECK }
+                assertEquals("$label: the rule's check binds the matching duplicate", expectedId, ScriptChecks.scriptId(rule))
+                assertEquals("$label: the runbook binds the matching duplicate", expectedId, rule.runbookScriptId)
+
+                val grant = repo.getAutomationGrants().singleOrNull { it.label == "Case token" }
+                if (expectedId == null) {
+                    assertNull("$label: a grant with no matching duplicate is dropped", grant)
+                    assertTrue("$label: and named", "Case token" in message)
+                } else {
+                    assertEquals("$label: the grant binds the matching duplicate", expectedId, grant!!.scriptId)
+                }
+
+                val schedule = repo.fleetSchedules().singleOrNull { it.name == "Nightly case" }
+                if (expectedId == null) {
+                    assertNull("$label: a schedule with no matching duplicate is left out", schedule)
+                    assertTrue(
+                        "$label: and named in the report",
+                        "Nightly case" in message && "their script was not restored" in message,
+                    )
+                    assertTrue("$label: the divergent duplicates are unchanged", "Skipped script \"RefCheck\"" in message)
+                } else {
+                    assertEquals("$label: the schedule binds the matching duplicate", expectedId, schedule!!.scriptId)
+                    assertFalse("$label: a matched duplicate is no divergence", "Skipped script \"RefCheck\"" in message)
+                }
+            }
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
     private companion object {
         const val PASSPHRASE = "script-refs-passphrase"
     }

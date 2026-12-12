@@ -13,6 +13,8 @@ import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RunNotify
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.mcp.McpCaller
+import com.jetsetslow.omniterm.data.mcp.McpHttpServer
+import com.jetsetslow.omniterm.data.mcp.McpReply
 import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.data.mcp.McpToolError
 import com.jetsetslow.omniterm.data.mcp.McpTools
@@ -30,6 +32,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.Rule
@@ -235,6 +240,53 @@ class AppMcpBackendRobolectricTest {
         Unit
     }
 
+    /**
+     * An approved MCP run is still automatic execution on the host: auto refresh switched
+     * off (or the host deleted) after the first host ran keeps the remaining hosts'
+     * commands from ever being sent, exactly as for a grant or a schedule — the user can
+     * still run the script interactively from the terminal.
+     */
+    @Test
+    fun turningAutoRefreshOffMidRunKeepsApprovedRunsFromLaterHosts() = runBlocking {
+        val repository = AppRepository(AppDatabase.getDatabase(app))
+        repository.clearMcpSettings()
+        val a = repository.insertServer(ServerEntity(name = "a", host = "10.0.0.1", username = "u")).toInt()
+        val b = repository.insertServer(ServerEntity(name = "b", host = "10.0.0.2", username = "u")).toInt()
+        val script = QuickScriptEntity(emoji = "", name = "Uptime", command = "uptime", color = "cyan")
+        repository.insertScript(script)
+        val saved = repository.getAllScripts().filter { it.name == "Uptime" }.maxBy { it.id }
+        val config = McpConfig(enabled = true, hostIds = setOf(a, b))
+        val ssh = GatedHosts()
+        ssh.heldOsProbes["10.0.0.2"] = CompletableDeferred()
+        val backend = AppMcpBackend(app, repository, ssh) { config }
+
+        val running = async {
+            backend.run(saved, listOf(a, b).map { repository.getServerById(it)!! }, null, "test")
+        }
+        withTimeout(10_000) {
+            while (ssh.commands.none { it.first == "10.0.0.1" && it.second == "uptime" }) delay(20)
+        }
+        delay(300)
+        val bRow = repository.getServerById(b)!!
+        repository.updateServer(bRow.copy(autoRefresh = false))
+        ssh.heldOsProbes.values.forEach { it.complete(Unit) }
+        val result = withTimeout(15_000) { running.await() }
+
+        val skippedB = result.hosts.single { it.serverId == b }
+        assertWithMessage("b was switched to auto refresh off mid-run").that(skippedB.skipped).isTrue()
+        assertThat(skippedB.note).isEqualTo(app.getString(R.string.check_skipped_auto_refresh_off))
+        assertThat(result.hosts.single { it.serverId == a }.exit).isEqualTo(0)
+        assertThat(ssh.commands.filter { it.second == "uptime" }.map { it.first }).containsExactly("10.0.0.1")
+
+        // Unchanged, the same approved run reaches every host.
+        repository.updateServer(bRow.copy(autoRefresh = true))
+        ssh.commands.clear()
+        val control = backend.run(saved, listOf(a, b).map { repository.getServerById(it)!! }, null, "test")
+        assertThat(control.hosts.map { it.exit }).containsExactly(0, 0)
+        assertThat(ssh.commands.filter { it.second == "uptime" }.map { it.first }).containsExactly("10.0.0.1", "10.0.0.2")
+        Unit
+    }
+
     @Test
     fun aScriptEditedOrDeletedSinceApprovalRefusesAtExecution() = runBlocking {
         val repository = AppRepository(AppDatabase.getDatabase(app))
@@ -351,6 +403,65 @@ class AppMcpBackendRobolectricTest {
         assertThat(result.hosts.single { it.serverId == a }.exit).isEqualTo(0)
         assertThat(ssh.commands.filter { it.second == "uptime" }.map { it.first }).containsExactly("10.0.0.1")
         repository.clearMcpSettings()
+        Unit
+    }
+
+    /**
+     * HTTP dispatch checks the presented token against the DATABASE hash for every
+     * request — a read included — not the service's cached config supplier value: with
+     * the cache still holding the old hash (the wiring McpService binds is
+     * `{ backend.currentTokenHash() }`), rotating the token in the database refuses the
+     * old token at dispatch and accepts the new one, before any handler runs for the old.
+     */
+    @Test
+    fun httpDispatchChecksThePresentedTokenAgainstTheDatabaseNotTheCache() = runBlocking {
+        val repository = AppRepository(AppDatabase.getDatabase(app))
+        repository.clearMcpSettings()
+        val a = repository.insertServer(ServerEntity(name = "a", host = "10.0.0.1", username = "u")).toInt()
+        fun hash(token: String): String =
+            MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        val oldToken = "omt_old-token-for-the-test"
+        val newToken = "omt_new-token-for-the-test"
+        repository.insertSetting(McpSettings.ENABLED, "true")
+        repository.insertSetting(McpSettings.TOKEN_HASH, hash(oldToken))
+        repository.insertSetting(McpSettings.HOSTS, a.toString())
+        // The cache the service's collector would still hold: never advanced below.
+        val cached = McpConfig(enabled = true, tokenHash = hash(oldToken), hostIds = setOf(a))
+        val backend = AppMcpBackend(app, repository, NoSsh()) { cached }
+        val handled = AtomicInteger(0)
+        val server = McpHttpServer(
+            tokenHash = { backend.currentTokenHash() },
+            handler = { _, _ ->
+                handled.incrementAndGet()
+                McpReply(200, """{"jsonrpc":"2.0","id":1,"result":{}}""")
+            },
+        )
+        val port = server.start(0)
+        fun request(token: String): Int = Socket("127.0.0.1", port).use { socket ->
+            socket.soTimeout = 10_000
+            val body = """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_hosts","arguments":{}}}"""
+            val head = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAuthorization: Bearer $token\r\n" +
+                "Content-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n"
+            socket.getOutputStream().write((head + body).toByteArray(Charsets.ISO_8859_1))
+            socket.getOutputStream().flush()
+            val text = socket.getInputStream().readBytes().toString(Charsets.ISO_8859_1)
+            text.lineSequence().first().split(" ")[1].toInt()
+        }
+        try {
+            assertThat(request(oldToken)).isEqualTo(200)
+            assertThat(handled.get()).isEqualTo(1)
+
+            repository.insertSetting(McpSettings.TOKEN_HASH, hash(newToken))
+            assertWithMessage("the old token is refused at dispatch after a database-only rotation")
+                .that(request(oldToken)).isEqualTo(401)
+            assertWithMessage("the handler never ran for the refused token").that(handled.get()).isEqualTo(1)
+            assertWithMessage("the new token is accepted at dispatch").that(request(newToken)).isEqualTo(200)
+            assertThat(handled.get()).isEqualTo(2)
+        } finally {
+            server.close()
+            repository.clearMcpSettings()
+        }
         Unit
     }
 }

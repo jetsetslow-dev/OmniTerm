@@ -2566,6 +2566,7 @@
     <string name="copy_full_buffer_action">"Copy full buffer"</string>
     <string name="deploy_in_progress_wait">"Another action is running. Wait for it to finish, then try again."</string>
     <string name="automation_host_removed_mid_run">"Not run: this host was removed from the token\'s hosts while this run was in progress."</string>
+    <string name="unattended_host_deleted_mid_run">"Not run: this host was deleted while this run was in progress."</string>
     <string name="action_skipped_host_changed">"Action skipped: the host changed. Refresh and retry."</string>
     <string name="action_skipped_host_or_container_changed">"Action skipped: the host or container changed. Refresh and retry."</string>
     <string name="action_skipped_selected_host_changed">"Action skipped: the selected host changed. Refresh and retry."</string>

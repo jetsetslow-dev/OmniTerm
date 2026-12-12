@@ -24,13 +24,16 @@ import java.util.Locale
  * Every request must name a loopback host (so a web page that rebinds its own name to 127.0.0.1
  * is refused), must not come from a web page's origin, and must carry the bearer token. Only the
  * token's SHA-256 is kept; [tokenHash] returns null when there is no token, and then nothing gets
- * in. A body is read only after those checks, and only up to [MAX_BODY_BYTES].
+ * in. It is a suspending supplier so every request — reads included — is checked against the
+ * authority's current hash (McpService passes the database's own, fresh per request), never a
+ * copy cached when the server bound. A body is read only after those checks, and only up to
+ * [MAX_BODY_BYTES].
  *
  * [onRefused] hears each request turned away for its token, host or origin, for the record of calls;
  * [onError], a connection that failed inside, for the log.
  */
 class McpHttpServer(
-    private val tokenHash: () -> String?,
+    private val tokenHash: suspend () -> String?,
     private val handler: suspend (body: String, headers: Map<String, String>) -> McpReply,
     private val onRefused: (status: Int) -> Unit = {},
     private val onError: (Throwable) -> Unit = {},
@@ -166,7 +169,7 @@ class McpHttpServer(
     }
 
     /** Why [head] is turned away before its body is read, or null when it may go on. */
-    private fun check(head: Head): McpReply? {
+    private suspend fun check(head: Head): McpReply? {
         val host = head.headers["host"]
         if (host == null || hostName(host) !in LOOPBACK_NAMES) return McpReply(403, errorBody("Only 127.0.0.1 or localhost may be named in the Host header"))
         head.headers["origin"]?.let { origin ->
@@ -180,7 +183,7 @@ class McpHttpServer(
         return null
     }
 
-    private fun authorised(header: String?): Boolean {
+    private suspend fun authorised(header: String?): Boolean {
         val expected = tokenHash() ?: return false
         val token = bearerToken(header) ?: return false
         val sent = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))

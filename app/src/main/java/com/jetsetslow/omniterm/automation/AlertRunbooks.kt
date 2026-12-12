@@ -59,6 +59,15 @@ object AlertRunbooks {
     internal data class CooldownStamp(val elapsedStartMs: Long, val bootCount: Int?)
 
     private val lastStarted = ConcurrentHashMap<Pair<Int, Int>, CooldownStamp>()
+
+    /**
+     * Rule+host pairs whose stamp this process removed locally but whose removal write failed:
+     * the stored map still holds the stamp, so [loadPersisted]'s clear-replace would resurrect
+     * it and refuse a start that was already judged not to have run. Consulted right after every
+     * load; a pair leaves the set when a write of the map finally lands without it (the failed
+     * scheduling's removal) or with a fresh stamp for it (a later start's persist).
+     */
+    private val suppressedCooldownKeys = ConcurrentHashMap.newKeySet<Pair<Int, Int>>()
     private val cooldownMutex = Mutex()
 
     /**
@@ -170,6 +179,9 @@ object AlertRunbooks {
             reportFailure(context, failureNotice, "OmniTerm could not record the runbook start, so it did not run.")
             return@withLock StartResult.FAILED
         }
+        // The fresh stamp is stored now, so any earlier locally-removed stamp for this pair
+        // must no longer be suppressed: the next load has to see this start's cooldown.
+        suppressedCooldownKeys.remove(key)
         val scheduled = try {
             scheduleAttempt(context, ruleId, serverId, scriptId)
         } catch (e: CancellationException) {
@@ -180,16 +192,21 @@ object AlertRunbooks {
         }
         if (!scheduled) {
             // The run never happened, so its cooldown must not stand: remove the stamp from
-            // memory and from the stored map (best effort — a failed removal write leaves
-            // the stamp stored, but this process no longer honours it).
+            // memory and from the stored map. The pair is suppressed first, so a removal
+            // write that fails cannot resurrect the stamp through the next start's
+            // loadPersisted clear-replace; the suppression lifts only once that removal
+            // actually lands (the stored map then agrees with this process again).
             lastStarted.remove(key)
-            try {
+            suppressedCooldownKeys.add(key)
+            val removed = try {
                 persist(repository, elapsedNowMs, bootCount)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // persist() already reports ordinary failures as false; nothing else to do.
+                false
             }
+            if (removed) suppressedCooldownKeys.remove(key)
             reportFailure(context, failureNotice, "Android would not schedule the runbook, so it did not run.")
             return@withLock StartResult.FAILED
         }
@@ -221,6 +238,9 @@ object AlertRunbooks {
         } ?: return
         lastStarted.clear()
         lastStarted.putAll(decodeCooldowns(stored).filterValues { sameBoot(it.bootCount, bootCount) })
+        // Stamps this process already removed (their removal write failed) stay removed,
+        // even though the stored map still carries them.
+        lastStarted.keys.removeAll(suppressedCooldownKeys)
     }
 
     /**
@@ -267,6 +287,7 @@ object AlertRunbooks {
     /** Forgets when runbooks last started (in this process only), for tests. */
     internal fun resetCooldowns() {
         lastStarted.clear()
+        suppressedCooldownKeys.clear()
         scheduleAttempt = realScheduleAttempt
         cooldownWriter = { repository, value -> repository.insertSetting(COOLDOWN_SETTING, value) }
     }

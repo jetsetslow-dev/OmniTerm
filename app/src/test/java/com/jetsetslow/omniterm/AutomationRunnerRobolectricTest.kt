@@ -598,6 +598,83 @@ class AutomationRunnerRobolectricTest {
         assertEquals(runningUse.runKey, result.runKey)
     }
 
+    /**
+     * Auto refresh switched off mid-run: the host still being probed when its first host
+     * finished is skipped at the post-probe recheck, saying so, and its command is never
+     * sent — the run does not execute on the partition taken at its start. Unchanged, the
+     * same run reaches it.
+     */
+    @Test
+    fun turningAutoRefreshOffMidRunKeepsLaterHostsCommandsFromBeingSent() = withLab { transport ->
+        transport.heldOsProbes[PI] = CompletableDeferred()
+        val (grant, hash) = grant(script("uptime"), listOf(nasId, piId))
+
+        val running = async { runner(transport).run(grant, hash) }
+        withTimeout(15_000) {
+            while (transport.commands.none { it.first.host == NAS && it.second == "uptime" }) delay(20)
+        }
+        delay(300)
+        val pi = repository.getServerById(piId)!!
+        repository.updateServer(pi.copy(autoRefresh = false))
+        transport.heldOsProbes.values.forEach { it.complete(Unit) }
+        val result = withTimeout(15_000) { running.await() }
+
+        val byName = result.hosts.associateBy { it.name }
+        assertEquals(0, byName.getValue("nas").exit)
+        val skippedPi = byName.getValue("pi")
+        assertTrue("pi was skipped when its auto refresh went off mid-run", skippedPi.skipped)
+        assertEquals(application.getString(R.string.check_skipped_auto_refresh_off), skippedPi.note)
+        assertTrue(
+            "no command was sent to pi",
+            transport.commands.none { it.first.host == PI && it.second == "uptime" },
+        )
+
+        // Unchanged (auto refresh back on), the same two-host run reaches every host.
+        repository.updateServer(pi.copy(autoRefresh = true))
+        transport.commands.clear()
+        val (controlGrant, controlHash) = grant(script("uptime"), listOf(nasId, piId))
+        val control = runner(transport).run(controlGrant, controlHash)
+        assertTrue(control.hosts.all { it.exit == 0 })
+        assertEquals(2, transport.commands.count { it.second == "uptime" })
+    }
+
+    /**
+     * The host deleted mid-run variant: fresh existence recheck skips it at the post-probe
+     * point, saying so, and nothing is sent. Unchanged, the same run reaches the host.
+     */
+    @Test
+    fun deletingAHostMidRunSkipsItWithoutSendingItsCommand() = withLab { transport ->
+        transport.heldOsProbes[PI] = CompletableDeferred()
+        val (grant, hash) = grant(script("uptime"), listOf(nasId, piId))
+
+        val running = async { runner(transport).run(grant, hash) }
+        withTimeout(15_000) {
+            while (transport.commands.none { it.first.host == NAS && it.second == "uptime" }) delay(20)
+        }
+        delay(300)
+        repository.deleteServer(repository.getServerById(piId)!!)
+        transport.heldOsProbes.values.forEach { it.complete(Unit) }
+        val result = withTimeout(15_000) { running.await() }
+
+        val byName = result.hosts.associateBy { it.name }
+        assertEquals(0, byName.getValue("nas").exit)
+        val skippedPi = byName.getValue("pi")
+        assertTrue("pi was skipped when it was deleted mid-run", skippedPi.skipped)
+        assertEquals(application.getString(R.string.unattended_host_deleted_mid_run), skippedPi.note)
+        assertTrue(
+            "no command was sent to the deleted pi",
+            transport.commands.none { it.first.host == PI && it.second == "uptime" },
+        )
+
+        // Unchanged, the same run reaches pi (restored under its id for the lab cleanup).
+        repository.insertServer(ServerEntity(id = piId, name = "pi", host = PI, username = "fixture"))
+        transport.commands.clear()
+        val (controlGrant, controlHash) = grant(script("uptime"), listOf(nasId, piId))
+        val control = runner(transport).run(controlGrant, controlHash)
+        assertTrue(control.hosts.all { it.exit == 0 })
+        assertEquals(2, transport.commands.count { it.second == "uptime" })
+    }
+
     private companion object {
         const val NAS = "10.0.0.10"
         const val PI = "10.0.0.11"

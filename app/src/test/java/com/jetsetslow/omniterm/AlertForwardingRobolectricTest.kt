@@ -384,6 +384,217 @@ class AlertForwardingRobolectricTest {
         }
     }
 
+    /**
+     * A delivery queued behind an in-flight one is PERSISTED in the bounded queue before it
+     * waits its turn: killing the process while the first delivery sits in its retry wait
+     * resumes BOTH deliveries on the next start, in order, and clears the queue.
+     */
+    @Test
+    fun aDeliveryQueuedBehindAStalledOneIsPersistedAndResumedAfterDeath() = runBlocking {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val firstHeld = java.util.concurrent.CountDownLatch(1)
+        val succeed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val arrivals = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val hook = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        hook.createContext("/hook") { ex ->
+            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            arrivals += body
+            if (arrivals.size == 1) {
+                firstHeld.countDown()
+                gate.await(10, TimeUnit.SECONDS)
+            }
+            ex.sendResponseHeaders(if (succeed.get()) 204 else 500, -1)
+            ex.close()
+        }
+        hook.start()
+        val url = "http://127.0.0.1:${hook.address.port}/hook"
+        main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        val firstStore = ViewModelStore()
+        val secondStore = ViewModelStore()
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repository = AppRepository(db)
+            val hostId = repository.insertServer(ServerEntity(name = "Lab", host = "lab.invalid", username = "fixture")).toInt()
+            val model = withContext(main) { AppViewModel(application, SwitchableHost()) }
+            firstStore.put("first", model)
+            withContext(main) {
+                model.saveAlertForwarding(AlertForwarding.Config(AlertForwarding.KIND_WEBHOOK, url = url))
+                model.addAlertRule(hostId, HostChecks.HOST_OFFLINE, "/", 0f, "CRITICAL", "0m")
+                model.addAlertRule(hostId, HostChecks.HOST_OFFLINE, "/", 0f, "WARNING", "0m")
+            }
+            withTimeout(20_000) {
+                while (repository.getActiveAlerts().size < 2) {
+                    withContext(main) { model.refreshServer(hostId) }
+                    delay(200)
+                }
+            }
+            assertTrue("the first delivery is held open at the hook", firstHeld.await(5, TimeUnit.SECONDS))
+            // Both events enqueued: the persisted queue holds the in-flight head plus the
+            // queued second delivery, even though only the first POST has started.
+            withTimeout(10_000) {
+                while (true) {
+                    val stored = repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING) ?: ""
+                    if (stored.isBlank()) {
+                        delay(50)
+                        continue
+                    }
+                    val root = org.json.JSONObject(stored)
+                    val queued = root.optJSONArray("queue")?.length() ?: 0
+                    if (queued == 1 && root.optInt("dropped", -1) == 0) break
+                    delay(50)
+                }
+            }
+            assertEquals("only the first delivery in flight", 1, arrivals.size)
+
+            // Let the first send fail (500), so it persists its retry and waits — the
+            // second delivery still queued behind it — then kill the process there.
+            fun storedEntries(stored: String?): List<org.json.JSONObject> {
+                if (stored.isNullOrBlank()) return emptyList()
+                val root = org.json.JSONObject(stored)
+                val queue = root.optJSONArray("queue")
+                return listOf(root) + (0 until (queue?.length() ?: 0)).map { queue!!.getJSONObject(it) }
+            }
+            gate.countDown()
+            withTimeout(10_000) {
+                while (storedEntries(repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING)).none { it.optInt("attempts", -1) == 1 }) delay(50)
+            }
+            clearViewModelsAndAwaitTerminalJobs(firstStore, main)
+            assertEquals(1, arrivals.size)
+
+            // Next start, target healthy and the failed entry's retry due now (wherever it
+            // sits in the queue): both deliveries land.
+            succeed.set(true)
+            val stored = repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING)
+            assertNotNull(stored)
+            val root = org.json.JSONObject(stored!!)
+            (listOf(root) + (0 until (root.optJSONArray("queue")?.length() ?: 0)).map { root.optJSONArray("queue")!!.getJSONObject(it) })
+                .first { it.optInt("attempts", -1) == 1 }
+                .put("nextAt", System.currentTimeMillis())
+            repository.insertSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING, root.toString())
+
+            val second = withContext(main) { AppViewModel(application, SwitchableHost()) }
+            secondStore.put("second", second)
+            withTimeout(20_000) { while (arrivals.size < 3) delay(50) }
+            val resumedBodies = arrivals.drop(1)
+            assertTrue(
+                "both the in-flight alert and the queued one resumed: $resumedBodies",
+                resumedBodies.any { """"severity":"CRITICAL""" in it } && resumedBodies.any { """"severity":"WARNING""" in it },
+            )
+            withTimeout(10_000) {
+                while ((repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING) ?: "") != "") delay(50)
+            }
+        } finally {
+            gate.countDown()
+            hook.stop(0)
+            try {
+                clearViewModelsAndAwaitTerminalJobs(secondStore, main)
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
+     * Retarget during the resume wait: a delivery a dead process left mid-retry, resumed
+     * with its retry still in the future, rebuilds its first send from the CURRENT
+     * settings after the wait — so a retarget landing during that wait, not the target it
+     * was bound for at resume start, receives the resumed send. Live and resumed alike.
+     */
+    @Test
+    fun aRetargetDuringTheResumeWaitReceivesTheFirstResumedSend() = runBlocking {
+        val hits1 = java.util.concurrent.atomic.AtomicInteger(0)
+        val hits2 = java.util.concurrent.atomic.AtomicInteger(0)
+        fun hook(hits: java.util.concurrent.atomic.AtomicInteger, status: Int) =
+            HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
+                createContext("/hook") { ex ->
+                    hits.incrementAndGet()
+                    posts.add(ex.requestBody.readBytes().toString(Charsets.UTF_8))
+                    ex.sendResponseHeaders(status, -1)
+                    ex.close()
+                }
+                start()
+            }
+        val hook1 = hook(hits1, 500)
+        val hook2 = hook(hits2, 204)
+        val url1 = "http://127.0.0.1:${hook1.address.port}/hook"
+        val url2 = "http://127.0.0.1:${hook2.address.port}/hook"
+        main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        val firstStore = ViewModelStore()
+        val secondStore = ViewModelStore()
+        try {
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repository = AppRepository(db)
+            val hostId = repository.insertServer(ServerEntity(name = "Lab", host = "lab.invalid", username = "fixture")).toInt()
+            val host = SwitchableHost()
+            val first = withContext(main) { AppViewModel(application, host) }
+            firstStore.put("first", first)
+            withContext(main) {
+                first.saveAlertForwarding(AlertForwarding.Config(AlertForwarding.KIND_WEBHOOK, url = url1))
+                first.addAlertRule(hostId, HostChecks.HOST_OFFLINE, "/", 0f, "CRITICAL", "0m")
+            }
+            withTimeout(20_000) {
+                while (repository.getSetting(AlertForwarding.SETTING_URL) != url1) delay(50)
+            }
+            withTimeout(20_000) {
+                while (repository.getActiveAlerts().isEmpty()) {
+                    withContext(main) { first.refreshServer(hostId) }
+                    delay(200)
+                }
+            }
+            withTimeout(10_000) { while (hits1.get() < 1) delay(50) }
+            withTimeout(4_000) {
+                while (true) {
+                    val stored = repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING)
+                    if (stored != null && org.json.JSONObject(stored).optInt("attempts", -1) == 1) break
+                    delay(50)
+                }
+            }
+            clearViewModelsAndAwaitTerminalJobs(firstStore, main)
+            assertEquals(1, hits1.get())
+
+            // Resume with the retry due in ~2.5s, and retarget in the database DURING the
+            // resumed wait (no collector advancing a cached config first).
+            val stored = repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING)
+            assertNotNull(stored)
+            val due = org.json.JSONObject(stored!!).put("nextAt", System.currentTimeMillis() + 2_500L).toString()
+            repository.insertSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING, due)
+
+            val second = withContext(main) { AppViewModel(application, host) }
+            secondStore.put("second", second)
+            delay(400)
+            repository.insertSetting(AlertForwarding.SETTING_URL, url2)
+
+            withTimeout(20_000) { while (hits2.get() < 1) delay(50) }
+            assertEquals("the original target gets no resumed send", 1, hits1.get())
+            assertNotNull(posts.poll(5, TimeUnit.SECONDS))
+            val resumed = posts.poll(5, TimeUnit.SECONDS)
+            assertNotNull("the resumed delivery arrived at the new target", resumed)
+            assertTrue(resumed!!, resumed.contains(""""event":"triggered""""))
+            waitWhileOnMain(main) { second.alertForwardStatus?.second?.ok != true }
+            assertEquals(
+                "the pending queue is cleared once the resumed delivery lands on the new target",
+                "",
+                repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING) ?: "",
+            )
+        } finally {
+            hook1.stop(0)
+            hook2.stop(0)
+            try {
+                clearViewModelsAndAwaitTerminalJobs(secondStore, main)
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
     private lateinit var main: ExecutorCoroutineDispatcher
     private lateinit var hookUrl: String
     private val posts = LinkedBlockingQueue<String>()

@@ -314,6 +314,47 @@ class AlertRunbookRobolectricTest {
         )
     }
 
+    /**
+     * A scheduling failure whose stamp-removal write also fails must not resurrect its
+     * cooldown through the next start's loadPersisted clear-replace: with scheduling fixed,
+     * the very next start runs (STARTED, not COOLDOWN), and only then does its fresh stamp
+     * cool the pair down.
+     */
+    @Test
+    fun aFailedStampRemovalIsNotResurrectedByTheNextLoad() = withLab { _ ->
+        val elapsed = 1_000_000L
+        AlertRunbooks.scheduleAttempt = { _, _, _, _ -> false }
+        var writes = 0
+        AlertRunbooks.cooldownWriter = { repo, value ->
+            writes++
+            // The first persist (the start being recorded) lands; the removal after the
+            // scheduling failure does not.
+            if (writes == 2) throw IllegalStateException("disk full")
+            repo.insertSetting(AlertRunbooks.COOLDOWN_SETTING, value)
+        }
+        assertEquals(
+            AlertRunbooks.StartResult.FAILED,
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = elapsed, bootCount = 5),
+        )
+        assertTrue(
+            "the failed removal left the stamp stored",
+            !repository.getSetting(AlertRunbooks.COOLDOWN_SETTING).isNullOrBlank(),
+        )
+
+        AlertRunbooks.scheduleAttempt = { _, _, _, _ -> true }
+        AlertRunbooks.cooldownWriter = { repo, value -> repo.insertSetting(AlertRunbooks.COOLDOWN_SETTING, value) }
+        assertEquals(
+            "the removed stamp does not resurrect through the next load",
+            AlertRunbooks.StartResult.STARTED,
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = elapsed + 60_000L, bootCount = 5),
+        )
+        assertEquals(
+            "and the fresh start's own stamp cools the pair down again",
+            AlertRunbooks.StartResult.COOLDOWN,
+            AlertRunbooks.start(application, repository, 7, nasId, elapsedNowMs = elapsed + 120_000L, bootCount = 5),
+        )
+    }
+
     private suspend fun script(command: String): QuickScriptEntity {
         repository.insertScript(QuickScriptEntity(emoji = "", name = SCRIPT_NAME, command = command, color = "cyan"))
         return repository.getAllScripts().last { it.name == SCRIPT_NAME }

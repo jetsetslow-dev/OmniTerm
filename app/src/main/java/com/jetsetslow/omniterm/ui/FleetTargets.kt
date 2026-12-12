@@ -177,22 +177,35 @@ internal object BackupFleetSchedules {
         return arr
     }
 
-    /**
-     * The schedules in [arr], paused, on this phone's scripts ([scriptId]) and hosts ([hostIdMap]).
-     * One whose script or hosts are not here is left out, and so is one named like one in
-     * [keepNames]: the phone's own schedule of that name wins.
-     */
     fun restore(
         arr: org.json.JSONArray?,
         scriptId: (org.json.JSONObject?) -> Int?,
         hostIdMap: Map<Int, Int>,
         keepNames: Collection<String>,
-    ): List<FleetScheduleEntity> {
+    ): List<FleetScheduleEntity> = restoreWithOmitted(arr, scriptId, hostIdMap, keepNames).first
+
+    /**
+     * [restore], plus the names of the schedules left out because their script bound to
+     * nothing here: a schedule silently missing from the restore reads as "backed up, gone
+     * missing" to its owner, so the caller names them in its report.
+     */
+    fun restoreWithOmitted(
+        arr: org.json.JSONArray?,
+        scriptId: (org.json.JSONObject?) -> Int?,
+        hostIdMap: Map<Int, Int>,
+        keepNames: Collection<String>,
+    ): Pair<List<FleetScheduleEntity>, List<String>> {
         val taken = keepNames.mapTo(mutableSetOf()) { it.trim().lowercase() }
         val out = mutableListOf<FleetScheduleEntity>()
+        val omittedForScript = mutableListOf<String>()
         for (i in 0 until (arr?.length() ?: 0)) {
             val o = arr?.optJSONObject(i) ?: continue
-            val script = scriptId(o.optJSONObject("script")) ?: continue
+            val script = scriptId(o.optJSONObject("script"))
+            if (script == null) {
+                val omittedName = o.optString("name", "").trim().take(FleetTargets.MAX_NAME)
+                if (omittedName.isNotEmpty()) omittedForScript += omittedName
+                continue
+            }
             val picks = BackupFleetTargets.targetsFrom(o, hostIdMap)?.toSet("") ?: continue
             val name = BackupFleetTargets.freeName(o, taken) ?: continue
             out += FleetScheduleEntity(
@@ -208,6 +221,6 @@ internal object BackupFleetSchedules {
                 createdAt = o.optLong("createdAt", 0L).takeIf { it > 0 } ?: System.currentTimeMillis(),
             )
         }
-        return out
+        return out to omittedForScript
     }
 }

@@ -147,6 +147,12 @@ class McpService : Service() {
 
     /** Whether the last bind failed (port in use); the retry loop below keeps trying. */
     @Volatile private var listenFailed = false
+
+    /**
+     * Set first in [onDestroy]: a bind still completing cannot publish a running state (or
+     * leave a live server registered) after the service is gone.
+     */
+    @Volatile private var destroyed = false
     @Volatile private var lastRefusedRecord = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -214,6 +220,10 @@ class McpService : Service() {
                 delay(backoffMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(LISTEN_RETRY_MAX_MS)
                 if (!config.enabled) break
+                // Rechecked after the wait, not only at the loop top: a settings change during
+                // the backoff may already have bound successfully (the collector clears
+                // listenFailed), and listening again would close that healthy server.
+                if (!listenFailed) break
                 listenFailed = !listen(config)
             }
         }
@@ -233,13 +243,18 @@ class McpService : Service() {
      * [McpHttpServer.start] for callers that reuse one server.
      */
     private suspend fun listen(next: McpConfig): Boolean = listenMutex.withLock {
+        if (destroyed) return@withLock false
         server?.let { previous ->
             previous.close()
             synchronized(liveServers) { liveServers.remove(previous) }
         }
         server = null
         val fresh = McpHttpServer(
-            tokenHash = { config.tokenHash },
+            // Fresh from the database for every request (AppMcpBackend re-reads the settings
+            // table), not this service's cached config: a token rotated or revoked in the
+            // database must refuse at dispatch — reads included — before the settings
+            // collector happens to advance the cache.
+            tokenHash = { backend.currentTokenHash() },
             handler = { body, headers -> handler.handle(body, headers) },
             onRefused = ::recordRefused,
             onError = { Log.w(TAG, "An MCP request failed inside OmniTerm", it) },
@@ -248,6 +263,13 @@ class McpService : Service() {
         server = fresh
         try {
             val port = fresh.start(next.port)
+            if (destroyed) {
+                // Destroyed while this bind was completing: nothing live, nothing published.
+                runCatching { fresh.close() }
+                synchronized(liveServers) { liveServers.remove(fresh) }
+                if (server === fresh) server = null
+                return@withLock false
+            }
             publish(_state.value.copy(running = true, port = port, problem = null))
             true
         } catch (e: CancellationException) {
@@ -349,6 +371,9 @@ class McpService : Service() {
     private val backend by lazy { AppMcpBackend(applicationContext, repository, transport) { config } }
 
     private fun publish(next: McpServerState) {
+        // Never resurrect a state after destroy: a bind or tunnel result landing late must
+        // not bring the shared state (or its notification) back to life.
+        if (destroyed) return
         _state.value = next
         if (next.running || next.problem != null) {
             runCatching { getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification(next)) }
@@ -397,16 +422,20 @@ class McpService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         McpApprovals.denyAll()
         listenRetryJob?.cancel()
         listenRetryJob = null
+        // The scope goes first, so a bind still completing is cancelled (and [listen]'s
+        // destroyed check keeps it from publishing) before the servers are closed; the
+        // close below still runs in full, so no accepted connection outlives the service.
+        scope.cancel()
         synchronized(liveServers) {
             liveServers.forEach { runCatching { it.close() } }
             liveServers.clear()
         }
         server = null
         SshTunnelManager.stop(TUNNEL_ID)
-        scope.cancel()
         _state.value = McpServerState()
         super.onDestroy()
     }
