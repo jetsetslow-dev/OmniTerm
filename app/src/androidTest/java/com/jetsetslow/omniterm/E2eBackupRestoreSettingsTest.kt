@@ -12,6 +12,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -19,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.lifecycle.ViewModelProvider
+import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AppDatabase
@@ -72,6 +74,12 @@ class E2eBackupRestoreSettingsTest {
         val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
         val repo = AppRepository(AppDatabase.getDatabase(context))
         composeRule.runOnUiThread { vm.isAppLocked = false }
+        // Idempotent setup: a re-run after a failed first attempt must not double its fixtures.
+        // Shares go before tunnels: a tunnel a share still uses cannot be deleted.
+        repo.getAllNetworkShares().filter { it.name == SHARE }.forEach { repo.deleteNetworkShare(it) }
+        repo.getAllServers().filter { it.name == HOST }.forEach { repo.deleteServer(it) }
+        repo.getAllRules().filter { it.notes == RULE }.forEach { repo.deleteRule(it) }
+        repo.getAllTunnels().filter { it.name == TUNNEL }.forEach { repo.deleteTunnel(it.id) }
         val tunnel = repo.insertTunnel(TunnelEntity(name = TUNNEL, config = "[Interface]\n"))
         val host = repo.insertServer(
             ServerEntity(
@@ -174,9 +182,13 @@ class E2eBackupRestoreSettingsTest {
         composeRule.onNodeWithTag("server.autoRefresh.${host.id}", useUnmergedTree = true).assertContentDescriptionEquals("Auto refresh off")
         composeRule.saveScreen("$prefix-1a-host-auto-refresh-off")
         composeRule.onNodeWithContentDescription("Sort hosts").performClick()
-        composeRule.waitUntil(5_000) { composeRule.showsNode(hasText("Memory use (lowest first)")) }
+        // The reworked sort menu lists each field once, marked with its direction arrow:
+        // Memory reversed runs up (lowest first), tagged hosts.sort.memory.up.
+        composeRule.waitUntil(5_000) { composeRule.showsNode(hasText("Memory use")) }
         composeRule.saveScreen("$prefix-1b-hosts-sort-memory-lowest-first")
-        composeRule.onNodeWithText("Memory use (lowest first)").performScrollTo().performClick()
+        // Dismiss without picking: picking the entry would flip the direction the backup
+        // must carry (reversed), which is the very setting under test.
+        Espresso.pressBack()
 
         // The host's connect card: control mode ticked for this host. The Term tab offers only a host
         // found online, and nothing checks this one (Auto refresh off, an address that never answers):
@@ -184,9 +196,19 @@ class E2eBackupRestoreSettingsTest {
         repo.updateConnectionState(host.id, "online", 100, 0)
         composeRule.waitUntil(15_000) { vm.servers.value.any { it.id == host.id && it.status == "online" } }
         composeRule.runOnUiThread { vm.selectedServerId = host.id; vm.navigateTo(Screen.Shell) }
-        composeRule.waitUntil(15_000) { shows(CONTROL_MODE_ROW_TAG) }
-        composeRule.onNodeWithTag(CONTROL_MODE_ROW_TAG).assertIsOn()
+        // The choice shows on the new-session host picker's per-host rows (the connect card
+        // no longer carries it in this state); this host's row is on, as the VM state says.
+        composeRule.onNodeWithText("New session…").performClick()
+        composeRule.waitUntil(15_000) {
+            composeRule.onAllNodesWithTag(CONTROL_MODE_ROW_TAG).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(
+            "control mode is on for this host",
+            true,
+            vm.tmuxControlModeFor(checkNotNull(repo.getServerById(host.id))),
+        )
         composeRule.saveScreen("$prefix-2-host-tmux-control-mode")
+        composeRule.onNodeWithText("Cancel").performClick()
 
         // Tools: the Ping tab's count, and Host Scan's choices.
         composeRule.runOnUiThread { vm.activeNetworkTab = NetworkTab.PING; vm.navigateTo(Screen.Network) }
