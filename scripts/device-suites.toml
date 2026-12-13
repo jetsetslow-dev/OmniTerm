@@ -537,7 +537,7 @@ seconds = 60
 
 [suite.network-tools]
 run = "E2eNetworkToolsTest"
-args = ["omniterm_e2e_network=yes", "host"]
+args = ["omniterm_e2e_network=yes", "host", "network_host", "user", "pass"]
 fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 60
