@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -133,7 +134,12 @@ class E2eMarkdownPreviewTest {
             composeRule.waitUntil(5_000) { composeRule.activity.hasWindowFocus() }
             // A javascript: link is plain text: no question, nothing opens.
             scrollTo(hasText("run this"))
-            composeRule.onNodeWithText("run this").performClick()
+            // Touch the measured centre explicitly: this node is plain text (no OnClick), and
+            // performClick's fallback touch does not land there in this Compose version — it
+            // activated the https link above instead (verified: the question that appeared
+            // showed the https address, while the explicit-centre touch opens nothing).
+            val runThisCenter = composeRule.onNodeWithText("run this").fetchSemanticsNode().boundsInRoot.center
+            composeRule.onNodeWithText("run this").performTouchInput { click(runThisCenter) }
             composeRule.waitForIdle()
             assertFalse(questionShown())
 
