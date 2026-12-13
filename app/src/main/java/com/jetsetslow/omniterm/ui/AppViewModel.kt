@@ -5103,7 +5103,12 @@ class AppViewModel @JvmOverloads constructor(
 
     init {
         resumeMcpServer()
-        resumeForwardPending()
+        // Deferred to a queued Main task (pre-push repeat flake): this ViewModel is always
+        // constructed on Main, so the task runs only after the constructor — and every
+        // property initializer below this block, forwardDeliveryMutex included — has
+        // completed. Launching the IO resume directly here let it race construction and
+        // reach deliverForwarding before the delivery mutex existed.
+        safeScope.launch { resumeForwardPending() }
         loadPingCounts()
         TunnelManager.attach(repository)
         TunnelManager.follow(application)
