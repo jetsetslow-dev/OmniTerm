@@ -4,6 +4,8 @@ import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -59,8 +61,10 @@ class McpHttpServerTest {
 
     /**
      * A server whose handler waits on [approval] like a pending user approval, then counts the
-     * execution. [fire] sends one authorised request on a thread (the reply blocks until the
-     * handler returns) and returns that thread.
+     * execution. [started] fires as the handler enters, before it waits; [holdBeforeAwait], when
+     * given, holds it there so a test can land the answer before the wait begins. [fire] sends
+     * one authorised request on a thread (the reply blocks until the handler returns) and
+     * returns that thread.
      */
     private class PendingApproval(
         tokenHash: suspend () -> String?,
@@ -68,11 +72,17 @@ class McpHttpServerTest {
         val started: CountDownLatch = CountDownLatch(1),
         val cancelled: AtomicBoolean = AtomicBoolean(false),
         val executed: AtomicInteger = AtomicInteger(0),
+        val holdBeforeAwait: CountDownLatch? = null,
     ) {
         val server = McpHttpServer(tokenHash = tokenHash, handler = { _, _ ->
             started.countDown()
+            holdBeforeAwait?.await()
             try {
                 approval.await()
+                // McpApprovals.ask's recheck: a deferred completed before this wait begins
+                // returns at once without rechecking a cancelled job, so recheck before
+                // anything executes on the back of the answer.
+                currentCoroutineContext().ensureActive()
             } catch (e: CancellationException) {
                 cancelled.set(true)
                 throw e
@@ -111,6 +121,28 @@ class McpHttpServerTest {
             assertThat(pending.cancelled.get()).isTrue()
             assertThat(pending.executed.get()).isEqualTo(0)
         } finally {
+            pending.server.close()
+        }
+    }
+
+    @Test
+    fun closeCancelsAnApprovalAnsweredBeforeTheHandlerWaits() {
+        // The ordering the test above only meets when the scheduler cooperates, pinned: the
+        // handler is held before its wait while close() cancels its job and the answer lands.
+        // A bare await() of that completed deferred would return straight into execution.
+        val hold = CountDownLatch(1)
+        val pending = PendingApproval({ hash }, holdBeforeAwait = hold)
+        try {
+            val caller = pending.fire(token)
+            assertThat(pending.started.await(5, TimeUnit.SECONDS)).isTrue()
+            pending.server.close()
+            pending.approval.complete(Unit)
+            hold.countDown()
+            caller.join(5_000)
+            assertThat(pending.cancelled.get()).isTrue()
+            assertThat(pending.executed.get()).isEqualTo(0)
+        } finally {
+            hold.countDown()
             pending.server.close()
         }
     }

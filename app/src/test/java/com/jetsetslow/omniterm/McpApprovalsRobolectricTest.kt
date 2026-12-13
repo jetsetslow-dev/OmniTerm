@@ -17,7 +17,9 @@ import com.jetsetslow.omniterm.data.mcp.McpToolError
 import com.jetsetslow.omniterm.data.mcp.McpToolResult
 import com.jetsetslow.omniterm.data.mcp.McpTools
 import com.jetsetslow.omniterm.mcp.McpApprovals
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -106,6 +108,27 @@ class McpApprovalsRobolectricTest {
         assertWithMessage("the late answer leaves the new waiter waiting").that(McpApprovals.pending.value.map { it.id }).containsExactly(nextId)
         McpApprovals.denyAll()
         assertThat(next.answered()).isFalse()
+        Unit
+    }
+
+    @Test
+    fun aWaiterCancelledWhileWaitingIsNotApprovedByALateAnswer() = runBlocking {
+        // The server closing cancels the call awaiting approval: answering it afterwards
+        // must not approve anything (the waiter is cancelled, never handed the answer).
+        val asking = async { McpApprovals.ask(app, request(), LONG_TIMEOUT_MS) }
+        awaitPending(1)
+        val id = McpApprovals.pending.value.single().id
+        asking.cancel()
+        McpApprovals.answer(id, approved = true)
+        val failure = try {
+            withTimeout(5_000) { asking.await() }
+            null
+        } catch (e: CancellationException) {
+            e
+        }
+        assertThat(failure).isInstanceOf(CancellationException::class.java)
+        assertThat(failure).isNotInstanceOf(TimeoutCancellationException::class.java)
+        assertThat(McpApprovals.pending.value).isEmpty()
         Unit
     }
 

@@ -13,6 +13,8 @@ import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.data.mcp.McpApprovalRequest
 import com.jetsetslow.omniterm.data.mcp.McpSettings
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -43,12 +45,17 @@ object McpApprovals {
         val pending = Pending(ids.getAndIncrement(), request, CompletableDeferred())
         _pending.update { it + pending }
         notify(context.applicationContext, pending)
-        return try {
+        val approved = try {
             withTimeoutOrNull(timeoutMs) { pending.answer.await() } ?: false
         } finally {
             _pending.update { list -> list.filterNot { it.id == pending.id } }
             context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_BASE + pending.id % 1_000)
         }
+        // An answer completed before this waiter reached await() comes straight back even when
+        // the caller's job is already cancelled (the server closed): that fast path never
+        // rechecks cancellation, so an approval answered after close must be rechecked here.
+        if (approved) currentCoroutineContext().ensureActive()
+        return approved
     }
 
     /** The user's answer to request [id]; approving is the caller's to gate behind the lock. */
