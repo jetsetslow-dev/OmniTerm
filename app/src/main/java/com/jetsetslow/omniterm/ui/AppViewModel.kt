@@ -9654,6 +9654,13 @@ class AppViewModel @JvmOverloads constructor(
                 runbookAuto = runbookAuto && runbookScriptId != null,
                 runbookNotify = RunNotify.of(runbookNotify),
             )
+            // Host checks share one due time per host: clear it BEFORE inserting (lean-gate
+            // probe-count race). Clearing after the insert let a poll that slipped between
+            // the insert committing and this clear set its due time and then have it wiped,
+            // probing twice inside one interval. Clearing first is harmless if the insert
+            // then fails (the next poll re-probes, finds no new rule, and the rules-empty
+            // branch restores the due time).
+            if (HostChecks.isHostCheck(metricName)) hostChecksDueAt.clear()
             repository.insertRule(rule)
             if (EndpointChecks.isEndpointMetric(metricName)) {
                 // Check it now rather than at the next poll, so the rule list shows a result.
@@ -9661,7 +9668,6 @@ class AppViewModel @JvmOverloads constructor(
             } else if (DeviceChecks.isDeviceCheck(metricName)) {
                 checkDeviceNow(serverId)
             } else if (HostChecks.isHostCheck(metricName)) {
-                hostChecksDueAt.clear()
                 evaluateCachedAlertTargets(serverId)
             } else {
                 // Start the sustained window from the current observed value when available. Without
