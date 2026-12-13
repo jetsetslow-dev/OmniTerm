@@ -279,7 +279,7 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
 
 @Composable
 fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, allHosts: List<ServerEntity> = srvList) {
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "fleet.broadcast")
     ConfirmHost(confirm)
     val quickScripts by viewModel.quickScripts.collectAsStateWithLifecycle()
     // The push dialog (+ its frozen target snapshot), the run-history dialog and the

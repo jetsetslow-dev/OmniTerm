@@ -333,10 +333,11 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     // (viewModel.pendingStackDown & friends): rotation keeps them, and a host switch
     // mid-dialog confirms against the captured host, whose guard then refuses.
     var editBuilderError by remember { mutableStateOf<String?>(null) }
+    val hostChangedMessage = stringResource(R.string.action_skipped_host_changed)
     val copyToClipboard = rememberClipboardCopy()
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "infra.stacks")
     ConfirmHost(confirm)
-    val containerConfirm = rememberConfirm()
+    val containerConfirm = rememberVmConfirm(viewModel, "infra.containers")
     ContainerActionConfirmHost(containerConfirm)
     val stacks = remember(containers) {
         containers.groupBy { it.runtime to it.group }.map { (key, list) ->
@@ -399,7 +400,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
     // One action-panel stream (or one deploy) at a time, everywhere on this surface: every
     // streaming button — mutating and read-only alike — disables while either runs, because a
     // second stream would cancel the first (the ViewModel refuses the same tap as a backstop).
-    val streamsBlocked = viewModel.actionStreamRunning || viewModel.composeDeployRunning
+    val streamsBlocked = viewModel.actionStreamRunning || viewModel.composeDeployRunning || viewModel.stackProfilesResolving
     // Resolve the ABSOLUTE path of the exact compose file the stack's labels reported and load it
     // into the visual builder. Shared by live and downed stacks — the file outlives the containers.
     // [expectedServerId] is the card's host captured at the tap: the read runs on it, and if the
@@ -417,7 +418,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
             }
             val yaml = viewModel.readComposeFile(composePath, expectedServerId)
             if (viewModel.selectedServer?.id != expectedServerId) {
-                editBuilderError = "Action skipped: the host changed. Refresh and retry."
+                editBuilderError = hostChangedMessage
                 return
             }
             if (yaml != null && yaml.isNotBlank()) {
@@ -433,7 +434,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                     editBuilderError = null
                     viewModel.activeInfraTab = INFRA_TAB_BUILDER
                 } else {
-                    editBuilderError = "Action skipped: the host changed. Refresh and retry."
+                    editBuilderError = hostChangedMessage
                 }
             } else {
                 editBuilderError = viewModel.composeFileReadError ?: "Could not read compose file: $composePath"
@@ -527,7 +528,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                                 viewModel.dockerStackAction(
                                     stack.name, stack.workingDir, stack.configFiles, action,
                                     runtime = stack.runtime,
-                                    profiles = viewModel.cachedStackProfiles(host, stack.runtime, stack.name, stack.configFiles) ?: emptyList(),
+                                    profiles = viewModel.cachedStackProfiles(host, stack.runtime, stack.name, stack.workingDir, stack.configFiles) ?: emptyList(),
                                     expectedServerId = host,
                                 )
                             },
@@ -547,7 +548,7 @@ private fun StacksView(viewModel: AppViewModel, containers: List<SimContainer>) 
                                         viewModel.dockerStackAction(
                                             stack.name, stack.workingDir, stack.configFiles, action,
                                             runtime = stack.runtime,
-                                            profiles = viewModel.cachedStackProfiles(host, stack.runtime, stack.name, stack.configFiles) ?: emptyList(),
+                                            profiles = viewModel.cachedStackProfiles(host, stack.runtime, stack.name, stack.workingDir, stack.configFiles) ?: emptyList(),
                                             expectedServerId = host,
                                         )
                                     }
@@ -893,8 +894,8 @@ private fun StackServiceCard(
             service = service,
             canCompose = canCompose,
             runtime = stack.runtime,
-            actionsEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
-            streamingEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
+            actionsEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning && !viewModel.stackProfilesResolving,
+            streamingEnabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning && !viewModel.stackProfilesResolving,
             onContainerAction = { container, action ->
                 val verb = action.replaceFirstChar { it.uppercase() }
                 containerConfirm.ask(
@@ -915,7 +916,7 @@ private fun StackServiceCard(
                     service.name,
                     if (follow) "followLogs" else "serviceLogs",
                     runtime = stack.runtime,
-                    profiles = viewModel.cachedStackProfiles(expectedServerId, stack.runtime, stack.name, stack.configFiles) ?: emptyList(),
+                    profiles = viewModel.cachedStackProfiles(expectedServerId, stack.runtime, stack.name, stack.workingDir, stack.configFiles) ?: emptyList(),
                     expectedServerId = expectedServerId,
                 )
             },
@@ -1080,7 +1081,7 @@ private fun PruneListHeader(
 
 @Composable
 private fun ImageList(viewModel: AppViewModel, images: List<SimDockerImage>) {
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "infra.images")
     ConfirmHost(confirm)
 
     // The picks belong to the host shown: see AppViewModel.imageSelection.
@@ -1243,7 +1244,7 @@ private fun ImageUpdateLine(status: ImageUpdates.Status, modifier: Modifier = Mo
 
 @Composable
 private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) {
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "infra.volumes")
     ConfirmHost(confirm)
 
     // The picks belong to the host shown: see AppViewModel.volumeSelection.
@@ -1331,7 +1332,7 @@ private fun VolumeList(viewModel: AppViewModel, volumes: List<SimDockerVolume>) 
 
 @Composable
 private fun NetworkList(viewModel: AppViewModel, networks: List<SimDockerNetwork>) {
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "infra.networks")
     ConfirmHost(confirm)
     // The host this list belongs to, for the expected-host guard on prune/remove below.
     val server = viewModel.selectedServer

@@ -715,6 +715,14 @@ interface AutomationUseDao {
     @Query("UPDATE automation_uses SET outcome = :outcome, detail = :detail, runKey = :runKey WHERE id = :id AND outcome = 'running'")
     suspend fun finishRunningUse(id: Long, outcome: String, detail: String, runKey: String?): Int
 
+    /**
+     * Ends RUNNING uses started before [before] (their process died mid-run, so their finish
+     * never landed): conditional on the row still saying running, like [finishRunningUse].
+     * Returns rows updated.
+     */
+    @Query("UPDATE automation_uses SET outcome = :outcome, detail = :detail WHERE outcome = 'running' AND at < :before")
+    suspend fun finishStaleRunningUses(before: Long, outcome: String, detail: String): Int
+
     /** Keeps [grantId]'s newest [keep] uses. */
     @Query(
         "DELETE FROM automation_uses WHERE grantId = :grantId AND id NOT IN " +

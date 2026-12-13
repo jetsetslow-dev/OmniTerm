@@ -101,7 +101,7 @@ internal fun KubernetesTab(viewModel: AppViewModel, srv: ServerEntity) {
 private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
     val clusters by viewModel.kubeClusters.collectAsStateWithLifecycle()
     val cluster = viewModel.kubeCluster(srv.id)
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "kube.source")
     ConfirmHost(confirm)
     var open by remember { mutableStateOf(false) }
     // The parsed contexts and a parse error live in the view model (memory only — they carry
@@ -489,7 +489,7 @@ private fun KubeActions(content: @Composable () -> Unit) {
 
 @Composable
 private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>, now: Long) {
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "kube.pods")
     ConfirmHost(confirm)
     // While an action stream runs — or a Compose deploy runs anywhere, the same shared
     // gate Containers uses — every button that would start another stream is disabled.
@@ -569,24 +569,16 @@ private fun PodShellButton(enabled: Boolean, containers: List<String>, onOpen: (
     }
 }
 
-/** A Scale dialog's target, with the host and cluster key it was opened under (see DeploymentList). */
-private data class KubeScaleTarget(val deployment: KubeDeployment, val serverId: Int, val kubeKey: String)
-
 @Composable
 private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: List<KubeDeployment>, now: Long) {
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "kube.deployments")
     ConfirmHost(confirm)
     val streaming = viewModel.actionStreamRunning || viewModel.composeDeployRunning
-    // The Scale dialog binds its host and cluster key when it opens: recomposing under a
-    // switched host/cluster must not retarget it (kubeAction refuses if either changed).
-    var scaling by remember { mutableStateOf<KubeScaleTarget?>(null) }
-    scaling?.let { target ->
-        ScaleDialog(target.deployment, streaming = streaming, onDismiss = { scaling = null }) { replicas ->
-            scaling = null
-            viewModel.kubeScale(
-                target.serverId, target.deployment, replicas,
-                expectedServerId = target.serverId, expectedKubeKey = target.kubeKey,
-            )
+    // The Scale dialog is VM-held (pendingKubeScale), bound to its host+cluster key at open:
+    // rotation keeps the dialog and its binding, and kubeAction refuses if either changed.
+    viewModel.pendingKubeScale?.let { target ->
+        ScaleDialog(target.deployment, streaming = streaming, onDismiss = { viewModel.cancelKubeScale() }) { replicas ->
+            viewModel.confirmKubeScale(replicas)
         }
     }
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -624,7 +616,7 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
                         OmniActionButton(stringResource(R.string.logs), onClick = { viewModel.kubeDeploymentLogs(serverId, deployment) }, small = true, enabled = !streaming)
                         OmniActionButton(
                             stringResource(R.string.scale),
-                            onClick = { scaling = KubeScaleTarget(deployment, serverId, viewModel.kubeKey(serverId)) },
+                            onClick = { viewModel.beginKubeScale(deployment, serverId) },
                             containerColor = OmniTheme.status.ok, small = true, enabled = !streaming,
                         )
                         OmniActionButton(
@@ -706,7 +698,7 @@ private fun ServiceList(viewModel: AppViewModel, serverId: Int, services: List<K
 
 @Composable
 private fun NodeList(viewModel: AppViewModel, serverId: Int, nodes: List<KubeNode>, now: Long) {
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "kube.nodes")
     ConfirmHost(confirm)
     val streaming = viewModel.actionStreamRunning || viewModel.composeDeployRunning
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {

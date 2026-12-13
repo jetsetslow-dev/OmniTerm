@@ -43,6 +43,14 @@ internal class CoalescedOutputBuffer(
         dirty = true
     }
 
+    /** Drops trailing whitespace (the outcome line is appended after a blank line). */
+    @Synchronized
+    fun trimEnd() {
+        while (builder.isNotEmpty() && builder[builder.length - 1].isWhitespace()) {
+            builder.deleteCharAt(builder.length - 1)
+        }
+    }
+
     /**
      * The buffered text to publish now, or null when nothing arrived since the last publish.
      * Trims to the last [maxChars] here, at publish, rather than on every chunk.

@@ -422,7 +422,9 @@ class ContainerHostScopeRobolectricTest {
         withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
         waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
         assertTrue(transport.streamed.single().second, transport.streamed.single().second.contains("--profile 'debug'"))
-        assertEquals("profiles asked of the host once, then cached", 1, transport.profileExecs.get())
+        // The first verb's completion reloads the container lists, which invalidates the
+        // reload-scoped cache: the second verb re-resolves rather than trusting it.
+        assertEquals("re-resolved after the reload between verbs", 2, transport.profileExecs.get())
     }
 
     /**
@@ -667,6 +669,242 @@ class ContainerHostScopeRobolectricTest {
         )
     }
 
+    /**
+     * N1: an address/identity move (host, port, or username) invalidates everything loaded
+     * for the old identity — container lists, downed stacks, the compose draft, and the
+     * host-keyed Kubernetes state. A name-only edit keeps all of it.
+     */
+    @Test
+    fun anAddressOrIdentityMoveClearsTheOldHostsStateButARenameDoesNot() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+        transport.volumes = "docker\tdata\tlocal\t/var/lib/docker/volumes/data\t1.2GB\t0"
+
+        suspend fun seed() {
+            repository.upsertStacks(
+                listOf(StackRegistryEntity(serverId = a, runtime = "docker", project = "gone", workingDir = "/srv/gone", configFiles = "docker-compose.yml", lastSeenAt = 1L)),
+            )
+            withContext(main) { model.loadDocker() }
+            waitWhileOnMain(main, 10_000) { model.dockerLoading || model.dockerContainers.isEmpty() || model.downedStacks.none { it.project == "gone" } }
+            withContext(main) {
+                model.kubeSnapshots[model.kubeKey(a)] = KubeSnapshot(
+                    setup = KubeSetup(kubectl = "", kubeconfig = null, contexts = emptyList(), currentContext = null, defaultNamespace = null),
+                    context = null,
+                )
+                model.kubeScopes[model.kubeKey(a)] = AppViewModel.KubeScope(namespace = "shop")
+                model.kubeErrors[model.kubeKey(a)] = "boom"
+                model.beginComposeDraft(ComposeStackDraft(projectName = "web"))
+            }
+        }
+
+        suspend fun assertSeeded() {
+            assertTrue("containers seeded", withContext(main) { model.dockerContainers.isNotEmpty() })
+            assertTrue("volumes seeded", withContext(main) { model.dockerVolumes.isNotEmpty() })
+            assertTrue("downed seeded", withContext(main) { model.downedStacks.any { it.project == "gone" } })
+            assertEquals(a, withContext(main) { model.activeComposeServerId })
+            assertTrue("kube snapshot seeded", withContext(main) { model.kubeSnapshots[model.kubeKey(a)] != null })
+        }
+
+        suspend fun assertCleared() {
+            assertTrue("containers cleared", withContext(main) { model.dockerContainers.isEmpty() })
+            assertTrue("volumes cleared", withContext(main) { model.dockerVolumes.isEmpty() })
+            assertTrue("downed cleared", withContext(main) { model.downedStacks.isEmpty() })
+            assertEquals("draft gone", null, withContext(main) { model.activeComposeServerId })
+            assertEquals("kube snapshot gone", null, withContext(main) { model.kubeSnapshots[model.kubeKey(a)] })
+            assertEquals("kube scope gone", null, withContext(main) { model.kubeScopes[model.kubeKey(a)] })
+            assertEquals("kube error gone", null, withContext(main) { model.kubeErrors[model.kubeKey(a)] })
+        }
+
+        suspend fun move(mutate: (ServerEntity) -> ServerEntity): String? {
+            val saved = CompletableDeferred<String?>()
+            val server = checkNotNull(repository.getServerById(a))
+            withContext(main) { model.updateServer(mutate(server)) { saved.complete(it) } }
+            assertEquals(null, withTimeout(10_000) { saved.await() })
+            return withContext(main) { model.consumeHostEditNotice() }
+        }
+
+        seed()
+        assertSeeded()
+        val hostNotice = move { it.copy(host = "moved.invalid", port = 2200, name = "Moved host fixture") }
+        assertCleared()
+        assertTrue("notice names old and new address: $hostNotice", hostNotice != null && "moved.invalid" in hostNotice && "2200" in hostNotice)
+
+        seed()
+        assertSeeded()
+        val userNotice = move { it.copy(username = "otheruser", name = "Moved user fixture") }
+        assertCleared()
+        assertTrue("notice names the username change: $userNotice", userNotice != null && "otheruser" in userNotice)
+
+        seed()
+        assertSeeded()
+        move { it.copy(name = "Renamed fixture") }
+        assertSeeded()
+    }
+
+    /** N3: an external compose edit is picked up after a container reload re-resolves profiles. */
+    @Test
+    fun profilesReResolveAfterAReloadWhenTheHostFileChanges() = withHosts { model, transport, a, _ ->
+        transport.profilesOutput = "debug\n"
+        withContext(main) {
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "ps", runtime = "docker", expectedServerId = a)
+        }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+
+        // The file gains a profile on the host; a reload invalidates the cached set.
+        transport.profilesOutput = "debug\ntools\n"
+        transport.streamed.clear()
+        withContext(main) { model.loadDocker() }
+        withContext(main) {
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "logs", runtime = "docker", expectedServerId = a)
+        }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        val cmd = transport.streamed.single().second
+        assertTrue(cmd, cmd.contains("--profile 'debug' --profile 'tools'"))
+        assertEquals("asked again after the reload", 2, transport.profileExecs.get())
+    }
+
+    /**
+     * N5: during the profile-resolution round-trip the resolving flag reads busy (buttons
+     * gate on it), a second tap joins the same resolution, and a deploy attempted in the
+     * window refuses cleanly into its slot instead of slipping between tap and stream.
+     */
+    @Test
+    fun resolutionIsSingleFlightAndABusyWindowForDeploys() = withHosts { model, transport, a, _ ->
+        transport.profilesOutput = "debug\n"
+        transport.profilesGate = CompletableDeferred()
+        withContext(main) {
+            model.beginComposeDraft(ComposeStackDraft(projectName = "web"))
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "ps", runtime = "docker", expectedServerId = a)
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "ps", runtime = "docker", expectedServerId = a)
+        }
+        withTimeout(5_000) { transport.profilesStarted.await() }
+        assertTrue("resolving reads busy", withContext(main) { model.stackProfilesResolving })
+        assertFalse(model.actionStreamRunning)
+
+        val deployed = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            model.deployComposeStack(
+                "/srv/web/docker-compose.yml", "web", "services: {}\n",
+                workingDir = "/srv/web", configFiles = "docker-compose.yml", runtime = "docker", expectedServerId = a,
+            ) { ok, out -> deployed.complete(ok to out) }
+        }
+        val (ok, msg) = withTimeout(5_000) { deployed.await() }
+        assertFalse(msg, ok)
+        assertEquals(
+            false to msg,
+            model.composeDeploySlotFor(a, "/srv/web/docker-compose.yml", "web")?.result,
+        )
+        assertTrue("nothing streamed yet, panel buffer untouched", transport.streamed.isEmpty())
+
+        transport.profilesGate?.complete(Unit)
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        assertEquals("one host resolution for both taps", 1, transport.profileExecs.get())
+        assertFalse(withContext(main) { model.stackProfilesResolving })
+    }
+
+    /**
+     * N9: a second deploy attempt at the same stack records its refusal without disarming
+     * the running slot — the first deploy still owns it and its outcome lands intact.
+     */
+    @Test
+    fun aSecondAttemptAtTheSameStackDoesNotDisarmTheRunningDeploy() = withHosts { model, transport, a, _ ->
+        transport.deployOutput = " Container web-1 Started\nOMNITERM_DEPLOY_OK\n"
+        transport.deployGate = CompletableDeferred()
+        val first = CompletableDeferred<Pair<Boolean, String>>()
+        model.deployWebFixture(a, first)
+        withTimeout(5_000) { while (transport.deployExecs.get() < 1) delay(10) }
+
+        val second = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            model.deployComposeStack(
+                "/srv/web/docker-compose.yml", "web", "services: {}\n",
+                workingDir = "/srv/web", configFiles = "docker-compose.yml", runtime = "docker", expectedServerId = a,
+            ) { ok, out -> second.complete(ok to out) }
+        }
+        val (ok2, _) = withTimeout(5_000) { second.await() }
+        assertFalse(ok2)
+        assertTrue(
+            "the first deploy's slot still runs",
+            checkNotNull(model.composeDeploySlotFor(a, "/srv/web/docker-compose.yml", "web")).running,
+        )
+
+        transport.deployGate?.complete(Unit)
+        val (ok1, msg1) = withTimeout(5_000) { first.await() }
+        assertTrue(msg1, ok1)
+        val slot = checkNotNull(model.composeDeploySlotFor(a, "/srv/web/docker-compose.yml", "web"))
+        assertFalse("slot clears when the owner finishes", slot.running)
+        assertEquals(true to msg1, slot.result)
+    }
+
+    /** N2: deleting the host mid-deploy cancels the tracked deploy; no success is recorded for it. */
+    @Test
+    fun deletingTheHostMidDeployCancelsItWithoutRecordingSuccess() = withHosts { model, transport, a, _ ->
+        transport.deployOutput = " Container web-1 Started\nOMNITERM_DEPLOY_OK\n"
+        transport.deployGate = CompletableDeferred()
+        val first = CompletableDeferred<Pair<Boolean, String>>()
+        model.deployWebFixture(a, first)
+        withTimeout(5_000) { while (transport.deployExecs.get() < 1) delay(10) }
+        assertTrue(model.composeDeployRunning)
+
+        val host = checkNotNull(model.servers.value.firstOrNull { it.id == a })
+        withContext(main) { model.deleteServer(host) }
+        waitWhileOnMain(main, 10_000) { model.servers.value.any { it.id == a } }
+        transport.deployGate?.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.composeDeployRunning }
+
+        val slot = model.composeDeploySlotFor(a, "/srv/web/docker-compose.yml", "web")
+        assertTrue(
+            "no success recorded for the deleted host: ${slot?.result}",
+            slot?.result?.first != true,
+        )
+        assertEquals("only the one (cancelled) send happened", 1, transport.deployExecs.get())
+    }
+
+    /**
+     * N7: the persisted deploy intent is cleared only after its note is recorded — dying
+     * during the read-back (gated ps) leaves it for the next launch, which surfaces the note.
+     */
+    @Test
+    fun aDeployIntentSurvivesUntilItsNoteIsRecorded() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+        transport.psGate = CompletableDeferred()
+        repository.insertSetting(
+            model.DEPLOY_INTENT_SETTING,
+            model.encodeDeployIntent(a, "/srv/web/docker-compose.yml", "web", 123L),
+        )
+
+        // First launch: gated in the read-back. The intent must still be there (not yet
+        // consumed), or a death here would lose the outcome entirely.
+        val first = CoroutineScope(Dispatchers.IO).async { model.checkPersistedDeployIntent() }
+        withTimeout(5_000) { transport.psStarted.await() }
+        assertTrue(
+            "intent survives until its note is recorded",
+            repository.getSetting(model.DEPLOY_INTENT_SETTING) != null,
+        )
+
+        // Relaunch: a fresh ViewModel whose init re-runs the consume against the same gate.
+        val store2 = ViewModelStore()
+        val relaunched = withContext(main) { AppViewModel(application, transport) }
+        store2.put("relaunched", relaunched)
+        try {
+            transport.psGate?.complete(Unit)
+            first.await()
+            waitWhileOnMain(main, 10_000) { relaunched.unconfirmedDeployNote == null }
+            assertTrue(
+                "the relaunched model surfaces the note: ${relaunched.unconfirmedDeployNote}",
+                relaunched.unconfirmedDeployNote?.contains("unconfirmed") == true,
+            )
+            assertEquals(null, repository.getSetting(model.DEPLOY_INTENT_SETTING))
+        } finally {
+            clearViewModelsAndAwaitTerminalJobs(store2, main)
+        }
+    }
+
     /** Begin the `web` draft on [hostId] and deploy it, reporting the outcome into [deployed]. */
     private suspend fun AppViewModel.deployWebFixture(
         hostId: Int,
@@ -734,6 +972,12 @@ class ContainerHostScopeRobolectricTest {
         /** What `compose config --profiles` answers, and how often it was asked. */
         @Volatile var profilesOutput = ""
         val profileExecs = java.util.concurrent.atomic.AtomicInteger(0)
+        /** Gate that can hold a profiles resolution open (single-flight / deploy-mid-window tests). */
+        @Volatile var profilesGate: CompletableDeferred<Unit>? = null
+        val profilesStarted = CompletableDeferred<Unit>()
+        /** Gate that can hold the deploy-intent read-back (`DOCKER_PS`) open. */
+        @Volatile var psGate: CompletableDeferred<Unit>? = null
+        val psStarted = CompletableDeferred<Unit>()
         /** Every one-shot exec command, in order. */
         val execs = CopyOnWriteArrayList<String>()
         /** Gate that can hold a deploy's exec open (the second-deploy backstop test). */
@@ -746,10 +990,16 @@ class ContainerHostScopeRobolectricTest {
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             execs.add(command)
             if (command == RemoteCommands.DOCKER_VOLUMES) return volumes
-            if (command == RemoteCommands.DOCKER_PS) return psOutput
+            if (command == RemoteCommands.DOCKER_PS) {
+                psStarted.complete(Unit)
+                psGate?.await()
+                return psOutput
+            }
             if (command == "pwd") return pwdHome
             if ("config --profiles" in command) {
                 profileExecs.incrementAndGet()
+                profilesStarted.complete(Unit)
+                profilesGate?.await()
                 return profilesOutput
             }
             if ("OT-WRITTEN" in command) return "OT-WRITTEN\n"

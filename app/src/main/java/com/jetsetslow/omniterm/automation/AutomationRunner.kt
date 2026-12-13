@@ -331,6 +331,12 @@ class AutomationRunner(
         values: Map<String, String>?,
         shouldContinue: suspend (ServerEntity) -> String?,
     ): Automation.HostResult {
+        // Before the probe, not only after it: the probe itself reaches the host, so a host
+        // deleted (or switched off) since the pre-host check must be refused here first —
+        // the caller passes the guarded check (existence + caller's own rules) as [shouldContinue].
+        shouldContinue(srv)?.let { note ->
+            return Automation.HostResult(srv.id, srv.name, exit = null, output = "", note = note, skipped = true)
+        }
         val probe = exec(HostCredentials.build(repository, srv, posixShell = false), RemoteCommands.OS_PROBE)
         if (sshCommandExit(probe) == null) return unreachable(srv, probe)
         val os = RemoteCommands.normaliseOs(probe)

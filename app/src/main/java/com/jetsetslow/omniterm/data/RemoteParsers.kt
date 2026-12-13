@@ -1816,14 +1816,20 @@ object RemoteCommands {
         return "${composeResolve(runtime)} && cd ${shellQuote(workingDir)} && { $c config --profiles; } 2>&1"
     }
 
-    /** [composeProfiles] output: one profile name per line, trimmed, distinct, bounded. */
+    /**
+     * [composeProfiles] output: one profile name per line. Only single-token lines matching
+     * `^[A-Za-z0-9_.-]+$` survive — warnings, `level=` chatter, quoted or spaced lines are
+     * not profiles and must never become `--profile` flags.
+     */
     fun parseComposeProfiles(output: String): List<String> =
         output.lineSequence()
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { PROFILE_NAME.matches(it) }
             .distinct()
             .take(64)
             .toList()
+
+    private val PROFILE_NAME = Regex("^[A-Za-z0-9._-]+$")
 
     /**
      * `--profile <name>` for each distinct non-blank profile, quoted: profile names come from a

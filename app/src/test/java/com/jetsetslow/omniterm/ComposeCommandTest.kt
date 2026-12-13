@@ -537,6 +537,33 @@ class ComposeCommandTest {
     }
 
     @Test
+    fun profiles_parsing_keeps_only_single_token_profile_lines() {
+        // Host chatter around `config --profiles` (warnings, level= lines, quoted or
+        // spaced text) is not a profile name and must never become a --profile flag.
+        val out = """
+            level=warning msg="profiles ignored"
+            WARNING: No services to build
+            debug
+            "quoted-profile"
+            'single-quoted'
+            two words
+            tools-1.2_x
+            debug
+            has/slash
+            semi;colon
+            under_score.
+        """.trimIndent()
+        assertEquals(
+            listOf("debug", "tools-1.2_x", "under_score."),
+            com.jetsetslow.omniterm.data.RemoteCommands.parseComposeProfiles(out),
+        )
+        assertEquals(
+            emptyList<String>(),
+            com.jetsetslow.omniterm.data.RemoteCommands.parseComposeProfiles("time=1 level=info msg=ok\nno profiles here\n"),
+        )
+    }
+
+    @Test
     fun deploy_temps_carry_the_staged_file_marker_and_the_trap() {
         val cmd = RemoteCommands.composeDeploy("/srv/app/docker-compose.yml", "app")
         assertTrue(cmd, cmd.contains(".omniterm-part-"))

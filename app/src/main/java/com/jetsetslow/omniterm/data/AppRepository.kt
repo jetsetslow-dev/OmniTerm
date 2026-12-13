@@ -455,6 +455,10 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun finishAutomationUseIfRunning(id: Long, outcome: String, detail: String, runKey: String?): Int =
         db.automationUseDao().finishRunningUse(id, outcome, detail.take(Automation.USE_DETAIL_CHARS), runKey)
 
+    /** Ends RUNNING uses older than [before] (a dead process's unfinished runs); rows updated. */
+    suspend fun finishStaleRunningAutomationUses(before: Long, outcome: String, detail: String): Int =
+        db.automationUseDao().finishStaleRunningUses(before, outcome, detail.take(Automation.USE_DETAIL_CHARS))
+
     /** Every token's uses, by grant id, for a backup. */
     suspend fun automationUsesForBackup(): Map<Int, List<AutomationUseEntity>> = db.automationUseDao().all().groupBy { it.grantId }
 

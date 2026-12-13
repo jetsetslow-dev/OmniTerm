@@ -2615,4 +2615,7 @@
     <string name="deploy_intent_running">"Deployed (unconfirmed): the deploy result was lost, but %1$s is running on %2$s."</string>
     <string name="deploy_intent_unconfirmed">"Deploy unconfirmed: the result was lost and %1$s could not be confirmed running on %2$s. Check the stack there before redeploying."</string>
     <string name="deploy_intent_host_gone">"Deploy unconfirmed: %1$s was being deployed to %2$s when the app stopped. That host is no longer saved, so check the stack there before redeploying."</string>
+    <string name="deploy_another_running">"Another deploy is already running. Wait for it to finish before deploying."</string>
+    <string name="deploy_same_file_running">"A deploy to %1$s is already running. Wait for it to finish."</string>
+    <string name="deploy_host_unavailable">"The Compose file\'s host is no longer available."</string>
 </resources>

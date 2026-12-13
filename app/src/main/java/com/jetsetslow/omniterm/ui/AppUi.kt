@@ -512,6 +512,17 @@ fun rememberConfirm(): ConfirmController {
     return remember { ConfirmController() }.also { it.resources = resources }
 }
 
+/**
+ * The ViewModel-held confirm controller for [tag] (see AppViewModel.confirmController):
+ * rotation rebuilds the screen around its queued request instead of losing the confirm.
+ * Resources refresh on every composition, as [rememberConfirm] does.
+ */
+@Composable
+fun rememberVmConfirm(viewModel: AppViewModel, tag: String): ConfirmController {
+    val resources = LocalResources.current
+    return viewModel.confirmController(tag).also { it.resources = resources }
+}
+
 /** Renders the queued confirmation dialog (if any). Place once per screen. */
 @Composable
 fun ConfirmHost(controller: ConfirmController) {
@@ -2338,7 +2349,7 @@ fun ServersMainView(viewModel: AppViewModel) {
     val hostLimitReached = viewModel.hasHostLimit && srvList.size >= viewModel.hostLimit
     val wolTargets by viewModel.wolTargets.collectAsStateWithLifecycle()
     val copyWithConfirmation = rememberCopyWithConfirmation()
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "hosts.delete")
     ConfirmHost(confirm)
     val scope = rememberSafeCoroutineScope("AppUi")
     // One dialog for deleting one host or several. It lists what goes with them, and offers to end

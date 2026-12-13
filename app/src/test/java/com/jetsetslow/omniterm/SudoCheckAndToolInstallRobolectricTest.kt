@@ -104,6 +104,33 @@ class SudoCheckAndToolInstallRobolectricTest {
         assertEquals(0, reread)
     }
 
+    /**
+     * A flooded install stream coalesces through the buffer; the completion line goes in
+     * through the same buffer, so a trailing flush after it cannot overwrite the outcome
+     * with streamed-only text (the direct-assignment desync).
+     */
+    @Test
+    fun aFloodedInstallKeepsItsCompletionLineThroughLaterFlushes() = withModel { model, transport, main, _ ->
+        transport.toolAnswers = true
+        transport.floodChunks = 2_000
+        var reread = 0
+        withContext(main) {
+            model.installHostTool(model.selectedServer!!, HostTool.Smartmontools) { reread++ }
+            model.confirmPendingSudoAction()
+        }
+        waitWhileOnMain(main) { reread == 0 }
+        // Outlast a coalescing publish interval: any stale flush would land by now.
+        delay(600)
+        withContext(main) {
+            assertTrue(model.actionStreamOutput, model.actionStreamOutput.contains("line-1999"))
+            assertTrue(
+                model.actionStreamOutput,
+                model.actionStreamOutput.trimEnd().endsWith("smartmontools is now installed on Tool fixture."),
+            )
+            assertFalse(model.actionStreamRunning)
+        }
+    }
+
     @Test
     fun sftpSudoModeAsksBeforeTurningOnButNotBeforeTurningOff() = withModel { model, _, main, _ ->
         withContext(main) { model.toggleSftpSudo() }
@@ -194,6 +221,8 @@ class SudoCheckAndToolInstallRobolectricTest {
         val execs = CopyOnWriteArrayList<String>()
         val streamed = CopyOnWriteArrayList<Pair<String, String?>>()
         @Volatile var toolAnswers = false
+        /** When > 0, installs stream this many chunks instead of the single install line. */
+        @Volatile var floodChunks = 0
         @Volatile var processes = ""
 
         fun ranWithSudo() = execs.any { it.contains("sudo -n sh -c") || it.contains("sudo -S -p '' sh -c") }
@@ -215,6 +244,10 @@ class SudoCheckAndToolInstallRobolectricTest {
             onChunk: suspend (String) -> Unit,
         ): String {
             streamed.add(command to stdin)
+            if (floodChunks > 0) {
+                val out = buildString { repeat(floodChunks) { onChunk("line-$it\n"); append("line-$it\n") } }
+                return out
+            }
             onChunk(INSTALL_OUTPUT)
             return INSTALL_OUTPUT
         }

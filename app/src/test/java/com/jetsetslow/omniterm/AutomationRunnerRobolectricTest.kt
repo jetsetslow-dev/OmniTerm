@@ -675,6 +675,77 @@ class AutomationRunnerRobolectricTest {
         assertEquals(2, transport.commands.count { it.second == "uptime" })
     }
 
+    /**
+     * A host deleted while queued behind the parallel limit is refused by the central
+     * existence guard before its probe: skipped with the deleted note, and nothing — not
+     * even a probe — is sent to it. Its queued neighbour still runs.
+     */
+    @Test
+    fun deletingAQueuedHostMidRunSendsItNothingNotEvenAProbe() = withLab { transport ->
+        val extraIds = mutableListOf<Int>()
+        val extraHosts = (1..8).map { "10.0.1.$it" }
+        extraHosts.forEachIndexed { index, host ->
+            extraIds += repository.insertServer(
+                ServerEntity(name = "extra$index", host = host, username = "fixture"),
+            ).toInt()
+        }
+        try {
+            val allIds = listOf(nasId, piId) + extraIds
+            (listOf(NAS, PI) + extraHosts).forEach { transport.heldOsProbes[it] = CompletableDeferred() }
+            val (grant, hash) = grant(script("uptime"), allIds)
+
+            val running = async { runner(transport).run(grant, hash) }
+            withTimeout(15_000) {
+                while (transport.commands.count { it.second == RemoteCommands.OS_PROBE } < Automation.PARALLEL_HOSTS) delay(20)
+            }
+            delay(300)
+            // The last host is queued behind the permits: delete it before its turn comes.
+            repository.deleteServer(checkNotNull(repository.getServerById(extraIds.last())))
+            transport.heldOsProbes.values.forEach { it.complete(Unit) }
+            val result = withTimeout(15_000) { running.await() }
+
+            val deleted = result.hosts.single { it.name == "extra7" }
+            assertTrue("the deleted queued host was skipped", deleted.skipped)
+            assertEquals(application.getString(R.string.unattended_host_deleted_mid_run), deleted.note)
+            assertTrue(
+                "nothing was sent to the deleted host, not even a probe",
+                transport.commands.none { it.first.host == extraHosts.last() },
+            )
+            assertEquals("its queued neighbour still ran", 0, result.hosts.single { it.name == "extra6" }.exit)
+        } finally {
+            extraIds.forEach { id -> repository.getServerById(id)?.let { repository.deleteServer(it) } }
+        }
+    }
+
+    /** The startup sweep ends only stale RUNNING uses, conditional on the row still running. */
+    @Test
+    fun theStaleRunningUsesSweepFinishesOnlyOldRows() = withLab { _ ->
+        val (grant, _) = grant(script("uptime"), listOf(nasId))
+        val now = 2_000_000_000L
+        val oldId = repository.recordAutomationUse(
+            AutomationUseEntity(
+                grantId = grant, at = now - Automation.RUN_TIMEOUT_MS - 300_000,
+                outcome = UseOutcome.RUNNING, detail = "Running…", runKey = "old-run",
+            ),
+        ).toInt()
+        val liveId = repository.recordAutomationUse(
+            AutomationUseEntity(
+                grantId = grant, at = now,
+                outcome = UseOutcome.RUNNING, detail = "Running…", runKey = "live-run",
+            ),
+        ).toInt()
+
+        val updated = repository.finishStaleRunningAutomationUses(
+            now - (Automation.RUN_TIMEOUT_MS + 2 * 60_000L), UseOutcome.FAILED, "stopped",
+        )
+
+        assertEquals(1, updated)
+        val uses = repository.automationUsesFlow(grant).first().associateBy { it.id }
+        assertEquals(UseOutcome.FAILED, uses.getValue(oldId).outcome)
+        assertEquals("stopped", uses.getValue(oldId).detail)
+        assertEquals("the live row is untouched", UseOutcome.RUNNING, uses.getValue(liveId).outcome)
+    }
+
     private companion object {
         const val NAS = "10.0.0.10"
         const val PI = "10.0.0.11"

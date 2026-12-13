@@ -1787,7 +1787,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
     val result = viewModel.composeDeploySlotFor(draftServerId, deployFilePath, deployProject)?.result
     val copyToClipboard = rememberClipboardCopy()
 
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "compose.builder")
     ConfirmHost(confirm)
 
     fun yamlToDeploy(): String =
@@ -2180,7 +2180,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                 modifier = Modifier.fillMaxWidth(),
                 // One shared gate with the Stacks surface: no deploy over a running stream,
                 // no second deploy anywhere while one is in flight (the ViewModel refuses too).
-                enabled = !deploying && deployAllowed && !viewModel.actionStreamRunning && !viewModel.composeDeployRunning,
+                enabled = !deploying && deployAllowed && !viewModel.actionStreamRunning && !viewModel.composeDeployRunning && !viewModel.stackProfilesResolving,
                 loading = deploying,
                     onClick = {
                         if (viewModel.selectedServer == null) { viewModel.recordComposeDeployResult(draftServerId, false to "No host selected.", deployFilePath, deployProject); return@OmniActionButton }

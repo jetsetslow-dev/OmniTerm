@@ -3243,6 +3243,8 @@ class AppViewModel @JvmOverloads constructor(
     val activeComposeServerId: Int? get() = composeHostId?.takeIf { it in composeDrafts }
     /** Compose (host,path) deploys currently in flight; a second deploy to the same file is refused. */
     private val composeDeployInFlight = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    /** The in-flight deploy job per host, so deleting the host cancels its deploy (see removeServer). */
+    private val composeDeployJobs = mutableMapOf<Int, Job>()
     /** Unique to one draft on one host, so the Builder re-seeds when either changes. */
     val activeComposeGeneration: Int get() = activeComposeSlot?.generation ?: -1
     val activeComposeRawText: String? get() = activeComposeSlot?.rawText
@@ -3325,7 +3327,12 @@ class AppViewModel @JvmOverloads constructor(
             }
         } else {
             val slot = composeDeploySlots[key] ?: ComposeDeploySlot(serverId, filePath = filePath, project = project)
-            composeDeploySlots[key] = slot.copy(running = false, result = result)
+            // A refusal recorded for a slot whose deploy is still in flight (a second attempt
+            // at the same stack) must not disarm it: running stays true until the owning
+            // deploy's own finish clears it (its record-then-finally-clear ordering), or a
+            // third deploy could slip in and the Builder would read idle mid-deploy.
+            val stillInFlight = slot.running && composeDeployInFlight.contains("$serverId:$filePath")
+            composeDeploySlots[key] = slot.copy(running = stillInFlight, result = result)
         }
     }
 
@@ -3344,20 +3351,55 @@ class AppViewModel @JvmOverloads constructor(
     // ── Stack profiles ──
     // A service under `profiles:` acts only when its profile is named, so every stack verb
     // resolves the stack's profiles host-side (`compose config --profiles` under the same
-    // flags) once and caches them per host+runtime+project+config files; a deploy (which can
-    // change the file's profiles) invalidates the entries for its project.
+    // flags) once and caches them per host+runtime+project+workingDir+config files. The cache
+    // is reload-scoped: a deploy, an explicit container reload (`loadDocker`), and a stack's
+    // down transition each invalidate, so an external edit is re-resolved on the next verb
+    // rather than staying invisible until a deploy or restart.
     private val stackProfilesCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
 
-    private fun stackProfilesKey(serverId: Int, runtime: String, project: String, configFiles: String): String =
-        "$serverId\n$runtime\n$project\n$configFiles"
+    /** Resolutions in flight, by cache key: concurrent taps on one stack share one host round-trip. */
+    private val stackProfilesInFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<List<String>?>>()
+
+    /** True while any stack's profiles are being resolved: the resolution window reads as busy
+     *  (buttons gate on it, and a deploy refuses) instead of looking idle between tap and stream. */
+    var stackProfilesResolving by mutableStateOf(false)
+        private set
+
+    private val stackProfilesResolvingCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun stackProfilesResolveStarted() {
+        if (stackProfilesResolvingCount.incrementAndGet() == 1) stackProfilesResolving = true
+    }
+
+    private fun stackProfilesResolveFinished() {
+        if (stackProfilesResolvingCount.decrementAndGet() <= 0) stackProfilesResolving = false
+    }
+
+    // VM-held confirmation controllers, by tag (the pendingAnsibleDelete pattern generalised):
+    // a pending confirm survives rotation and section switches because the controller — and
+    // its queued request — lives here, not in a screen's `remember`. Screens refresh its
+    // resources on every composition via rememberVmConfirm (AppUi). Tags keep each surface's
+    // controller separate, exactly as the per-screen remembers did.
+    private val vmConfirmControllers = java.util.concurrent.ConcurrentHashMap<String, ConfirmController>()
+
+    fun confirmController(tag: String): ConfirmController =
+        vmConfirmControllers.getOrPut(tag) { ConfirmController() }
+
+    private fun stackProfilesKey(serverId: Int, runtime: String, project: String, workingDir: String, configFiles: String): String =
+        "$serverId\n$runtime\n$project\n$workingDir\n$configFiles"
 
     /** The cached profiles for one stack, or null when none were resolved yet (a verb resolves then). */
-    fun cachedStackProfiles(serverId: Int?, runtime: String, project: String, configFiles: String): List<String>? =
-        serverId?.let { stackProfilesCache[stackProfilesKey(it, runtime, project, configFiles)] }
+    fun cachedStackProfiles(serverId: Int?, runtime: String, project: String, workingDir: String, configFiles: String): List<String>? =
+        serverId?.let { stackProfilesCache[stackProfilesKey(it, runtime, project, workingDir, configFiles)] }
 
     /** Drops every cached profile set for [project] on [serverId] (called when a deploy lands). */
     private fun invalidateStackProfiles(serverId: Int, project: String) {
         stackProfilesCache.keys.removeAll { it.startsWith("$serverId\n") && it.split('\n').getOrNull(2) == project }
+    }
+
+    /** Drops every cached profile set for [serverId] (an explicit container reload re-resolves). */
+    private fun invalidateAllStackProfiles(serverId: Int) {
+        stackProfilesCache.keys.removeAll { it.startsWith("$serverId\n") }
     }
 
     /**
@@ -3374,7 +3416,40 @@ class AppViewModel @JvmOverloads constructor(
         configFiles: String,
         expectedServerId: Int?,
     ): List<String>? {
-        val key = stackProfilesKey(srv.id, runtime, project, configFiles)
+        val key = stackProfilesKey(srv.id, runtime, project, workingDir, configFiles)
+        stackProfilesCache[key]?.let { return it }
+        // Single-flight: a second tap on the same stack while the first resolution is still
+        // on the host joins the same deferred instead of asking the host twice (and the
+        // resolving flag keeps both buttons and deploys gated until it lands).
+        val mine = kotlinx.coroutines.CompletableDeferred<List<String>?>()
+        val existing = stackProfilesInFlight.putIfAbsent(key, mine)
+        if (existing != null) return existing.await()
+        stackProfilesResolveStarted()
+        try {
+            val result = resolveStackProfilesOnce(srv, runtime, project, workingDir, configFiles, expectedServerId, key)
+            mine.complete(result)
+            return result
+        } catch (e: CancellationException) {
+            mine.cancel(e)
+            throw e
+        } catch (e: Exception) {
+            mine.complete(null)
+            throw e
+        } finally {
+            stackProfilesInFlight.remove(key, mine)
+            stackProfilesResolveFinished()
+        }
+    }
+
+    private suspend fun resolveStackProfilesOnce(
+        srv: ServerEntity,
+        runtime: String,
+        project: String,
+        workingDir: String,
+        configFiles: String,
+        expectedServerId: Int?,
+        key: String,
+    ): List<String>? {
         stackProfilesCache[key]?.let { return it }
         val out = runCatching {
             executeSshCommand(srv, RemoteCommands.composeProfiles(project, workingDir, configFiles, runtime))
@@ -3443,6 +3518,10 @@ class AppViewModel @JvmOverloads constructor(
             unconfirmedDeployNote = note
             recordComposeDeployResult(intent.serverId, false to note, intent.filePath, intent.project)
         }
+        // Cleared after the note stands (a failed clear is logged, not swallowed: the note
+        // then simply re-surfaces on the next launch).
+        runCatching { clearSettingNow(DEPLOY_INTENT_SETTING) }
+            .onFailure { android.util.Log.w("OmniTermDeploy", "Clearing the consumed deploy intent failed", it) }
     }
 
     // ── VM-held Infra dialog targets ──
@@ -3507,7 +3586,7 @@ class AppViewModel @JvmOverloads constructor(
         dockerStackServiceAction(
             pending.project, pending.workingDir, pending.configFiles, pending.service, "scale",
             replicas = replicas, runtime = pending.runtime,
-            profiles = cachedStackProfiles(pending.serverId, pending.runtime, pending.project, pending.configFiles) ?: emptyList(),
+            profiles = cachedStackProfiles(pending.serverId, pending.runtime, pending.project, pending.workingDir, pending.configFiles) ?: emptyList(),
             expectedServerId = pending.serverId,
         )
     }
@@ -5092,6 +5171,18 @@ class AppViewModel @JvmOverloads constructor(
         // A Fleet run of a previous process was cut off with it: end its still-running hosts
         // in the history (report only; remote tmux sessions are never killed from here).
         safeScope.launch { reconcileInterruptedFleetRuns() }
+        // Automation uses a dead process left RUNNING (their finish never landed): end the
+        // stale ones as stopped, conditional on the row still saying running, beside the
+        // fleet reconcile above. A live run's row is far younger than the bound.
+        safeScope.launch(Dispatchers.IO) {
+            runCatching {
+                repository.finishStaleRunningAutomationUses(
+                    System.currentTimeMillis() - (Automation.RUN_TIMEOUT_MS + 2 * 60_000L),
+                    UseOutcome.FAILED,
+                    getApplication<Application>().getString(R.string.automation_stopped),
+                )
+            }.onFailure { android.util.Log.w("OmniTermAutomation", "Ending stale running token uses failed", it) }
+        }
         // A compose deploy a dead process left mid-flight: read it back and say it unconfirmed.
         safeScope.launch { checkPersistedDeployIntent() }
         safeScope.launch {
@@ -8816,8 +8907,31 @@ class AppViewModel @JvmOverloads constructor(
                 val hadSaved = restorablePersistentSessions.any { it.serverId == server.id }
                 repository.deletePersistentSessionsForServer(server.id)
                 restorablePersistentSessions = restorablePersistentSessions.filterNot { it.serverId == server.id }
+                // Everything loaded for the old identity goes with it: the container lists
+                // (and downed stacks) of the displayed host, its compose draft, and its
+                // Kubernetes tab state under the host key (a saved-cluster key is another
+                // cluster's state and stays). The next load/visit refetches fresh.
+                if (server.id == selectedServerId) clearContainerHostData()
+                composeDrafts.remove(server.id)
+                val kubeHostKey = kubeKey(server.id)
+                kubeJobs.remove(kubeHostKey)?.cancel()
+                kubeSnapshots.remove(kubeHostKey)
+                kubeScopes.remove(kubeHostKey)
+                kubeErrors.remove(kubeHostKey)
+                kubeLoading.remove(kubeHostKey)
                 hostEditNotice = buildString {
-                    append("Host address changed from ${previous.host}:${previous.port} to ${server.host}:${server.port}.")
+                    val addressChanged = previous.host != server.host || previous.port != server.port
+                    val usernameChanged = previous.username != server.username
+                    if (addressChanged) {
+                        append("Host address changed from ${previous.host}:${previous.port} to ${server.host}:${server.port}.")
+                    } else if (usernameChanged) {
+                        append("Host username changed from ${previous.username} to ${server.username}.")
+                    } else {
+                        append("Host sign-in changed.")
+                    }
+                    if (addressChanged && usernameChanged) {
+                        append(" Username changed from ${previous.username} to ${server.username}.")
+                    }
                     if (live.isNotEmpty()) {
                         append(" ${live.size} terminal(s) were closed so input cannot reach the old machine; " +
                             "reconnect to start fresh on the new address.")
@@ -9006,6 +9120,10 @@ class AppViewModel @JvmOverloads constructor(
         if (server.id == runningAnsibleControl || server.id == runningTerraformControl) {
             automationRunJob?.cancel()
         }
+        // A deploy in flight to this host stops with it too (its launch also rechecks the
+        // host row exists before sending, for a transport that rides out cancellation):
+        // no success is recorded for a host the user has just deleted.
+        composeDeployJobs.remove(server.id)?.cancel()
         val creds = runCatching { buildCredentials(server) }.getOrNull()
         val sessions = activeSessions.filter { it.serverId == server.id }
         val tmuxToEnd = if (endTmuxSessions) tmuxSessionsOnHosts(setOf(server.id)) else emptyList()
@@ -15953,6 +16071,10 @@ class AppViewModel @JvmOverloads constructor(
     // ── CONTAINERS (Docker or Podman over SSH) ──
     fun loadDocker() {
         val srv = selectedServer ?: return
+        // A container reload is the re-resolve point for stack profiles: compose files may
+        // have been edited on the host since they were cached (empty results included;
+        // SSH-error results were never cached). The next verb asks the host again.
+        invalidateAllStackProfiles(srv.id)
         dockerJob?.cancel()
         dockerJob = safeScope.launch {
             dockerLoading = true
@@ -16564,6 +16686,7 @@ class AppViewModel @JvmOverloads constructor(
             showActionMessage(
                 "Import kubeconfig",
                 "\"${bad.name}\" has the address \"${bad.server}\", which is not a usable https:// cluster address. Nothing was saved.",
+                cancelRunningStream = false,
             )
             return
         }
@@ -16601,6 +16724,7 @@ class AppViewModel @JvmOverloads constructor(
                     "Import kubeconfig",
                     "The cluster was saved, but OmniTerm could not confirm it in the cluster list, " +
                         "so this tab still uses the host's kubectl. Reopen the Kubernetes tab to retry.",
+                    cancelRunningStream = false,
                 )
             } else {
                 setKubeSource(serverId, first)
@@ -16695,6 +16819,29 @@ class AppViewModel @JvmOverloads constructor(
             append(deletePod(pod))
         }
 
+    // The kube Scale dialog's target, VM-held with its host+cluster binding (see kubeScale):
+    // rotation keeps the dialog and its binding instead of resurrecting it under a new host.
+    data class PendingKubeScale(val deployment: KubeDeployment, val serverId: Int, val kubeKey: String)
+
+    var pendingKubeScale by mutableStateOf<PendingKubeScale?>(null); private set
+
+    fun beginKubeScale(deployment: KubeDeployment, serverId: Int) {
+        pendingKubeScale = PendingKubeScale(deployment, serverId, kubeKey(serverId))
+    }
+
+    fun cancelKubeScale() {
+        pendingKubeScale = null
+    }
+
+    fun confirmKubeScale(replicas: Int) {
+        val pending = pendingKubeScale ?: return
+        pendingKubeScale = null
+        kubeScale(
+            pending.serverId, pending.deployment, replicas,
+            expectedServerId = pending.serverId, expectedKubeKey = pending.kubeKey,
+        )
+    }
+
     /**
      * [expectedServerId]/[expectedKubeKey] are the values the Scale dialog bound when it
      * opened: [kubeAction] refuses (notice, nothing run) if either has changed by confirm.
@@ -16782,9 +16929,9 @@ class AppViewModel @JvmOverloads constructor(
                     else -> null
                 }
                 if (failure != null) {
-                    showActionMessage("Copy k3s config", failure)
+                    showActionMessage("Copy k3s config", failure, cancelRunningStream = false)
                 } else {
-                    showActionMessage("Copy k3s config", "Copied k3s's config to ~/.kube/config for this user.")
+                    showActionMessage("Copy k3s config", "Copied k3s's config to ~/.kube/config for this user.", cancelRunningStream = false)
                     loadKubernetes(srv)
                 }
             }
@@ -16847,8 +16994,10 @@ class AppViewModel @JvmOverloads constructor(
             // Not silent: a tap refused here says why in the shared panel (without
             // touching the deploy, which is not this panel's job to cancel).
             if (!actionStreamRunning) {
-                actionStreamTitle = title
-                actionStreamOutput = getApplication<Application>().getString(R.string.deploy_in_progress_wait)
+                // Through showActionMessage (epoch + buffer), not a direct output write:
+                // a bare assignment desyncs the buffer, so the next publish/flush would
+                // overwrite this refusal with stale stream text.
+                showActionMessage(title, getApplication<Application>().getString(R.string.deploy_in_progress_wait))
             } else {
                 showActionMessage(title, "Skipped $title: a deploy is already running.", cancelRunningStream = false)
             }
@@ -17034,6 +17183,9 @@ class AppViewModel @JvmOverloads constructor(
         runCatching {
             if (seen.isNotEmpty()) repository.upsertStacks(seen)
             val downed = repository.getStacksForServer(srv.id).filter { (it.runtime to it.project) !in live.keys }
+            // A stack that just went down re-resolves its profiles when brought back up:
+            // its file may be edited while down (and an empty cached result must not stick).
+            downed.forEach { invalidateStackProfiles(srv.id, it.project) }
             if (srv.id == selectedServerId) downedStacks = downed
         }
     }
@@ -17095,7 +17247,7 @@ class AppViewModel @JvmOverloads constructor(
         // in flight; the caller rechecks the selection before seeding the Builder from the text.
         val srv = when {
             expectedServerId != null -> servers.value.firstOrNull { it.id == expectedServerId } ?: run {
-                composeFileReadError = "Action skipped: the host changed. Refresh and retry."
+                composeFileReadError = getApplication<Application>().getString(R.string.action_skipped_host_changed)
                 return null
             }
             else -> selectedServer ?: return null
@@ -17152,7 +17304,7 @@ class AppViewModel @JvmOverloads constructor(
             return onResult(false, "Selected host changed. Reopen the Compose file before deploying.")
         }
         val srv = servers.value.find { it.id == expectedServerId }
-            ?: return onResult(false, "The Compose file's host is no longer available.")
+            ?: return onResult(false, getApplication<Application>().getString(R.string.deploy_host_unavailable))
         // Deploy and the action-panel stream are mutually exclusive (one shared VM gate, also
         // consulted by [streamToActionPanel] in the other direction): a deploy sent while an
         // update streams — or a stream started over a deploy — would cancel/confuse the other.
@@ -17161,27 +17313,42 @@ class AppViewModel @JvmOverloads constructor(
             recordComposeDeployResult(srv.id, false to msg, composeFilePath, project)
             return onResult(false, msg)
         }
+        // A stack tap in its profile-resolution window has started nothing yet (both running
+        // flags still read idle): the deploy refuses cleanly instead of slipping between the
+        // tap and its stream, and the refusal records into this stack's slot like the others.
+        if (stackProfilesResolving) {
+            val msg = getApplication<Application>().getString(R.string.deploy_in_progress_wait)
+            recordComposeDeployResult(srv.id, false to msg, composeFilePath, project)
+            return onResult(false, msg)
+        }
         // Backstop for the Builder's disabled button: one deploy at a time anywhere, any
         // host or file (the in-flight set below only ever knew one file at a time). The
         // refusal is recorded into the attempted stack's own slot, so it shows there.
         if (composeDeployRunning) {
-            val msg = "Another deploy is already running. Wait for it to finish before deploying."
+            val msg = getApplication<Application>().getString(R.string.deploy_another_running)
             recordComposeDeployResult(srv.id, false to msg, composeFilePath, project)
             return onResult(false, msg)
         }
         val deployKey = "${srv.id}:$composeFilePath"
         if (!composeDeployInFlight.add(deployKey)) {
-            val msg = "A deploy to $composeFilePath is already running. Wait for it to finish."
+            val msg = getApplication<Application>().getString(R.string.deploy_same_file_running, composeFilePath)
             recordComposeDeployResult(srv.id, false to msg, composeFilePath, project)
             return onResult(false, msg)
         }
         setComposeDeployRunning(srv.id, composeFilePath, project)
-        safeScope.launch {
+        val deployJob = safeScope.launch {
             if (!requireUnixShell(srv, "Deploying a Compose stack") { msg ->
+                // Cleared before the record: this deploy is finishing (refused), so its
+                // record must not preserve running — the preserve in recordComposeDeployResult
+                // is for *other* callers' refusals while this deploy is still in flight.
+                clearComposeDeployRunning(srv.id, composeFilePath, project)
                 recordComposeDeployResult(srv.id, false to msg, composeFilePath, project)
                 onResult(false, msg)
             }) {
                 composeDeployInFlight.remove(deployKey)
+                // This early exit bypasses the try-finally below: clear the running slot here
+                // too, or the refused deploy would read as running forever.
+                clearComposeDeployRunning(srv.id, composeFilePath, project)
                 return@launch
             }
             // Persist the intent before anything is sent: if the process dies mid-deploy, the
@@ -17204,6 +17371,15 @@ class AppViewModel @JvmOverloads constructor(
             )
             var operationSucceeded = false
             try {
+                // Deleted while the shell check ran: never send to a gone host (the tracked
+                // job is also cancelled in removeServer; this covers a transport riding
+                // cancellation out). No success is recorded for a deleted host.
+                if (repository.getServerById(srv.id) == null) {
+                    val msg = getApplication<Application>().getString(R.string.deploy_host_unavailable)
+                    recordComposeDeployResult(srv.id, false to msg, composeFilePath, project)
+                    onResult(false, msg)
+                    return@launch
+                }
                 val cmd = RemoteCommands.composeDeploy(composeFilePath, project, workingDir, configFiles, runtime, removeOrphans, profiles)
                 val out = executeSshCommand(srv, cmd, stdin = yaml)
             // Success only when the runtime printed our end-of-pipeline sentinel AND the transport
@@ -17266,16 +17442,22 @@ class AppViewModel @JvmOverloads constructor(
                 throw e
             } catch (e: Exception) {
                 val failure = e.message ?: "Deploy failed."
+                clearComposeDeployRunning(srv.id, composeFilePath, project)
                 recordComposeDeployResult(srv.id, false to failure, composeFilePath, project)
                 onResult(false, failure)
             } finally {
                 LongOperationNotifications.finish(getApplication(), operationId, operationSucceeded)
                 runCatching { clearSettingNow(DEPLOY_INTENT_SETTING) }
+                    .onFailure { android.util.Log.w("OmniTermDeploy", "Clearing the deploy intent failed", it) }
                 // The deployed file may declare different profiles now: the next verb re-resolves.
                 invalidateStackProfiles(srv.id, project)
                 composeDeployInFlight.remove(deployKey)
                 clearComposeDeployRunning(srv.id, composeFilePath, project)
             }
+        }
+        composeDeployJobs[srv.id] = deployJob
+        deployJob.invokeOnCompletion {
+            if (composeDeployJobs[srv.id] === deployJob) composeDeployJobs.remove(srv.id)
         }
     }
 
@@ -17606,7 +17788,17 @@ class AppViewModel @JvmOverloads constructor(
                 val installed = executeSshCommand(srv, tool.checkCommand()).trim().endsWith("yes")
                 if (epoch != actionStreamEpoch) return@launch
                 val outcome = if (installed) R.string.tool_now_installed_on else R.string.tool_still_not_installed
-                actionStreamOutput = actionStreamOutput.trimEnd() + "\n\n" + app.getString(outcome, tool.displayName, srv.name)
+                // Through the buffer, not a bare output write: a direct assignment desyncs
+                // from actionStreamBuffer, and the next flush would overwrite the outcome
+                // line with the buffer's streamed-only text.
+                val line = app.getString(outcome, tool.displayName, srv.name)
+                if (actionStreamBuffer.currentText().isBlank()) {
+                    actionStreamBuffer.replaceWith(line)
+                } else {
+                    actionStreamBuffer.trimEnd()
+                    actionStreamBuffer.appendDirect("\n\n" + line)
+                }
+                actionStreamOutput = actionStreamBuffer.currentText()
                 if (installed) onInstalled()
             }
         }
@@ -25369,7 +25561,7 @@ class AppViewModel @JvmOverloads constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showActionMessage("Tunnel start failed", e.message ?: e.javaClass.simpleName)
+                showActionMessage("Tunnel start failed", e.message ?: e.javaClass.simpleName, cancelRunningStream = false)
             }
         }
     }
