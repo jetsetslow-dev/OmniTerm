@@ -282,6 +282,11 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
             }
         }
         Spacer(Modifier.height(16.dp))
+        // The shown host's tmux choice, offered here as on the connect card (see
+        // PersistentSessionOptions): whenever saved/active sessions divert Shell to this
+        // picker instead of the connect card, a new session on this host can still be
+        // started control-mode or not without opening the host picker first.
+        PersistentSessionOptions(srv, viewModel, Modifier.fillMaxWidth().padding(bottom = 10.dp))
         Button(
             onClick = { showHostPicker = true },
             modifier = Modifier.fillMaxWidth(),
