@@ -17125,15 +17125,49 @@ class AppViewModel @JvmOverloads constructor(
         // own read-only actions and dockerStackAction's STACK_READ_ONLY_ACTIONS list do).
         mutating: Boolean = true,
         onComplete: (() -> Unit)? = null,
-    ) {
-        val srv = server ?: return showActionMessage(
-            title,
-            getApplication<Application>().getString(R.string.action_skipped_no_host_selected),
-            cancelRunningStream = false,
-        )
-        streamToActionPanel(title, onComplete, mutating = mutating) { append ->
+    ): Boolean {
+        val srv = server ?: run {
+            showActionMessage(
+                title,
+                getApplication<Application>().getString(R.string.action_skipped_no_host_selected),
+                cancelRunningStream = false,
+            )
+            return false
+        }
+        return streamToActionPanel(title, onComplete, mutating = mutating) { append ->
             val creds = if (inLoginShell) loginShellCredentials(srv) else buildCredentials(srv)
             sshTransport.execStream(creds, command, stdin) { chunk -> append(chunk) }
+        }
+    }
+
+    /**
+     * Marks the action panel busy for a tap whose stream only starts after profile
+     * resolution: without it, the resolution round-trip reads idle (`actionStreamRunning`
+     * false) between tap and stream — a second tap or a deploy could slip in, and any
+     * observer waiting for the stream to finish exits before it starts. Returns the epoch
+     * owning the panel, or null when a read-only tap must not take the panel from a running
+     * stream (it resolves first, and [streamToActionPanel] then refuses it as before).
+     * A mutating tap supersedes like a stream start does.
+     */
+    private fun beginActionResolution(title: String, mutating: Boolean): Int? {
+        if (!mutating && actionStreamRunning) return null
+        actionStreamJob?.cancel()
+        actionStreamFlushJob?.cancel()
+        actionStreamFlushJob = null
+        val epoch = ++actionStreamEpoch
+        actionStreamBuffer.reset()
+        actionStreamTitle = title
+        actionStreamOutput = ""
+        actionStreamRunning = true
+        actionStreamMutating = mutating
+        return epoch
+    }
+
+    /** Releases a [beginActionResolution] epoch that never reached a stream (refused/null). */
+    private fun endActionResolution(epoch: Int?) {
+        if (epoch != null && epoch == actionStreamEpoch) {
+            actionStreamRunning = false
+            actionStreamMutating = false
         }
     }
 
@@ -17148,7 +17182,7 @@ class AppViewModel @JvmOverloads constructor(
         onComplete: (() -> Unit)?,
         mutating: Boolean = true,
         produce: suspend (append: suspend (String) -> Unit) -> String,
-    ) {
+    ): Boolean {
         // One stream at a time, and never over a deploy. The Infra screens disable every
         // streaming button while one runs; this is the backstop for taps that bypass the UI
         // (and for the other surfaces): a refused tap leaves the running stream and its panel
@@ -17165,7 +17199,7 @@ class AppViewModel @JvmOverloads constructor(
             } else {
                 showActionMessage(title, "Skipped $title: a deploy is already running.", cancelRunningStream = false)
             }
-            return
+            return false
         }
         if (!mutating && actionStreamRunning && actionStreamMutating) {
             // Refused, not silent — and the running mutating stream is not cancelled for it.
@@ -17176,7 +17210,7 @@ class AppViewModel @JvmOverloads constructor(
                 "Skipped $title: an action that changes things is already running and was not interrupted.",
                 cancelRunningStream = false,
             )
-            return
+            return false
         }
         // Supersede any previous action so its late chunks can't bleed into this one.
         actionStreamJob?.cancel()
@@ -17238,6 +17272,7 @@ class AppViewModel @JvmOverloads constructor(
             }
             if (epoch == actionStreamEpoch) onComplete?.invoke()
         }
+        return true
     }
 
     /**
@@ -17298,18 +17333,35 @@ class AppViewModel @JvmOverloads constructor(
         }
         // Profiles resolve here, once per stack (cached): every verb — ps/logs/config/follow/
         // pull/build/up/down and the service verbs — then runs under the same --profile flags.
-        // An explicitly passed set (a deploy's parsed profiles) is used as-is.
+        // An explicitly passed set (a deploy's parsed profiles) is used as-is. The panel reads
+        // busy from the tap (beginActionResolution), not only from the stream start, so the
+        // resolution round-trip is not an idle window another tap or a deploy can slip into.
+        val mutating = STACK_READ_ONLY_ACTIONS.none { it.first == action }
+        val resolutionEpoch = beginActionResolution("$project · $action", mutating)
         safeScope.launch {
-            val resolved = if (profiles.isNotEmpty()) profiles else resolveStackProfiles(
-                srv, runtime, project, workingDir, configFiles, expectedServerId,
-            ) ?: return@launch
-            if (containerHostChanged("$project · $action", expectedServerId)) return@launch
-            runStreamingAction(
-                "$project · $action",
-                RemoteCommands.dockerComposeAction(project, workingDir, configFiles, action, removeOrphans = removeOrphans, runtime = runtime, profiles = resolved),
-                server = srv,
-                mutating = STACK_READ_ONLY_ACTIONS.none { it.first == action },
-            ) { loadDocker() }
+            try {
+                val resolved = if (profiles.isNotEmpty()) profiles else resolveStackProfiles(
+                    srv, runtime, project, workingDir, configFiles, expectedServerId,
+                ) ?: run {
+                    endActionResolution(resolutionEpoch)
+                    return@launch
+                }
+                if (containerHostChanged("$project · $action", expectedServerId)) {
+                    endActionResolution(resolutionEpoch)
+                    return@launch
+                }
+                if (resolutionEpoch != null && resolutionEpoch != actionStreamEpoch) return@launch
+                val started = runStreamingAction(
+                    "$project · $action",
+                    RemoteCommands.dockerComposeAction(project, workingDir, configFiles, action, removeOrphans = removeOrphans, runtime = runtime, profiles = resolved),
+                    server = srv,
+                    mutating = mutating,
+                ) { loadDocker() }
+                if (!started) endActionResolution(resolutionEpoch)
+            } catch (e: CancellationException) {
+                endActionResolution(resolutionEpoch)
+                throw e
+            }
         }
     }
 
@@ -17682,26 +17734,40 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         // Compose service verbs (logs/follow/scale) run under the stack's resolved profiles,
-        // as the stack verbs do (see dockerStackAction).
+        // as the stack verbs do (see dockerStackAction), with the same resolution-owned
+        // panel-busy window.
+        val serviceMutating = action != "serviceLogs" && action != "followLogs"
+        val resolutionEpoch = beginActionResolution("$project/$service · $action", serviceMutating)
         safeScope.launch {
-            val resolved = if (profiles.isNotEmpty()) profiles else resolveStackProfiles(
-                srv, runtime, project, workingDir, configFiles, expectedServerId,
-            ) ?: return@launch
-            if (expectedServerId != null && selectedServer?.id != expectedServerId) {
-                showActionMessage(
-                    "$project/$service",
-                    app.getString(R.string.action_skipped_selected_host_changed),
-                    cancelRunningStream = false,
-                )
-                return@launch
+            try {
+                val resolved = if (profiles.isNotEmpty()) profiles else resolveStackProfiles(
+                    srv, runtime, project, workingDir, configFiles, expectedServerId,
+                ) ?: run {
+                    endActionResolution(resolutionEpoch)
+                    return@launch
+                }
+                if (expectedServerId != null && selectedServer?.id != expectedServerId) {
+                    showActionMessage(
+                        "$project/$service",
+                        app.getString(R.string.action_skipped_selected_host_changed),
+                        cancelRunningStream = false,
+                    )
+                    endActionResolution(resolutionEpoch)
+                    return@launch
+                }
+                if (resolutionEpoch != null && resolutionEpoch != actionStreamEpoch) return@launch
+                val started = runStreamingAction(
+                    "$project/$service · $action",
+                    RemoteCommands.dockerComposeAction(project, workingDir, configFiles, action, service, replicas, runtime = runtime, profiles = resolved),
+                    server = srv,
+                    // Service Logs/Follow are read-only: they must not cancel a running mutating stream.
+                    mutating = serviceMutating,
+                ) { loadDocker() }
+                if (!started) endActionResolution(resolutionEpoch)
+            } catch (e: CancellationException) {
+                endActionResolution(resolutionEpoch)
+                throw e
             }
-            runStreamingAction(
-                "$project/$service · $action",
-                RemoteCommands.dockerComposeAction(project, workingDir, configFiles, action, service, replicas, runtime = runtime, profiles = resolved),
-                server = srv,
-                // Service Logs/Follow are read-only: they must not cancel a running mutating stream.
-                mutating = action != "serviceLogs" && action != "followLogs",
-            ) { loadDocker() }
         }
     }
 

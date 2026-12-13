@@ -103,7 +103,15 @@ class E2eFleetScheduleTest {
             assertTrue("one that survives a restart", job!!.isPersisted)
 
             composeRule.onNodeWithTag("fleet.schedule.${saved.id}.run").performClick()
-            withTimeout(120_000) { while (repository.fleetSchedule(saved.id)?.lastRunKey == null) delay(100) }
+            // lastRunKey lands with the RUNNING marker at the run's start, long before its
+            // terminal outcome is recorded: wait for the outcome itself to leave running.
+            withTimeout(120_000) {
+                while (true) {
+                    val schedule = repository.fleetSchedule(saved.id)
+                    if (schedule?.lastRunKey != null && schedule.lastOutcome != UseOutcome.RUNNING) break
+                    delay(100)
+                }
+            }
             val ran = repository.fleetSchedule(saved.id)!!
             assertEquals(ran.lastDetail, UseOutcome.OK, ran.lastOutcome)
             val run = repository.fleetRunByKey(ran.lastRunKey!!)!!

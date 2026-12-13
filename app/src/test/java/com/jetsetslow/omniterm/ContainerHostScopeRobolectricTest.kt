@@ -781,7 +781,10 @@ class ContainerHostScopeRobolectricTest {
         }
         withTimeout(5_000) { transport.profilesStarted.await() }
         assertTrue("resolving reads busy", withContext(main) { model.stackProfilesResolving })
-        assertFalse(model.actionStreamRunning)
+        // The tap owns the panel from the resolution window on, not only from stream start:
+        // an observer waiting for `actionStreamRunning` to finish must not exit during
+        // resolution and read an empty panel (the device stack-down failure).
+        assertTrue("panel busy during resolution", model.actionStreamRunning)
 
         val deployed = CompletableDeferred<Pair<Boolean, String>>()
         withContext(main) {
@@ -903,6 +906,31 @@ class ContainerHostScopeRobolectricTest {
         } finally {
             clearViewModelsAndAwaitTerminalJobs(store2, main)
         }
+    }
+
+    /**
+     * The stack-down output-visibility contract (device regression): during the profile
+     * resolution window the panel already reads running, so an observer awaiting
+     * `!actionStreamRunning` cannot exit early and read an empty panel; when running flips
+     * false the finished stream's output is what's there.
+     */
+    @Test
+    fun stackDownReadsBusyThroughResolutionAndShowsItsOutcomeAfter() = withHosts { model, transport, a, _ ->
+        transport.profilesOutput = "debug\n"
+        transport.profilesGate = CompletableDeferred()
+        withContext(main) {
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "down", runtime = "docker", expectedServerId = a)
+        }
+        withTimeout(5_000) { transport.profilesStarted.await() }
+        assertTrue("busy through the resolution window", model.actionStreamRunning)
+        assertTrue("nothing streamed yet", transport.streamed.isEmpty())
+
+        transport.profilesGate?.complete(Unit)
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        val down = transport.streamed.single().second
+        assertTrue(down, down.contains("down") && down.contains("--profile 'debug'"))
+        assertEquals("finished stream's outcome is visible once not running", "Done (no output)", model.actionStreamOutput)
     }
 
     /** Begin the `web` draft on [hostId] and deploy it, reporting the outcome into [deployed]. */
