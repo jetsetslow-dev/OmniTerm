@@ -5,6 +5,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTextInput
@@ -89,10 +90,13 @@ class E2eFilesUiStressTest {
                 composeRule.runOnUiThread { vm.shareStatus = null }
                 composeRule.waitForIdle()
                 // Rename through the row overflow menu and dialog.
-                composeRule.onNodeWithContentDescription(
-                    "Actions for $originalName",
-                    useUnmergedTree = true,
-                ).performClick()
+                // Semantics OnClick on the merged Actions node on purpose: its unmerged Icon
+                // leaf carries no OnClick and reports zero-size bounds, so performClick's
+                // touch fallback lands at the window corner and never reaches the button
+                // (verified: touch opens nothing, the button's OnClick opens the menu — the
+                // same handler a real tap invokes; Rename is still exercised end-to-end below).
+                composeRule.onNodeWithContentDescription("Actions for $originalName")
+                    .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
                 composeRule.waitUntil(10_000) {
                     composeRule.onAllNodes(hasText("Rename")).fetchSemanticsNodes().isNotEmpty()
                 }
@@ -152,6 +156,11 @@ class E2eFilesUiStressTest {
                 // Remove the bookmark and navigate up using visible controls, then exercise the
                 // destructive confirmation rather than bypassing it through ViewModel helpers.
                 composeRule.onNodeWithContentDescription("Remove bookmark").performClick()
+                // Removal asks for confirmation first; confirm it through the visible dialog.
+                composeRule.waitUntil(10_000) {
+                    composeRule.onAllNodes(hasText("Remove")).fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithText("Remove").performClick()
                 await("$protocol bookmark removal", 10_000) { vm.sharePath !in vm.shareBookmarks }
                 composeRule.onNodeWithContentDescription("Up one folder").performClick()
                 await("$protocol up", 30_000) {
@@ -159,10 +168,9 @@ class E2eFilesUiStressTest {
                 }
                 composeRule.runOnUiThread { vm.shareStatus = null }
                 composeRule.waitForIdle()
-                composeRule.onNodeWithContentDescription(
-                    "Actions for $renamedName",
-                    useUnmergedTree = true,
-                ).performClick()
+                // Merged-node semantics click, as for the rename menu above (see the note there).
+                composeRule.onNodeWithContentDescription("Actions for $renamedName")
+                    .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
                 composeRule.waitUntil(10_000) {
                     composeRule.onAllNodes(hasText("Delete")).fetchSemanticsNodes().isNotEmpty()
                 }
