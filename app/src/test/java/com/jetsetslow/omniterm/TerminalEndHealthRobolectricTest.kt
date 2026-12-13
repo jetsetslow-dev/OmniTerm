@@ -148,6 +148,16 @@ class TerminalEndHealthRobolectricTest {
                 waitWhileOnMain(main, 10_000) {
                     if (end == End.UserClose) model.activeSessions.contains(session) else session.endedExitStatus == null
                 }
+                // Re-baseline after teardown (last pre-push flake, leg2): the teardown wait
+                // above is load-dependent, and a launch reset queued behind the full suite's
+                // IO backlog can land any time before it — bare -1, no metrics error (the CI
+                // signature, again). The exit/close path's own health behaviour is asserted
+                // FIRST (metrics-error null: invalidation would set it), then the score is
+                // re-written and awaited so the stability loop below measures only the
+                // post-teardown steady state — the same ~600ms window as the sibling tests.
+                assertNull(withContext(main) { model.metricsErrorsById[id] })
+                repo.updateHealthScore(id, 87)
+                awaitHealth(repo, id, 87)
                 // A reset could follow the teardown asynchronously, so health must also stay put.
                 repeat(25) {
                     assertNull(withContext(main) { model.metricsErrorsById[id] })
