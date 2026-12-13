@@ -16,10 +16,12 @@ import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.BulkHostEdit
 import com.jetsetslow.omniterm.ui.ShellSession
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,6 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -220,6 +223,70 @@ class Round2TerminalRobolectricTest {
         }
     }
 
+    // ── Piecemeal N6: group-assign refusal/completion surface (no silent no-op) ──
+
+    @Test
+    fun assignGroupWhileBulkEditRunningRefusesVisibly() = runBlocking {
+        val transport = Round2Transport()
+        withHarness(
+            transport,
+            ServerEntity(name = "Grouped", host = "grouped.invalid", username = "fixture", groupName = "Old"),
+        ) { model, repo, id, main, _ ->
+            val entered = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            val fakeScope = CoroutineScope(Dispatchers.IO)
+            try {
+                withContext(main) {
+                    model.selectedServerIdsForBulk.add(id)
+                    model.applyBulkEditToSelected(
+                        BulkHostEdit(groupName = "First"),
+                        updateTimeoutMs = 30_000,
+                        launchUpdate = { candidate, onResult, onSavedCommit ->
+                            fakeScope.launch {
+                                entered.complete(Unit); gate.await()
+                                repo.updateServer(candidate); onSavedCommit(); onResult(null)
+                            }
+                        },
+                    )
+                }
+                withTimeout(5_000) { entered.await() }
+                val started = withContext(main) { model.assignGroupToBulk("Work") }
+                assertFalse("second assign must refuse while the first edit runs", started)
+                withContext(main) {
+                    assertTrue(model.bulkEditRefusedMessage.orEmpty().contains("already being applied"))
+                    val notice = model.consumeHostEditNotice()
+                    assertTrue("refusal must surface on the notice channel: $notice",
+                        notice.orEmpty().contains("already being applied"))
+                }
+                assertEquals("Old", repo.getServerById(id)?.groupName)
+            } finally {
+                gate.complete(Unit)
+            }
+        }
+    }
+
+    @Test
+    fun assignGroupIdleCompletesClearsSelectionAndNotices() = runBlocking {
+        val transport = Round2Transport()
+        withHarness(
+            transport,
+            ServerEntity(name = "Grouped", host = "grouped.invalid", username = "fixture", groupName = "Old"),
+        ) { model, repo, id, main, _ ->
+            val started = withContext(main) {
+                model.selectedServerIdsForBulk.add(id)
+                model.assignGroupToBulk("Work")
+            }
+            assertTrue(started)
+            waitWhileOnMain(main, 10_000) { model.bulkEditRunning }
+            assertEquals("Work", repo.getServerById(id)?.groupName)
+            withContext(main) {
+                assertTrue("selection cleared on full success", model.selectedServerIdsForBulk.isEmpty())
+                val notice = model.consumeHostEditNotice()
+                assertTrue("completion must surface: $notice", notice.orEmpty().contains("assigned"))
+            }
+        }
+    }
+
     // ── N6–N8 + N12: mouse drag state, buttons, lock, page keys ──
 
     @Test
@@ -297,6 +364,68 @@ class Round2TerminalRobolectricTest {
             waitWhileOnMain(main, 10_000) { session.mouseButtonDown }
             assertFalse("drag state reset on reconnect adoption", session.mouseButtonDown)
             assertTrue("no motion bytes on the new channel before a new press", secondShell.writes.isEmpty())
+        }
+    }
+
+    // ── Piecemeal N4: enqueue failure leaves held=false; stale pending motions dropped ──
+
+    @Test
+    fun mousePressWithClosedInputQueueLeavesHeldFalse() = runBlocking {
+        val transport = Round2Transport()
+        withHarness(
+            transport,
+            ServerEntity(name = "MouseQ", host = "mouseq.invalid", username = "fixture"),
+        ) { model, _, id, main, _ ->
+            val (shell, session) = connectShell(model, transport, id, main)
+            withContext(main) {
+                synchronized(session.emulator) {
+                    session.emulator.feed("\u001B[?1002h\u001B[?1006h".toByteArray())
+                }
+                assertTrue(model.terminalMouseReportsFor(session))
+                // Close the wire queue: every enqueue now fails.
+                session.terminalInputQueue?.close()
+                assertFalse(
+                    "press whose bytes never queued must report failure",
+                    model.terminalMouseButtonFor(session, pressed = true, col = 5, row = 3, button = 0),
+                )
+            }
+            assertFalse("enqueue failure leaves held=false", session.mouseButtonDown)
+            delay(200)
+            assertTrue("no bytes reached the transport", shell.writes.isEmpty())
+        }
+    }
+
+    @Test
+    fun coalescedMotionFromBeforeReconnectNeverFlushesOnNewChannel() = runBlocking {
+        val transport = Round2Transport()
+        withHarness(
+            transport,
+            ServerEntity(name = "MouseStale", host = "mousestale.invalid", username = "fixture"),
+        ) { model, _, id, main, _ ->
+            val (shell, session) = connectShell(model, transport, id, main)
+            withContext(main) {
+                synchronized(session.emulator) {
+                    session.emulator.feed("\u001B[?1002h\u001B[?1003h\u001B[?1006h".toByteArray())
+                }
+                assertTrue(model.terminalMouseButtonFor(session, pressed = true, col = 2, row = 2, button = 0))
+                // Coalesce a pressed motion but do NOT flush it (no looper idle yet).
+                assertTrue(model.terminalMouseMotionFor(session, pressed = true, col = 3, row = 2))
+            }
+            assertTrue(session.mouseButtonDown)
+            shell.drop()
+            val (secondCreds, secondShell) = withTimeout(15_000) { transport.shells.receive() }
+            assertEquals("mousestale.invalid", secondCreds.host)
+            awaitTrue(10_000) { session.isConnected && !session.reconnecting }
+            waitWhileOnMain(main, 10_000) { session.mouseButtonDown }
+            // The pre-reconnect handler post now runs its flush: generation-stale, dropped.
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            delay(300)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertFalse("held state forgotten at adoption", session.mouseButtonDown)
+            assertTrue(
+                "no held-button motion reaches the new transport without a press: ${secondShell.writtenText()}",
+                secondShell.writes.isEmpty(),
+            )
         }
     }
 

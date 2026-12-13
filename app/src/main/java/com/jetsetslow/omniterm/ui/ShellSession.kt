@@ -357,16 +357,28 @@ class ShellSession(
     /** Pack of the last motion actually dispatched, for same-cell dedup; MIN_VALUE = none. */
     @Volatile var mouseLastMotionKey: Long = Long.MIN_VALUE
     /** Latest undispatched motion awaiting the coalesced dispatch (see terminalMouseMotionFor). */
-    internal var mousePendingMotion: MouseMotionDispatch? = null
-    var mouseMotionScheduled: Boolean = false
+    @Volatile internal var mousePendingMotion: MouseMotionDispatch? = null
+    @Volatile var mouseMotionScheduled: Boolean = false
+    /**
+     * Transport generation for mouse dispatch (piecemeal N4): incremented by [resetMouseState]
+     * on every adoption/cleanup, and stamped onto pending motions. A flush whose generation
+     * no longer matches belongs to the previous channel and is dropped — never sent on the new
+     * transport. Guarded, with all other mouse state, by `synchronized(session)` discipline:
+     * every read-modify-write of this cluster happens under that lock (tracker reads of the
+     * @Volatile scalars are snapshots the VM rechecks under the lock before acting).
+     */
+    @Volatile internal var mouseGeneration: Long = 0
 
     /** Forget button/dedup state without sending anything (reconnect adoption, cleanup). */
     fun resetMouseState() {
-        mouseButtonDown = false
-        mouseHeldButton = 0
-        mouseLastMotionKey = Long.MIN_VALUE
-        mousePendingMotion = null
-        mouseMotionScheduled = false
+        synchronized(this) {
+            mouseButtonDown = false
+            mouseHeldButton = 0
+            mouseLastMotionKey = Long.MIN_VALUE
+            mousePendingMotion = null
+            mouseMotionScheduled = false
+            mouseGeneration++
+        }
     }
 
     /**
@@ -413,6 +425,8 @@ internal data class MouseMotionDispatch(
     val button: Int,
     val pressed: Boolean,
     val sgrEncoding: Boolean,
+    /** Transport generation the motion was coalesced under; stale on adoption (piecemeal N4). */
+    val generation: Long = 0,
 )
 
 /** Packs a mouse dispatch identity for dedup: same (cell, button, pressed, motion) = same key. */

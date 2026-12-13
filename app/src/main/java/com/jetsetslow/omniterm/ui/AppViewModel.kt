@@ -11109,16 +11109,37 @@ class AppViewModel @JvmOverloads constructor(
             saved != original.withoutLiveCheckFields()
     }
 
-    fun assignGroupToBulk(groupName: String) {
-        // Round-2 N4: this bypassed every guard the bulk editor has — it wrote the selection
-        // snapshot directly (stale fields overwriting edits made since), skipped the
-        // credential/identity checks updateServerJob runs, and cleared the selection even when
-        // a write failed. Route it through the same group-only bulk edit: re-read per host,
-        // bounded save with a confirmed-commit check, skipped hosts named, and the selection
-        // cleared only when every host saved.
+    /**
+     * Assigns [groupName] to the bulk-selected hosts through the bulk-edit machinery (round-2
+     * N4: re-read per host, bounded save, skipped named, selection cleared only on full
+     * success). Returns false when refused/no-op so the caller keeps its dialog open
+     * (piecemeal N6): a refusal while another bulk edit runs, or an empty selection, is
+     * mirrored onto [hostEditNotice] (the existing toast channel) instead of vanishing with
+     * the closed dialog. Full success surfaces there too; partial failure is already named
+     * by the bulk-edit skipped-hosts dialog.
+     */
+    fun assignGroupToBulk(groupName: String): Boolean {
+        val group = groupName.trim().ifBlank { "Default" }
+        if (bulkEditRunning || bulkEditJob?.isCompleted == false) {
+            val message = "A bulk edit is already being applied. Wait for it to finish or cancel it."
+            bulkEditRefusedMessage = message
+            hostEditNotice = message
+            return false
+        }
+        val targetCount = servers.value.count { it.id in selectedServerIdsForBulk }
+        if (targetCount == 0) {
+            hostEditNotice = "No hosts are selected. Select hosts first, then assign a group."
+            return false
+        }
         applyBulkEditToSelected(
-            BulkHostEdit(groupName = groupName.trim().ifBlank { "Default" }),
+            BulkHostEdit(groupName = group),
+            onFinished = {
+                if (bulkEditSkippedNames.isEmpty()) {
+                    hostEditNotice = "Group \"$group\" assigned to $targetCount host(s)."
+                }
+            },
         )
+        return bulkEditRefusedMessage == null
     }
 
     fun startKeepAliveService() = TerminalSessionManager.startKeepAliveService()
@@ -14515,31 +14536,40 @@ class AppViewModel @JvmOverloads constructor(
         forceRelease: Boolean = false,
     ): Boolean {
         val s = session ?: return false
-        val effectiveButton = if (!pressed && s.mouseButtonDown) s.mouseHeldButton else button
         val modes = mouseModesFor(s, ignoreLock = forceRelease && !pressed) ?: return false
         if (mouseGestureRoute(modes.normalTracking, modes.buttonEventTracking, modes.anyEventTracking, motion = false, pressed = pressed) != MouseGestureRoute.PRESS_RELEASE) return false
-        flushPendingMouseMotion(s)
-        if (pressed) {
-            if (s.mouseButtonDown && s.mouseHeldButton == effectiveButton) {
-                s.mouseLastCol = col
-                s.mouseLastRow = row
-                return true
+        // All held-state reads/writes under synchronized(s) (piecemeal N4): an adoption reset
+        // racing this dispatch either lands wholly before it (then the checks below see the
+        // fresh state and a release is stale/no-op) or wholly after the send — it can no
+        // longer interleave between check and set-held. Enqueue failure is honored BEFORE
+        // held state changes: a press whose bytes never queued leaves held=false, and a
+        // release whose bytes never queued leaves held=true (remote button still down).
+        synchronized(s) {
+            val effectiveButton = if (!pressed && s.mouseButtonDown) s.mouseHeldButton else button
+            flushPendingMouseMotion(s)
+            if (pressed) {
+                if (s.mouseButtonDown && s.mouseHeldButton == effectiveButton) {
+                    s.mouseLastCol = col
+                    s.mouseLastRow = row
+                    return true
+                }
+            } else if (!s.mouseButtonDown) {
+                return false
             }
-        } else if (!s.mouseButtonDown) {
-            return false
+            val sent = sendBytesTo(s, MouseButtonSequences.encode(effectiveButton, pressed, motion = false, col, row, modes.sgrEncoding))
+            if (!sent) return false
+            s.mouseLastCol = col
+            s.mouseLastRow = row
+            if (pressed) {
+                s.mouseButtonDown = true
+                s.mouseHeldButton = effectiveButton
+            } else {
+                s.mouseButtonDown = false
+                s.mouseLastMotionKey = Long.MIN_VALUE
+                s.mousePendingMotion = null
+            }
+            return true
         }
-        sendBytesTo(s, MouseButtonSequences.encode(effectiveButton, pressed, motion = false, col, row, modes.sgrEncoding))
-        s.mouseLastCol = col
-        s.mouseLastRow = row
-        if (pressed) {
-            s.mouseButtonDown = true
-            s.mouseHeldButton = effectiveButton
-        } else {
-            s.mouseButtonDown = false
-            s.mouseLastMotionKey = Long.MIN_VALUE
-            synchronized(s) { s.mousePendingMotion = null }
-        }
-        return true
     }
 
     /**
@@ -14549,14 +14579,20 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun terminalMouseReleaseForcedFor(session: ShellSession?): Boolean {
         val s = session ?: return false
-        if (!s.mouseButtonDown) return false
+        // Snapshot the held state under the same lock dispatch takes (piecemeal N4); the
+        // button dispatch below rechecks under the lock, so a racing adoption reset turns
+        // this into a no-op rather than a release on the new channel.
+        val held = synchronized(s) {
+            if (!s.mouseButtonDown) return false
+            Triple(s.mouseHeldButton, s.mouseLastCol, s.mouseLastRow)
+        }
         if (!s.isConnected) {
             s.resetMouseState()
             return false
         }
         return terminalMouseButtonFor(
-            s, pressed = false, col = s.mouseLastCol, row = s.mouseLastRow,
-            button = s.mouseHeldButton, forceRelease = true,
+            s, pressed = false, col = held.second, row = held.third,
+            button = held.first, forceRelease = true,
         )
     }
 
@@ -14572,15 +14608,18 @@ class AppViewModel @JvmOverloads constructor(
         val s = session ?: return false
         val modes = mouseModesFor(s) ?: return false
         if (mouseGestureRoute(modes.normalTracking, modes.buttonEventTracking, modes.anyEventTracking, motion = true, pressed = pressed) != MouseGestureRoute.MOTION) return false
-        val effectiveButton = when {
-            pressed && s.mouseButtonDown -> s.mouseHeldButton
-            pressed -> button
-            else -> 3
-        }
-        val key = mouseDispatchKey(col, row, effectiveButton, pressed, motion = true)
         synchronized(s) {
+            val effectiveButton = when {
+                pressed && s.mouseButtonDown -> s.mouseHeldButton
+                pressed -> button
+                else -> 3
+            }
+            val key = mouseDispatchKey(col, row, effectiveButton, pressed, motion = true)
             if (key == s.mouseLastMotionKey && s.mousePendingMotion == null) return false
-            s.mousePendingMotion = MouseMotionDispatch(col, row, effectiveButton, pressed, modes.sgrEncoding)
+            s.mousePendingMotion = MouseMotionDispatch(
+                col, row, effectiveButton, pressed, modes.sgrEncoding,
+                generation = s.mouseGeneration,
+            )
             s.mouseLastCol = col
             s.mouseLastRow = row
             if (s.mouseMotionScheduled) return true
@@ -14593,17 +14632,26 @@ class AppViewModel @JvmOverloads constructor(
         return true
     }
 
-    /** Sends the latest coalesced motion for [s], unless it is the one already dispatched. */
+    /**
+     * Sends the latest coalesced motion for [s], unless it is the one already dispatched.
+     * The whole take-check-send runs under `synchronized(s)` (reentrant for callers already
+     * holding it): a pending motion stamped with a previous transport generation is dropped,
+     * never sent on the new channel, and the dedup key is recorded only when the enqueue
+     * actually accepted the bytes (piecemeal N4).
+     */
     private fun flushPendingMouseMotion(s: ShellSession) {
-        val pending = synchronized(s) { s.mousePendingMotion.also { s.mousePendingMotion = null } } ?: return
-        val key = mouseDispatchKey(pending.col, pending.row, pending.button, pending.pressed, motion = true)
-        if (key == s.mouseLastMotionKey) return
-        if (!s.isConnected || s.inputLocked) return
-        s.mouseLastMotionKey = key
-        sendBytesTo(
-            s,
-            MouseButtonSequences.encode(pending.button, pressed = pending.pressed, motion = true, pending.col, pending.row, pending.sgrEncoding),
-        )
+        synchronized(s) {
+            val pending = s.mousePendingMotion.also { s.mousePendingMotion = null } ?: return
+            if (pending.generation != s.mouseGeneration) return
+            val key = mouseDispatchKey(pending.col, pending.row, pending.button, pending.pressed, motion = true)
+            if (key == s.mouseLastMotionKey) return
+            if (!s.isConnected || s.inputLocked) return
+            val sent = sendBytesTo(
+                s,
+                MouseButtonSequences.encode(pending.button, pressed = pending.pressed, motion = true, pending.col, pending.row, pending.sgrEncoding),
+            )
+            if (sent) s.mouseLastMotionKey = key
+        }
     }
 
     /**

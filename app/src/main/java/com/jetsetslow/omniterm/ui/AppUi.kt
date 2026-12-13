@@ -3347,9 +3347,13 @@ fun ServersMainView(viewModel: AppViewModel) {
                 confirmButton = {
                     Button(
                         onClick = {
-                            viewModel.assignGroupToBulk(bulkGroupName)
-                            showBulkGroupDialog = false
-                            bulkGroupName = ""
+                            // Piecemeal N6: only close on a started assign. A refusal (another
+                            // bulk edit running) or an empty selection keeps this dialog open
+                            // and surfaces via the host-edit notice toast — never a silent no-op.
+                            if (viewModel.assignGroupToBulk(bulkGroupName)) {
+                                showBulkGroupDialog = false
+                                bulkGroupName = ""
+                            }
                         }
                     ) { Text(stringResource(R.string.apply)) }
                 },
