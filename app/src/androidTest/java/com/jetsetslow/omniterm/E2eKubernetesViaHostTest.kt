@@ -1,12 +1,15 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AppDatabase
@@ -113,10 +116,25 @@ class E2eKubernetesViaHostTest {
         Unit
     }
 
+    private fun has(matcher: SemanticsMatcher) =
+        composeRule.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+    /** Scrolls whichever lazy list holds [matcher] to it (the E2eLevelColoursTest pattern). */
+    private fun scrollTo(matcher: SemanticsMatcher) {
+        val lists = composeRule.onAllNodes(hasScrollToNodeAction())
+        for (i in lists.fetchSemanticsNodes().indices) {
+            if (runCatching { lists[i].performScrollToNode(matcher) }.isSuccess && has(matcher)) return
+        }
+    }
+
     /** Waits for the card tagged [tag] and checks it shows each of [texts]. */
     private fun card(tag: String, vararg texts: String) {
+        // The all-namespaces list is lazy and the shop pods sit below the kube-system ones:
+        // scroll the tagged card into composition inside the wait (its node only exists
+        // once composed), rather than waiting for it to appear in the semantics tree.
         composeRule.waitUntil(60_000) {
-            composeRule.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            scrollTo(hasTestTag(tag))
+            has(hasTestTag(tag))
         }
         texts.forEach { text ->
             composeRule.onNodeWithTag(tag, useUnmergedTree = true).assert(hasAnyDescendant(hasText(text, substring = true)))
