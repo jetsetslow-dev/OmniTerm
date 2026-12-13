@@ -2,7 +2,10 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.term.MouseButtonSequences
+import com.jetsetslow.omniterm.data.term.TermRow
+import com.jetsetslow.omniterm.data.term.TermSpan
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
+import com.jetsetslow.omniterm.data.term.TerminalSnapshot
 import com.jetsetslow.omniterm.ui.TerminalMatch
 import com.jetsetslow.omniterm.ui.captureFullTerminalBuffer
 import com.jetsetslow.omniterm.ui.findInTerminal
@@ -67,6 +70,70 @@ class Round2TerminalAuditTest {
             capture.text.toByteArray(Charsets.UTF_8).size <= 40,
         )
         assertTrue(capture.text.contains("line-00"))
+    }
+
+    // ── Piecemeal N7: trim mid-capture restarts instead of duplicating/skipping ranges ──
+
+    private fun rowOf(text: String) = TermRow(listOf(TermSpan(text, fg = 0, bg = 0, bold = false, inverse = false)))
+
+    private fun snapshotOf(backing: List<TermRow>, trimmed: Long, start: Int, count: Int): TerminalSnapshot {
+        val from = start.coerceAtMost(backing.size)
+        val to = (start + count).coerceAtMost(backing.size)
+        return TerminalSnapshot(
+            rows = backing.subList(from, to).toList(),
+            cursorRow = 0, cursorCol = 0, cursorVisible = true, cols = 12,
+            firstRow = start, totalRows = backing.size, trimmedRows = trimmed,
+        )
+    }
+
+    @Test
+    fun captureRestartsOnTrimWithoutDuplicatingRows() {
+        val backing = (0 until 20).map { rowOf("line-%02d".format(it)) }.toMutableList()
+        var trimmed = 0L
+        var fetchCount = 0
+        val capture = captureFullTerminalBuffer(
+            scrollbackRowsAtStart = 17,
+            maxBytes = 1_000_000,
+            chunkRows = 4,
+        ) { start, count ->
+            fetchCount++
+            if (fetchCount == 2) {
+                repeat(3) { backing.removeAt(0) }
+                trimmed += 3
+            }
+            snapshotOf(backing, trimmed, start, count)
+        }
+
+        assertFalse("restarted capture completes untruncated", capture.truncated)
+        val expected = backing.joinToString("\n") { it.spans.joinToString("") { span -> span.text } }
+        assertEquals(expected, capture.text)
+        val lines = capture.text.lines()
+        assertEquals("no duplicated ranges", lines.size, lines.toSet().size)
+    }
+
+    @Test
+    fun captureTruncatesHonestlyWhenTrimNeverSettles() {
+        val backing = (0 until 30).map { rowOf("line-%02d".format(it)) }.toMutableList()
+        var trimmed = 0L
+        var fetchCount = 0
+        val capture = captureFullTerminalBuffer(
+            scrollbackRowsAtStart = 27,
+            maxBytes = 1_000_000,
+            chunkRows = 4,
+            maxRestarts = 3,
+        ) { start, count ->
+            fetchCount++
+            if (fetchCount % 2 == 0 && backing.isNotEmpty()) {
+                backing.removeAt(0)
+                trimmed++
+            }
+            snapshotOf(backing, trimmed, start, count)
+        }
+
+        assertTrue("exhausted restarts must report truncation", capture.truncated)
+        val lines = capture.text.lines().filter { it.isNotEmpty() }
+        assertEquals("prefix has no duplicated ranges", lines.size, lines.toSet().size)
+        assertTrue("prefix is the head rows", lines.first().startsWith("line-"))
     }
 
     @Test

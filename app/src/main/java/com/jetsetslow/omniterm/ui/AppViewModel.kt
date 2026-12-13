@@ -3499,7 +3499,8 @@ class AppViewModel @JvmOverloads constructor(
      */
     internal suspend fun checkPersistedDeployIntent() {
         val intent = decodeDeployIntent(runCatching { repository.getSetting(DEPLOY_INTENT_SETTING) }.getOrNull()) ?: return
-        runCatching { clearSettingNow(DEPLOY_INTENT_SETTING) }
+        // The intent is cleared only after its note is recorded (below): dying anywhere in
+        // the read-back leaves it for the next launch to surface again, never lost silently.
         val srv = runCatching { repository.getServerById(intent.serverId) }.getOrNull()
         val app = getApplication<Application>()
         val note = if (srv == null) {
@@ -8897,7 +8898,12 @@ class AppViewModel @JvmOverloads constructor(
                 JschSftp.forgetCredentials(it)
             }
             val creds = runCatching { buildCredentials(server) }.getOrNull()
-            val moved = previous != null && (previous.host != server.host || previous.port != server.port)
+            // An identity move, not only an address move: repointing the row at a different
+            // machine (host/port) or a different account on it (username/auth type) strands
+            // everything keyed to the old identity — shells, drafts, container and kube
+            // state alike. Name-only edits are not moves and keep all of it.
+            val moved = previous != null && (previous.host != server.host || previous.port != server.port ||
+                previous.username != server.username || previous.authType != server.authType)
             val reroutedEarly = previous != null && (previous.tunnelId != server.tunnelId || previous.tunnelHost != server.tunnelHost)
             if (moved && previous != null) {
                 // Round-2 N1 (P0): an address move repoints this row at a different machine.
@@ -12118,11 +12124,21 @@ class AppViewModel @JvmOverloads constructor(
                     if (shellSession.controlMode) {
                         // Control mode: no attach repaint exists, so seeding (history + screen)
                         // happens in initControlModeSession AFTER I/O is wired.
-                        session.write(typedLine(srv, RemoteCommands.tmuxControlCreateAttachCommand(shellSession.tmuxName, terminalScrollbackLimit)).toByteArray())
+                        // A typed name was already created by side exec above (its creation is
+                        // proven, so only the attach remains); an automatic name is created here.
+                        session.write(typedLine(srv, if (customSessionPreCreated) {
+                            RemoteCommands.tmuxControlAttachCommand(shellSession.tmuxName, terminalScrollbackLimit)
+                        } else {
+                            RemoteCommands.tmuxControlCreateAttachCommand(shellSession.tmuxName, terminalScrollbackLimit)
+                        }).toByteArray())
                     } else {
                         // This name is newly allocated, so there is no history to capture before
                         // creation. An optional side channel must not delay an already-open shell.
-                        session.write(typedLine(srv, RemoteCommands.tmuxCreateAttachCommand(shellSession.tmuxName, terminalScrollbackLimit)).toByteArray())
+                        session.write(typedLine(srv, if (customSessionPreCreated) {
+                            RemoteCommands.tmuxAttachCommand(shellSession.tmuxName, terminalScrollbackLimit)
+                        } else {
+                            RemoteCommands.tmuxCreateAttachCommand(shellSession.tmuxName, terminalScrollbackLimit)
+                        }).toByteArray())
                     }
                     check(!session.closed.value) { "SSH channel closed while attaching tmux" }
                 }
@@ -14217,14 +14233,15 @@ class AppViewModel @JvmOverloads constructor(
      * split mode so a gesture on one pane reaches THAT pane's remote, not whichever pane currently
      * has keyboard focus.
      */
+    /** Returns true when the bytes were queued for the wire (piecemeal N4: mouse dispatch honors this). */
     private fun sendBytesTo(
         session: ShellSession?, bytes: ByteArray,
         pasteTarget: TerminalPasteTarget? = null, characters: Int = 0,
-    ) {
-        val s = session ?: return
+    ): Boolean {
+        val s = session ?: return false
         if (pasteTarget != null) {
             sendConfirmedPasteTo(bytes, pasteTarget, characters)
-            return
+            return true
         }
         if (s.controlMode) {
             // Control mode: keystrokes become `send-keys -H` command lines (already chunked by
@@ -14274,15 +14291,16 @@ class AppViewModel @JvmOverloads constructor(
             if (readyWithoutPane) warnControlNoPaneInput(s)
             if (overflowed) warnTerminalInputOverflow(s, controlInit = true)
             if (enqueueFailed) warnTerminalInputOverflow(s)
-            return
+            return !initFailed && !overflowed && !enqueueFailed
         }
         if (bytes.size <= TERMINAL_INPUT_CHUNK_BYTES) {
-            if (!enqueueTerminalWireBytes(s, bytes)) warnTerminalInputOverflow(s)
-            return
+            val sent = enqueueTerminalWireBytes(s, bytes)
+            if (!sent) warnTerminalInputOverflow(s)
+            return sent
         }
         if (bytes.size > TERMINAL_INPUT_QUEUE_MAX_BYTES) {
             warnTerminalInputOverflow(s)
-            return
+            return false
         }
         val chunks = ArrayList<ByteArray>((bytes.size + TERMINAL_INPUT_CHUNK_BYTES - 1) / TERMINAL_INPUT_CHUNK_BYTES)
         var offset = 0
@@ -14291,7 +14309,9 @@ class AppViewModel @JvmOverloads constructor(
             chunks.add(bytes.copyOfRange(offset, end))
             offset = end
         }
-        if (!enqueueTerminalWireBatch(s, chunks)) warnTerminalInputOverflow(s)
+        val sent = enqueueTerminalWireBatch(s, chunks)
+        if (!sent) warnTerminalInputOverflow(s)
+        return sent
     }
 
     /** Printable text typed by the user (soft or hardware keyboard). Applies sticky Ctrl/Alt. */
@@ -15360,6 +15380,11 @@ class AppViewModel @JvmOverloads constructor(
             val creds = s.creds
             val serverId = s.serverId
             val tmuxName = s.tmuxName
+            // The session itself, so the bookkeeping below can re-read its CURRENT tmux name: a
+            // rename that lands while this kill is in flight (its join is bounded) moves the
+            // registry entry and the shell's name to the new name, and every check keyed by the
+            // captured old name would then judge a session that no longer answers to it.
+            val disconnecting = s
             val killKey = HostTmuxSession(serverId, tmuxName)
             // Supersede any earlier kill for this session, then track this one so a resume in the
             // window before it lands can cancel it (cleanupSession below runs at once, while the
@@ -15387,23 +15412,26 @@ class AppViewModel @JvmOverloads constructor(
                         } else false
                     } catch (e: CancellationException) {
                         val selfJob = currentCoroutineContext()[Job]
+                        // Identity, not the captured key: a rename may have moved this job's
+                        // registry entry to the session's new name.
                         val stillTracked = synchronized(inFlightTmuxKills) {
-                            inFlightTmuxKills[killKey] === selfJob
+                            inFlightTmuxKills.values.any { it === selfJob }
                         }
                         if (!stillTracked) throw e
                         execInterrupted = true
                         false
                     }
                     withContext(NonCancellable) {
+                        val currentName = disconnecting.tmuxName
                         val confirmedGone = (killSent || execInterrupted) && creds != null &&
-                            withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, tmuxName) } == false
+                            withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, currentName) } == false
                         // A resume may have brought this session back while the kill was in flight
                         // (cancellation cannot recall a remote command already sent). Never forget
                         // the recovery entry — or report the disconnect unconfirmed — under a live
                         // session for the same server + tmux name.
-                        if (!hasLivePersistentSession(serverId, tmuxName)) {
+                        if (!hasLivePersistentSession(serverId, currentName)) {
                             if (confirmedGone) {
-                                forgetPersistentSession(serverId, tmuxName)
+                                forgetPersistentSession(serverId, currentName)
                             } else {
                                 val message = "Disconnected locally, but the remote tmux session could not be " +
                                     "confirmed stopped. It remains available for recovery."
@@ -17571,6 +17599,10 @@ class AppViewModel @JvmOverloads constructor(
                 else -> cleaned.ifBlank { "Deploy failed." }
             }
                 operationSucceeded = ok
+                // Cleared before the record (see the shell-refusal path above): this deploy
+                // is finishing, so running must read false from its record onward — a
+                // preserved true here would outlive the deploy until the finally below.
+                clearComposeDeployRunning(srv.id, composeFilePath, project)
                 recordComposeDeployResult(srv.id, ok to msg, composeFilePath, project)
                 onResult(ok, msg)
                 if (ok) loadDocker()
