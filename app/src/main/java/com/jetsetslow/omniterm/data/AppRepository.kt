@@ -716,6 +716,11 @@ class AppRepository(private val db: AppDatabase) {
     }
 
     private fun encryptServer(server: ServerEntity, existing: ServerEntity? = null): ServerEntity = server.copy(
+        // A blank key alias is never meaningful — every reader treats "" as no alias
+        // (HostCredentials takeIf-isNotBlank, ServerIdentity does not include the alias at
+        // all) — so normalize it to null at the save boundary instead of persisting ""
+        // (lean-gate key-install cleanup contract: a restored password host reads null).
+        authKeyAlias = server.authKeyAlias?.takeIf { it.isNotBlank() },
         // A host that does not sign in with its own password stores none: a key or profile host
         // must not keep a stale password JSch could offer beside the key. A password host keeps
         // the undecryptable-ciphertext preservation above.

@@ -99,6 +99,30 @@ class ServerUpdateRestoreRobolectricTest {
         )
     }
 
+    /** A blank alias is never meaningful: the save boundary normalizes ""/whitespace to null. */
+    @Test
+    fun blankAuthKeyAliasNormalizesToNullOnSave() = withVm { _, repository ->
+        val id = repository.insertServer(
+            ServerEntity(
+                name = "Blank alias", host = "blank.invalid", username = "fixture",
+                authType = "password", authPassword = "fixture-secret", authKeyAlias = "",
+            ),
+        ).toInt()
+        assertNull("insert with \"\" alias stores null", repository.getServerById(id)?.authKeyAlias)
+
+        repository.updateServer(
+            repository.getServerById(id)!!.copy(authType = "key", authKeyAlias = "realkey", authPassword = null),
+        )
+        assertEquals("realkey", repository.getServerById(id)?.authKeyAlias)
+
+        // The key-install cleanup shape: repository.updateServer back to password with "".
+        repository.updateServer(
+            repository.getServerById(id)!!.copy(authType = "password", authKeyAlias = "  ", authPassword = "fixture-secret"),
+        )
+        assertNull("update with blank alias stores null", repository.getServerById(id)?.authKeyAlias)
+        assertEquals("password", repository.getServerById(id)?.authType)
+    }
+
     @Test
     fun restoreToPasswordLandsAndKeyDeleteLeavesNoDanglingReference() = withVm { model, repository ->
         val (key, passwordHost) = seedKeyAndHost(repository)
