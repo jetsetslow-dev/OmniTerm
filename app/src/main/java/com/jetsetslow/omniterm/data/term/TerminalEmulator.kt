@@ -1620,17 +1620,22 @@ class TerminalEmulator(
         private const val MAX_CONTROL_SEQUENCE_CHARS = 1024
 
         /**
-         * OSC 52 caps. The decoded cap matches the UI layer's one-clipboard-write byte cap
+         * OSC 52 caps for a remote-initiated clipboard set: 256,000 decoded bytes is ample
+         * for a host-side copy (a filename, a snippet, a password-manager entry) while
+         * bounding what an untrusted pane can push at the phone clipboard — past the cap
+         * the set is ignored whole, never truncated-invoked. This is deliberately below
+         * the UI layer's 900,000-byte cap for a *user's own* copy
          * (`TERMINAL_FULL_CAPTURE_MAX_BYTES` in ui/TerminalBufferText.kt, kept for Binder
-         * headroom) — the same number restated here because this data-layer emulator must
-         * not import ui. The encoded cap is that many bytes in base64:
-         * ceil(900_000 / 3) * 4. The payload buffer may hold the encoded cap plus the
-         * longest accepted prefix ("52;" + one selection char + ";"); dispatch enforces the
-         * exact encoded cap on the data alone, and past the payload cap the sequence is
-         * malformed and consume-and-discarded, so memory stays bounded either way.
+         * headroom, unchanged): the stricter number governs only what the remote asks for,
+         * and is restated here because this data-layer emulator must not import ui. The
+         * encoded cap is that many bytes in base64: ceil(256_000 / 3) * 4 = 341,336. The
+         * payload buffer may hold the encoded cap plus the longest accepted prefix
+         * ("52;" + one selection char + ";"); dispatch enforces the exact encoded cap on
+         * the data alone, and past the payload cap the sequence is malformed and
+         * consume-and-discarded, so memory stays bounded either way.
          */
-        private const val MAX_OSC52_DECODED_BYTES = 900_000
-        private const val MAX_OSC52_ENCODED_CHARS = 1_200_000
+        private const val MAX_OSC52_DECODED_BYTES = 256_000
+        private const val MAX_OSC52_ENCODED_CHARS = 341_336
         private const val MAX_OSC52_PAYLOAD_CHARS = MAX_OSC52_ENCODED_CHARS + 5
         private const val MAX_INTERMEDIATES = 4
         private const val MAX_PARAMETER = 65_535

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
@@ -184,7 +185,10 @@ private fun TmuxRenameDialog(viewModel: AppViewModel, srv: ServerEntity, oldName
             shape = RoundedCornerShape(14.dp),
             tonalElevation = 8.dp,
         ) {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.fillMaxWidth().padding(12.dp).heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(stringResource(R.string.rename_tmux_session), style = MaterialTheme.typography.titleLarge)
                 Text(oldName, fontFamily = OmniFonts.mono, fontSize = OmniTextSize.Body, color = OmniTheme.status.muted)
                 OutlinedTextField(

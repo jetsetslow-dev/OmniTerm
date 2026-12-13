@@ -72,6 +72,28 @@ class DraftSaveableSourceTest {
     }
 
     @Test
+    fun hostPickerAndKubeScaleDraftsSurviveRotation() {
+        val omni = source("ui/OmniComponents.kt")
+        assertWithMessage("HostPicker field dialog visibility")
+            .that(omni.contains("var showDialog by rememberSaveable")).isTrue()
+        assertWithMessage("HostPicker search query")
+            .that(omni.contains("var query by rememberSaveable")).isTrue()
+        val kube = source("ui/KubernetesTab.kt")
+        // Kube scale visibility is VM-held since D3 (pendingKubeScale), which rotation
+        // also survives — the screen reads and drives it off the ViewModel, never a
+        // screen-local remembered target.
+        assertWithMessage("Kube scale dialog is VM-held")
+            .that(kube.contains("viewModel.pendingKubeScale")).isTrue()
+        assertWithMessage("Kube scale dismiss goes through the ViewModel")
+            .that(kube.contains("viewModel.cancelKubeScale()")).isTrue()
+        val viewModel = source("ui/AppViewModel.kt")
+        assertWithMessage("pendingKubeScale is VM state")
+            .that(viewModel.contains("var pendingKubeScale by mutableStateOf<PendingKubeScale?>(null)")).isTrue()
+        assertWithMessage("Kube scale replicas text (already saveable, verified)")
+            .that(kube.contains("var text by rememberSaveable")).isTrue()
+    }
+
+    @Test
     fun authNonSecretFieldsAreSaveableButThePasswordIsNot() {
         val auth = source("ui/AuthCreateDialogs.kt")
         for (field in listOf("pName", "pUser", "alias", "requirePin")) {

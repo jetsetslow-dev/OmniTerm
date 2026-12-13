@@ -1064,7 +1064,7 @@ fun HostPickerField(
     onSelectAll: (() -> Unit)? = null,
     onClear: (() -> Unit)? = null,
 ) {
-    var showDialog by remember { mutableStateOf(false) }
+    var showDialog by rememberSaveable { mutableStateOf(false) }
 
     val summary = when {
         allHostsOption && 0 in selectedIds -> stringResource(R.string.all_hosts)
@@ -1135,7 +1135,7 @@ fun HostPickerDialog(
     onClear: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val filtered = servers.filter { hostMatchesSearch(it, query) }
 
     androidx.compose.material3.AlertDialog(

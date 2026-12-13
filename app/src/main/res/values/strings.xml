@@ -1156,6 +1156,11 @@
     <string name="lets_gesture_keyboards_correct_each_swiped">"Lets gesture keyboards correct each swiped word before it's sent. Turn off to disable swipe-typing and accept strict, literal keystrokes like a password field (no autocorrect or suggestions)."</string>
     <string name="persistent_sessions_attach_with_tmux_s">"Persistent sessions attach with tmux's control protocol (what iTerm2 uses): every output byte is streamed, so scroll history is always complete — nothing is skipped while you're not watching. Split panes made inside tmux aren't rendered. Applies to newly opened sessions."</string>
     <string name="detect_urls_in_terminal_output_including">"Detect URLs in terminal output (including lines wrapped across rows) and open them on tap. Best-effort pattern matching — turn off if taps misfire on unusual output."</string>
+    <string name="clipboard_sync_from_host">"Copy from host to this device"</string>
+    <string name="clipboard_sync_from_host_detail">"Let terminal output (OSC 52) copy text to this device's clipboard. Turn off to ignore host-initiated clipboard writes; your own copies still work."</string>
+    <string name="add_item">"Add %1$s"</string>
+    <string name="add_a_server_first">"Add a server first."</string>
+    <string name="no_online_hosts_offline_connect_via_hosts">"No online hosts. To SSH into an offline host anyway, use its connect button on the Hosts tab."</string>
     <string name="tapped_links_open_in_an_in">"Tapped links open in an in-app browser tab (back returns straight to the terminal). Turn off to hand links to your external browser app instead."</string>
     <string name="history_entries_per_host">"History entries per host: %1$s"</string>
     <string name="version">"Version %1$s"</string>

@@ -2736,9 +2736,10 @@ fun ListEditor(title: String, items: List<String>, placeholderText: String, modi
                     }) { Icon(Icons.Filled.Delete, "Remove", tint = OmniTheme.status.error, modifier = Modifier.size(20.dp)) }
                 }
             }
+            val addTitleDescription = stringResource(R.string.add_item, title)
             TextButton(
                 onClick = { val n = items.toMutableList(); n.add(""); onChange(n) },
-                modifier = Modifier.semantics { contentDescription = "Add $title" },
+                modifier = Modifier.semantics { contentDescription = addTitleDescription },
             ) {
                 Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))

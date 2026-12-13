@@ -127,6 +127,45 @@ class SettingsPersistenceRobolectricTest {
     }
 
     /**
+     * OSC 52 clipboard sync defaults ON (the owner-requested feature; the toggle is the
+     * opt-out): with no stored row a fresh model reports it enabled, saving off applies
+     * at once and persists, and a recreated model loads the stored opt-out.
+     */
+    @Test
+    fun clipboardSyncFromHostDefaultsOnAndPersistsTheOptOut() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val db = AppDatabase.getDatabase(application)
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repo = AppRepository(db)
+            val model = withContext(main) { AppViewModel(application, QuietHosts()) }
+            store.put("test", model)
+            waitWhileOnMain(main, 10_000) { !model.securitySettingsLoaded }
+            assertTrue("clipboard sync defaults on (opt-out)", model.clipboardSyncFromHost)
+
+            withContext(main) { model.saveClipboardSyncFromHost(false) }
+            assertFalse("applied at once", model.clipboardSyncFromHost)
+            withTimeout(5_000) { while (repo.getSetting("clipboard_sync_from_host") != "false") delay(20) }
+
+            val restarted = withContext(main) { AppViewModel(application, QuietHosts()) }
+            store.put("restarted", restarted)
+            waitWhileOnMain(main, 10_000) { restarted.clipboardSyncFromHost }
+            assertFalse("the stored opt-out loads on recreation", restarted.clipboardSyncFromHost)
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                withContext(Dispatchers.IO) { AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()).clearAllTables() }
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
      * The automation toggle rides saveSetting: queued just before a restore (its write still
      * in flight behind a held database transaction), the restore drains it, so the restored
      * automation_enabled=false is what stands — a raw insert landing late would turn

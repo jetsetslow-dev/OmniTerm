@@ -4378,6 +4378,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
     var draftTerminalScrollbackLimit by rememberSaveable { mutableStateOf(viewModel.terminalScrollbackLimit) }
     var draftSmartSwipe by rememberSaveable { mutableStateOf(viewModel.smartSwipeInput) }
     var draftLinkDetection by rememberSaveable { mutableStateOf(viewModel.terminalLinkDetection) }
+    var draftClipboardSync by rememberSaveable { mutableStateOf(viewModel.clipboardSyncFromHost) }
     var draftLinkInApp by rememberSaveable { mutableStateOf(viewModel.linkOpenInApp) }
     var draftTmuxControl by rememberSaveable { mutableStateOf(viewModel.tmuxControlMode) }
     var draftAppLock by rememberSaveable { mutableStateOf(viewModel.isAppLockEnabled) }
@@ -4428,6 +4429,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftTerminalScrollbackLimit != viewModel.terminalScrollbackLimit ||
         draftSmartSwipe != viewModel.smartSwipeInput ||
         draftLinkDetection != viewModel.terminalLinkDetection ||
+        draftClipboardSync != viewModel.clipboardSyncFromHost ||
         draftLinkInApp != viewModel.linkOpenInApp ||
         draftTmuxControl != viewModel.tmuxControlMode ||
         draftAppLock != viewModel.isAppLockEnabled ||
@@ -4463,6 +4465,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftTerminalScrollbackLimit = viewModel.terminalScrollbackLimit
         draftSmartSwipe = viewModel.smartSwipeInput
         draftLinkDetection = viewModel.terminalLinkDetection
+        draftClipboardSync = viewModel.clipboardSyncFromHost
         draftLinkInApp = viewModel.linkOpenInApp
         draftTmuxControl = viewModel.tmuxControlMode
         draftAppLock = viewModel.isAppLockEnabled
@@ -4502,6 +4505,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         if (draftTerminalScrollbackLimit != viewModel.terminalScrollbackLimit) viewModel.saveTerminalScrollbackLimit(draftTerminalScrollbackLimit)
         if (draftSmartSwipe != viewModel.smartSwipeInput) viewModel.saveSmartSwipeInput(draftSmartSwipe)
         if (draftLinkDetection != viewModel.terminalLinkDetection) viewModel.saveTerminalLinkDetection(draftLinkDetection)
+        if (draftClipboardSync != viewModel.clipboardSyncFromHost) viewModel.saveClipboardSyncFromHost(draftClipboardSync)
         if (draftLinkInApp != viewModel.linkOpenInApp) viewModel.saveLinkOpenInApp(draftLinkInApp)
         if (draftTmuxControl != viewModel.tmuxControlMode) viewModel.saveTmuxControlMode(draftTmuxControl)
         val nextSftpWarnCount = draftSftpWarnFileCountValue ?: viewModel.sftpLargeBatchFileThreshold
@@ -5023,6 +5027,21 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                 )
                             }
                             Switch(checked = draftLinkDetection, onCheckedChange = { draftLinkDetection = it })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(stringResource(R.string.clipboard_sync_from_host))
+                                Text(
+                                    stringResource(R.string.clipboard_sync_from_host_detail),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(checked = draftClipboardSync, onCheckedChange = { draftClipboardSync = it })
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),

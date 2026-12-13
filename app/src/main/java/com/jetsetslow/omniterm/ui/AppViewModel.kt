@@ -4691,6 +4691,22 @@ class AppViewModel @JvmOverloads constructor(
         saveSetting("terminal_link_detection", enabled.toString())
     }
 
+    // OSC 52 clipboard sync from the host: a remote program may copy text to this phone's
+    // clipboard (the feature the owner asked for), so it is ON by default and this toggle
+    // is the opt-out. When off, no session emulator carries a clipboard responder and
+    // remote-initiated sets are dropped whole by the emulator — a user's own copies are
+    // unaffected. Toggling applies the gate to every live session at once, here in the
+    // ViewModel, so it takes effect even while the Shell screen is not composed; the
+    // responder itself is process-scoped in TerminalSessionManager (see there).
+    var clipboardSyncFromHost by mutableStateOf(true)
+        private set
+
+    fun saveClipboardSyncFromHost(enabled: Boolean) {
+        clipboardSyncFromHost = enabled
+        TerminalSessionManager.applyClipboardSyncGate(enabled)
+        saveSetting("clipboard_sync_from_host", enabled.toString())
+    }
+
     // tmux CONTROL MODE for persistent sessions (experimental). Attaches with `tmux -C` so tmux
     // streams every pane byte as structured %output events instead of rendering a client UI —
     // scrollback is complete by construction (a regular attach collapses fast output into a
@@ -5336,6 +5352,13 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 list.find { it.key == "terminal_link_detection" }?.value?.let {
                     terminalLinkDetection = it == "true"
+                }
+                list.find { it.key == "clipboard_sync_from_host" }?.value?.let {
+                    val enabled = it == "true"
+                    if (enabled != clipboardSyncFromHost) {
+                        clipboardSyncFromHost = enabled
+                        TerminalSessionManager.applyClipboardSyncGate(enabled)
+                    }
                 }
                 list.find { it.key == "link_open_in_app" }?.value?.let {
                     linkOpenInApp = it == "true"

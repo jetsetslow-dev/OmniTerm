@@ -246,7 +246,7 @@ private fun FleetScheduleEditor(
     var notify by draft.notifyState
     // The script picker is VM-held (fleetScheduleScriptPickerOpen): rotation with it open
     // rebuilds this editor around it instead of dropping back to the form.
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "fleet.schedule.editor")
     ConfirmHost(confirm)
     val dirty = draft.isDirty()
     val discardSubject = stringResource(R.string.discard_subject_schedule)
@@ -271,7 +271,7 @@ private fun FleetScheduleEditor(
     // picks, so a group whose hosts all left can still be unpicked here.
     val targetGroups = (allHosts.mapNotNull { it.groupName?.takeIf { group -> group.isNotBlank() } } + targets.groups)
         .distinct().sorted()
-    val targetTags = (HostTags.all(allHosts) + targets.tags).distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
+    val targetTags = fleetTagChoices(HostTags.all(allHosts), targets.tags)
     val zeroHosts = fleetScheduleZeroHosts(targets, hostsNow)
     val canSave = name.isNotBlank() && script != null && problem == null && !targets.isEmpty &&
         zeroHosts != FleetScheduleZeroHosts.BLOCK_EXPLICIT && (!needsTime || minuteOfDay != null)

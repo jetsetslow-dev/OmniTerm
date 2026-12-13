@@ -87,6 +87,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -1092,6 +1093,20 @@ internal object CodeFindWorker {
             return try {
                 executor.execute(task)
                 task
+            } catch (e: RejectedExecutionException) {
+                // The volatile executor was read just before a concurrent abandon()
+                // swapped and shut it down. The task never ran, so it can be submitted
+                // once more on the fresh executor; a second rejection is busy-null for
+                // the caller (its timeout result), never a throw escaping into the
+                // find/replace effect. The permit goes back exactly once either way.
+                try {
+                    executor.execute(task)
+                    task
+                } catch (second: RejectedExecutionException) {
+                    task.cancel(false)
+                    task.releaseOnce()
+                    null
+                }
             } catch (e: RuntimeException) {
                 task.cancel(false)
                 task.releaseOnce()
@@ -1113,33 +1128,51 @@ internal object CodeFindWorker {
                 task.releaseOnce()
                 return
             }
-            if (task.isDone) return
-            if (!task.countedAbandoned.compareAndSet(false, true)) return
-            if (task.finished.get()) {
-                // Exited just as the waiter gave up: un-count and keep the current thread.
-                if (task.countedAbandoned.compareAndSet(true, false)) abandoned.decrementAndGet()
-                task.releaseOnce()
-                return
-            }
-            if (abandoned.incrementAndGet() > MAX_ABANDONED) {
-                // No budget: un-count this task and leave the permit with it until it exits
-                // (its run() finally releases it), as an unreplaced lane always behaved.
-                abandoned.decrementAndGet()
-                task.countedAbandoned.compareAndSet(true, false)
-                return
-            }
+            // No isDone check here: cancel(true) above has already made a still-running
+            // task "done" as a FutureTask, so it would disable replacement entirely.
+            // [GatedFutureTask.finished] — set only when the callable actually exits —
+            // is the truth for "this thread is gone". Counting is symmetric and locked:
+            // the countedAbandoned flag is claimed and the counter incremented first,
+            // under the same lock [abandonedThreadExited] decrements under, so every
+            // decrement pairs with an increment and the counter can never go negative
+            // (the old finished-branch decremented a slot never taken, enlarging the
+            // budget, and could retire a healthy executor after a check-then-increment
+            // race). Only a task still running at the decision retires its executor.
             synchronized(this) {
+                if (!task.countedAbandoned.compareAndSet(false, true)) return
+                val slots = abandoned.incrementAndGet()
+                if (task.finished.get()) {
+                    // Exited just as the waiter gave up: un-count the slot just taken
+                    // and keep the current thread.
+                    if (task.countedAbandoned.compareAndSet(true, false)) abandoned.decrementAndGet()
+                    task.releaseOnce()
+                    return
+                }
+                if (slots > MAX_ABANDONED) {
+                    // No budget: un-count this task and leave the permit with it until it exits
+                    // (its run() finally releases it), as an unreplaced lane always behaved.
+                    abandoned.decrementAndGet()
+                    task.countedAbandoned.compareAndSet(true, false)
+                    return
+                }
                 val retired = executor
                 executor = newWorkerExecutor()
                 retired.shutdownNow()
+                task.releaseOnce()
             }
-            task.releaseOnce()
         }
 
         /** A written-off thread finally exited: its budget slot is free again. */
         internal fun abandonedThreadExited(task: GatedFutureTask<*>) {
-            if (task.countedAbandoned.compareAndSet(true, false)) abandoned.decrementAndGet()
+            // Same lock as abandon()'s count claim: the CAS-to-decrement pairing is
+            // serialized with the increment, so it can never decrement an untaken slot.
+            synchronized(this) {
+                if (task.countedAbandoned.compareAndSet(true, false)) abandoned.decrementAndGet()
+            }
         }
+
+        /** Written-off threads still spinning. Test seam; never negative (see [abandon]). */
+        internal fun abandonedCount(): Int = abandoned.get()
 
         companion object {
             /** Max written-off threads still spinning per lane (plus the live worker). */

@@ -295,8 +295,8 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
     // A picked group stays listed while all its hosts are offline, so it can be unpicked.
     val groups = (srvList.mapNotNull { it.groupName?.takeIf { group -> group.isNotBlank() } } + viewModel.broadcastTargetGroups)
         .distinct().sorted()
-    // Likewise a picked tag.
-    val tags = (HostTags.all(srvList) + viewModel.broadcastTargetTags).distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
+    // Likewise a picked tag (Locale.ROOT folding, HostTags' own identity — see fleetTagChoices).
+    val tags = fleetTagChoices(HostTags.all(srvList), viewModel.broadcastTargetTags)
     val targets = viewModel.broadcastTargets
     // Picked hosts that are offline right now: they stay picked, and a run skips them.
     val offlinePicks = allHosts.filter { host -> !viewModel.isFleetPickable(host) && targets.matches(host) }
@@ -737,34 +737,45 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
         ) {
             Text(stringResource(R.string.execution_outputs), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                val historyLabel = stringResource(R.string.fleet_history)
                 Text(
-                    stringResource(R.string.fleet_history),
+                    historyLabel,
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable { viewModel.openFleetRunHistory() }.padding(vertical = 4.dp).testTag("fleet.history"),
+                    modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
+                        .clickable(role = Role.Button, onClickLabel = historyLabel) { viewModel.openFleetRunHistory() }
+                        .padding(vertical = 4.dp).testTag("fleet.history"),
                 )
             if (viewModel.broadcastResults.isNotEmpty() && !viewModel.isBroadcastExecuting) {
                     val retryable = viewModel.broadcastRetryableIds.size
                     if (retryable > 0) {
+                        val retryLabel = stringResource(R.string.broadcast_retry_failed, retryable)
                         Text(
-                            stringResource(R.string.broadcast_retry_failed, retryable),
+                            retryLabel,
                             fontSize = 11.sp,
                             color = OmniTheme.status.warn,
-                            modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable { confirmRetryFailed() }.padding(vertical = 4.dp).testTag("fleet.broadcast.retry"),
+                            modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
+                                .clickable(role = Role.Button, onClickLabel = retryLabel) { confirmRetryFailed() }
+                                .padding(vertical = 4.dp).testTag("fleet.broadcast.retry"),
                         )
                     }
+                    val shareLabel = stringResource(R.string.broadcast_share_output)
                     Text(
-                        stringResource(R.string.broadcast_share_output),
+                        shareLabel,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable { shareFleetReport(context, viewModel.broadcastReport()) }
+                        modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
+                            .clickable(role = Role.Button, onClickLabel = shareLabel) { shareFleetReport(context, viewModel.broadcastReport()) }
                             .padding(vertical = 4.dp).testTag("fleet.broadcast.share"),
                     )
+                    val clearOutputsLabel = stringResource(R.string.clear_outputs)
                     Text(
-                        stringResource(R.string.clear_outputs),
+                        clearOutputsLabel,
                         fontSize = 11.sp,
                         color = OmniTheme.status.error,
-                        modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable { viewModel.beginClearBroadcastOutputs() }.padding(vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
+                            .clickable(role = Role.Button, onClickLabel = clearOutputsLabel) { viewModel.beginClearBroadcastOutputs() }
+                            .padding(vertical = 4.dp),
                     )
             }
             }
@@ -1103,12 +1114,15 @@ private fun BroadcastTargetPicker(
         pickable = viewModel::isFleetPickable,
         onlineHosts = viewModel::allOnlineHosts,
         savedTargetsLink = {
+            val savedTargetsLabel = stringResource(R.string.broadcast_saved_targets)
             Text(
-                stringResource(R.string.broadcast_saved_targets),
+                savedTargetsLabel,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable { showSaved = true }.testTag("broadcast.targets.saved"),
+                modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
+                    .clickable(role = Role.Button, onClickLabel = savedTargetsLabel) { showSaved = true }
+                    .testTag("broadcast.targets.saved"),
             )
         },
     )
@@ -1174,28 +1188,36 @@ internal fun FleetTargetPicker(
             savedTargetsLink?.invoke()
             if (mode != FleetTargetMode.Tags) {
                 Spacer(Modifier.width(12.dp))
+                val allLabel = if (mode == FleetTargetMode.Servers) {
+                    stringResource(R.string.all_online)
+                } else {
+                    stringResource(R.string.all_groups)
+                }
                 Text(
-                    if (mode == FleetTargetMode.Servers) stringResource(R.string.all_online) else stringResource(R.string.all_groups),
+                    allLabel,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable {
-                        if (mode == FleetTargetMode.Servers) {
-                            onTargetsChange(targets.copy(serverIds = onlineHosts(srvList).map { it.id }.toSet()))
-                        } else {
-                            onTargetsChange(targets.copy(groups = groups.toSet()))
+                    modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
+                        .clickable(role = Role.Button, onClickLabel = allLabel) {
+                            if (mode == FleetTargetMode.Servers) {
+                                onTargetsChange(targets.copy(serverIds = onlineHosts(srvList).map { it.id }.toSet()))
+                            } else {
+                                onTargetsChange(targets.copy(groups = groups.toSet()))
+                            }
                         }
-                    }
                 )
             }
             Spacer(Modifier.width(12.dp))
-            Text(stringResource(R.string.clear),
+            val clearTargetsLabel = stringResource(R.string.clear)
+            Text(clearTargetsLabel,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = OmniTheme.status.error,
-                modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically).clickable {
-                    onTargetsChange(targets.copy(serverIds = emptySet(), groups = emptySet(), tags = emptyList()))
-                }
+                modifier = Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
+                    .clickable(role = Role.Button, onClickLabel = clearTargetsLabel) {
+                        onTargetsChange(targets.copy(serverIds = emptySet(), groups = emptySet(), tags = emptyList()))
+                    }
             )
         }
 

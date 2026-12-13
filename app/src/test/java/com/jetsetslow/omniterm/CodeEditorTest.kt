@@ -31,14 +31,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /** Pure-logic tests for the shared CodeEditor's find and go-to-line helpers. */
 class CodeEditorTest {
@@ -492,6 +496,124 @@ class CodeEditorTest {
             result = computeCodeReplaceAll("foo bar foo", "foo", "baz", caseSensitive = false, useRegex = false)
         }
         assertEquals("baz bar baz", result)
+    }
+
+    // A submit racing an abandonment's executor swap+shutdown must never throw: the retry
+    // on the fresh executor is the fix, and a second rejection is busy-null (the caller's
+    // timeout result), with the permit handed back exactly once.
+    @Test
+    fun submitGatedOnAShutdownExecutorReturnsBusyNullAndReleasesThePermit() {
+        val lane = CodeFindWorker.GatedWorker("omniterm-code-find-test-shutdown")
+        lane.executor.shutdownNow()
+        val task = lane.submitGated(Callable { "never" })
+        assertNull("a second rejection is busy-null, never a throw", task)
+        assertEquals(1, lane.gate.availablePermits())
+        assertEquals(0, lane.abandonedCount())
+    }
+
+    // Pin the intentionally-changed lane semantics on a fresh lane (budget untouched by
+    // earlier tests): abandoning a still-spinning task retires its thread and the next
+    // task completes at once on the replacement thread, before the stuck task ends.
+    @Test
+    fun abandonedLaneRunsNextTaskOnTheReplacementThread() {
+        val lane = CodeFindWorker.GatedWorker("omniterm-code-find-test-replacement")
+        val release = CountDownLatch(1)
+        val started = CountDownLatch(1)
+        val occupier = lane.submitGated(Callable {
+            started.countDown()
+            while (release.count > 0) {
+                try {
+                    release.await()
+                } catch (e: InterruptedException) {
+                    // An abandonment interrupt does not end a catastrophic computation.
+                }
+            }
+            "stuck"
+        })
+        assertNotNull(occupier)
+        assertTrue("occupier reached the worker", started.await(5, TimeUnit.SECONDS))
+        lane.abandon(occupier!!)
+        val next = lane.submitGated(Callable { "replacement" })
+        assertNotNull("the replacement lane admits work at once", next)
+        assertEquals("replacement", next!!.get(5, TimeUnit.SECONDS))
+        assertTrue(
+            "the spinning occupier holds one abandonment slot",
+            lane.abandonedCount() >= 1,
+        )
+        release.countDown()
+        val deadline = System.nanoTime() + 10_000L * 1_000_000
+        while (lane.abandonedCount() != 0 && System.nanoTime() < deadline) {
+            Thread.sleep(5)
+        }
+        assertEquals("the slot is freed when the occupier exits", 0, lane.abandonedCount())
+        assertEquals(1, lane.gate.availablePermits())
+    }
+
+    // Torture: a latch-occupied lane hammered by concurrent abandon/submit pairs. Latches
+    // (not sleeps) choreograph the start and the occupier's release; the loop only awaits
+    // the conserved end state. Nothing may throw (a RejectedExecutionException escaping
+    // submitGated used to kill the find effect via CrashGuard), permits are conserved and
+    // the abandonment counter never drifts negative.
+    @Test
+    fun concurrentAbandonAndSubmitNeverThrowAndConservePermits() {
+        val lane = CodeFindWorker.GatedWorker("omniterm-code-find-test-torture")
+        val release = CountDownLatch(1)
+        val occupierStarted = CountDownLatch(1)
+        val occupier = lane.submitGated(Callable {
+            occupierStarted.countDown()
+            while (release.count > 0) {
+                try {
+                    release.await()
+                } catch (e: InterruptedException) {
+                    // Still occupying the lane until released (see above).
+                }
+            }
+            "occupier"
+        })
+        assertNotNull(occupier)
+        assertTrue("occupier reached the worker", occupierStarted.await(5, TimeUnit.SECONDS))
+        val start = CountDownLatch(1)
+        val failures = ConcurrentLinkedQueue<Throwable>()
+        val workers = (1..4).map { worker ->
+            thread(name = "code-find-torture-$worker") {
+                try {
+                    start.await()
+                    repeat(50) { i ->
+                        val task = lane.submitGated(Callable { "w$worker-$i" })
+                        lane.abandon(occupier!!)
+                        if (task != null) lane.abandon(task)
+                    }
+                } catch (t: Throwable) {
+                    failures.add(t)
+                }
+            }
+        }
+        start.countDown()
+        workers.forEach { it.join(30_000) }
+        assertTrue("workers finished", workers.none { it.isAlive })
+        assertTrue("no submit/abandon threw: $failures", failures.isEmpty())
+        release.countDown()
+        val deadline = System.nanoTime() + 10_000L * 1_000_000
+        while (
+            (lane.gate.availablePermits() != 1 || lane.abandonedCount() != 0) &&
+            System.nanoTime() < deadline
+        ) {
+            Thread.sleep(5)
+        }
+        assertTrue("no submit/abandon threw: $failures", failures.isEmpty())
+        assertEquals(1, lane.gate.availablePermits())
+        assertTrue("abandonment counter never drifted negative", lane.abandonedCount() >= 0)
+        assertEquals(0, lane.abandonedCount())
+        val done = lane.submitGated(Callable { "done" })
+        assertNotNull("the lane still admits work after the torture", done)
+        assertEquals("done", done!!.get(5, TimeUnit.SECONDS))
+        // get() can return before the worker's run-finally releases the permit (the
+        // same boundary the queued-find test polls through): await the permit itself.
+        val permitDeadline = System.nanoTime() + 10_000L * 1_000_000
+        while (lane.gate.availablePermits() != 1 && System.nanoTime() < permitDeadline) {
+            Thread.sleep(5)
+        }
+        assertEquals(1, lane.gate.availablePermits())
     }
 
     @Test

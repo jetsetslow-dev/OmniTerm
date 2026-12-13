@@ -4,6 +4,7 @@ import com.jetsetslow.omniterm.data.HostTags
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.FleetTargetMode
 import com.jetsetslow.omniterm.ui.FleetTargets
+import com.jetsetslow.omniterm.ui.fleetTagChoices
 import com.jetsetslow.omniterm.ui.hostMatchesSearch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,6 +48,23 @@ class HostTagsTest {
             java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"))
             // In Turkish, "I".lowercase() is dotless ı and would not dedupe against "i".
             assertEquals(listOf("I"), HostTags.parse("I, i"))
+        } finally {
+            java.util.Locale.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun fleetTagChoicesMergePickedTagsWithTheSameRootFolding() {
+        val previous = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"))
+            // The picker merges hosts' tags with already-picked ones: under a Turkish
+            // default locale a default-locale fold would keep "I" and "i" apart here
+            // while HostTags treats them as one tag.
+            assertEquals(
+                listOf("db", "I", "Prod"),
+                fleetTagChoices(listOf("I", "Prod"), listOf("i", "PROD", "db")),
+            )
         } finally {
             java.util.Locale.setDefault(previous)
         }

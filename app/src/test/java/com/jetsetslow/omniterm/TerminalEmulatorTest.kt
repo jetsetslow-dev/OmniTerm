@@ -3,10 +3,15 @@ package com.jetsetslow.omniterm
 import com.jetsetslow.omniterm.data.term.MouseButtonSequences
 import com.jetsetslow.omniterm.data.term.MouseWheelSequences
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
+import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Deterministic unit tests for the pure-Kotlin ANSI emulator. No Android/network deps. */
 class TerminalEmulatorTest {
@@ -222,15 +227,35 @@ class TerminalEmulatorTest {
         assertEquals("", rowText(e, 0))
     }
 
-    /** More than 900,000 decoded bytes' worth of base64 is ignored whole, never truncated. */
+    /**
+     * The remote-initiated cap is exactly 256,000 decoded bytes: at the cap the responder
+     * fires, one byte over it the whole set is ignored, never truncated-invoked. (A user's
+     * own copies keep the separate 900,000-byte Binder cap in the UI layer.)
+     */
+    @Test
+    fun osc52DecodedCapBoundaryIs256000Bytes() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        val atCap = "a".repeat(256_000)
+        e.feedStr("${esc}]52;c;${b64(atCap)}$bel")
+        assertEquals(listOf(atCap), received)
+        received.clear()
+        e.feedStr("${esc}]52;c;${b64("a".repeat(256_001))}$bel")
+        assertEquals(emptyList<String>(), received)
+        assertEquals(null, e.takeReplies())
+    }
+
+    /** More than 341,336 encoded chars (256,000 bytes in base64) is ignored whole. */
     @Test
     fun osc52OversizedDecodedPayloadNeverInvokes() {
         val e = TerminalEmulator(80, 24)
         val bel = "\u0007"
         val received = mutableListOf<String>()
         e.clipboardSetResponder = { received.add(it) }
-        // Two-part form; 1,200,002 encoded chars exceeds the 1,200,000 cap for 900,000 bytes.
-        e.feedStr("${esc}]52;" + "A".repeat(1_200_002) + bel + "ok")
+        // Two-part form; 341,338 encoded chars exceeds the 341,336 cap for 256,000 bytes.
+        e.feedStr("${esc}]52;" + "A".repeat(341_338) + bel + "ok")
         assertEquals(emptyList<String>(), received)
         assertEquals(null, e.takeReplies())
         assertEquals("ok", rowText(e, 0))
@@ -242,7 +267,7 @@ class TerminalEmulatorTest {
         val e = TerminalEmulator(80, 24)
         val received = mutableListOf<String>()
         e.clipboardSetResponder = { received.add(it) }
-        e.feedStr("${esc}]52;c;" + "A".repeat(1_300_000))
+        e.feedStr("${esc}]52;c;" + "A".repeat(400_000))
         e.feedStr("\u0018alive") // CAN ends the runaway sequence with no dispatch
         assertEquals(emptyList<String>(), received)
         assertEquals("alive", rowText(e, 0))
@@ -261,6 +286,41 @@ class TerminalEmulatorTest {
         e.clipboardSetResponder = { received.add(it) }
         e.feedStr("${esc}]52;c;${b64("again")}$bel")
         assertEquals(listOf("again"), received)
+    }
+
+    /**
+     * The OSC 52 responder installed from TerminalSessionManager is process-scoped: it
+     * needs no composition, activity or screen scope to land a write (this plain JVM test
+     * has none of those). Disabled, the factory is null and the emulator drops the set
+     * synchronously with no write at all.
+     */
+    @Test
+    fun osc52ResponderIsProcessScopedAndGateable() {
+        val written = CopyOnWriteArrayList<String>()
+        val landed = CountDownLatch(1)
+        val previous = TerminalSessionManager.hostClipboardWriter
+        TerminalSessionManager.hostClipboardWriter = { text ->
+            written.add(text)
+            landed.countDown()
+            true
+        }
+        try {
+            val e = TerminalEmulator(80, 24)
+            val bel = "\u0007"
+            e.clipboardSetResponder = TerminalSessionManager.osc52Responder(enabled = false)
+            assertNull(e.clipboardSetResponder)
+            e.feedStr("${esc}]52;c;${b64("blocked")}$bel")
+            assertEquals(emptyList<String>(), written.toList())
+            e.clipboardSetResponder = TerminalSessionManager.osc52Responder(enabled = true)
+            e.feedStr("${esc}]52;c;${b64("from-background-session")}$bel")
+            assertTrue(
+                "the process-scoped writer landed the set with no composition alive",
+                landed.await(5, TimeUnit.SECONDS),
+            )
+            assertEquals(listOf("from-background-session"), written.toList())
+        } finally {
+            TerminalSessionManager.hostClipboardWriter = previous
+        }
     }
 
     @Test

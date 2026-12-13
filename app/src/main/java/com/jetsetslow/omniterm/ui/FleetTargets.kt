@@ -13,6 +13,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.Locale
 
 /**
  * What a Fleet run is for: picked hosts, every host in the picked groups, or the hosts with the
@@ -27,6 +28,16 @@ import kotlinx.serialization.json.jsonPrimitive
  * from this list. An alert's runbook is its own host's, not Fleet's, so it reaches a host left out.
  */
 internal fun fleetHosts(hosts: List<ServerEntity>): List<ServerEntity> = hosts.filter { it.inFleet }
+
+/**
+ * Every tag a Fleet picker offers: the hosts' tags plus the already-picked ones (so a
+ * picked tag whose hosts left can still be unpicked), once each, first spelling kept,
+ * sorted. Folding is [Locale.ROOT], the same identity [HostTags] dedupes by — a
+ * default-locale fold would split or merge tags differently (Turkish dotted/dotless i)
+ * between the picker and the hosts it targets.
+ */
+internal fun fleetTagChoices(hostTags: List<String>, pickedTags: List<String>): List<String> =
+    (hostTags + pickedTags).distinctBy { it.lowercase(Locale.ROOT) }.sortedBy { it.lowercase(Locale.ROOT) }
 
 data class FleetTargets(
     val mode: FleetTargetMode,

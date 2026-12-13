@@ -452,20 +452,31 @@ fun ShellScreen(viewModel: AppViewModel) {
     // OSC 52 clipboard sets (TerminalEmulator.clipboardSetResponder): installed in the same
     // session-id-keyed effect below, for every active session alike — plain SSH shells,
     // QuickConnect and multi-pane sessions sit in activeSessions next to persistent tmux
-    // ones, and nothing here gates on session type. Remote-initiated sets copy through the
-    // same helper as a user copy (toast only after the write lands); OSC 52 queries are
-    // never answered, so the remote cannot read the phone clipboard back. This ShellScreen-
-    // level instance (the pane-level one in PaneTerminalContent serves the copy dialogs)
-    // keeps background sessions writable too; it is remembered by clipboard/scope/context/
-    // resources, so capturing this instance in the effect is stable.
-    val copyWithConfirmation = rememberCopyWithConfirmation()
-    SafeLaunchedEffect(colorQueryBgArgb, colorQueryFgArgb, sessionsForColorQueries.map { it.id }) {
+    // ones, and nothing here gates on session type. OSC 52 queries are never answered, so
+    // the remote cannot read the phone clipboard back. Two properties matter here:
+    // (1) the gate — the responder is installed only when clipboardSyncFromHost is on,
+    // and the setting is an effect key, so turning it off clears every responder to null
+    // (sets then drop whole in the emulator) and turning it on reinstalls them; the
+    // ViewModel applies the same gate on save/load for sessions existing while this
+    // screen is not composed.
+    // (2) the writer is process-scoped (TerminalSessionManager.osc52Responder: its own
+    // scope + application-context ClipboardManager, toast only after the write lands),
+    // NOT this composition's copy helper — a responder capturing a composition scope
+    // vanishes with the screen, which used to swallow background-session sets silently
+    // while the user was on another tab.
+    val clipboardSyncFromHost = viewModel.clipboardSyncFromHost
+    SafeLaunchedEffect(
+        colorQueryBgArgb,
+        colorQueryFgArgb,
+        sessionsForColorQueries.map { it.id },
+        clipboardSyncFromHost,
+    ) {
         sessionsForColorQueries.forEach { session ->
             session.emulator.colorQueryResponder = { background ->
                 if (background) colorQueryBgArgb else colorQueryFgArgb
             }
-            session.emulator.clipboardSetResponder = { text -> copyWithConfirmation(text) }
         }
+        TerminalSessionManager.applyClipboardSyncGate(clipboardSyncFromHost)
     }
     // The header identifies exactly the focused terminal. Do not fall back to the other split pane
     // when the focused pane is empty; that made the top host name actively misleading.
@@ -509,9 +520,9 @@ fun ShellScreen(viewModel: AppViewModel) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                 Text(
                     if (servers.isEmpty()) {
-                        "Add a server first."
+                        stringResource(R.string.add_a_server_first)
                     } else {
-                        "No online hosts. To SSH into an offline host anyway, use its connect button on the Hosts tab."
+                        stringResource(R.string.no_online_hosts_offline_connect_via_hosts)
                     },
                     color = chrome.mutedText,
                     fontFamily = OmniFonts.mono,
@@ -1552,6 +1563,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
                                     .clickable {
                                         // Resolve through the candidate's credential profile: a
                                         // profile-auth jump contributed a blank user and no key
@@ -1641,6 +1653,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                                 selected = authType == key,
                                 onClick = { authType = key },
                                 label = { Text(label, fontSize = 11.sp) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             )
                         }
                 }
@@ -1718,6 +1731,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                                 selected = proxyType == key,
                                 onClick = { proxyType = key },
                                 label = { Text(label, fontSize = 11.sp) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             )
                         }
                 }
@@ -1796,6 +1810,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
         },
         confirmButton = {
             Button(
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 enabled = !viewModel.isTerminalConnecting,
                 onClick = {
                     errorText = null

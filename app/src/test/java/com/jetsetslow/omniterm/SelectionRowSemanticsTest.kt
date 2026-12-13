@@ -88,6 +88,65 @@ class SelectionRowSemanticsTest {
     }
 
     /**
+     * Fleet's plain clickable Text actions (History, Retry failed, Share, Clear outputs, the
+     * saved-targets link and the picker's All/Clear) are buttons to a screen reader, not
+     * stray tappable text: each carries the Button role and its own label as the click
+     * action. Scoped to FleetScreen's Text actions (other clickable rows/cards are not
+     * this pattern); the defect is the missing role at the call site.
+     */
+    @Test
+    fun fleetTextActionsCarryButtonRoleAndLabel() {
+        val fleet = File(mainSources(), "com/jetsetslow/omniterm/ui/FleetScreen.kt").readText()
+        val offenders = Regex("""\bText\s*\(""").findAll(fleet).mapNotNull { match ->
+            val call = callText(fleet, match.range.last) ?: return@mapNotNull null
+            if (".clickable" !in call) {
+                null
+            } else if ("Role.Button" in call && "onClickLabel" in call) {
+                null
+            } else {
+                val line = fleet.substring(0, match.range.first).count { it == '\n' } + 1
+                "ui/FleetScreen.kt:$line"
+            }
+        }.toList()
+
+        assertWithMessage(
+            "Fleet clickable Text actions without role = Role.Button and an onClickLabel:\n  " +
+                offenders.joinToString("\n  "),
+        ).that(offenders).isEmpty()
+    }
+
+    /**
+     * QuickConnect's controls carry their 48dp floors explicitly (round-3 N13 residual):
+     * every Button/TextButton/FilterChip in the sheet and the jump-host picker rows, not
+     * just the text buttons a first pass remembered.
+     */
+    @Test
+    fun quickConnectControlsCarry48dpFloors() {
+        val shell = File(mainSources(), "com/jetsetslow/omniterm/ui/ShellScreen.kt").readText()
+        val start = shell.indexOf("private fun QuickConnectSheet")
+        val end = shell.indexOf("private fun ConnectingView", start)
+        assertWithMessage("QuickConnectSheet region not found in ShellScreen.kt")
+            .that(start >= 0 && end > start).isTrue()
+        val region = shell.substring(start, end)
+        val offenders = Regex("""\b(Button|TextButton|FilterChip)\s*\(""").findAll(region).mapNotNull { match ->
+            val call = callText(region, match.range.last) ?: return@mapNotNull null
+            if ("minHeight = 48.dp" in call) {
+                null
+            } else {
+                val line = shell.substring(0, start + match.range.first).count { it == '\n' } + 1
+                "ui/ShellScreen.kt:$line: ${match.value.trim()}"
+            }
+        }.toList()
+        assertWithMessage(
+            "QuickConnect controls without a 48dp floor:\n  " + offenders.joinToString("\n  "),
+        ).that(offenders).isEmpty()
+        val jumpRow = region.substring(region.indexOf("items(jumpCandidates)"))
+        val jumpRowHead = jumpRow.substring(0, jumpRow.indexOf("Text(candidate.name"))
+        assertWithMessage("the jump-host picker rows carry a 48dp floor")
+            .that(jumpRowHead.contains("minHeight = 48.dp")).isTrue()
+    }
+
+    /**
      * The sensitive-action dialogs cap and scroll their question text (font scale 2 must not
      * push the PIN field or buttons off a small screen). Device proof belongs to the device
      * leg; this pins the source pattern so it is not quietly dropped.
