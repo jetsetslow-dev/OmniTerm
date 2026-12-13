@@ -93,7 +93,13 @@ class E2eFilesUiStressTest {
                     "Actions for $originalName",
                     useUnmergedTree = true,
                 ).performClick()
+                composeRule.waitUntil(10_000) {
+                    composeRule.onAllNodes(hasText("Rename")).fetchSemanticsNodes().isNotEmpty()
+                }
                 composeRule.onNodeWithText("Rename").performClick()
+                composeRule.waitUntil(10_000) {
+                    composeRule.onAllNodes(hasText("New name") and hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
+                }
                 composeRule.onNode(hasText("New name") and hasSetTextAction()).performTextReplacement(renamedName)
                 composeRule.onNodeWithText("Rename").performClick()
                 try {
@@ -157,7 +163,13 @@ class E2eFilesUiStressTest {
                     "Actions for $renamedName",
                     useUnmergedTree = true,
                 ).performClick()
+                composeRule.waitUntil(10_000) {
+                    composeRule.onAllNodes(hasText("Delete")).fetchSemanticsNodes().isNotEmpty()
+                }
                 composeRule.onNodeWithText("Delete").performClick()
+                composeRule.waitUntil(10_000) {
+                    composeRule.onAllNodes(hasText("Delete")).fetchSemanticsNodes().isNotEmpty()
+                }
                 composeRule.onNodeWithText("Delete").performClick()
                 await("$protocol delete", 30_000) {
                     !vm.shareOpRunning && vm.shareEntries.none { it.name == renamedName }

@@ -102,9 +102,13 @@ STUB
   chmod +x /usr/local/bin/terraform
 fi
 
+# PerSourcePenalties is off, as in the ssh-ca fixture: every emulator connection shares one
+# source address, so a burst of preauth failures (stale host keys after this fixture is
+# recreated) would ban that address and drop the next good connection.
 ssh-keygen -A
 exec /usr/sbin/sshd -D -e -p 2222 \
   -o PasswordAuthentication=yes \
   -o PermitRootLogin=no \
   -o AllowTcpForwarding=yes \
-  -o UsePAM=no
+  -o UsePAM=no \
+  -o PerSourcePenalties=no

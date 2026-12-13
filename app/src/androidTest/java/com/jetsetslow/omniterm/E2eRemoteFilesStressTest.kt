@@ -37,10 +37,13 @@ class E2eRemoteFilesStressTest {
             .filter { it.name.startsWith("E2E ") }
             .map { share ->
                 if (share.protocol.equals("WEBDAV", ignoreCase = true) &&
+                    share.port != DISPOSABLE_WEB_DAV_PORT &&
                     (!share.useHttps || share.port != WEB_DAV_TLS_PORT)
                 ) {
-                    // Upgrade profiles created by the earlier cleartext lab seed: the lab's WebDAV
-                    // server listens on TLS only, so this suite exercises the HTTPS path.
+                    // Upgrade profiles created by the earlier cleartext lab seed: the physical
+                    // lab's WebDAV server listens on TLS only, so this suite exercises the HTTPS
+                    // path there. The disposable fleet's seeded WebDAV is plain HTTP on 8082
+                    // (the shares fixture), and stays as seeded.
                     share.copy(port = WEB_DAV_TLS_PORT, useHttps = true)
                         .also { repository.updateNetworkShare(it) }
                 } else {
@@ -135,5 +138,6 @@ class E2eRemoteFilesStressTest {
 
     private companion object {
         const val WEB_DAV_TLS_PORT = 8443
+        const val DISPOSABLE_WEB_DAV_PORT = 8082
     }
 }

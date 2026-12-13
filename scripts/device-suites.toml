@@ -425,8 +425,8 @@ seconds = 120
 
 [suite.files-ui-stress]
 run = "E2eFilesUiStressTest"
-args = ["omniterm_e2e_files_protocol=yes", "omniterm_e2e_files_ui=yes"]
-fixtures = []
+args = ["omniterm_e2e_files_ui=yes"]
+fixtures = ["omniterm-test-shares", "omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 120
 
@@ -573,7 +573,7 @@ seconds = 60
 [suite.remote-files-stress]
 run = "E2eRemoteFilesStressTest"
 args = ["omniterm_e2e_remote_files=yes"]
-fixtures = []
+fixtures = ["omniterm-test-shares", "omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 120
 
