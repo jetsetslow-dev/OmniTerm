@@ -27459,7 +27459,7 @@ class AppViewModel @JvmOverloads constructor(
      * settings snapshot exactly as the collector reseats them ([useBiometrics] only with a
      * usable PIN, the throttle from this phone's stored counters, which a backup never carries).
      */
-    internal fun applyRestoredLock(restoredLockSettings: Map<String, String>) {
+    internal suspend fun applyRestoredLock(restoredLockSettings: Map<String, String>) {
         val restoredPin = restoredLockSettings["app_pin"]
         savedPin = restoredPin
         if (!restoredPin.isNullOrBlank()) pinStorageUnreadable = false
@@ -27467,9 +27467,15 @@ class AppViewModel @JvmOverloads constructor(
         restoredLockSettings["app_lock_grace_ms"]?.toLongOrNull()?.let {
             appLockBackgroundTimeoutMs = normalizeAppLockBackgroundTimeout(it)
         }
-        applyStoredPinThrottle(allSettings.value)
+        // Reseat biometrics and the throttle from a fresh database read, not allSettings.value:
+        // that StateFlow can still hold its empty placeholder (or a pre-commit list) when a
+        // restore engages the lock soon after cold start, which would reseat biometrics off
+        // (and the throttle stale) until the collector's next emission healed it. The restore
+        // has already committed by the time this runs, so the database rows are authoritative.
+        val localSettings = repository.getAllSettings()
+        applyStoredPinThrottle(localSettings)
         useBiometrics = isAppLockEnabled && !pinStorageUnreadable && !restoredPin.isNullOrBlank() &&
-            allSettings.value.find { it.key == "biometrics_enabled" }?.value == "true"
+            localSettings.find { it.key == "biometrics_enabled" }?.value == "true"
         lockApp()
     }
 
@@ -27518,7 +27524,7 @@ class AppViewModel @JvmOverloads constructor(
         success: Boolean,
         message: String,
         lockSettingsPresent: Boolean,
-        engageRestoredLock: () -> Unit,
+        engageRestoredLock: suspend () -> Unit,
         steps: List<Pair<String, suspend () -> Unit>>,
     ): String {
         val notes = mutableListOf<String>()

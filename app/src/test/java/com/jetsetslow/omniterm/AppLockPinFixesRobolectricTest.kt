@@ -341,10 +341,16 @@ class AppLockPinFixesRobolectricTest {
         assertTrue(vm.pinStorageUnreadable)
         assertFalse("biometrics stay off while the PIN is unreadable", vm.useBiometrics)
 
+        // Mirror the real restore's ordering: the settings transaction commits the restored
+        // PIN before the post-commit step engages the lock, so the collector's reseat (whenever
+        // its emission lands) agrees with the engaged state instead of reverting it to the
+        // corrupt row this fixture seeds.
+        val restoredPin = hashPinForStorage("2468")
+        repository.insertSetting("app_pin", restoredPin)
         withContext(main) {
             vm.applyRestoredLock(
                 mapOf(
-                    "app_pin" to hashPinForStorage("2468"),
+                    "app_pin" to restoredPin,
                     "app_lock_enabled" to "true",
                 ),
             )
