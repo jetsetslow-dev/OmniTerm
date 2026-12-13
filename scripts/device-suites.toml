@@ -31,11 +31,15 @@
 
 # Seen on API 35 runs, each fixed by waking the device and closing the dialog that took focus,
 # never by the app: device-sweep.sh reruns a suite once, labelled, only when its output has one.
+# The last is the fixture sshd dropping a connection before authentication (its PerSourcePenalties
+# after a flood of stale-host-key failures against a recreated fixture): a fixture-side drop the
+# app only reports, and gone by the rerun.
 setup_failures = [
   "No compose hierarchies found",
   "Waited for the root of the view hierarchy to have window focus",
   "RootViewWithoutFocusException",
   "isn't responding",
+  "connection is closed by foreign host",
 ]
 
 # Fixture credentials that run out by design, each with the command that renews it. device-sweep.sh
