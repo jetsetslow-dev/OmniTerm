@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AlertForwarding
 import com.jetsetslow.omniterm.data.AppDatabase
@@ -15,7 +16,10 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -386,8 +390,8 @@ class AlertForwardingRobolectricTest {
 
     /**
      * A delivery queued behind an in-flight one is PERSISTED in the bounded queue before it
-     * waits its turn: killing the process while the first delivery sits in its retry wait
-     * resumes BOTH deliveries on the next start, in order, and clears the queue.
+     * waits its turn: killing the process while the first delivery is still held at the
+     * hook resumes BOTH deliveries on the next start, in order, and clears the queue.
      */
     @Test
     fun aDeliveryQueuedBehindAStalledOneIsPersistedAndResumedAfterDeath() = runBlocking {
@@ -449,30 +453,27 @@ class AlertForwardingRobolectricTest {
             }
             assertEquals("only the first delivery in flight", 1, arrivals.size)
 
-            // Let the first send fail (500), so it persists its retry and waits — the
-            // second delivery still queued behind it — then kill the process there.
-            fun storedEntries(stored: String?): List<org.json.JSONObject> {
-                if (stored.isNullOrBlank()) return emptyList()
-                val root = org.json.JSONObject(stored)
-                val queue = root.optJSONArray("queue")
-                return listOf(root) + (0 until (queue?.length() ?: 0)).map { queue!!.getJSONObject(it) }
+            // Kill the process while the first delivery is still held at the hook: cancel
+            // the VM scope FIRST (sanctioned async-clear pattern), and only then let the
+            // held send return its 500. The cancelled head then cannot persist a retry or
+            // re-send, and the queued second delivery (cancelled at the delivery mutex)
+            // cannot POST either — arrivals stays 1 deterministically. (Releasing the gate
+            // first raced death against the head's 5s retry and the mutex grant under
+            // full-suite load: Repeat-2 arrived a second POST before the clear landed.)
+            coroutineScope {
+                val clearing = async { clearViewModelsAndAwaitTerminalJobs(firstStore, main) }
+                waitWhileOnMain(main, 10_000) { model.viewModelScope.coroutineContext[Job]?.isActive == true }
+                gate.countDown()
+                clearing.await()
             }
-            gate.countDown()
-            withTimeout(10_000) {
-                while (storedEntries(repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING)).none { it.optInt("attempts", -1) == 1 }) delay(50)
-            }
-            clearViewModelsAndAwaitTerminalJobs(firstStore, main)
             assertEquals(1, arrivals.size)
 
-            // Next start, target healthy and the failed entry's retry due now (wherever it
-            // sits in the queue): both deliveries land.
+            // Next start, target healthy and the persisted head due now: both deliveries land.
             succeed.set(true)
             val stored = repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING)
             assertNotNull(stored)
             val root = org.json.JSONObject(stored!!)
-            (listOf(root) + (0 until (root.optJSONArray("queue")?.length() ?: 0)).map { root.optJSONArray("queue")!!.getJSONObject(it) })
-                .first { it.optInt("attempts", -1) == 1 }
-                .put("nextAt", System.currentTimeMillis())
+            root.put("nextAt", System.currentTimeMillis())
             repository.insertSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING, root.toString())
 
             val second = withContext(main) { AppViewModel(application, SwitchableHost()) }
