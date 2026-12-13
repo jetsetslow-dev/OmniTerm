@@ -484,6 +484,21 @@ class RemoteParsersTest {
     }
 
     @Test
+    fun tmuxCreateSessionCommandCreatesDetachedAndProvesItWithTheMarker() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        assertEquals(
+            c.TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " +
+                "tmux start-server \\; set-option -g history-limit 5000 \\; new-session -d -s work && " +
+                "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && echo ${c.TMUX_SESSION_CREATED_MARKER}",
+            c.tmuxCreateSessionCommand("work", 5_000),
+        )
+        // The create-attach compound keeps its exact previous shape (shared core).
+        assertTrue(
+            c.tmuxCreateAttachCommand("work", 5_000).endsWith("&& (tmux set-option -t work mouse off >/dev/null 2>&1 || true) && exec tmux attach-session -t work\n"),
+        )
+    }
+
+    @Test
     fun tmuxSessionsAreListedOldestFirstWithNamesThatMayHaveSpaces() {
         val p = com.jetsetslow.omniterm.data.RemoteParsers
         val sessions = checkNotNull(p.parseTmuxSessions("1700000100 0 3 main\r\n1700000000 2 1 two words\r\n\r\n"))
@@ -509,7 +524,7 @@ class RemoteParsersTest {
             c.tmuxActivePaneQuery("x"), c.tmuxCursorQuery("x"), c.tmuxAlternateOnQuery("x"),
             c.tmuxPaneCursorQuery("%1"), c.tmuxCaptureScreenCommand("x"), c.tmuxCaptureScreenIfNoTuiCommand("x"),
             c.tmuxCapturePaneScreenCommand("%1"), c.tmuxHasSessionCommand("x"), c.tmuxKillCommand("x"),
-            c.tmuxRenameSessionCommand("x", "y"),
+            c.tmuxRenameSessionCommand("x", "y"), c.tmuxCreateSessionCommand("x"),
             c.tmuxClearHistoryCommand("x"), c.tmuxCaptureHistoryCommand("x", 5_000), c.tmuxExitCopyModeCommand("x"),
         )
         commands.forEach { assertTrue("no Homebrew PATH in: $it", it.startsWith(c.TMUX_PATH)) }

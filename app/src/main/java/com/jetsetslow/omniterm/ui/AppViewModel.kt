@@ -11904,19 +11904,46 @@ class AppViewModel @JvmOverloads constructor(
 
                 // A typed session name is re-checked here, at create time: the picker checked it
                 // earlier, but another tmux client may have taken it since. Refusing beats letting
-                // `new-session` fail obscurely or attaching to the other client's session.
+                // `new-session` fail obscurely or attaching to the other client's session. The
+                // session is then CREATED by side exec, before any shell channel opens: if another
+                // client takes the name between the check and the creation, `new-session` fails
+                // there (no created-marker) and is refused by name — instead of failing inside the
+                // create-attach compound written to the shell, which registered a dead login shell
+                // as the persistent session.
+                var customSessionPreCreated = false
                 if (customTmuxName != null) {
-                    val refusal = when {
+                    val takenMessage =
+                        "A tmux session called \"$customTmuxName\" already exists on ${srv.name}. " +
+                            "Attach to it instead, or pick another name; nothing was created."
+                    var refusal: String? = when {
                         !usePersistence ->
                             "The tmux session name \"$customTmuxName\" was not used: this host does not keep resumable tmux sessions."
                         else -> when (remoteTmuxSessionExists(creds, customTmuxName)) {
-                            true ->
-                                "A tmux session called \"$customTmuxName\" already exists on ${srv.name}. " +
-                                    "Attach to it instead, or pick another name; nothing was created."
+                            true -> takenMessage
                             false -> null
                             null ->
                                 "Could not verify that \"$customTmuxName\" is free on ${srv.name}, so no session was created under that name."
                         }
+                    }
+                    if (refusal == null && usePersistence) {
+                        val reply = sshTransport.exec(
+                            creds,
+                            RemoteCommands.tmuxCreateSessionCommand(customTmuxName, terminalScrollbackLimit),
+                        ).trim()
+                        refusal = when {
+                            reply.startsWith("SSH Error") ->
+                                "Couldn't create the tmux session \"$customTmuxName\" on ${srv.name}; " +
+                                    "nothing was created.\n\n$reply"
+                            !reply.contains(RemoteCommands.TMUX_SESSION_CREATED_MARKER) ->
+                                if (remoteTmuxSessionExists(creds, customTmuxName) == true) {
+                                    takenMessage
+                                } else {
+                                    "tmux did not create a session called \"$customTmuxName\" on ${srv.name}, " +
+                                        "so no session was created under that name."
+                                }
+                            else -> null
+                        }
+                        customSessionPreCreated = refusal == null
                     }
                     if (refusal != null) {
                         val failure = SshConnectionFailure.Unknown(refusal)
@@ -13310,49 +13337,103 @@ class AppViewModel @JvmOverloads constructor(
             // A disconnect's in-flight kill for this session must land (or be joined past) before
             // the rename asks about it, or the kill could end the session mid-rename: the same
             // join a resume waits through.
-            joinInFlightTmuxKill(server.id, oldName)
             val result: TmuxRenameResult = try {
+                joinInFlightTmuxKill(server.id, oldName)
                 val creds = buildCredentials(server)
-                // Collision first: never rename onto a name the host already uses.
+                // Collision first: never rename onto a name the host already uses — unless the old
+                // name is already gone from the host, which means an earlier attempt whose answer
+                // was lost (a timeout after the rename landed) did rename it; listing then
+                // reconciles instead of dead-ending every retry on NameTaken.
                 val taken = withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, validNew) }
-                if (taken == true) {
-                    TmuxRenameResult.NameTaken
-                } else if (taken == null) {
-                    TmuxRenameResult.NotConfirmed(null)
-                } else {
-                    val reply = withContext(Dispatchers.IO) {
-                        sshTransport.exec(creds, RemoteCommands.tmuxRenameSessionCommand(oldName, validNew))
-                    }.trim()
-                    val confirmed = !reply.startsWith("SSH Error") && withContext(Dispatchers.IO) {
-                        remoteTmuxSessionExists(creds, validNew) == true
+                when {
+                    taken == true -> when (withContext(Dispatchers.IO) {
+                        remoteTmuxSessionExists(creds, oldName)
+                    }) {
+                        true -> TmuxRenameResult.NameTaken
+                        else -> reconcileRenamedSession(creds, server.id, oldName, validNew)
                     }
-                    if (confirmed) {
-                        rekeyRenamedTmuxSession(server.id, oldName, validNew)
-                        TmuxRenameResult.Renamed
-                    } else {
-                        TmuxRenameResult.NotConfirmed(reply.takeIf { it.startsWith("SSH Error") })
+                    taken == null -> reconcileRenamedSession(creds, server.id, oldName, validNew)
+                    else -> {
+                        val reply = withContext(Dispatchers.IO) {
+                            sshTransport.exec(creds, RemoteCommands.tmuxRenameSessionCommand(oldName, validNew))
+                        }.trim()
+                        // Confirmed only when the new name exists AND the old is gone: new alone
+                        // could be another client's session that took the name in between.
+                        val confirmed = !reply.startsWith("SSH Error") &&
+                            withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, validNew) == true } &&
+                            withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, oldName) == false }
+                        if (confirmed) {
+                            rekeyRenamedTmuxSession(server.id, oldName, validNew)
+                            TmuxRenameResult.Renamed
+                        } else {
+                            reconcileRenamedSession(
+                                creds, server.id, oldName, validNew,
+                                reply.takeIf { it.startsWith("SSH Error") },
+                            )
+                        }
                     }
                 }
             } catch (e: CancellationException) {
-                tmuxRenameBusy = false
                 throw e
             } catch (e: Exception) {
                 TmuxRenameResult.NotConfirmed(e.message ?: e.javaClass.simpleName)
+            } finally {
+                // The busy reset lives here (the launchRemoteClipboardAction pattern):
+                // the join above is inside the try, so a throw from it — cancellation
+                // included — can no longer strand the dialog busy forever.
+                tmuxRenameBusy = false
             }
-            tmuxRenameBusy = false
             onResult(result)
             if (result == TmuxRenameResult.Renamed && tmuxAttachServer?.id == server.id) refreshAttachTmux()
+        }
+    }
+
+    /**
+     * Settles a rename whose own answer was lost (a timeout after the rename landed, an unreadable
+     * presence reply) by listing the host's sessions: old gone + new present means the rename DID
+     * land, so locals re-key onto it; old present + new absent means it genuinely did not, and the
+     * failure is reported as such. Both or neither present is ambiguity the host must resolve —
+     * surfaced as not-confirmed with no local change, never guessed.
+     */
+    private suspend fun reconcileRenamedSession(
+        creds: SshCredentials,
+        serverId: Int,
+        oldName: String,
+        newName: String,
+        reasonHint: String? = null,
+    ): TmuxRenameResult {
+        val listing = withContext(Dispatchers.IO) {
+            sshTransport.exec(creds, RemoteCommands.TMUX_LIST_SESSIONS)
+        }
+        if (listing.startsWith("SSH Error")) return TmuxRenameResult.NotConfirmed(listing.trim())
+        val names = RemoteParsers.parseTmuxSessions(listing)?.map { it.name }?.toSet()
+            ?: return TmuxRenameResult.NotConfirmed(reasonHint)
+        // Old present + new absent (genuinely not renamed), both, and neither (ambiguity) all
+        // surface the same honest not-confirmed with no local change.
+        return if (oldName !in names && newName in names) {
+            rekeyRenamedTmuxSession(serverId, oldName, newName)
+            TmuxRenameResult.Renamed
+        } else {
+            TmuxRenameResult.NotConfirmed(reasonHint)
         }
     }
 
     /** Moves every local reference to ([serverId], [oldName]) onto [newName]; the host already renamed. */
     private suspend fun rekeyRenamedTmuxSession(serverId: Int, oldName: String, newName: String) {
         persistentSessionMutationMutex.withLock {
-            repository.renamePersistentSession(serverId, oldName, newName)
+            // One transaction: a stale saved row for the new name (its session ended without being
+            // forgotten) would violate the (serverId, tmuxName) primary key on the UPDATE and leave
+            // the host renamed but locals keyed by the old name — the row for the name the host
+            // just confirmed loses. Only once this commits do live sessions follow it.
+            val saved = repository.inTransaction {
+                repository.deletePersistentSession(serverId, newName)
+                repository.renamePersistentSession(serverId, oldName, newName)
+                repository.getPersistentSessions()
+            }
             activeSessions.filter {
                 it.persistent && it.serverId == serverId && it.tmuxName == oldName
             }.forEach { it.tmuxName = newName }
-            restorablePersistentSessions = repository.getPersistentSessions()
+            restorablePersistentSessions = saved
             if (terminalTmuxRetry == HostTmuxSession(serverId, oldName)) {
                 terminalTmuxRetry = HostTmuxSession(serverId, newName)
             }
@@ -15084,9 +15165,15 @@ class AppViewModel @JvmOverloads constructor(
                     // Resumed (or superseded) while in flight: the resume owns this session now.
                     throw e
                 } finally {
+                    // Remove by job identity, wherever the entry currently sits: a rename moves
+                    // it to the new name's key, and removing by the captured old key would leak
+                    // the moved entry forever.
                     val owner = currentCoroutineContext()[Job]
                     synchronized(inFlightTmuxKills) {
-                        if (inFlightTmuxKills[killKey] === owner) inFlightTmuxKills.remove(killKey)
+                        val entries = inFlightTmuxKills.entries.iterator()
+                        while (entries.hasNext()) {
+                            if (entries.next().value === owner) entries.remove()
+                        }
                     }
                 }
             }

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
@@ -16,6 +17,7 @@ import com.jetsetslow.omniterm.ui.TmuxNameAvailability
 import com.jetsetslow.omniterm.ui.TmuxRenameResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -118,6 +120,28 @@ class TmuxRenameRobolectricTest {
         assertFalse(transport.shellOpened)
     }
 
+    /** The rename's answer was lost (timeout) after it landed: listing must still converge locals. */
+    @Test
+    fun aRenameWhoseAnswerWasLostStillConvergesByListing() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        transport.renameBehavior = RenameTransport.Behavior.TimedOutAfterLanding
+        assertEquals(TmuxRenameResult.Renamed, rename(model, a, "main", "job1"))
+
+        assertEquals("job1", live.tmuxName)
+        assertEquals(listOf("job1"), repository.getPersistentSessions().map { it.tmuxName })
+    }
+
+    /** A stale saved row for the new name must lose to the confirmed rename, not block it. */
+    @Test
+    fun renameOntoAStaleSavedRowSucceedsWithExactlyOneRow() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        repository.upsertPersistentSession(PersistentSessionEntity("job1", a, "a", adopted = true))
+        assertEquals(TmuxRenameResult.Renamed, rename(model, a, "main", "job1"))
+
+        assertEquals("job1", live.tmuxName)
+        assertEquals(listOf("job1"), repository.getPersistentSessions().map { it.tmuxName })
+    }
+
     @Test
     fun aNewSessionCanBeCreatedUnderATypedName() = withHost { model, repository, transport, a ->
         onMain { model.connectTerminalTo(a, "work") }
@@ -126,10 +150,65 @@ class TmuxRenameRobolectricTest {
         val live = model.activeSessions.single { it.tmuxName == "work" }
         assertTrue(live.persistent)
         assertTrue(
-            "created under the typed name: ${transport.shell.writes}",
-            transport.shell.writes.any { it.contains("new-session -d -s work") },
+            "created by side exec under the typed name: ${transport.execCommands}",
+            transport.execCommands.any { it.contains("new-session -d -s work") },
+        )
+        assertTrue(
+            "then attached, not created again in the shell: ${transport.shell.writes}",
+            transport.shell.writes.any { it.contains("attach-session -t work") } &&
+                transport.shell.writes.none { it.contains("new-session") },
         )
         awaitTrue { repository.getPersistentSessions().any { it.serverId == a && it.tmuxName == "work" } }
+    }
+
+    /** Another client grabs the typed name between the availability check and the creation. */
+    @Test
+    fun creatingUnderANameGrabbedInBetweenIsRefusedWithoutAShell() = withHost { model, repository, transport, a ->
+        transport.grabWorkOnPresenceCheck = true
+        onMain { model.connectTerminalTo(a, "work") }
+        waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
+
+        assertFalse("no shell may open", transport.shellOpened)
+        assertTrue(model.activeSessions.none { it.tmuxName == "work" })
+        assertTrue(repository.getPersistentSessions().none { it.tmuxName == "work" })
+        val error = model.terminalConnectError.orEmpty()
+        assertTrue("the refusal names the collision: $error", error.contains("already exists"))
+    }
+
+    /**
+     * A kill that starts while a rename is in flight: the rename moves the kill's registry entry
+     * to the new name's key, and the kill's finally must still remove it (by job identity), or
+     * the moved entry leaks. The saved row for the new name must also survive the kill's
+     * bookkeeping, which targeted the old name.
+     */
+    @Test
+    fun aKillStartedDuringARenameLeavesNoRegistryEntryBehind() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        transport.renameGate = CompletableDeferred()
+        transport.killGate = CompletableDeferred()
+        val result = CompletableDeferred<TmuxRenameResult>()
+        val srv = model.servers.value.single { it.id == a }
+        onMain { model.renameTmuxSession(srv, "main", "job1") { result.complete(it) } }
+        withTimeout(10_000) { transport.renameStarted.await() }
+
+        onMain { model.disconnectSession(live.id) }
+        withTimeout(10_000) { transport.killStarted.await() }
+
+        transport.renameGate?.complete(Unit)
+        assertEquals(TmuxRenameResult.Renamed, withTimeout(20_000) { result.await() })
+        awaitTrue {
+            synchronized(TerminalSessionManager.inFlightTmuxKills) {
+                TerminalSessionManager.inFlightTmuxKills.keys.map { it.tmuxName }
+            } == listOf("job1")
+        }
+
+        transport.killGate?.complete(Unit)
+        awaitTrue {
+            synchronized(TerminalSessionManager.inFlightTmuxKills) {
+                TerminalSessionManager.inFlightTmuxKills.isEmpty()
+            }
+        }
+        assertEquals(listOf("job1"), repository.getPersistentSessions().map { it.tmuxName })
     }
 
     @Test
@@ -228,13 +307,19 @@ class TmuxRenameRobolectricTest {
 
     /** A Linux host with tmux sessions "main" and "taken"; a rename may land, no-op, or error. */
     private class RenameTransport : SshTransport {
-        enum class Behavior { Lands, SilentNoOp, SshError }
+        enum class Behavior { Lands, SilentNoOp, SshError, TimedOutAfterLanding }
 
         val sessionsOnHost = mutableSetOf("main", "taken")
         @Volatile var renameBehavior = Behavior.Lands
         val execCommands = CopyOnWriteArrayList<String>()
         val shell = RecordingShell()
         @Volatile var shellOpened = false
+        /** When set, the next presence check for "work" answers "no" but grabs it host-side. */
+        @Volatile var grabWorkOnPresenceCheck = false
+        @Volatile var renameGate: CompletableDeferred<Unit>? = null
+        @Volatile var killGate: CompletableDeferred<Unit>? = null
+        val renameStarted = CompletableDeferred<Unit>()
+        val killStarted = CompletableDeferred<Unit>()
 
         private val knownNames = listOf("main", "job1", "taken", "work")
 
@@ -245,18 +330,49 @@ class TmuxRenameRobolectricTest {
                 command == RemoteCommands.TMUX_CHECK -> "yes"
                 command == RemoteCommands.TMUX_LIST_SESSIONS ->
                     sessionsOnHost.joinToString("\n") { "1700000000 0 1 $it" }
-                command == RemoteCommands.tmuxRenameSessionCommand("main", "job1") -> when (renameBehavior) {
-                    Behavior.Lands -> {
-                        sessionsOnHost.remove("main")
-                        sessionsOnHost += "job1"
-                        ""
+                command == RemoteCommands.tmuxRenameSessionCommand("main", "job1") -> {
+                    renameStarted.complete(Unit)
+                    renameGate?.let { withContext(NonCancellable) { it.await() } }
+                    when (renameBehavior) {
+                        Behavior.Lands -> {
+                            sessionsOnHost.remove("main")
+                            sessionsOnHost += "job1"
+                            ""
+                        }
+                        Behavior.SilentNoOp -> ""
+                        Behavior.SshError -> "SSH Error: boom"
+                        Behavior.TimedOutAfterLanding -> {
+                            sessionsOnHost.remove("main")
+                            sessionsOnHost += "job1"
+                            "SSH Error: command timed out"
+                        }
                     }
-                    Behavior.SilentNoOp -> ""
-                    Behavior.SshError -> "SSH Error: boom"
                 }
+                command == RemoteCommands.tmuxKillCommand("main") -> {
+                    killStarted.complete(Unit)
+                    killGate?.let { withContext(NonCancellable) { it.await() } }
+                    sessionsOnHost.remove("main")
+                    ""
+                }
+                command.contains("new-session -d -s work") &&
+                    command.contains(RemoteCommands.TMUX_SESSION_CREATED_MARKER) ->
+                    if ("work" in sessionsOnHost) {
+                        // duplicate session: no marker, as on a real host
+                        ""
+                    } else {
+                        sessionsOnHost += "work"
+                        RemoteCommands.TMUX_SESSION_CREATED_MARKER
+                    }
                 else -> knownNames
                     .firstOrNull { command == RemoteCommands.tmuxHasSessionCommand(it) }
-                    ?.let { if (it in sessionsOnHost) "yes" else "no" }
+                    ?.let { name ->
+                        val present = name in sessionsOnHost
+                        if (name == "work" && !present && grabWorkOnPresenceCheck) {
+                            grabWorkOnPresenceCheck = false
+                            sessionsOnHost += "work"
+                        }
+                        if (present) "yes" else "no"
+                    }
                     ?: ""
             }
         }

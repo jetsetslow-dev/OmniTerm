@@ -373,15 +373,39 @@ object RemoteCommands {
             "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && "
     }
 
-    /** Atomically create a brand-new app-owned session; an existing same-name session is an error. */
-    private fun tmuxCreateBootstrap(safe: String, historyLimit: Int): String {
+    /** Printed by [tmuxCreateSessionCommand] only when `new-session` actually created the session. */
+    const val TMUX_SESSION_CREATED_MARKER = "__OMNITERM_TMUX_CREATED__"
+
+    /**
+     * Creates a brand-new detached session named [safe] (history-limit applied to its first pane,
+     * mouse off), stopping at the creation: an existing same-name session is an error, never an
+     * attach. One tmux invocation starts the server, sets the global default, and creates the
+     * session; `new-session` fails rather than attaching if another client already owns the name.
+     * Shared by [tmuxCreateBootstrap] (create-then-attach in one shell) and
+     * [tmuxCreateSessionCommand] (create by side exec, caller attaches afterwards).
+     */
+    private fun tmuxCreateCore(safe: String, historyLimit: Int): String {
         val limit = historyLimit.coerceIn(1_000, 50_000)
         return TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " +
             // history-limit applies only to newly created panes. One tmux invocation starts the
             // server, sets the global default, and creates the unique session. new-session fails
             // rather than attaching if another client somehow already owns this high-entropy name.
             "tmux start-server \\; set-option -g history-limit $limit \\; new-session -d -s $safe && " +
-            "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && "
+            "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true)"
+    }
+
+    private fun tmuxCreateBootstrap(safe: String, historyLimit: Int): String =
+        tmuxCreateCore(safe, historyLimit) + " && "
+
+    /**
+     * Creates the session detached and prints [TMUX_SESSION_CREATED_MARKER] only when the creation
+     * landed, so a side-exec caller can tell "created" from "another client took the name in
+     * between" (the marker is then absent) instead of attaching to a shell whose `new-session`
+     * silently failed inside a compound command.
+     */
+    fun tmuxCreateSessionCommand(name: String, historyLimit: Int = 10_000): String {
+        val safe = tmuxSafeName(name)
+        return tmuxCreateCore(safe, historyLimit) + " && echo $TMUX_SESSION_CREATED_MARKER"
     }
 
     fun tmuxCreateAttachCommand(name: String, historyLimit: Int = 10_000): String {

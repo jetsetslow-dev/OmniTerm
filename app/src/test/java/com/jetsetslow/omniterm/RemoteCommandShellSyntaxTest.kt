@@ -73,6 +73,7 @@ class RemoteCommandShellSyntaxTest {
             "tmuxInstallCommand" to RemoteCommands.tmuxInstallCommand(),
             "tmuxKillCommand" to RemoteCommands.tmuxKillCommand("0"),
             "tmuxRenameSessionCommand" to RemoteCommands.tmuxRenameSessionCommand("main", "job1"),
+            "tmuxCreateSessionCommand" to RemoteCommands.tmuxCreateSessionCommand("work", 5_000),
             "tmuxShowBufferCommand" to RemoteCommands.tmuxShowBufferCommand("omniterm-1"),
             "tmuxPasteBufferCommand" to RemoteCommands.tmuxPasteBufferCommand("omniterm-1"),
             "tmuxSetBufferCommand" to RemoteCommands.tmuxSetBufferCommand(),
