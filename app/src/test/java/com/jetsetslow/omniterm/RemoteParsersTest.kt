@@ -12,6 +12,18 @@ import org.junit.Test
 /** Deterministic tests for the SSH output parsers, using captured sample command output. */
 class RemoteParsersTest {
 
+    /**
+     * The cgroup anchoring subshell every tmux bootstrap runs after the keepalive ensure:
+     * moves the server pid into `user@<uid>.service/omniterm-tmux`, so logind tearing down the
+     * SSH session scope cannot take the server with it. JVM tests pin this text only — whether
+     * the pid move lands on a systemd host is device-proven, never claimed here.
+     */
+    private val tmuxAnchorSegment =
+        "(s=\$(tmux display-message -p '#{pid}' 2>/dev/null); u=\$(id -u); " +
+            "b=/sys/fs/cgroup/user.slice/user-\$u.slice/user@\$u.service; d=\$b/omniterm-tmux; " +
+            "if [ -n \"\$s\" ] && [ -w \"\$b/cgroup.procs\" ]; then mkdir -p \"\$d\" 2>/dev/null; " +
+            "echo \"\$s\" > \"\$d/cgroup.procs\" 2>/dev/null; fi; true)"
+
     @Test
     fun healthRequiresValidSourceReadingsBeforeParserClamping() {
         val valid = "@OS\nLinux\n@CPU\n100.0 id\n@MEM\nMem: 100 20 0 0 0 80\n" +
@@ -335,6 +347,7 @@ class RemoteParsersTest {
             "the keepalive ensure segment runs on reconnect: $cmd",
             cmd.contains("(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true)"),
         )
+        assertTrue("the server anchoring segment runs on reconnect: $cmd", cmd.contains(tmuxAnchorSegment))
     }
 
     @Test
@@ -445,12 +458,12 @@ class RemoteParsersTest {
         for (cmd in listOf(c.tmuxAttachCommand("main", adopted = true), c.tmuxControlAttachCommand("main", adopted = true))) {
             assertFalse("the user's other clients share these: $cmd", cmd.contains("set-option"))
             // Adopted reconnects skip configure (history/mouse/remain-on-exit) but still run the
-            // always-true keepalive ensure, between the exact-name gate and the exec.
+            // always-true keepalive ensure and server anchoring, before the exec.
             assertTrue(
                 cmd,
                 cmd.contains(
                     "grep -qxF -- main && (tmux has-session -t omniterm-keepalive 2>/dev/null || " +
-                        "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && exec tmux",
+                        "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && $tmuxAnchorSegment && exec tmux",
                 ),
             )
             assertFalse("adopted sessions gain no remain-on-exit: $cmd", cmd.contains("remain-on-exit"))
@@ -511,16 +524,18 @@ class RemoteParsersTest {
                 "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
                 "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
                 "(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && " +
+                "$tmuxAnchorSegment && " +
                 "echo ${c.TMUX_SESSION_CREATED_MARKER}",
             c.tmuxCreateSessionCommand("work", 5_000),
         )
         // The create-attach compound shares the same core: mouse off, remain-on-exit on the new
-        // session only (never on the keepalive pane), keepalive ensured, then exec.
+        // session only (never on the keepalive pane), keepalive ensured, server anchored, then exec.
         assertTrue(
             c.tmuxCreateAttachCommand("work", 5_000).endsWith(
                 "&& (tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
                     "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
                     "(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && " +
+                    "$tmuxAnchorSegment && " +
                     "exec tmux attach-session -t work\n",
             ),
         )
@@ -546,14 +561,14 @@ class RemoteParsersTest {
         )
     }
 
-    /** Exact existing-session bootstrap: keepalive always, configure segments only when owned. */
+    /** Exact existing-session bootstrap: keepalive + anchoring always, configure only when owned. */
     @Test
     fun tmuxExistingBootstrapPinsKeepaliveAndConfigureSegments() {
         val c = com.jetsetslow.omniterm.data.RemoteCommands
         val keepalive = "(tmux has-session -t omniterm-keepalive 2>/dev/null || " +
             "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true)"
         val prefix = c.TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " +
-            "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- work && $keepalive && "
+            "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- work && $keepalive && $tmuxAnchorSegment && "
         assertEquals(
             prefix + "(tmux set-option -t work history-limit 5000 >/dev/null 2>&1 || true) && " +
                 "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
@@ -564,8 +579,29 @@ class RemoteParsersTest {
         assertEquals(prefix + "exec tmux attach-session -t work\n", c.tmuxAttachCommand("work", 5_000, adopted = true))
         assertTrue(
             c.tmuxControlAttachCommand("work", 5_000, adopted = true)
-                .endsWith("$keepalive && exec tmux -C attach-session -t work\n"),
+                .endsWith("$keepalive && $tmuxAnchorSegment && exec tmux -C attach-session -t work\n"),
         )
+    }
+
+    /** Every bootstrap form anchors the server after the keepalive ensure — never via systemd-run. */
+    @Test
+    fun everyTmuxBootstrapAnchorsTheServerAfterTheKeepaliveEnsure() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        val forms = listOf(
+            c.tmuxCreateSessionCommand("work", 5_000),
+            c.tmuxCreateAttachCommand("work", 5_000),
+            c.tmuxControlCreateAttachCommand("work", 5_000),
+            c.tmuxAttachCommand("work", 5_000),
+            c.tmuxControlAttachCommand("work", 5_000),
+            c.tmuxAttachCommand("work", 5_000, adopted = true),
+            c.tmuxControlAttachCommand("work", 5_000, adopted = true),
+        )
+        forms.forEach { cmd ->
+            assertTrue(cmd, cmd.contains(tmuxAnchorSegment))
+            assertFalse(cmd, cmd.contains("systemd-run"))
+            // The server exists by the time anchoring runs: the keepalive ensure precedes it.
+            assertTrue(cmd, cmd.indexOf("omniterm-keepalive") < cmd.indexOf(tmuxAnchorSegment))
+        }
     }
 
     @Test

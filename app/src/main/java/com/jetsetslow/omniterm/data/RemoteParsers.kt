@@ -378,16 +378,37 @@ object RemoteCommands {
             "tmux new-session -d -s $TMUX_KEEPALIVE_SESSION >/dev/null 2>&1 || true)"
 
     /**
+     * Best-effort move of the tmux server pid into a dedicated cgroup-v2 sub-cgroup of the user's
+     * own service. A server started from an SSH login inherits that login's logind session cgroup
+     * (`session-NN.scope`), and logind tears the scope down when the phone disconnects — the
+     * server then dies with it however many sessions (the keepalive included) it still holds
+     * (Dec 2026 owner incidents: session logout and server loss seconds apart). Writing the pid
+     * into `user@<uid>.service/cgroup.procs` itself is refused (EBUSY); a dedicated
+     * `omniterm-tmux` sub-cgroup under it, created on the spot, accepts the pid. systemd /
+     * cgroup-v2 only: on macOS, BSD and cgroup-v1 hosts those paths do not exist and this is a
+     * silent no-op. Running it on every bootstrap migrates a server started before anchoring
+     * existed on the first connect after the update, and re-anchors each later server — the
+     * subshell form keeps the surrounding `&&` chain intact (the shell vars stay inside it)
+     * and always exits true.
+     */
+    private fun tmuxAnchorSegment() =
+        "(s=\$(tmux display-message -p '#{pid}' 2>/dev/null); u=\$(id -u); " +
+            "b=/sys/fs/cgroup/user.slice/user-\$u.slice/user@\$u.service; d=\$b/omniterm-tmux; " +
+            "if [ -n \"\$s\" ] && [ -w \"\$b/cgroup.procs\" ]; then mkdir -p \"\$d\" 2>/dev/null; " +
+            "echo \"\$s\" > \"\$d/cgroup.procs\" 2>/dev/null; fi; true)"
+
+    /**
      * Configure an existing session before the regular/control client attaches to it. A session
      * the user attached from the host's own list is left as it is ([configure] false): their other
      * tmux clients share its options, so adopted reconnects skip the configure segments below —
-     * but the keepalive ensure runs regardless, before that branch, because resuming (or adopting
-     * a reconnect of) a pre-keepalive session is exactly when the server can be left empty.
+     * but the keepalive ensure and the server anchoring run regardless, before that branch,
+     * because resuming (or adopting a reconnect of) a pre-keepalive session is exactly when the
+     * server can be left empty, and exactly when a pre-anchoring server must migrate.
      */
     private fun tmuxExistingBootstrap(safe: String, historyLimit: Int, configure: Boolean = true): String {
         val limit = historyLimit.coerceIn(1_000, 50_000)
         val bootstrap = TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " + tmuxExactSession(safe) + " && " +
-            tmuxKeepaliveSegment() + " && "
+            tmuxKeepaliveSegment() + " && " + tmuxAnchorSegment() + " && "
         if (!configure) return bootstrap
         return bootstrap +
             "(tmux set-option -t $safe history-limit $limit >/dev/null 2>&1 || true) && " +
@@ -404,7 +425,7 @@ object RemoteCommands {
 
     /**
      * Creates a brand-new detached session named [safe] (history-limit applied to its first pane,
-     * mouse off, remain-on-exit on, keepalive ensured), stopping at the creation: an existing
+     * mouse off, remain-on-exit on, keepalive ensured, server anchored), stopping at the creation: an existing
      * same-name session is an error, never an attach. One tmux invocation starts the server, sets
      * the global default, and creates the session; `new-session` fails rather than attaching if
      * another client already owns the name.
@@ -424,7 +445,10 @@ object RemoteCommands {
             // pane deliberately gets no such option — its shell exiting should end it, and the
             // next bootstrap recreates it.
             "(tmux set-window-option -t $safe remain-on-exit on >/dev/null 2>&1 || true) && " +
-            tmuxKeepaliveSegment()
+            tmuxKeepaliveSegment() + " && " +
+            // The server exists by now (start-server/new-session above): anchor it out of the
+            // SSH session cgroup before the caller attaches or proves creation with its marker.
+            tmuxAnchorSegment()
     }
 
     private fun tmuxCreateBootstrap(safe: String, historyLimit: Int): String =
