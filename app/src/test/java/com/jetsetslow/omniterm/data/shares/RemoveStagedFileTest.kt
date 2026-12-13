@@ -20,6 +20,8 @@ class RemoveStagedFileTest {
     /** A folder holding the staging file; each delete fails while [refusals] lasts. */
     private class Server(var refusals: Int, val listing: () -> List<String>) : RemoteFsClient {
         var present = true
+        /** Deletes that "succeed" as calls but leave the file listed (SMB delete-on-close deferral). */
+        var deferredUnlinks: Int = 0
         val calls = mutableListOf<String>()
         override suspend fun home() = "/"
         override suspend fun list(path: String): List<SftpFile> {
@@ -33,6 +35,12 @@ class RemoveStagedFileTest {
             calls += "delete"
             if (refusals-- > 0) throw IOException("WebDAV delete failed: HTTP 423 Locked")
             if (!present) throw IOException("WebDAV delete failed: HTTP 404 Not Found")
+            if (deferredUnlinks > 0) {
+                // The delete disposition is set but the unlink defers (another handle is open):
+                // the call succeeds yet the file stays listed.
+                deferredUnlinks--
+                return
+            }
             present = false
         }
         override suspend fun downloadTo(path: String, output: OutputStream, onProgress: ((Long, Long) -> Unit)?) = 0L
@@ -44,7 +52,7 @@ class RemoveStagedFileTest {
         val server = Server(refusals = 2) { listOf("other.bin") }
         assertEquals(true, server.removeStagedFile(path))
         assertEquals(false, server.present)
-        assertEquals(listOf("delete", "list /fixture", "delete", "list /fixture", "delete"), server.calls)
+        assertEquals(listOf("delete", "list /fixture", "delete", "list /fixture", "delete", "list /fixture"), server.calls)
         assertEquals("waited 250 ms, then 500 ms", 750L, currentTime)
     }
 
@@ -52,8 +60,33 @@ class RemoveStagedFileTest {
     fun `one delete is enough when the server takes it`() = runTest {
         val server = Server(refusals = 0) { emptyList() }
         assertEquals(true, server.removeStagedFile(path))
-        assertEquals(listOf("delete"), server.calls)
+        // The delete plus the confirming listing that proves it actually went.
+        assertEquals(listOf("delete", "list /fixture"), server.calls)
         assertEquals(0L, currentTime)
+    }
+
+    /**
+     * The SMB network-loss shape: the delete call succeeds (delete-on-close disposition set)
+     * but the unlink defers while the aborted upload's handle is still open server-side, so
+     * the file stays listed. Success is only confirmed once a listing shows it absent —
+     * never on the delete call alone (that left such files orphaned forever, unpending).
+     */
+    @Test
+    fun `a deferred unlink is retried until a listing confirms the file is gone`() = runTest {
+        val server = Server(refusals = 0) { emptyList() }.apply { deferredUnlinks = 1 }
+        assertEquals(true, server.removeStagedFile(path))
+        assertEquals(false, server.present)
+        assertEquals(listOf("delete", "list /fixture", "delete", "list /fixture"), server.calls)
+        assertEquals(250L, currentTime)
+    }
+
+    @Test
+    fun `a file that never unlinks inside the window reports unconfirmed, not success`() = runTest {
+        val server = Server(refusals = 0) { emptyList() }.apply { deferredUnlinks = 99 }
+        assertEquals(false, server.removeStagedFile(path))
+        assertEquals(true, server.present)
+        assertEquals(5, server.calls.count { it == "delete" })
+        assertEquals(STAGED_FILE_RETRY_MS.sum(), currentTime)
     }
 
     @Test
@@ -89,7 +122,7 @@ class RemoveStagedFileTest {
         }
         assertEquals(true, server.removeStagedFile(path))
         assertEquals(false, server.present)
-        assertEquals(listOf("delete", "list /fixture", "delete", "list /fixture", "delete"), server.calls)
+        assertEquals(listOf("delete", "list /fixture", "delete", "list /fixture", "delete", "list /fixture"), server.calls)
         assertEquals(750L, currentTime)
     }
 

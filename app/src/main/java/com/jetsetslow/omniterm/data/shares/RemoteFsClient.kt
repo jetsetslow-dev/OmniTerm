@@ -198,9 +198,18 @@ internal suspend fun RemoteFsClient.removeStagedFile(path: String, retryDelaysMs
     val name = path.substringAfterLast('/')
     for (wait in listOf(0L) + retryDelaysMs) {
         delay(wait)
-        if (runCatching { delete(path, false) }.isSuccess) return true
-        // false = listed and absent (confirmed gone); true = still there; null = unlistable now.
-        if (runCatching { list(parent).any { it.name == name } }.getOrNull() == false) return true
+        runCatching { delete(path, false) }
+        // Only an absent listing confirms the file is gone. A delete CALL succeeding is not
+        // enough: protocols differ — SMB delete-on-close defers the unlink until the last open
+        // handle closes (an aborted upload's handle can outlive the delete by minutes), and a
+        // delete-pending answer makes some servers throw instead. Reporting the earlier
+        // "success" here left such staging files confirmed-invented: never pending, never
+        // retried, still listed. false (still listed) and null (unlistable now) both retry;
+        // exhausting the retries returns false so the caller keeps the path pending.
+        val stillListed = runCatching {
+            list(parent).any { it.name == name || it.encodedName == name }
+        }.getOrNull()
+        if (stillListed == false) return true
     }
     return false
 }
