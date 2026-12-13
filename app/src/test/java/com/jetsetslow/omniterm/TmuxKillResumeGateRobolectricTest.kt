@@ -148,6 +148,10 @@ class TmuxKillResumeGateRobolectricTest {
                 events += "has"
                 if (killLanded) "no" else "yes"
             }
+            // The killed user session is gone but the server lives on (its keepalive session is
+            // still listed), so the resume takes the single-forget path this test asserts.
+            command == RemoteCommands.TMUX_LIST_SESSIONS ->
+                "1700000000 0 1 ${RemoteCommands.TMUX_KEEPALIVE_SESSION}\n"
             else -> ""
         }
 

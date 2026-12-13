@@ -574,6 +574,142 @@ class SavedSessionRemovalRobolectricTest {
             assertTrue(model.restorablePersistentSessions.any { it.tmuxName == NAME })
         }
 
+    /** Seeds a second saved session on the fixture host and one on another host. */
+    private suspend fun AppRepository.seedExtraAndOtherHost(extraName: String = "omniterm-extra-fixture") {
+        val fixtureId = getAllServers().single { it.name == "Saved fixture" }.id
+        upsertPersistentSession(PersistentSessionEntity(extraName, fixtureId, "Saved fixture"))
+        val other = insertServer(ServerEntity(
+            name = "Other fixture", host = "other.invalid", username = "fixture",
+        )).toInt()
+        upsertPersistentSession(PersistentSessionEntity(SECOND, other, "Other fixture"))
+    }
+
+    @Test
+    fun resumingWhenTheWholeTmuxServerIsGoneForgetsEverySavedSessionForThatHost() = withSavedSession(
+        before = { it.seedExtraAndOtherHost() },
+    ) { model, repository, transport, id ->
+        awaitTrue { model.restorablePersistentSessions.size == 3 }
+        transport.absentName = NAME
+        transport.listSessionsReply = ""
+        onMain { model.resumePersistentSession(id, NAME) }
+        waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
+        val error = withContext(main) { model.terminalConnectError.orEmpty() }
+        assertTrue(error, error.contains("The tmux server on Saved fixture is gone, so its sessions were lost."))
+        assertTrue(error, error.contains("2 saved session(s) removed from recovery:"))
+        assertTrue(error, error.contains(NAME))
+        assertTrue(error, error.contains("omniterm-extra-fixture"))
+        assertFalse("neighbour host's entry is neither listed nor touched: $error", error.contains(SECOND))
+        assertTrue("all of this host's entries are gone", repository.getPersistentSessions().none { it.serverId == id })
+        assertEquals(listOf(SECOND), repository.getPersistentSessions().map { it.tmuxName })
+        assertTrue(withContext(main) { model.activeSessions.none { it.tmuxName == NAME } })
+    }
+
+    @Test
+    fun resumingWhenAnotherSessionStillRunsForgetsOnlyTheMissingOne() = withSavedSession(
+        before = { it.seedExtraAndOtherHost() },
+    ) { model, repository, transport, id ->
+        awaitTrue { model.restorablePersistentSessions.size == 3 }
+        transport.absentName = NAME
+        transport.listSessionsReply = "1700000000 0 1 omniterm-extra-fixture\n"
+        onMain { model.resumePersistentSession(id, NAME) }
+        waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
+        val error = withContext(main) { model.terminalConnectError.orEmpty() }
+        assertTrue(error, error.contains("tmux confirmed that \"$NAME\" no longer exists"))
+        assertTrue(error, error.contains("Its recovery entry was removed; no empty replacement was created."))
+        assertFalse(error, error.contains("tmux server on"))
+        val remaining = repository.getPersistentSessions().map { it.tmuxName }.toSet()
+        assertEquals("only the missing entry is forgotten", setOf("omniterm-extra-fixture", SECOND), remaining)
+    }
+
+    /**
+     * A keepalive-only server is ALIVE (the Dec 2026 pane-scope OOM shape: the user pane died,
+     * server + keepalive did not) — so this is the single-forget path, never the batch.
+     */
+    @Test
+    fun aKeepaliveOnlyServerIsAliveSoOnlyTheMissingSessionIsForgotten() = withSavedSession(
+        before = { it.seedExtraAndOtherHost() },
+    ) { model, repository, transport, id ->
+        awaitTrue { model.restorablePersistentSessions.size == 3 }
+        transport.absentName = NAME
+        transport.listSessionsReply = "1700000000 0 1 ${RemoteCommands.TMUX_KEEPALIVE_SESSION}\n"
+        onMain { model.resumePersistentSession(id, NAME) }
+        waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
+        val error = withContext(main) { model.terminalConnectError.orEmpty() }
+        assertTrue(error, error.contains("tmux confirmed that \"$NAME\" no longer exists"))
+        assertFalse("keepalive-only must not read as server-gone: $error", error.contains("tmux server on"))
+        val remaining = repository.getPersistentSessions().map { it.tmuxName }.toSet()
+        assertEquals(setOf("omniterm-extra-fixture", SECOND), remaining)
+    }
+
+    @Test
+    fun anUnverifiableSessionListOnResumeFallsBackToForgettingOnlyTheMissingEntry() = withSavedSession(
+        before = { it.seedExtraAndOtherHost() },
+    ) { model, repository, transport, id ->
+        awaitTrue { model.restorablePersistentSessions.size == 3 }
+        transport.absentName = NAME
+        transport.listSessionsReply = "SSH Error: list boom"
+        onMain { model.resumePersistentSession(id, NAME) }
+        waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
+        val error = withContext(main) { model.terminalConnectError.orEmpty() }
+        assertTrue(error, error.contains("tmux confirmed that \"$NAME\" no longer exists"))
+        assertFalse(error, error.contains("tmux server on"))
+        val remaining = repository.getPersistentSessions().map { it.tmuxName }.toSet()
+        assertEquals("an ambiguous list must not batch-forget", setOf("omniterm-extra-fixture", SECOND), remaining)
+    }
+
+    @Test
+    fun aMissingTmuxBinaryForgetsEverySavedSessionForThatHostWithItsOwnWording() = withSavedSession(
+        before = { repository ->
+            repository.seedExtraAndOtherHost()
+            val fixtureId = repository.getAllServers().single { it.name == "Saved fixture" }.id
+            listOf("omniterm-cap-1", "omniterm-cap-2", "omniterm-cap-3", "omniterm-cap-4")
+                .forEach { repository.upsertPersistentSession(PersistentSessionEntity(it, fixtureId, "Saved fixture")) }
+        },
+    ) { model, repository, transport, id ->
+        // NAME + extra + cap-1..4 on this host (6), SECOND on the neighbour host.
+        awaitTrue { model.restorablePersistentSessions.size == 7 }
+        transport.absentName = NAME
+        transport.listSessionsReply = RemoteCommands.TMUX_MISSING_MARKER + "\n"
+        onMain { model.resumePersistentSession(id, NAME) }
+        waitWhileOnMain(main, 10_000) { model.isTerminalConnecting }
+        val error = withContext(main) { model.terminalConnectError.orEmpty() }
+        assertTrue(error, error.contains("tmux is no longer installed on Saved fixture"))
+        assertTrue(error, error.contains("6 saved session(s) removed from recovery:"))
+        assertTrue("the listing is capped at five, with the rest counted: $error", error.contains("and 1 more"))
+        val hostNames = listOf(NAME, "omniterm-extra-fixture", "omniterm-cap-1", "omniterm-cap-2", "omniterm-cap-3", "omniterm-cap-4")
+        assertEquals("exactly five names are listed", 5, hostNames.count { error.contains(it) })
+        assertTrue(repository.getPersistentSessions().none { it.serverId == id })
+        assertEquals(listOf(SECOND), repository.getPersistentSessions().map { it.tmuxName })
+    }
+
+    @Test
+    fun reconnectAdoptionWhenTheServerIsGoneForgetsEverySavedSessionForThatHost() = withSavedSession(
+        before = { it.seedExtraAndOtherHost() },
+    ) { model, repository, transport, id ->
+        val shell = ShellSession(id, "Saved fixture", IdleShell(), TerminalEmulator(80, 24)).apply {
+            persistent = true
+            tmuxName = NAME
+            creds = SshCredentials("saved.invalid", 22, "fixture")
+            isConnected = false
+        }
+        onMain { TerminalSessionManager.addSession(shell) }
+        transport.openShellSucceeds = true
+        transport.absentName = NAME
+        transport.listSessionsReply = ""
+        onMain { model.retrySession(shell.id) }
+        withTimeout(10_000) {
+            while (repository.getPersistentSessions().any { it.serverId == id }) delay(20)
+        }
+        waitWhileOnMain(main, 10_000) { shell.disconnectError == null }
+        val disconnectError = withContext(main) { shell.disconnectError.orEmpty() }
+        assertTrue(disconnectError, disconnectError.contains("The tmux server on Saved fixture is gone"))
+        assertTrue(disconnectError, disconnectError.contains("2 saved session(s) removed from recovery:"))
+        onMain { model.selectedServerId = id }
+        val connectError = withContext(main) { model.terminalConnectError.orEmpty() }
+        assertTrue(connectError, connectError.contains("The tmux server on Saved fixture is gone"))
+        assertEquals(listOf(SECOND), repository.getPersistentSessions().map { it.tmuxName })
+    }
+
     @Test
     fun aFailedFirstSplitPaneDoesNotAbandonTheSecond() = withSavedSession(
         before = { repository ->
@@ -731,6 +867,10 @@ class SavedSessionRemovalRobolectricTest {
         /** Hosts a shell was asked for, in order. */
         val shellHosts = CopyOnWriteArrayList<String>()
         @Volatile var reachable = true
+        /** When set, has-session for this name answers "no" (the session is gone on the host). */
+        @Volatile var absentName: String? = null
+        /** What TMUX_LIST_SESSIONS answers; the server-gone tests drive every shape through it. */
+        @Volatile var listSessionsReply = ""
         /** When set, a kill command waits on it (cancellably) before it lands. */
         @Volatile var killGate: CompletableDeferred<Unit>? = null
         val killStarted = CompletableDeferred<Unit>()
@@ -755,8 +895,9 @@ class SavedSessionRemovalRobolectricTest {
                 kills.add(command.substringAfter("-t ").substringBefore(' '))
                 return ""
             }
+            if (command == RemoteCommands.TMUX_LIST_SESSIONS) return listSessionsReply
             listOf(NAME, SECOND).firstOrNull { command == RemoteCommands.tmuxHasSessionCommand(it) }?.let { name ->
-                return if (name in kills) "no" else "yes"
+                return if (name in kills || name == absentName) "no" else "yes"
             }
             return ""
         }

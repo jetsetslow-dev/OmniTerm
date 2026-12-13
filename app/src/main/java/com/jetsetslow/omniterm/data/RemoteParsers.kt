@@ -358,19 +358,45 @@ object RemoteCommands {
     private fun tmuxPane(safe: String) = "$safe:"
 
     /**
+     * The throwaway session that keeps a host's tmux server alive. tmux exits silently when its
+     * last session closes — taking every other saved session's server with it — so each OmniTerm
+     * bootstrap ensures this one-session server anchor exists and is never the last to leave. It
+     * is filtered out of [RemoteParsers.parseTmuxSessions] everywhere a user picks a session, and
+     * plain letters/dashes only, so [tmuxSafeName] passes it through unchanged. The ensure segment
+     * runs in the connecting shell before attach (server-side tmux commands), never as a child of
+     * the user session's pane, so a pane-scope death cannot take the keepalive creation with it.
+     */
+    const val TMUX_KEEPALIVE_SESSION = "omniterm-keepalive"
+
+    /**
+     * Best-effort ensure of [TMUX_KEEPALIVE_SESSION]: creates it (default shell, detached) only
+     * when absent, leaves an existing one — ours from an earlier bootstrap, or the user's own —
+     * untouched, and can never fail the compound command it sits in (`|| true`, always true).
+     */
+    private fun tmuxKeepaliveSegment() =
+        "(tmux has-session -t $TMUX_KEEPALIVE_SESSION 2>/dev/null || " +
+            "tmux new-session -d -s $TMUX_KEEPALIVE_SESSION >/dev/null 2>&1 || true)"
+
+    /**
      * Configure an existing session before the regular/control client attaches to it. A session
      * the user attached from the host's own list is left as it is ([configure] false): their other
-     * tmux clients share its options.
+     * tmux clients share its options, so adopted reconnects skip the configure segments below —
+     * but the keepalive ensure runs regardless, before that branch, because resuming (or adopting
+     * a reconnect of) a pre-keepalive session is exactly when the server can be left empty.
      */
     private fun tmuxExistingBootstrap(safe: String, historyLimit: Int, configure: Boolean = true): String {
         val limit = historyLimit.coerceIn(1_000, 50_000)
-        val bootstrap = TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " + tmuxExactSession(safe) + " && "
+        val bootstrap = TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " + tmuxExactSession(safe) + " && " +
+            tmuxKeepaliveSegment() + " && "
         if (!configure) return bootstrap
         return bootstrap +
             "(tmux set-option -t $safe history-limit $limit >/dev/null 2>&1 || true) && " +
             // Touch scrolling is handled locally by the app. Keep tmux mouse mode off so normal
             // drags don't get captured by tmux copy-mode or terminal apps in surprising ways.
-            "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && "
+            "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && " +
+            // Per-session (not global), so an app-created pane stays visible after its shell
+            // exits instead of the window vanishing — without changing other clients' panes.
+            "(tmux set-window-option -t $safe remain-on-exit on >/dev/null 2>&1 || true) && "
     }
 
     /** Printed by [tmuxCreateSessionCommand] only when `new-session` actually created the session. */
@@ -378,9 +404,10 @@ object RemoteCommands {
 
     /**
      * Creates a brand-new detached session named [safe] (history-limit applied to its first pane,
-     * mouse off), stopping at the creation: an existing same-name session is an error, never an
-     * attach. One tmux invocation starts the server, sets the global default, and creates the
-     * session; `new-session` fails rather than attaching if another client already owns the name.
+     * mouse off, remain-on-exit on, keepalive ensured), stopping at the creation: an existing
+     * same-name session is an error, never an attach. One tmux invocation starts the server, sets
+     * the global default, and creates the session; `new-session` fails rather than attaching if
+     * another client already owns the name.
      * Shared by [tmuxCreateBootstrap] (create-then-attach in one shell) and
      * [tmuxCreateSessionCommand] (create by side exec, caller attaches afterwards).
      */
@@ -391,7 +418,13 @@ object RemoteCommands {
             // server, sets the global default, and creates the unique session. new-session fails
             // rather than attaching if another client somehow already owns this high-entropy name.
             "tmux start-server \\; set-option -g history-limit $limit \\; new-session -d -s $safe && " +
-            "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true)"
+            "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && " +
+            // Per-session remain-on-exit (never -g): the new pane stays visible when its shell
+            // exits, without marking other clients' panes on a shared host server. The keepalive
+            // pane deliberately gets no such option — its shell exiting should end it, and the
+            // next bootstrap recreates it.
+            "(tmux set-window-option -t $safe remain-on-exit on >/dev/null 2>&1 || true) && " +
+            tmuxKeepaliveSegment()
     }
 
     private fun tmuxCreateBootstrap(safe: String, historyLimit: Int): String =
@@ -3162,22 +3195,39 @@ object RemoteParsers {
 
     /**
      * The sessions [RemoteCommands.TMUX_LIST_SESSIONS] listed, oldest first, or null when the host
-     * has no tmux. No running tmux server is simply no sessions.
+     * has no tmux. No running tmux server is simply no sessions. The keepalive session
+     * ([RemoteCommands.TMUX_KEEPALIVE_SESSION]) is dropped centrally here, so no picker ever
+     * offers it and it is never saved as a restorable entry; callers that must tell a live
+     * keepalive-only server from a gone one use [hasAnyTmuxSession] on the raw reply instead.
      */
     fun parseTmuxSessions(output: String): List<RemoteTmuxSession>? {
         if (output.contains(RemoteCommands.TMUX_MISSING_MARKER)) return null
-        return output.lineSequence().map { it.trimEnd('\r') }.mapNotNull { line ->
+        return parseTmuxSessionLines(output, includeKeepalive = false).sortedBy { it.createdAtMs }
+    }
+
+    /**
+     * Whether a raw [RemoteCommands.TMUX_LIST_SESSIONS] reply lists at least one live session,
+     * counting the keepalive session [parseTmuxSessions] hides: a server whose only remaining
+     * session is the keepalive is alive, not gone. The missing-tmux marker counts as none.
+     */
+    fun hasAnyTmuxSession(output: String): Boolean {
+        if (output.contains(RemoteCommands.TMUX_MISSING_MARKER)) return false
+        return parseTmuxSessionLines(output, includeKeepalive = true).isNotEmpty()
+    }
+
+    private fun parseTmuxSessionLines(output: String, includeKeepalive: Boolean): List<RemoteTmuxSession> =
+        output.lineSequence().map { it.trimEnd('\r') }.mapNotNull { line ->
             val t = line.split(' ', limit = 4)
             val created = t.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
             val name = t.getOrNull(3)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            if (!includeKeepalive && name == RemoteCommands.TMUX_KEEPALIVE_SESSION) return@mapNotNull null
             RemoteTmuxSession(
                 name = name,
                 windows = t[2].toIntOrNull() ?: 0,
                 attachedClients = t[1].toIntOrNull() ?: 0,
                 createdAtMs = created * 1000,
             )
-        }.sortedBy { it.createdAtMs }.toList()
-    }
+        }.toList()
 
     /** The whitespace-split lines of the section [marker] starts, up to the next one. */
     private fun processSection(output: String, marker: String): List<List<String>> =

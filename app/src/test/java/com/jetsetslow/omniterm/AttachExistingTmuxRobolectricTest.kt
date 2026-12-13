@@ -72,7 +72,13 @@ class AttachExistingTmuxRobolectricTest {
         assertTrue("attached, not created by OmniTerm", saved.adopted)
         assertEquals(main.createdAtMs, saved.createdAt)
         val attach = transport.shell.writes.single { it.contains("attach-session") }
-        assertTrue(attach, attach.contains("grep -qxF -- main && exec tmux attach-session -t main"))
+        assertTrue(
+            attach,
+            attach.contains(
+                "grep -qxF -- main && (tmux has-session -t omniterm-keepalive 2>/dev/null || " +
+                    "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && exec tmux attach-session -t main",
+            ),
+        )
         assertFalse("the user's other clients share its options: $attach", attach.contains("set-option"))
         assertTrue(model.isTmuxSessionOpen(a, "main"))
     }
@@ -153,7 +159,14 @@ class AttachExistingTmuxRobolectricTest {
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = when (command) {
             RemoteCommands.OS_PROBE -> "Linux"
             RemoteCommands.TMUX_LIST_SESSIONS ->
-                if (tmuxInstalled) "1700000100 0 2 main\n1700000000 1 1 my project\n" else RemoteCommands.TMUX_MISSING_MARKER
+                // The keepalive session rides along on a real host; the dialog must never offer it
+                // (the exact listing assertion in theDialogListsWhatIsRunningOnTheHost proves it).
+                if (tmuxInstalled) {
+                    "1700000100 0 2 main\n1700000000 1 1 my project\n" +
+                        "1700000200 0 1 ${RemoteCommands.TMUX_KEEPALIVE_SESSION}\n"
+                } else {
+                    RemoteCommands.TMUX_MISSING_MARKER
+                }
             RemoteCommands.tmuxHasSessionCommand("main") -> "yes"
             else -> ""
         }

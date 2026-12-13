@@ -154,9 +154,11 @@ class TmuxRenameRobolectricTest {
             transport.execCommands.any { it.contains("new-session -d -s work") },
         )
         assertTrue(
+            // "work" itself was created by the side exec, so the shell only attaches it; the
+            // keepalive ensure segment legitimately creates omniterm-keepalive in the same write.
             "then attached, not created again in the shell: ${transport.shell.writes}",
             transport.shell.writes.any { it.contains("attach-session -t work") } &&
-                transport.shell.writes.none { it.contains("new-session") },
+                transport.shell.writes.none { it.contains("new-session -d -s work") },
         )
         awaitTrue { repository.getPersistentSessions().any { it.serverId == a && it.tmuxName == "work" } }
     }

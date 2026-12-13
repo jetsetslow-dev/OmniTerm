@@ -329,7 +329,12 @@ class RemoteParsersTest {
     fun tmuxReconnectRequiresExistingSessionAndNeverCreatesReplacement() {
         val cmd = com.jetsetslow.omniterm.data.RemoteCommands.tmuxAttachCommand("omniterm-test-name", 12_000)
         assertTrue(cmd.contains("grep -qxF -- omniterm-test-name"))
-        assertFalse(cmd.contains("new-session"))
+        // The resumed session itself is never created here — only the keepalive may be.
+        assertFalse("reconnect must not recreate its own session: $cmd", cmd.contains("new-session -d -s omniterm-test-name"))
+        assertTrue(
+            "the keepalive ensure segment runs on reconnect: $cmd",
+            cmd.contains("(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true)"),
+        )
     }
 
     @Test
@@ -439,9 +444,23 @@ class RemoteParsersTest {
         val c = com.jetsetslow.omniterm.data.RemoteCommands
         for (cmd in listOf(c.tmuxAttachCommand("main", adopted = true), c.tmuxControlAttachCommand("main", adopted = true))) {
             assertFalse("the user's other clients share these: $cmd", cmd.contains("set-option"))
-            assertTrue(cmd.contains("grep -qxF -- main && exec tmux"))
+            // Adopted reconnects skip configure (history/mouse/remain-on-exit) but still run the
+            // always-true keepalive ensure, between the exact-name gate and the exec.
+            assertTrue(
+                cmd,
+                cmd.contains(
+                    "grep -qxF -- main && (tmux has-session -t omniterm-keepalive 2>/dev/null || " +
+                        "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && exec tmux",
+                ),
+            )
+            assertFalse("adopted sessions gain no remain-on-exit: $cmd", cmd.contains("remain-on-exit"))
         }
-        assertTrue(c.tmuxAttachCommand("omniterm-own").contains("mouse off"))
+        val own = c.tmuxAttachCommand("omniterm-own")
+        assertTrue(own.contains("mouse off"))
+        assertTrue(
+            "an OmniTerm-owned resume gains remain-on-exit: $own",
+            own.contains("(tmux set-window-option -t omniterm-own remain-on-exit on >/dev/null 2>&1 || true)"),
+        )
     }
 
     @Test
@@ -489,12 +508,63 @@ class RemoteParsersTest {
         assertEquals(
             c.TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " +
                 "tmux start-server \\; set-option -g history-limit 5000 \\; new-session -d -s work && " +
-                "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && echo ${c.TMUX_SESSION_CREATED_MARKER}",
+                "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
+                "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
+                "(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && " +
+                "echo ${c.TMUX_SESSION_CREATED_MARKER}",
             c.tmuxCreateSessionCommand("work", 5_000),
         )
-        // The create-attach compound keeps its exact previous shape (shared core).
+        // The create-attach compound shares the same core: mouse off, remain-on-exit on the new
+        // session only (never on the keepalive pane), keepalive ensured, then exec.
         assertTrue(
-            c.tmuxCreateAttachCommand("work", 5_000).endsWith("&& (tmux set-option -t work mouse off >/dev/null 2>&1 || true) && exec tmux attach-session -t work\n"),
+            c.tmuxCreateAttachCommand("work", 5_000).endsWith(
+                "&& (tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
+                    "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
+                    "(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && " +
+                    "exec tmux attach-session -t work\n",
+            ),
+        )
+        assertFalse(
+            "remain-on-exit must not be set on the keepalive pane",
+            c.tmuxCreateAttachCommand("work", 5_000).contains("set-window-option -t omniterm-keepalive"),
+        )
+        assertFalse(
+            "remain-on-exit is per-session, never global: other clients' panes must not change",
+            c.tmuxCreateAttachCommand("work", 5_000).contains("set-window-option -g"),
+        )
+    }
+
+    /** The keepalive name is plain letters and a dash, so the sanitiser passes it through unchanged. */
+    @Test
+    fun tmuxKeepaliveNamePassesTheSanitiserUnchanged() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        assertEquals("omniterm-keepalive", c.TMUX_KEEPALIVE_SESSION)
+        assertTrue(c.isAttachableTmuxName(c.TMUX_KEEPALIVE_SESSION))
+        assertEquals(
+            TmuxSessionNameValidation.Valid(c.TMUX_KEEPALIVE_SESSION),
+            c.validateTmuxSessionName(c.TMUX_KEEPALIVE_SESSION),
+        )
+    }
+
+    /** Exact existing-session bootstrap: keepalive always, configure segments only when owned. */
+    @Test
+    fun tmuxExistingBootstrapPinsKeepaliveAndConfigureSegments() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        val keepalive = "(tmux has-session -t omniterm-keepalive 2>/dev/null || " +
+            "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true)"
+        val prefix = c.TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " +
+            "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- work && $keepalive && "
+        assertEquals(
+            prefix + "(tmux set-option -t work history-limit 5000 >/dev/null 2>&1 || true) && " +
+                "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
+                "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
+                "exec tmux attach-session -t work\n",
+            c.tmuxAttachCommand("work", 5_000),
+        )
+        assertEquals(prefix + "exec tmux attach-session -t work\n", c.tmuxAttachCommand("work", 5_000, adopted = true))
+        assertTrue(
+            c.tmuxControlAttachCommand("work", 5_000, adopted = true)
+                .endsWith("$keepalive && exec tmux -C attach-session -t work\n"),
         )
     }
 
@@ -508,6 +578,23 @@ class RemoteParsersTest {
         assertEquals(1_700_000_100_000L, sessions[1].createdAtMs)
         assertEquals(emptyList<Any>(), p.parseTmuxSessions(""))
         assertEquals(null, p.parseTmuxSessions(com.jetsetslow.omniterm.data.RemoteCommands.TMUX_MISSING_MARKER + "\n"))
+    }
+
+    /**
+     * The keepalive session is hidden from every list the user picks from, but a server whose
+     * only session is the keepalive is still alive — the raw liveness check must count it.
+     */
+    @Test
+    fun tmuxKeepaliveIsHiddenFromListingsButCountsAsAlive() {
+        val p = com.jetsetslow.omniterm.data.RemoteParsers
+        val keepaliveLine = "1700000200 0 1 ${com.jetsetslow.omniterm.data.RemoteCommands.TMUX_KEEPALIVE_SESSION}\n"
+        val sessions = checkNotNull(p.parseTmuxSessions(keepaliveLine + "1700000100 0 1 main\n"))
+        assertEquals(listOf("main"), sessions.map { it.name })
+        assertEquals(emptyList<Any>(), p.parseTmuxSessions(keepaliveLine))
+        assertTrue("keepalive alone still proves a live server", p.hasAnyTmuxSession(keepaliveLine))
+        assertTrue(p.hasAnyTmuxSession("1700000100 0 1 main\n"))
+        assertFalse(p.hasAnyTmuxSession(""))
+        assertFalse(p.hasAnyTmuxSession(com.jetsetslow.omniterm.data.RemoteCommands.TMUX_MISSING_MARKER + "\n"))
     }
 
     /**

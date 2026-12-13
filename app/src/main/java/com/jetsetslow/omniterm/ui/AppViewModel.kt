@@ -12784,14 +12784,11 @@ class AppViewModel @JvmOverloads constructor(
                     false -> {
                         invalidateCurrentHealth(srv.id, "The tmux session no longer exists. Waiting for current host metrics.")
                         markServerReachableAfterSsh(srv)
-                        forgetPersistentSession(srv.id, tmuxName)
+                        val goneMessage = forgetConfirmedGoneTmuxSession(srv, tmuxName, creds)
                         isTerminalConnecting = false
                         val failure = SshConnectionFailure.Dropped
                         terminalConnectionFailure = failure
-                        setConnectError(srv.id,
-                            "Connected to ${srv.name}, but tmux confirmed that \"$tmuxName\" no longer exists. " +
-                                "Its recovery entry was removed; no empty replacement was created.",
-                        )
+                        setConnectError(srv.id, goneMessage)
                         _terminalConnectionState.value = TerminalConnectionState.Failed(failure)
                         return@launch
                     }
@@ -13231,6 +13228,59 @@ class AppViewModel @JvmOverloads constructor(
             restorablePersistentSessions =
                 restorablePersistentSessions.filterNot { it.serverId == serverId && it.tmuxName == tmuxName }
         }
+    }
+
+    /** The single-entry wording for a confirmed-gone tmux session; shared by every forget path. */
+    private fun tmuxConfirmedGoneMessage(serverName: String, tmuxName: String): String =
+        "Connected to $serverName, but tmux confirmed that \"$tmuxName\" no longer exists. " +
+            "Its recovery entry was removed; no empty replacement was created."
+
+    /**
+     * Forgets a tmux session a presence check just confirmed gone and returns the one message
+     * explaining it. A raw [RemoteCommands.TMUX_LIST_SESSIONS] reply then tells a dead server
+     * from a single dead session: any live session line — counted RAW, because a keepalive-only
+     * server is alive — means only [tmuxName] is forgotten. No session lines (or tmux itself
+     * missing, its own wording) means the server died with every session on it, so all of this
+     * host's recovery entries are forgotten in the same breath; other hosts and live
+     * activeSessions are untouched. An unverifiable reply (SSH error, a thrown exec, or
+     * non-blank output listing no session) falls back to the single entry the presence check
+     * already proved gone — batch deletion never happens on an ambiguous answer.
+     */
+    private suspend fun forgetConfirmedGoneTmuxSession(
+        srv: ServerEntity,
+        tmuxName: String,
+        creds: SshCredentials,
+    ): String {
+        val reply = try {
+            sshTransport.exec(creds, RemoteCommands.TMUX_LIST_SESSIONS)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        val missingTmux = reply?.contains(RemoteCommands.TMUX_MISSING_MARKER) == true
+        val hasAnySession = reply != null && RemoteParsers.hasAnyTmuxSession(reply)
+        // An empty reply is verifiable (list-sessions on a dead server prints nothing and the
+        // command ends `true`), and the missing marker proves the tmux binary itself is gone.
+        val unverifiable = reply == null || reply.startsWith("SSH Error") ||
+            (!missingTmux && !reply.isNullOrBlank() && !hasAnySession)
+        if (unverifiable || hasAnySession) {
+            forgetPersistentSession(srv.id, tmuxName)
+            return tmuxConfirmedGoneMessage(srv.name, tmuxName)
+        }
+        val hostSavedNames = restorablePersistentSessions
+            .filter { it.serverId == srv.id }.map { it.tmuxName }
+        (hostSavedNames + tmuxName).distinct().forEach { forgetPersistentSession(srv.id, it) }
+        val names = hostSavedNames.ifEmpty { listOf(tmuxName) }
+        val listed = names.take(5).joinToString(", ") +
+            if (names.size > 5) " and ${names.size - 5} more" else ""
+        val lead = if (missingTmux) {
+            "tmux is no longer installed on ${srv.name}, so its tmux server and sessions were lost."
+        } else {
+            "The tmux server on ${srv.name} is gone, so its sessions were lost."
+        }
+        return "$lead ${names.size} saved session(s) removed from recovery: $listed. " +
+            "No empty replacements were created."
     }
 
     /** The saved tmux session whose Remove dialog is open. */
@@ -13686,16 +13736,22 @@ class AppViewModel @JvmOverloads constructor(
                     if (shellSession.persistent) {
                         val tmuxAvailable = when (remoteTmuxSessionExists(creds, shellSession.tmuxName)) {
                             false -> {
+                                // The shared confirmed-gone path decides single-vs-server-gone
+                                // (and forgets); this site keeps only its own state handling —
+                                // disconnectError, cleanup and the connect error, one message.
+                                val goneSrv = servers.value.find { it.id == shellSession.serverId }
+                                    ?: repository.getServerById(shellSession.serverId)
+                                val goneMessage = if (goneSrv != null) {
+                                    forgetConfirmedGoneTmuxSession(goneSrv, shellSession.tmuxName, creds)
+                                } else {
+                                    forgetPersistentSession(shellSession.serverId, shellSession.tmuxName)
+                                    tmuxConfirmedGoneMessage(shellSession.serverName, shellSession.tmuxName)
+                                }
                                 withContext(Dispatchers.Main) {
                                     shellSession.reconnecting = false
-                                    shellSession.disconnectError =
-                                        "Connected to the server, but tmux confirmed that this session no longer exists."
-                                    forgetPersistentSession(shellSession.serverId, shellSession.tmuxName)
+                                    shellSession.disconnectError = goneMessage
                                     cleanupSession(shellSession)
-                                    setConnectError(shellSession.serverId,
-                                        "Connected to the server, but tmux confirmed that this session no longer exists. " +
-                                            "Its recovery entry was removed; no empty replacement was created.",
-                                    )
+                                    setConnectError(shellSession.serverId, goneMessage)
                                 }
                                 return@launch
                             }
