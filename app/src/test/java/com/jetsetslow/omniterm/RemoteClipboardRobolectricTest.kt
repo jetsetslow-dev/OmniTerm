@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -123,11 +124,20 @@ class RemoteClipboardRobolectricTest {
 
     @Test
     fun tmuxPasteIssuesPasteBufferOnlyForTmuxAndRefusesWhenLocked() = withSession(persistent = true) { model, shell, transport, main ->
+        // A short single-line buffer pastes directly (after the fetch that sizes it up), exactly
+        // like a short phone paste: fetch first, then paste-buffer server-side.
+        transport.showBufferReply = framed(RemoteCommands.TMUX_BUFFER_BEGIN_MARKER, RemoteCommands.TMUX_BUFFER_END_MARKER, "short text")
         var done = false
         withContext(main) { model.pasteRemoteClipboardIntoSession(shell) { done = true } }
         waitWhileOnMain(main) { shell.remoteClipboardBusy }
         assertTrue(done)
-        assertEquals(listOf(RemoteCommands.tmuxPasteBufferCommand(shell.tmuxName)), transport.commands())
+        assertEquals(
+            listOf(
+                RemoteCommands.tmuxShowBufferCommand(shell.tmuxName),
+                RemoteCommands.tmuxPasteBufferCommand(shell.tmuxName),
+            ),
+            transport.commands(),
+        )
         assertNull(withContext(main) { shell.remoteClipboardError })
 
         // Read-only pane: refused before any exec reaches the host.
@@ -150,6 +160,68 @@ class RemoteClipboardRobolectricTest {
         waitWhileOnMain(main) { shell.remoteClipboardBusy }
         assertFalse(done)
         assertTrue(withContext(main) { shell.remoteClipboardError.orEmpty() }.contains("Could not paste the tmux buffer"))
+    }
+
+    @Test
+    fun multiLineTmuxBufferWaitsForConfirmationBeforePasteBufferExecutes() = withSession(persistent = true) { model, shell, transport, main ->
+        // The buffer is server-global: any host client can have put multi-line text in it, so it
+        // gets the same confirmation as a phone paste before anything is pasted into the pane.
+        transport.showBufferReply = framed(
+            RemoteCommands.TMUX_BUFFER_BEGIN_MARKER,
+            RemoteCommands.TMUX_BUFFER_END_MARKER,
+            "echo one\necho two\n",
+        )
+        var done = false
+        withContext(main) { model.pasteRemoteClipboardIntoSession(shell) { done = true } }
+        waitWhileOnMain(main) { shell.remoteClipboardBusy }
+        assertTrue("options close so the confirmation shows", done)
+        assertEquals(
+            listOf(RemoteCommands.tmuxShowBufferCommand(shell.tmuxName)),
+            transport.commands(),
+        )
+        val pending = withContext(main) { model.pendingTerminalPaste }
+        assertEquals("echo one\necho two\n", pending?.text)
+        assertTrue(pending?.tmuxBufferPaste == true)
+        assertTrue(pending?.target?.shell === shell)
+        assertEquals("nothing wire-sent either", "", drain(shell))
+
+        // Confirming (as the paste dialog's button does) executes paste-buffer — still no text
+        // is sent through the session queue.
+        withContext(main) {
+            model.pendingTerminalPaste = null
+            model.confirmPendingTerminalPaste(checkNotNull(pending))
+        }
+        waitWhileOnMain(main) { shell.remoteClipboardBusy }
+        assertEquals(
+            listOf(
+                RemoteCommands.tmuxShowBufferCommand(shell.tmuxName),
+                RemoteCommands.tmuxPasteBufferCommand(shell.tmuxName),
+            ),
+            transport.commands(),
+        )
+        assertEquals("", drain(shell))
+        assertNull(withContext(main) { shell.remoteClipboardError })
+    }
+
+    @Test
+    fun releasingTheSessionCancelsAnInFlightRemoteClipboardAction() = withSession(persistent = true) { model, shell, transport, main ->
+        transport.gate = CompletableDeferred()
+        transport.showBufferReply = framed(RemoteCommands.TMUX_BUFFER_BEGIN_MARKER, RemoteCommands.TMUX_BUFFER_END_MARKER, "short text")
+        var done = false
+        withContext(main) { model.pasteRemoteClipboardIntoSession(shell) { done = true } }
+        kotlinx.coroutines.withTimeout(5_000) { transport.entered.await() }
+        // The action is parked inside its (gated) exec against snapshot creds. Releasing the
+        // session must cancel it: opening the gate afterwards sends nothing further.
+        withContext(main) { TerminalSessionManager.cleanupSession(shell) }
+        transport.gate?.complete(Unit)
+        transport.gate = null
+        delay(300)
+        assertFalse(done)
+        assertTrue(
+            transport.commands().none { it.contains("paste-buffer") },
+        )
+        assertNull(withContext(main) { model.pendingTerminalPaste })
+        assertEquals("", drain(shell))
     }
 
     @Test
@@ -317,6 +389,8 @@ class RemoteClipboardRobolectricTest {
         @Volatile var pasteBufferReply = ""
         @Volatile var setBufferReply = ""
         @Volatile var gate: CompletableDeferred<Unit>? = null
+        /** Completes when the first gated exec is entered, so tests can release mid-flight. */
+        val entered = CompletableDeferred<Unit>()
 
         fun commands(): List<String> = execs.map { it.command }
 
@@ -324,10 +398,15 @@ class RemoteClipboardRobolectricTest {
             execs.add(Recorded(command, stdin))
             return when {
                 command.contains("tmux show-buffer") -> {
+                    entered.complete(Unit)
                     gate?.await()
                     showBufferReply
                 }
-                command.contains("tmux paste-buffer") -> pasteBufferReply
+                command.contains("tmux paste-buffer") -> {
+                    entered.complete(Unit)
+                    gate?.await()
+                    pasteBufferReply
+                }
                 command.contains("tmux load-buffer -") -> setBufferReply
                 command.contains("wl-paste") -> hostClipboardReply
                 else -> ""

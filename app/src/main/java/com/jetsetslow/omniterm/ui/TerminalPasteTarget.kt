@@ -28,7 +28,16 @@ internal data class TerminalPasteTarget(
     }
 }
 
-internal data class PendingTerminalPaste(val text: String, val target: TerminalPasteTarget)
+internal data class PendingTerminalPaste(
+    val text: String,
+    val target: TerminalPasteTarget,
+    /**
+     * True when [text] is a fetched tmux buffer shown only for preview: confirming execs
+     * host-side `paste-buffer` (the buffer may be host-writable by any client) and never sends
+     * [text] itself through the session queue.
+     */
+    val tmuxBufferPaste: Boolean = false,
+)
 
 /** Session ownership preserves pending/result feedback through Activity recreation. */
 data class TerminalPasteFeedback(val message: String, val busy: Boolean = false)

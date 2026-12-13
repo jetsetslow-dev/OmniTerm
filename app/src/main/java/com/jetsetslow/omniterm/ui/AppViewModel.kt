@@ -14407,13 +14407,28 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Host-side `paste-buffer` into [session]'s active pane; failures name the host's answer. */
+    private suspend fun execTmuxPasteBuffer(creds: SshCredentials, session: ShellSession) {
+        // Re-checked at the exec: the lock may have engaged while another action ran.
+        if (session.inputLocked) throw RemoteClipboardFailure("Disable read-only mode before pasting.")
+        val out = withContext(Dispatchers.IO) {
+            sshTransport.exec(creds, RemoteCommands.tmuxPasteBufferCommand(session.tmuxName))
+        }
+        val exit = sshCommandExit(out)
+        if (exit != 0) throw RemoteClipboardFailure(
+            "Could not paste the tmux buffer: " +
+                sshCommandOutput(out).trim().ifBlank { "tmux paste-buffer exited $exit" },
+        )
+    }
+
     /**
-     * Pastes the remote clipboard into [session] itself. A tmux session pastes server-side with
-     * `paste-buffer` (no text transits the phone) and is refused while the pane is read-only,
-     * exactly like typed input. A plain session fetches the host clipboard text and sends it
-     * through the same guarded paste path as the phone clipboard ([pasteText] with a captured
-     * target: read-only/lock rejection, receiver checks and the multi-line confirmation all
-     * apply unchanged) — there is no second paste path here.
+     * Pastes the remote clipboard into [session] itself, under the same rules as a phone paste.
+     * Both flavours fetch first: a plain session sends the fetched text through the guarded wire
+     * paste ([pasteText] with a captured target), while a tmux session execs host-side
+     * `paste-buffer` only when the fetched buffer needs no confirmation — the buffer is
+     * server-global and writable by any client on the host, so a multi-line or long one waits
+     * for the same confirmation dialog as a phone paste (see [confirmPendingTerminalPaste])
+     * before anything is pasted into the pane. Read-only panes are refused before the fetch.
      */
     fun pasteRemoteClipboardIntoSession(session: ShellSession, onDone: () -> Unit = {}) {
         if (session.inputLocked) {
@@ -14426,16 +14441,26 @@ class AppViewModel @JvmOverloads constructor(
         }
         launchRemoteClipboardAction(session, "Could not paste the host clipboard") {
             if (session.persistent) {
-                // Re-checked at the exec: the lock may have engaged while another action ran.
-                if (session.inputLocked) throw RemoteClipboardFailure("Disable read-only mode before pasting.")
-                val out = withContext(Dispatchers.IO) {
-                    sshTransport.exec(creds, RemoteCommands.tmuxPasteBufferCommand(session.tmuxName))
-                }
-                val exit = sshCommandExit(out)
-                if (exit != 0) throw RemoteClipboardFailure(
-                    "Could not paste the tmux buffer: " +
-                        sshCommandOutput(out).trim().ifBlank { "tmux paste-buffer exited $exit" },
+                val text = fetchRemoteClipboard(creds, session)
+                if (text.isEmpty()) throw RemoteClipboardFailure(
+                    "The tmux buffer is empty. Nothing was pasted.",
                 )
+                if (session.inputLocked) throw RemoteClipboardFailure("Disable read-only mode before pasting.")
+                if (terminalPasteNeedsConfirmation(text)) {
+                    // Single receiver: paste-buffer inserts into this pane only, whatever the
+                    // typing fan-out is, so the dialog must not claim several terminals.
+                    pendingTerminalPaste = PendingTerminalPaste(
+                        text,
+                        TerminalPasteTarget(
+                            shell = session,
+                            typingRevision = terminalTyping.revision,
+                            receivers = listOf(TerminalPasteTarget(session)),
+                        ),
+                        tmuxBufferPaste = true,
+                    )
+                } else {
+                    execTmuxPasteBuffer(creds, session)
+                }
                 onDone()
             } else {
                 val text = fetchRemoteClipboard(creds, session)
@@ -14446,6 +14471,38 @@ class AppViewModel @JvmOverloads constructor(
                 pasteText(text, captureTerminalPasteTarget(session))
                 onDone()
             }
+        }
+    }
+
+    /**
+     * The paste confirmation dialog's answer, for either pending kind. A wire paste sends its
+     * text as before; a tmux-buffer paste instead execs `paste-buffer` host-side — the previewed
+     * text is never typed, and the pane/connection rejections a wire paste would hit apply first,
+     * reported through the same paste feedback. The buffer is server-global, so it may have
+     * changed since the previewed fetch; the user confirmed pasting the tmux buffer as it stands.
+     */
+    internal fun confirmPendingTerminalPaste(pending: PendingTerminalPaste) {
+        if (!pending.tmuxBufferPaste) {
+            pasteText(pending.text, pending.target, confirmed = true)
+            return
+        }
+        val session = pending.target.shell
+        pending.target.rejection(focusedTerminalSession, terminalReadOnly)?.let { rejection ->
+            session.pasteFeedback = TerminalPasteFeedback(rejection)
+            return
+        }
+        if (session.remoteClipboardBusy) {
+            session.pasteFeedback = TerminalPasteFeedback(
+                "Wait for the current clipboard action to finish, then paste again.",
+            )
+            return
+        }
+        val creds = session.creds ?: run {
+            session.remoteClipboardError = "This session has no signed-in SSH connection to write to."
+            return
+        }
+        launchRemoteClipboardAction(session, "Could not paste the tmux buffer") {
+            execTmuxPasteBuffer(creds, session)
         }
     }
 

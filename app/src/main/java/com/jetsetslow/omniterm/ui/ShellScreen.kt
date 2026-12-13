@@ -3225,7 +3225,9 @@ private fun PaneTerminalContent(
                 // adds after the paste (one that commits a paste in pieces) joins the paste; every
                 // other edit is dropped.
                 viewModel.pendingTerminalPaste?.let { pending ->
-                    if (newText.length > prevText.length && newText.startsWith(prevText)) {
+                    // A tmux-buffer preview is not text being composed: keyboard pieces joining
+                    // it would make the preview lie about what paste-buffer will insert.
+                    if (!pending.tmuxBufferPaste && newText.length > prevText.length && newText.startsWith(prevText)) {
                         viewModel.pendingTerminalPaste = pending.copy(text = pending.text + newText.substring(prevText.length))
                     }
                     inputField = TextFieldValue("")
@@ -3782,7 +3784,7 @@ private fun PaneTerminalContent(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(when {
-                            pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled ->
+                            !pending.tmuxBufferPaste && (pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled) ->
                                 pending.target.receivers.orEmpty().size.let { pluralStringResource(R.plurals.typing_paste_confirmation, it, it) }
                             pending.text.any { it == '\n' || it == '\r' } -> stringResource(R.string.paste_has_line_breaks)
                             else -> stringResource(R.string.you_re_about_to_paste_a)
@@ -3813,7 +3815,7 @@ private fun PaneTerminalContent(
                 confirmButton = {
                     TextButton(onClick = {
                         viewModel.pendingTerminalPaste = null
-                        viewModel.pasteText(pending.text, pending.target, confirmed = true)
+                        viewModel.confirmPendingTerminalPaste(pending)
                     }) { Text(stringResource(R.string.paste)) }
                 },
                 dismissButton = {

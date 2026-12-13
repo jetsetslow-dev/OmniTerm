@@ -95,6 +95,10 @@ object TerminalSessionManager {
         s.historyHydrationJob?.cancel()
         s.copyCaptureJob?.cancel()
         s.copyCaptureJob = null
+        // An in-flight tmux-buffer / host-clipboard action must not exec (paste-buffer,
+        // load-buffer) against its snapshot creds after this session is gone.
+        s.remoteClipboardJob?.cancel()
+        s.remoteClipboardJob = null
         s.resetMouseState()
         s.controlReplySignal.close()
         // close() is idempotent; doing it here guarantees the transport reader thread and the
@@ -255,6 +259,8 @@ object TerminalSessionManager {
             it.historyHydrationJob?.cancel()
             it.copyCaptureJob?.cancel()
             it.copyCaptureJob = null
+            it.remoteClipboardJob?.cancel()
+            it.remoteClipboardJob = null
             it.resetMouseState()
             it.controlReplySignal.close()
             // Close off-thread: a synchronous JSch disconnect can block on network I/O and freeze
