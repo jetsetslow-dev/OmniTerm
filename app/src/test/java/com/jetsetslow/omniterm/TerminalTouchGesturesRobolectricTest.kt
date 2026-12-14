@@ -33,6 +33,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -78,21 +79,21 @@ class TerminalTouchGesturesRobolectricTest {
     }
 
     @Test
-    fun aTapShowsTheKeyboardAndSendsNothingToAMouseApp() = withTerminal(mouseApp = true) { _, shell, session, keyboard ->
+    fun aTapShowsTheKeyboardAndSendsNothingToAMouseApp() = withTerminal(mouseApp = true) { main, shell, session, keyboard ->
         keyboard.reset()
         compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { click(center) }
         compose.waitForIdle()
-        assertEquals("a tap sends nothing: no click, no arrow keys", "", shell.writtenText())
+        assertEquals("a tap sends nothing: no click, no arrow keys", "", sent(main, shell, session))
         assertTrue("a tap brings the keyboard up", keyboard.shows > 0)
         assertEquals("a tap never takes the keyboard away", 0, keyboard.hides)
     }
 
     @Test
-    fun aDragScrollsAndNeverPressesAMouseButton() = withTerminal(mouseApp = true) { _, shell, session, keyboard ->
+    fun aDragScrollsAndNeverPressesAMouseButton() = withTerminal(mouseApp = true) { main, shell, session, keyboard ->
         keyboard.reset()
         compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { swipeDown() }
         compose.waitForIdle()
-        val sent = shell.writtenText()
+        val sent = sent(main, shell, session)
         assertFalse("no button press or button drag, which tmux takes as a selection: ${visible(sent)}", BUTTON_OR_DRAG.containsMatchIn(sent))
         assertTrue("the drag scrolls the app's history as wheel ticks: ${visible(sent)}", WHEEL.containsMatchIn(sent))
         assertEquals(0, keyboard.hides)
@@ -102,16 +103,16 @@ class TerminalTouchGesturesRobolectricTest {
     fun aLongPressCopiesInsteadOfPressingAMouseButton() = withTerminal(mouseApp = true) { main, shell, session, _ ->
         compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { longClick(center) }
         compose.waitForIdle()
-        assertEquals("", shell.writtenText())
+        assertEquals("", sent(main, shell, session))
         assertNotNull("the long press opens the copy sheet", withContext(main) { session.copyDialogKind })
     }
 
     @Test
-    fun withTheOptInATapIsOneClickAndStillShowsTheKeyboard() = withTerminal(mouseApp = true, tapClicks = true) { _, shell, session, keyboard ->
+    fun withTheOptInATapIsOneClickAndStillShowsTheKeyboard() = withTerminal(mouseApp = true, tapClicks = true) { main, shell, session, keyboard ->
         keyboard.reset()
         compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { click(center) }
         compose.waitForIdle()
-        val sent = shell.writtenText()
+        val sent = sent(main, shell, session)
         assertEquals("one press and one release: ${visible(sent)}", 1, PRESS.findAll(sent).count())
         assertEquals("one press and one release: ${visible(sent)}", 1, RELEASE.findAll(sent).count())
         assertTrue("the keyboard still comes up", keyboard.shows > 0)
@@ -119,39 +120,39 @@ class TerminalTouchGesturesRobolectricTest {
     }
 
     @Test
-    fun aRealMouseStillClicksInAMouseApp() = withTerminal(mouseApp = true) { _, shell, session, _ ->
+    fun aRealMouseStillClicksInAMouseApp() = withTerminal(mouseApp = true) { main, shell, session, _ ->
         compose.onNodeWithTag("terminal.canvas.${session.id}").performMouseInput { click(center) }
         compose.waitForIdle()
-        val sent = shell.writtenText()
+        val sent = sent(main, shell, session)
         assertEquals("a mouse click is forwarded: ${visible(sent)}", 1, PRESS.findAll(sent).count())
         assertEquals(1, RELEASE.findAll(sent).count())
     }
 
     @Test
-    fun aPlainShellTapAlsoShowsTheKeyboardAndSendsNothing() = withTerminal(mouseApp = false) { _, shell, session, keyboard ->
+    fun aPlainShellTapAlsoShowsTheKeyboardAndSendsNothing() = withTerminal(mouseApp = false) { main, shell, session, keyboard ->
         keyboard.reset()
         compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { click(center) }
         compose.waitForIdle()
-        assertEquals("", shell.writtenText())
+        assertEquals("", sent(main, shell, session))
         assertTrue(keyboard.shows > 0)
         assertEquals(0, keyboard.hides)
     }
 
     /** Every repeating extra key (arrows, ⌫, DEL, HOME/END, PGUP/PGDN, TAB) sends once per tap. */
     @Test
-    fun eachExtraKeyTapSendsItsSequenceOnce() = withTerminal(mouseApp = false) { _, shell, _, _ ->
+    fun eachExtraKeyTapSendsItsSequenceOnce() = withTerminal(mouseApp = false) { main, shell, session, _ ->
         for ((label, sequence) in REPEATING_KEYS) {
-            val before = shell.writtenText().length
+            shell.writes.clear()
             compose.onNodeWithText(label).performTouchInput { click(center) }
             compose.waitForIdle()
-            val sent = settled { shell.writtenText() }.substring(before)
+            val sent = sent(main, shell, session)
             assertEquals("one $label per tap: ${visible(sent)}", sequence, sent)
         }
         // TalkBack's click (the semantics action) sends it once too.
-        val before = shell.writtenText().length
+        shell.writes.clear()
         compose.onNodeWithText("↑").performClick()
         compose.waitForIdle()
-        assertEquals("\u001B[A", settled { shell.writtenText() }.substring(before))
+        assertEquals("\u001B[A", sent(main, shell, session))
     }
 
     /**
@@ -196,37 +197,42 @@ class TerminalTouchGesturesRobolectricTest {
      * Code's options) still moves one row; held past the delay it repeats, and stops on release.
      */
     @Test
-    fun holdingAnExtraKeyRepeatsOnlyAfterItsDelay() = withTerminal(mouseApp = false) { _, shell, _, _ ->
+    fun holdingAnExtraKeyRepeatsOnlyAfterItsDelay() = withTerminal(mouseApp = false) { main, shell, session, _ ->
         val down = "\u001B[B"
-        fun downs() = shell.writtenText().windowed(down.length).count { it == down }
+        suspend fun downs() = sent(main, shell, session).windowed(down.length).count { it == down }
         compose.mainClock.autoAdvance = false
         try {
             compose.onNodeWithText("↓").performTouchInput { down(center) }
             compose.mainClock.advanceTimeBy(350)
-            assertEquals("held 350 ms: one ↓, no repeat yet", 1, settled(::downs))
+            assertEquals("held 350 ms: one ↓, no repeat yet", 1, downs())
             compose.mainClock.advanceTimeBy(250)
-            val held = settled(::downs)
+            val held = downs()
             assertTrue("held 600 ms: it repeats ($held)", held >= 3)
             compose.onNodeWithText("↓").performTouchInput { up() }
             compose.mainClock.advanceTimeBy(500)
-            assertEquals("released: no more", held, settled(::downs))
+            assertEquals("released: no more", held, downs())
         } finally {
             compose.mainClock.autoAdvance = true
         }
     }
 
-    /** [read] once it has stopped changing for 300 ms (the writes land off the main thread). */
-    private fun <T> settled(read: () -> T): T {
-        var last = read()
-        var stableSince = System.currentTimeMillis()
-        val deadline = stableSince + 5_000
-        while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(50)
-            val now = read()
-            if (now != last) { last = now; stableSince = System.currentTimeMillis() }
-            else if (System.currentTimeMillis() - stableSince >= 300) break
-        }
-        return last
+    /**
+     * What reached the shell before this call. A PageUp sent after it goes down the same ordered
+     * input queue, so once that fence arrives, everything sent before it has too: no wall clock.
+     * PageUp skips sendBytes, so it never unwinds a drag's tmux copy-mode by itself.
+     */
+    private suspend fun sent(main: CoroutineDispatcher, shell: RecordedShell, session: ShellSession): String {
+        val fences = shell.writtenText().split(FENCE).size
+        withContext(main) { model.terminalSendPageKeysFor(session, up = true, count = 1) }
+        withTimeout(10_000) { while (shell.writtenText().split(FENCE).size <= fences) delay(5) }
+        val text = shell.writtenText()
+        return text.substring(0, text.lastIndexOf(FENCE))
+    }
+
+    /** [sent], once [expected] (itself a PageUp) has arrived, so it is not taken for the fence. */
+    private suspend fun sentAfter(main: CoroutineDispatcher, shell: RecordedShell, session: ShellSession, expected: String): String {
+        withTimeout(10_000) { while (!shell.writtenText().contains(expected)) delay(5) }
+        return sent(main, shell, session)
     }
 
     /**
@@ -253,13 +259,13 @@ class TerminalTouchGesturesRobolectricTest {
             shell.writes.clear()
             compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { swipeDown() }
             compose.waitForIdle()
-            val drag = settled { shell.writtenText() }
+            val drag = sent(main, shell, session)
             val net = Regex("\u001B\\[<64;").findAll(drag).count() - Regex("\u001B\\[<65;").findAll(drag).count()
             assertTrue("$path: the drag wheeled up", net > 0)
             shell.writes.clear()
             input()
             compose.waitForIdle()
-            val sent = settled { shell.writtenText() }
+            val sent = sent(main, shell, session)
             assertTrue(
                 "$path: $net wheel-down ticks, then the input: ${visible(sent)}",
                 Regex("(\u001B\\[<65;\\d+;\\d+M){$net}" + Regex.escape(expected)).matches(sent),
@@ -267,13 +273,13 @@ class TerminalTouchGesturesRobolectricTest {
         }
         shell.writes.clear()
         withContext(main) { model.typeText("x") }
-        assertEquals("nothing outstanding: just the text", "x", settled { shell.writtenText() })
+        assertEquals("nothing outstanding: just the text", "x", sent(main, shell, session))
         compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { swipeDown() }
         compose.waitForIdle()
-        settled { shell.writtenText() }
+        sent(main, shell, session)
         shell.writes.clear()
         withContext(main) { model.sendKey(TermKey.PAGE_UP) }
-        assertEquals("PageUp keeps paging the scrolled-back pane", "\u001B[5~", settled { shell.writtenText() })
+        assertEquals("PageUp keeps paging the scrolled-back pane", "\u001B[5~", sentAfter(main, shell, session, "\u001B[5~"))
     }
 
     /**
@@ -287,9 +293,10 @@ class TerminalTouchGesturesRobolectricTest {
             session.paneNestedMultiplexer = true
             model.terminalSendPageKeysFor(session, up = true, count = 2, fromDrag = true)
         }
-        assertEquals("", settled { shell.writtenText() })
+        assertEquals("", sent(main, shell, session))
+        shell.writes.clear()
         withContext(main) { model.terminalSendPageKeysFor(session, up = true, count = 1) }
-        assertEquals("\u001B[5~", settled { shell.writtenText() })
+        assertEquals("\u001B[5~", sentAfter(main, shell, session, "\u001B[5~"))
     }
 
     private lateinit var model: AppViewModel
@@ -378,6 +385,8 @@ class TerminalTouchGesturesRobolectricTest {
         val PRESS = Regex("\u001B\\[<0;\\d+;\\d+M")
         val RELEASE = Regex("\u001B\\[<0;\\d+;\\d+m")
         val WHEEL = Regex("\u001B\\[<6[45];\\d+;\\d+M")
+        const val FENCE = "\u001B[5~"
+
         val QUICK_ACTION_TAGS = listOf("term.disconnect.quick", "term.quick.leave", "term.quick.split", "term.quick.readonly")
 
         val REPEATING_KEYS = listOf(
