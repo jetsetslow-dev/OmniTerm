@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.KubeDeployment
+import com.jetsetslow.omniterm.data.KubeNode
+import com.jetsetslow.omniterm.data.KubePod
 import com.jetsetslow.omniterm.data.KubeSetup
 import com.jetsetslow.omniterm.data.KubeSnapshot
 import com.jetsetslow.omniterm.data.RemoteCommands
@@ -585,6 +587,64 @@ class ContainerHostScopeRobolectricTest {
         withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
         assertEquals("a.invalid", transport.streamed.single().first)
         assertTrue(transport.streamed.single().second, transport.streamed.single().second.contains("web"))
+    }
+
+    /**
+     * U4-9: the other confirms (Delete pod, Restart, Cordon) bind their host+cluster key at
+     * open, exactly as Scale does. A host/source switch meanwhile refuses with a notice and
+     * streams nothing; bound values still current run on their host.
+     */
+    @Test
+    fun kubeDeleteRestartAndCordonBoundToTheirHostAndKeyRefuseAfterAChange() = withHosts { model, transport, a, b ->
+        val snapshot = KubeSnapshot(
+            setup = KubeSetup(kubectl = "", kubeconfig = null, contexts = emptyList(), currentContext = null, defaultNamespace = null),
+            context = null,
+        )
+        withContext(main) {
+            model.kubeSnapshots[model.kubeKey(a)] = snapshot
+            model.kubeSnapshots[model.kubeKey(b)] = snapshot
+        }
+        val keyA = model.kubeKey(a)
+        val pod = KubePod("shop", "web-1", "Running", 1, 1, 0, "node1", "10.0.0.1", null, listOf("app"))
+        val deployment = KubeDeployment("shop", "web", 2, 2, 2, 2, emptyList(), null)
+        val node = KubeNode("node1", true, true, emptyList(), "v1", "10.0.0.1", "linux", "", "", null)
+
+        // Recomposed under the new host (serverId b, bound to a): every action refuses.
+        withContext(main) {
+            model.selectedServerId = b
+            model.kubeDeletePod(b, pod, expectedServerId = a, expectedKubeKey = keyA)
+            model.kubeRestart(b, deployment, expectedServerId = a, expectedKubeKey = keyA)
+            model.kubeCordon(b, node, cordon = true, expectedServerId = a, expectedKubeKey = keyA)
+        }
+        assertTrue("nothing streamed to b", transport.streamed.isEmpty())
+
+        // Positive controls: bound values current, each action runs on its own host. Each
+        // action reloads afterwards; the fake host answers no kubectl setup, so the reload
+        // drops the snapshot — wait it out and re-seed before the next positive.
+        val srvA = checkNotNull(model.servers.value.firstOrNull { it.id == a })
+        suspend fun reseed() {
+            waitWhileOnMain(main, 10_000) { model.isKubernetesLoading(srvA) }
+            withContext(main) { model.kubeSnapshots[model.kubeKey(a)] = snapshot }
+        }
+        withContext(main) { model.selectedServerId = a }
+        withContext(main) { model.kubeDeletePod(a, pod, expectedServerId = a, expectedKubeKey = keyA) }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        assertTrue(transport.streamed.single().second, transport.streamed.single().second.contains("delete pod"))
+        reseed()
+
+        transport.streamed.clear()
+        withContext(main) { model.kubeRestart(a, deployment, expectedServerId = a, expectedKubeKey = keyA) }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        assertTrue(transport.streamed.single().second, transport.streamed.single().second.contains("rollout restart"))
+        reseed()
+
+        transport.streamed.clear()
+        withContext(main) { model.kubeCordon(a, node, cordon = true, expectedServerId = a, expectedKubeKey = keyA) }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        assertTrue(transport.streamed.single().second, transport.streamed.single().second.contains("cordon"))
     }
 
     /**

@@ -17240,8 +17240,16 @@ class AppViewModel @JvmOverloads constructor(
             append(describe(kind, namespace, name))
         }
 
-    fun kubeDeletePod(serverId: Int, pod: KubePod) =
-        kubeAction(serverId, "delete · ${pod.name}", reload = true, mutating = true, viaHost = { Kube.deletePod(it.context, pod) }) { append ->
+    /**
+     * [expectedServerId]/[expectedKubeKey] bind the confirm dialog's target (see [kubeScale]):
+     * [kubeAction] refuses if either changed by confirm.
+     */
+    fun kubeDeletePod(serverId: Int, pod: KubePod, expectedServerId: Int? = null, expectedKubeKey: String? = null) =
+        kubeAction(
+            serverId, "delete · ${pod.name}", reload = true, mutating = true,
+            expectedServerId = expectedServerId, expectedKubeKey = expectedKubeKey,
+            viaHost = { Kube.deletePod(it.context, pod) },
+        ) { append ->
             append(deletePod(pod))
         }
 
@@ -17287,13 +17295,23 @@ class AppViewModel @JvmOverloads constructor(
             append(scale(deployment, replicas))
         }
 
-    fun kubeRestart(serverId: Int, deployment: KubeDeployment) =
-        kubeAction(serverId, "restart · ${deployment.name}", reload = true, mutating = true, viaHost = { Kube.restart(it.context, deployment) }) { append ->
+    /** Bound like [kubeScale]: refuses if host/cluster changed since the confirm opened. */
+    fun kubeRestart(serverId: Int, deployment: KubeDeployment, expectedServerId: Int? = null, expectedKubeKey: String? = null) =
+        kubeAction(
+            serverId, "restart · ${deployment.name}", reload = true, mutating = true,
+            expectedServerId = expectedServerId, expectedKubeKey = expectedKubeKey,
+            viaHost = { Kube.restart(it.context, deployment) },
+        ) { append ->
             append(restart(deployment))
         }
 
-    fun kubeCordon(serverId: Int, node: KubeNode, cordon: Boolean) =
-        kubeAction(serverId, "${if (cordon) "cordon" else "uncordon"} · ${node.name}", reload = true, mutating = true, viaHost = { Kube.cordon(it.context, node, cordon) }) { append ->
+    /** Bound like [kubeScale]: refuses if host/cluster changed since the confirm opened. */
+    fun kubeCordon(serverId: Int, node: KubeNode, cordon: Boolean, expectedServerId: Int? = null, expectedKubeKey: String? = null) =
+        kubeAction(
+            serverId, "${if (cordon) "cordon" else "uncordon"} · ${node.name}", reload = true, mutating = true,
+            expectedServerId = expectedServerId, expectedKubeKey = expectedKubeKey,
+            viaHost = { Kube.cordon(it.context, node, cordon) },
+        ) { append ->
             append(cordon(node, cordon))
         }
 
