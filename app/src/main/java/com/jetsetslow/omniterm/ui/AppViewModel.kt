@@ -16286,7 +16286,11 @@ class AppViewModel @JvmOverloads constructor(
                         password = creds.password,
                         keyPem = creds.privateKeyPem,
                         certPem = creds.certificate,
-                        becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() && it != creds.password },
+                        // Sent even when it equals the login password (U4-3): Ansible never
+                        // falls back to ansible_password for become, so omitting it here made
+                        // `become: true` fail on every host whose sudo password is its login
+                        // password — the usual Linux setup. Blank means NOPASSWD/none.
+                        becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
                     )
                 }
             }

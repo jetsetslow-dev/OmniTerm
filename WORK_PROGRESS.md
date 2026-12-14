@@ -3024,6 +3024,10 @@ red test first. Validation per finding: targeted JVM/Robolectric classes via `oc
   deploys enable no profile by default; only existing-container verbs carry the declared
   profiles. Test `updateAndUpDoNotEnableEveryDeclaredProfile` red-then-green; ContainerHostScope
   32/32, ComposeCommand 30/30, ComposeStackUpdateStreaming 8/8 (OpenSource).
+- U4-3 FIXED: Ansible inventory now sends `ansible_become_password` even when it equals the
+  login password (Ansible never falls back to `ansible_password` for become). New
+  AnsibleInventoryRobolectricTest captures the synced inventory; red-then-green, AutomationGen
+  15/15 and BusyRace 1/1 green too.
 - U4-2 FIXED (owner decision): the Terraform stale-dir sweep and the remote `rm -rf` on delete
   are gone; plain delete issues nothing remote (state stays on the control host), the dialog
   warns resources keep running and offers Destroy first / Keep state on host; host deletion no

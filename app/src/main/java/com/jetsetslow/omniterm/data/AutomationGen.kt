@@ -273,7 +273,7 @@ data class InventoryHost(
     val keyPem: String? = null,
     /** OpenSSH certificate line belonging to [keyPem], written beside it. */
     val certPem: String? = null,
-    /** Become password when it differs from the login password, or null to reuse/none. */
+    /** Become (sudo) password, or null for NOPASSWD/none. Sent even when it equals [password]. */
     val becomePassword: String? = null,
     /**
      * True when this host IS the control host: Ansible runs it over a local connection, so
