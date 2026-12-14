@@ -6746,9 +6746,10 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * How long the stopped telemetry loop sleeps before offering the phone-side rounds again:
-     * until the earliest due endpoint/device check, capped at one telemetry interval (and at
-     * least a second, so a due time in the past cannot spin the loop). The rounds are due-gated
-     * themselves; this only stops the loop waking each interval to offer them.
+     * until the earliest due endpoint/device check, capped at one telemetry interval (a due
+     * time in the past sleeps one interval, so an early-returning round cannot spin the loop).
+     * The rounds are due-gated themselves; this only stops the loop waking each interval to
+     * offer them.
      */
     /**
      * Sleeps up to [ms] like `delay(ms)`, but wakes at once when [telemetryProbingStopped] flips
@@ -6765,11 +6766,11 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    private fun nextStoppedSleepMs(): Long {
-        val interval = telemetryIntervalMs.coerceAtLeast(1_000L)
-        val nextDue = (endpointChecksDueAt.values + deviceChecksDueAt.values).minOrNull() ?: return interval
-        return (nextDue - System.currentTimeMillis()).coerceIn(1_000L, interval)
-    }
+    private fun nextStoppedSleepMs(): Long = stoppedSleepMs(
+        nextDue = (endpointChecksDueAt.values + deviceChecksDueAt.values).minOrNull(),
+        now = System.currentTimeMillis(),
+        interval = telemetryIntervalMs,
+    )
 
     /**
      * Rewinds [srv]'s host-check due time after a reading stopped-probing dropped: the round
@@ -30366,4 +30367,16 @@ internal fun speedTestUrlError(url: String): String? {
     } else {
         null
     }
+}
+
+/**
+ * How long the stopped telemetry loop sleeps: until the next due phone-side check, capped at
+ * one interval. A due time in the past means an early-returning round (alerts off or no
+ * network) left it there, so one interval keeps the loop from spinning at a one-second floor.
+ */
+internal fun stoppedSleepMs(nextDue: Long?, now: Long, interval: Long): Long {
+    val capped = interval.coerceAtLeast(1_000L)
+    if (nextDue == null) return capped
+    val remaining = nextDue - now
+    return if (remaining <= 0L) capped else remaining.coerceAtMost(capped)
 }
