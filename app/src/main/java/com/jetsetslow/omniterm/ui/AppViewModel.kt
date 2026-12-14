@@ -14777,16 +14777,16 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    private fun remoteClipboardTooLargeMessage(bytes: Long): String =
+        "That clipboard text is $bytes bytes, over the $TERMINAL_FULL_CAPTURE_MAX_BYTES-byte " +
+            "limit. Copy a smaller selection on the host and try again."
+
     /**
      * The host-side clipboard text for [session]: the tmux default buffer in a persistent
      * session, else the host's own clipboard tools. Framing is verified by the parsers (a reply
      * the transport truncated from the front is refused, not copied short), and the result must
      * fit [TERMINAL_FULL_CAPTURE_MAX_BYTES]; over that is a named failure, never a partial copy.
      */
-    private fun remoteClipboardTooLargeMessage(bytes: Long): String =
-        "That clipboard text is $bytes bytes, over the $TERMINAL_FULL_CAPTURE_MAX_BYTES-byte " +
-            "limit. Copy a smaller selection on the host and try again."
-
     private suspend fun fetchRemoteClipboard(creds: SshCredentials, session: ShellSession): String {
         val command = if (session.persistent) {
             RemoteCommands.tmuxShowBufferCommand(session.tmuxName)
