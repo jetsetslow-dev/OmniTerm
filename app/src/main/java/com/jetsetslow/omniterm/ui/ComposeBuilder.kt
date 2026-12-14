@@ -1128,6 +1128,12 @@ fun parseDockerComposeYaml(
                 if (key == "build" || key == "extends") svc.inheritsImage = true
                 if (key == "extends") extendsFromFile = false
             } else {
+                // A modeled list written flow-style (`ports: ["8080:80"]`, `environment: {A: b}`)
+                // cannot be held as rows: demote it like a block-spelled map, so a save never
+                // splices a second `ports:` key beside the original.
+                if (key in MODELED_ARRAY_KEYS && (value.startsWith("[") || value.startsWith("{"))) {
+                    svc.unmodeledArrayKeys += key
+                }
                 when (key) {
                     "image" -> { svc.image = value; svc.scalarLine["image"] = idx }
                     "container_name" -> { svc.containerName = value; svc.scalarLine["container_name"] = idx }
