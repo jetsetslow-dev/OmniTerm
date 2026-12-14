@@ -846,7 +846,7 @@ private fun StackHealthSummary(stack: StackSummary, onPortsClick: () -> Unit) {
 
 /** Long container names and confirmation text scroll; actions remain outside the viewport. */
 @Composable
-private fun ContainerActionConfirmHost(controller: ConfirmController) {
+internal fun ContainerActionConfirmHost(controller: ConfirmController) {
     val request = controller.pending ?: return
     val scroll = rememberScrollState()
     AlertDialog(
@@ -859,7 +859,7 @@ private fun ContainerActionConfirmHost(controller: ConfirmController) {
             }
         },
         confirmButton = {
-            TextButton(onClick = { controller.dismiss(); request.onConfirm() }) {
+            TextButton(onClick = { controller.confirm() }) {
                 Text(request.confirmLabel, color = OmniTheme.status.error)
             }
         },
