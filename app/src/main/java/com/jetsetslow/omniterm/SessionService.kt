@@ -119,7 +119,7 @@ class SessionService : Service() {
             ACTION_DISCONNECT_SESSION -> {
                 intent.getStringExtra(EXTRA_SESSION_ID)?.let { TerminalSessionManager.disconnectFromNotification(it) }
                 updateNotifications(TerminalSessionManager.activeSessions.map { "${it.id}\n${it.serverName}" })
-                if (TerminalSessionManager.activeSessions.none { it.isConnected }) cleanupAndStop()
+                if (TerminalSessionManager.activeSessions.none { it.keepAliveEligible }) cleanupAndStop()
                 return START_NOT_STICKY
             }
             ACTION_DISCONNECT_ALL -> {

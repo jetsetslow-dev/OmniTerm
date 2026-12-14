@@ -15571,11 +15571,11 @@ class AppViewModel @JvmOverloads constructor(
         s.backgroundedAtMs = System.currentTimeMillis()
         // Stay on Shell — ShellScreen shows SessionPicker when currentSession==null && activeSessions.isNotEmpty()
         // Always start the service so per-session notifications with Disconnect buttons appear
-        val connected = activeSessions.filter { it.isConnected }
-        if (connected.isNotEmpty()) {
+        val eligible = activeSessions.filter { it.keepAliveEligible }
+        if (eligible.isNotEmpty()) {
             val context = getApplication<android.app.Application>()
             try {
-                com.jetsetslow.omniterm.SessionService.update(context, encodeSessionNotificationPayload(connected))
+                com.jetsetslow.omniterm.SessionService.update(context, encodeSessionNotificationPayload(eligible))
             } catch (error: Exception) {
                 android.widget.Toast.makeText(
                     context,

@@ -137,12 +137,12 @@ object TerminalSessionManager {
     var activeKeepaliveSessionsCount by mutableStateOf(0)
 
     fun updateKeepaliveCount() {
-        activeKeepaliveSessionsCount = activeSessions.count { it.isConnected || it.reconnecting }
+        activeKeepaliveSessionsCount = activeSessions.count { it.keepAliveEligible }
     }
 
     fun startKeepAliveService() {
         val context = app ?: return
-        val eligible = activeSessions.filter { it.isConnected || it.reconnecting }
+        val eligible = activeSessions.filter { it.keepAliveEligible }
         if (!isBackgroundKeepAlive || eligible.isEmpty()) return
         val sessionData = encodeSessionNotificationPayload(eligible)
         if (sessionData.isEmpty()) return
