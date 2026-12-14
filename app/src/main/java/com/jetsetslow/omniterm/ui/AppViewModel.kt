@@ -6089,17 +6089,23 @@ class AppViewModel @JvmOverloads constructor(
         if (usesSudo) withSudoAuth(srv) { block(RemoteCommands.sudoStdin(srv.sudoPassword)) } else block(null)
     }
 
-    /** Confirm the staged privileged action (called by the UI after successful biometric/PIN auth). */
-    fun confirmPendingSudoAction() {
+    /**
+     * Confirm the staged privileged action (called by the UI after successful biometric/PIN auth).
+     * [expected] is the action the dialog opened for: if another action was staged since, this
+     * authentication was for that earlier action and must not run the new one (U3-5).
+     */
+    fun confirmPendingSudoAction(expected: PendingSudoAction? = null) {
         val action = pendingSudoAction
+        if (expected != null && action !== expected) return
         pendingSudoAction = null
         fleetSudoCancelledNotice = null
         action?.run?.invoke()
     }
 
     /** Abandon the staged privileged action (user cancelled the auth prompt), saying so where the action staged it. */
-    fun cancelPendingSudoAction() {
+    fun cancelPendingSudoAction(expected: PendingSudoAction? = null) {
         val action = pendingSudoAction
+        if (expected != null && action !== expected) return
         pendingSudoAction = null
         action?.onCancel?.invoke()
     }
