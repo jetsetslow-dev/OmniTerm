@@ -4704,14 +4704,16 @@ private fun KeyCap(
                     // The clickable supplies focus and a Button semantics click (one press)
                     // for TalkBack/keyboard, like the non-repeatable caps. Touch still goes
                     // through the pointerInput inside it: that inner gesture runs first,
-                    // fires on the down and repeats on hold, and consumes the down, so the
-                    // clickable's tap never also fires for a touch press.
+                    // fires on the down and repeats on hold, and consumes the down and the up,
+                    // so the clickable's tap never also fires for a touch press. Unconsumed,
+                    // the clickable fired again on the up: one tap sent every arrow, ⌫ and
+                    // DEL twice (owner, 2026-12-14: "skipping when moving through text").
                     Modifier.clickable(role = Role.Button) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         currentOnClick()
                     }.pointerInput(Unit) {
                         awaitEachGesture {
-                            awaitFirstDown()
+                            awaitFirstDown().consume()
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             currentOnClick()
                             val job = scope.launch {
@@ -4722,7 +4724,7 @@ private fun KeyCap(
                                     delay(60) // Repeat interval
                                 }
                             }
-                            waitForUpOrCancellation()
+                            waitForUpOrCancellation()?.consume()
                             job.cancel()
                         }
                     }

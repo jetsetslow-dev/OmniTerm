@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -49,10 +50,10 @@ import java.util.concurrent.Executors
 /**
  * The terminal's touch gestures under an app that tracks the mouse (tmux with mouse on, vim, most
  * TUIs), as the owner reported them on v0.9.320 (2026-12-14): a tap moved the cursor and never
- * brought the keyboard back, and a drag selected text.
+ * brought the keyboard back, a drag selected text, and an extra-keys arrow moved two places.
  * A finger keeps the terminal's own gestures: a tap shows the keyboard (and never hides it), a
  * drag scrolls, a long press copies. A real mouse still clicks and drags in the app, and a tap
- * reaches it as one click only when the user opts in.
+ * reaches it as one click only when the user opts in. Each extra key sends once per press.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -129,6 +130,23 @@ class TerminalTouchGesturesRobolectricTest {
         assertEquals("", shell.writtenText())
         assertTrue(keyboard.shows > 0)
         assertEquals(0, keyboard.hides)
+    }
+
+    /** Every repeating extra key (arrows, ⌫, DEL, HOME/END, PGUP/PGDN, TAB) sends once per tap. */
+    @Test
+    fun eachExtraKeyTapSendsItsSequenceOnce() = withTerminal(mouseApp = false) { _, shell, _, _ ->
+        for ((label, sequence) in REPEATING_KEYS) {
+            val before = shell.writtenText().length
+            compose.onNodeWithText(label).performTouchInput { click(center) }
+            compose.waitForIdle()
+            val sent = shell.writtenText().substring(before)
+            assertEquals("one $label per tap: ${visible(sent)}", sequence, sent)
+        }
+        // TalkBack's click (the semantics action) sends it once too.
+        val before = shell.writtenText().length
+        compose.onNodeWithText("↑").performClick()
+        compose.waitForIdle()
+        assertEquals("\u001B[A", shell.writtenText().substring(before))
     }
 
     private class CountingKeyboard : SoftwareKeyboardController {
@@ -214,5 +232,13 @@ class TerminalTouchGesturesRobolectricTest {
         val PRESS = Regex("\u001B\\[<0;\\d+;\\d+M")
         val RELEASE = Regex("\u001B\\[<0;\\d+;\\d+m")
         val WHEEL = Regex("\u001B\\[<6[45];\\d+;\\d+M")
+        val REPEATING_KEYS = listOf(
+            "↑" to "\u001B[A",
+            "↓" to "\u001B[B",
+            "←" to "\u001B[D",
+            "→" to "\u001B[C",
+            "⌫" to "\u007F",
+            "TAB" to "\t",
+        )
     }
 }
