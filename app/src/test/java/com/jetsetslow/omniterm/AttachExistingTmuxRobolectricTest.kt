@@ -76,12 +76,7 @@ class AttachExistingTmuxRobolectricTest {
             attach,
             attach.contains(
                 "grep -qxF -- main && (tmux has-session -t omniterm-keepalive 2>/dev/null || " +
-                    "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && " +
-                    "(s=\$(tmux display-message -p '#{pid}' 2>/dev/null); u=\$(id -u); " +
-                    "b=/sys/fs/cgroup/user.slice/user-\$u.slice/user@\$u.service; d=\$b/omniterm-tmux; " +
-                    "if [ -n \"\$s\" ] && [ -w \"\$b/cgroup.procs\" ]; then mkdir -p \"\$d\" 2>/dev/null; " +
-                    "echo \"\$s\" > \"\$d/cgroup.procs\" 2>/dev/null; fi; true) && " +
-                    "exec tmux attach-session -t main",
+                    "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && exec tmux attach-session -t main",
             ),
         )
         assertFalse("the user's other clients share its options: $attach", attach.contains("set-option"))
