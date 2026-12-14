@@ -9,7 +9,9 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
@@ -169,6 +171,27 @@ class TerminalTouchGesturesRobolectricTest {
     }
 
     /**
+     * The header's quick row (OPEN, Disconnect, Background, Split, Read-only, ⋮) is no taller than
+     * an extra key, and every action in it still takes a 48 dp touch (owner, 2026-12-14: "the top
+     * bar sizing in terminal for quick shortcuts is too big"). A 48 dp layout floor on OPEN had
+     * made the row 56 dp.
+     */
+    @Test
+    fun theQuickRowIsCompactAndEveryActionKeepsA48dpTouch() = withTerminal(mouseApp = false) { _, _, _, _ ->
+        val open = compose.onNodeWithContentDescription("Open or switch terminal session", useUnmergedTree = true)
+        val openBounds = open.getUnclippedBoundsInRoot()
+        assertEquals("OPEN is drawn as tall as an extra key", 34f, (openBounds.bottom - openBounds.top).value, 0.5f)
+        open.assertTouchHeightIsEqualTo(OmniSpace.minTouch)
+        val actions = QUICK_ACTION_TAGS.map { compose.onNodeWithTag(it) } +
+            compose.onNodeWithContentDescription("Session actions", useUnmergedTree = true).onParent()
+        for (action in actions) {
+            val bounds = action.getUnclippedBoundsInRoot()
+            assertEquals("a quick action is drawn compact", OmniSpace.compactControl.value, (bounds.bottom - bounds.top).value, 0.5f)
+            action.assertTouchHeightIsEqualTo(OmniSpace.minTouch)
+        }
+    }
+
+    /**
      * Holding an extra key repeats it only after 400 ms, so a slow tap on ↓ in a TUI list (Claude
      * Code's options) still moves one row; held past the delay it repeats, and stops on release.
      */
@@ -289,6 +312,8 @@ class TerminalTouchGesturesRobolectricTest {
         val PRESS = Regex("\u001B\\[<0;\\d+;\\d+M")
         val RELEASE = Regex("\u001B\\[<0;\\d+;\\d+m")
         val WHEEL = Regex("\u001B\\[<6[45];\\d+;\\d+M")
+        val QUICK_ACTION_TAGS = listOf("term.disconnect.quick", "term.quick.leave", "term.quick.split", "term.quick.readonly")
+
         val REPEATING_KEYS = listOf(
             "↑" to "\u001B[A",
             "↓" to "\u001B[B",

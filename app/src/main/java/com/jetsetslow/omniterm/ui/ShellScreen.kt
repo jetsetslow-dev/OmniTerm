@@ -714,7 +714,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                             // Disconnect is ALWAYS available whenever a session exists — including
                             // mid-reconnect (it cancels any in-flight reconnect and tears the
                             // session down).
-                            IconButton(
+                            CompactIconButton(
                                 onClick = { actionSession?.let { viewModel.requestDisconnectSession(it.id) } },
                                 modifier = Modifier.testTag("term.disconnect.quick"),
                                 enabled = actionSession != null,
@@ -725,7 +725,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     tint = OmniTheme.status.error,
                                 )
                             }
-                            IconButton(
+                            CompactIconButton(
                                 onClick = { actionSession?.let { confirm.askLeaveOrBackgroundSession(viewModel, it) } },
                                 modifier = Modifier.testTag("term.quick.leave"),
                                 enabled = actionSession != null && (persistent || connected),
@@ -736,7 +736,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                 )
                             }
                             if (viewModel.isMultiSsh) {
-                                IconButton(
+                                CompactIconButton(
                                     onClick = {
                                         viewModel.multiSshLayout =
                                             if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) MultiSshLayout.Stacked
@@ -750,7 +750,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     )
                                 }
                             } else {
-                                IconButton(
+                                CompactIconButton(
                                     onClick = { viewModel.enterMultiSsh() },
                                     modifier = Modifier.testTag("term.quick.split"),
                                     enabled = !viewModel.isTerminalConnecting,
@@ -761,7 +761,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     )
                                 }
                             }
-                            IconButton(
+                            CompactIconButton(
                                 onClick = {
                                     val newReadOnly = !viewModel.terminalReadOnly
                                     viewModel.updateTerminalReadOnly(newReadOnly)
@@ -781,7 +781,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                             // here, so a stuck/exhausted auto-reconnect can be re-kicked without
                             // leaving the terminal view.
                             if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null) {
-                                IconButton(
+                                CompactIconButton(
                                     onClick = { viewModel.retrySession(actionSession.id) },
                                     modifier = Modifier.testTag("term.quick.reconnect"),
                                 ) {
@@ -793,7 +793,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                             }
                         }
                         Box {
-                            IconButton(onClick = { showSessionMenu = true }) {
+                            CompactIconButton(onClick = { showSessionMenu = true }) {
                                 Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.session_actions))
                             }
                             OverflowDropdownMenu(
@@ -1101,19 +1101,20 @@ internal fun TerminalOpenPicker(
         Text(stringResource(R.string.open),
             color = if (viewModel.isTerminalConnecting) chrome.disabledText else scheme.onPrimaryContainer,
             fontSize = 10.sp,
+            lineHeight = 14.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
-                .minimumInteractiveComponentSize()
                 .clickable(enabled = !viewModel.isTerminalConnecting) { expanded = true }
                 .background(scheme.primaryContainer, RoundedCornerShape(6.dp))
-                // No wrapContentHeight: it resets the min-height constraint, defeating this
-                // floor. Symmetric vertical padding centres the label instead.
-                .heightIn(min = 48.dp)
-                .padding(horizontal = 7.dp, vertical = 17.dp)
+                // Drawn as tall as an extra key (34 dp at 100% text), the label centred by equal
+                // padding. Its touch target is still 48 dp: Compose extends a smaller clickable
+                // without layout space. A 48 dp layout floor here (8d64caca) made the header's
+                // quick row 56 dp tall.
+                .padding(horizontal = 7.dp, vertical = 10.dp)
                 .semantics { contentDescription = openSessionCd },
         )
         OverflowDropdownMenu(

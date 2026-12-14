@@ -88,6 +88,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import com.jetsetslow.omniterm.ui.theme.OmniShapes
+import com.jetsetslow.omniterm.ui.theme.OmniSpace
 import com.jetsetslow.omniterm.ui.theme.readableOn
 
 /** Copy plain text through Compose's current, suspend-based clipboard API. */
@@ -521,6 +522,24 @@ fun tunnelBadgeColor(scheme: ColorScheme): Color = scheme.primary
 
 /** Every tunnel badge's test tag. */
 const val TUNNEL_BADGE_TAG = "route.badge"
+
+/**
+ * An icon action in a dense bar (the terminal's quick actions, Monitor's host bar): drawn at
+ * [OmniSpace.compactControl], so a row of them is no taller than its text. Its touch target is
+ * still [OmniSpace.minTouch]: Compose extends a clickable smaller than that for touch, without
+ * taking layout space, and between two neighbours the nearer one wins. A 48 dp layout floor in
+ * the terminal's header made it a third taller (owner, 2026-12-14: "the top bar sizing in
+ * terminal for quick shortcuts is too big").
+ */
+@Composable
+fun CompactIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    IconButton(onClick = onClick, modifier = modifier.size(OmniSpace.compactControl), enabled = enabled, content = content)
+}
 
 /** The roles a labelled action can take (Direction A button roles); icon-only actions stay [IconButton]s. */
 enum class OmniButtonRole { Filled, Tonal, Text, Destructive }
