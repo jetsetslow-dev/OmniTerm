@@ -278,7 +278,14 @@ fun FleetDashboardView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
 }
 
 @Composable
-fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, allHosts: List<ServerEntity> = srvList) {
+fun FleetBroadcastView(
+    viewModel: AppViewModel,
+    srvList: List<ServerEntity>,
+    allHosts: List<ServerEntity> = srvList,
+    // Where a manual Run from this view comes from in the run history (FleetRunHistory.SOURCE_*):
+    // the runbook popup passes SOURCE_RUNBOOK so its host runs even when left out of Fleet (U4-11).
+    runSource: String = FleetRunHistory.SOURCE_FLEET,
+) {
     val confirm = rememberVmConfirm(viewModel, "fleet.broadcast")
     ConfirmHost(confirm)
     val quickScripts by viewModel.quickScripts.collectAsStateWithLifecycle()
@@ -709,7 +716,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             OmniActionButton(
                 label = if (viewModel.isBroadcastExecuting) stringResource(R.string.fleet_stop_broadcast)
                 else stringResource(R.string.fleet_run_on_hosts_count, selectedTargetCount),
-                onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast() },
+                onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast(runSource) },
                 modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.run"),
                 containerColor = if (viewModel.isBroadcastExecuting) OmniTheme.status.error else OmniTheme.status.info,
                 enabled = canRunOrStop,
@@ -718,7 +725,7 @@ fun FleetBroadcastView(viewModel: AppViewModel, srvList: List<ServerEntity>, all
             OmniActionButton(
                 label = if (viewModel.isBroadcastExecuting) stringResource(R.string.fleet_stop_label)
                 else stringResource(R.string.fleet_run_count, selectedTargetCount),
-                onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast() },
+                onClick = { if (viewModel.isBroadcastExecuting) viewModel.stopFleetBroadcast() else confirmAndRunBroadcast(runSource) },
                 modifier = Modifier.fillMaxWidth().testTag("fleet.broadcast.run"),
                 containerColor = if (viewModel.isBroadcastExecuting) OmniTheme.status.error else OmniTheme.status.info,
                 small = true,
