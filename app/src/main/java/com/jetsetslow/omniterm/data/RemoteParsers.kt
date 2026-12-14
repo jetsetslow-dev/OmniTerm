@@ -384,13 +384,6 @@ object RemoteCommands {
             "tmux new-session -d -s $TMUX_KEEPALIVE_SESSION >/dev/null 2>&1 || true)"
 
     /**
-     * Configure an existing session before the regular/control client attaches to it. A session
-     * the user attached from the host's own list is left as it is ([configure] false): their other
-     * tmux clients share its options, so adopted reconnects skip the configure segments below —
-     * but the keepalive ensure runs regardless, before that branch, because resuming (or adopting
-     * a reconnect of) a pre-keepalive session is exactly when the server can be left empty.
-     */
-    /**
      * Per-session `remain-on-exit`, version-gated in this same command (no extra round trip):
      * tmux >= 3.2 gets `failed`, so a clean `exit` (status 0) ends the pane and its session
      * exactly as before, and only a crashed process (non-zero) leaves a dead pane visible;
@@ -406,6 +399,13 @@ object RemoteCommands {
             "tmux set-window-option -t $safe remain-on-exit failed >/dev/null 2>&1; " +
             "else tmux set-window-option -t $safe remain-on-exit off >/dev/null 2>&1; fi || true) && "
 
+    /**
+     * Configure an existing session before the regular/control client attaches to it. A session
+     * the user attached from the host's own list is left as it is ([configure] false): their other
+     * tmux clients share its options, so adopted reconnects skip the configure segments below —
+     * but the keepalive ensure runs regardless, before that branch, because resuming (or adopting
+     * a reconnect of) a pre-keepalive session is exactly when the server can be left empty.
+     */
     private fun tmuxExistingBootstrap(safe: String, historyLimit: Int, configure: Boolean = true): String {
         val limit = historyLimit.coerceIn(1_000, 50_000)
         val bootstrap = TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " + tmuxExactSession(safe) + " && " +
