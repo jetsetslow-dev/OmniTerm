@@ -11,7 +11,7 @@ import com.jetsetslow.omniterm.data.mcp.McpSettings
 import com.jetsetslow.omniterm.ui.AppViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -29,6 +29,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The settings setters that used to write raw inserts and set their state only after the
@@ -185,14 +186,22 @@ class SettingsPersistenceRobolectricTest {
             store.put("test", model)
             waitWhileOnMain(main, 10_000) { !model.securitySettingsLoaded }
 
-            // Hold the database write lock so the toggle's insert is still in flight (not
-            // landed) when the restore starts and drains pending saveSetting writes.
-            val gate = CompletableDeferred<Unit>()
-            val holding = async(Dispatchers.IO) { repo.inTransaction { gate.await() } }
-            delay(300)
+            // Hold the toggle's insert open at the persist gate, provably in flight (signal
+            // from inside the write, not a delay), while the restore starts and drains
+            // pending saveSetting writes over it.
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val gateUsed = AtomicBoolean(false)
+            model.settingPersistGate = { key ->
+                if (key == Automation.SETTING_ENABLED && gateUsed.compareAndSet(false, true)) {
+                    entered.complete(Unit)
+                    release.await()
+                }
+            }
+            withContext(main) { model.saveAutomationEnabled(true) }
+            withTimeout(10_000) { entered.await() }
             val restored = CompletableDeferred<Pair<Boolean, String>>()
             withContext(main) {
-                model.saveAutomationEnabled(true)
                 val backup = JSONObject()
                     .put("format", "omniterm-backup").put("schema", 5)
                     .put("automation", JSONObject().put("grants", JSONArray()))
@@ -201,12 +210,19 @@ class SettingsPersistenceRobolectricTest {
                     backup, "", com.jetsetslow.omniterm.ui.BackupSelection.NONE.copy(automation = true),
                 ) { ok, message -> restored.complete(ok to message) }
             }
-            delay(500)
-            gate.complete(Unit)
-            holding.await()
             val (ok, message) = withTimeout(15_000) { restored.await() }
             assertTrue(message, ok)
-            delay(700)
+            release.complete(Unit)
+            // With the drain, the cancelled toggle's job has already ended and its insert
+            // never lands; without it, the released insert lands "true" over the restore.
+            // A bounded poll for that row is the only signal that distinguishes the two.
+            try {
+                withTimeout(5_000) {
+                    while (repo.getSetting(Automation.SETTING_ENABLED) != "true") delay(20)
+                }
+            } catch (e: TimeoutCancellationException) {
+                // Expected with the drain.
+            }
             assertEquals(
                 "the restored off stands; the queued toggle never landed over it",
                 "false",

@@ -3061,6 +3061,13 @@ class AppViewModel @JvmOverloads constructor(
      * restore's compensation merge instead of replacing that pin away.
      */
     internal var backupRestoreKnownHostsGate: suspend () -> Unit = {}
+
+    /**
+     * Test seam: awaited in [persistSettingNow] after its restore-epoch check, before the
+     * insert lands. A test holds it to keep one write provably in flight while it cancels
+     * the write's caller or runs a restore's drain over it.
+     */
+    internal var settingPersistGate: suspend (String) -> Unit = {}
     private var shareJob: Job? = null
     private var networkShareAvailabilityJob: Job? = null
     private var networkShareAvailabilityRunning = false
@@ -18527,6 +18534,7 @@ class AppViewModel @JvmOverloads constructor(
         var failed = true
         try {
             if (settingWrites.discardEpoch() == epoch) {
+                settingPersistGate(key)
                 repository.insertSetting(key, value)
                 failed = false
             }
