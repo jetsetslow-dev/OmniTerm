@@ -198,8 +198,11 @@ class SettingsPersistenceRobolectricTest {
             shadowOf(application).clearStartedServices()
 
             val gate = CompletableDeferred<Unit>()
-            val holding = async(Dispatchers.IO) { repo.inTransaction { gate.await() } }
-            delay(300)
+            val inTransaction = CompletableDeferred<Unit>()
+            val holding = async(Dispatchers.IO) {
+                repo.inTransaction { inTransaction.complete(Unit); gate.await() }
+            }
+            withTimeout(10_000) { inTransaction.await() }
             try {
                 withContext(main) { model.saveMcpEnabled(true) }
                 delay(700)
