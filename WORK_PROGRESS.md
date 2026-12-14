@@ -3012,3 +3012,15 @@ Also carries the AppLock harness sync fix (same as picker/automation branches). 
 Validation so far: debug + androidTest compile green; full JVM unit suite green (1674 tests, 9 skipped; IconButtonLabels + LazyListKeys guards fixed during validation). Repro: `./gradlew :app:testOpenSourceDebugUnitTest` (machine lock, owner `oc`).
 
 Remaining (not run at this commit): device suites for touched areas (`app-surfaces`, terminal family incl. lifecycle/options/typing/paste suites for the menu move, fleet, monitor, files/shares, host-sort/ux/alert-pause/auto-refresh/ping), theme tour at font scales 1.0/1.3/2.0 (`E2eThemeTourTest`), crash smoke, Roborazzi verify (`-Proborazzi.test.verify=true`), docs screenshot retakes (`E2eDocsScreenshotsTest` + manual pull/resize/rename into `docs/assets`, alt-text updates in docs HTML), `UI_DIRECTION.md` as-built notes for phases 2–4, lean gate, push, PR (Lane: app), rebase over automation branch (InfraScreen/AppViewModel overlaps expected), maintainer merges. Remove this file before merge per root AGENTS.md (consolidate into secrets handover first).
+Remaining (not run at this commit): device suites for touched areas (`app-surfaces`, terminal family incl. lifecycle/options/typing/paste suites for the menu move, fleet, monitor, files/shares, host-sort/ux/alert-pause/auto-refresh/ping), theme tour at font scales 1.0/1.3/2.0 (`E2eThemeTourTest`), crash smoke, Roborazzi verify (`-Proborazzi.test.verify=true`), docs screenshot retakes (`E2eDocsScreenshotsTest` + manual pull/resize/rename into `docs/assets`, alt-text updates in docs HTML), `UI_DIRECTION.md` as-built notes for phases 2–4, lean gate, push as jetsetslow-dev (dedicated SSH key), PR (Lane: app), rebase over automation branch (InfraScreen/AppViewModel overlaps expected), owner merges. Remove this file before merge per root AGENTS.md (consolidate into secrets handover first).
+
+## rf-fleet-a — review fixes for draft PR #205 follow-up (2026-12-14)
+
+Branch `rf-fleet-a` (base `315f920b`). Findings U4-1, U4-2, U4-3, U4-6–U4-13, one commit each,
+red test first. Validation per finding: targeted JVM/Robolectric classes via `oc-gradle.sh`
+(no device, no full suite). This file is removed before merge per AGENTS.md.
+
+- U4-1 FIXED: start verbs (up/update/pull/build/force-recreate/scale/remove-orphans) and Builder
+  deploys enable no profile by default; only existing-container verbs carry the declared
+  profiles. Test `updateAndUpDoNotEnableEveryDeclaredProfile` red-then-green; ContainerHostScope
+  32/32, ComposeCommand 30/30, ComposeStackUpdateStreaming 8/8 (OpenSource).

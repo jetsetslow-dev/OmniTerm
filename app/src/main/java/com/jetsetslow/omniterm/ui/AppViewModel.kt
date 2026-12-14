@@ -3387,9 +3387,11 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     // ── Stack profiles ──
-    // A service under `profiles:` acts only when its profile is named, so every stack verb
-    // resolves the stack's profiles host-side (`compose config --profiles` under the same
-    // flags) once and caches them per host+runtime+project+workingDir+config files. The cache
+    // A service under `profiles:` acts only when its profile is named. Only verbs that act
+    // on existing containers resolve the stack's profiles host-side (`compose config
+    // --profiles` under the same flags) once and cache them per
+    // host+runtime+project+workingDir+config files; a verb that can start something enables
+    // none by default (see stackActionEnablesAllProfiles). The cache
     // is reload-scoped: a deploy, an explicit container reload (`loadDocker`), and a stack's
     // down transition each invalidate, so an external edit is re-resolved on the next verb
     // rather than staying invisible until a deploy or restart.
@@ -17584,16 +17586,21 @@ class AppViewModel @JvmOverloads constructor(
             showActionMessage("$project · $action", app.getString(R.string.action_skipped_no_host_selected), cancelRunningStream = false)
             return
         }
-        // Profiles resolve here, once per stack (cached): every verb — ps/logs/config/follow/
-        // pull/build/up/down and the service verbs — then runs under the same --profile flags.
-        // An explicitly passed set (a deploy's parsed profiles) is used as-is. The panel reads
-        // busy from the tap (beginActionResolution), not only from the stream start, so the
-        // resolution round-trip is not an idle window another tap or a deploy can slip into.
+        // Profiles: only a verb that acts on existing containers (see
+        // [stackActionEnablesAllProfiles]) may carry the stack's declared profiles, resolved
+        // here once per stack (cached) or passed in explicitly. A verb that can start
+        // something (up/update/pull/build/…) enables none by default — profiles are opt-in,
+        // so enabling every declared one would start services the user meant to keep off.
+        // The panel reads busy from the tap (beginActionResolution), not only from the stream
+        // start, so the resolution round-trip (existing-container verbs) is not an idle
+        // window another tap or a deploy can slip into.
         val mutating = STACK_READ_ONLY_ACTIONS.none { it.first == action }
         val resolutionEpoch = beginActionResolution("$project · $action", mutating)
         safeScope.launch {
             try {
-                val resolved = if (profiles.isNotEmpty()) profiles else resolveStackProfiles(
+                val resolved = if (!stackActionEnablesAllProfiles(action)) {
+                    emptyList()
+                } else if (profiles.isNotEmpty()) profiles else resolveStackProfiles(
                     srv, runtime, project, workingDir, configFiles, expectedServerId,
                 ) ?: run {
                     endActionResolution(resolutionEpoch)
@@ -17685,12 +17692,12 @@ class AppViewModel @JvmOverloads constructor(
                 )
                 return@launch
             }
-            val profiles = resolveStackProfiles(
-                srv, stack.runtime, stack.project, stack.workingDir, stack.configFiles, stack.serverId,
-            ) ?: return@launch
+            // Bringing a downed stack up is a start verb: it enables no profile by default
+            // (U4-1), so there is nothing to resolve — the stack's unprofiled services come
+            // up and its profiled ones stay down, as the file intends.
             dockerStackAction(
                 stack.project, stack.workingDir, stack.configFiles, "up",
-                runtime = stack.runtime, profiles = profiles, expectedServerId = stack.serverId,
+                runtime = stack.runtime, profiles = emptyList(), expectedServerId = stack.serverId,
             )
         }
     }
@@ -17986,14 +17993,17 @@ class AppViewModel @JvmOverloads constructor(
             showActionMessage("$project/$service", app.getString(R.string.action_skipped_no_host_selected), cancelRunningStream = false)
             return
         }
-        // Compose service verbs (logs/follow/scale) run under the stack's resolved profiles,
-        // as the stack verbs do (see dockerStackAction), with the same resolution-owned
-        // panel-busy window.
+        // Compose service verbs that act on existing containers (logs/follow/restart/stop)
+        // run under the stack's resolved profiles, as the stack verbs do (see
+        // dockerStackAction); scale starts containers, so it enables no profile by default.
+        // Same resolution-owned panel-busy window.
         val serviceMutating = action != "serviceLogs" && action != "followLogs"
         val resolutionEpoch = beginActionResolution("$project/$service · $action", serviceMutating)
         safeScope.launch {
             try {
-                val resolved = if (profiles.isNotEmpty()) profiles else resolveStackProfiles(
+                val resolved = if (!stackActionEnablesAllProfiles(action)) {
+                    emptyList()
+                } else if (profiles.isNotEmpty()) profiles else resolveStackProfiles(
                     srv, runtime, project, workingDir, configFiles, expectedServerId,
                 ) ?: run {
                     endActionResolution(resolutionEpoch)

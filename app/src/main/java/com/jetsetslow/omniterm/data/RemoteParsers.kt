@@ -1775,8 +1775,8 @@ object RemoteCommands {
             workingDir.isNotBlank() -> "${workingDir.trimEnd('/')}/$p"
             else -> p
         }
-        // A service under `profiles:` starts only when its profile is named, however the file got
-        // here; without the flags `up` silently skips it while the deploy still reports success.
+        // [profiles] is an explicit user choice only: a deploy enables no profile by default,
+        // so a profiled service stays down (as Compose intends) unless its profile was named.
         val profileFlags = composeProfileFlags(profiles)
         fun flagsWithReplacement(replacement: String): String {
             val rawFiles = configFiles.split(',').map { it.trim() }.filter { it.isNotEmpty() }
@@ -1878,9 +1878,11 @@ object RemoteCommands {
 
     /**
      * Asks the host which profiles a stack's compose files declare (`compose config --profiles`,
-     * one per line), under the same flags every stack verb runs with. A service under `profiles:`
-     * starts — and is listed, logged and scaled — only when its profile is named, so every verb
-     * resolves the stack's profiles first and passes them through [dockerComposeAction].
+     * one per line), under the same flags the existing-container verbs run with. A service under
+     * `profiles:` is listed, logged, restarted or taken down only when its profile is named, so
+     * those verbs resolve the stack's profiles first and pass them through [dockerComposeAction].
+     * Verbs that can start something (up/update/pull/build/scale) pass none by default: profiles
+     * are opt-in, and enabling every declared one would start services meant to stay off.
      */
     fun composeProfiles(project: String, workingDir: String, configFiles: String, runtime: String = ""): String {
         val flags = composeFlags(project, configFiles)

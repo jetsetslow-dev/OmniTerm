@@ -428,6 +428,28 @@ class ContainerHostScopeRobolectricTest {
     }
 
     /**
+     * U4-1: a start verb (update/up) must not enable every profile the file declares.
+     * Profiles are opt-in: a `[gpu]` variant service stays down unless the user asks for
+     * that profile, so Update on a cpu/gpu-variant stack must carry no `--profile` at all
+     * (none are chosen by default), and must not even resolve them host-side.
+     */
+    @Test
+    fun updateAndUpDoNotEnableEveryDeclaredProfile() = withHosts { model, transport, a, _ ->
+        transport.profilesOutput = "cpu\ngpu\n"
+        for (action in listOf("update", "up")) {
+            transport.streamed.clear()
+            withContext(main) {
+                model.dockerStackAction("web", "/srv/web", "docker-compose.yml", action, runtime = "docker", expectedServerId = a)
+            }
+            withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+            waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+            val cmd = transport.streamed.single().second
+            assertTrue("$action ran: $cmd", !cmd.contains("--profile"))
+        }
+        assertEquals("a start verb never resolves the declared profiles", 0, transport.profileExecs.get())
+    }
+
+    /**
      * N2 (DOWN): the dialog target binds its host at open. Switching hosts mid-dialog and
      * confirming refuses — nothing streams to the new host, and the refusal is said.
      */

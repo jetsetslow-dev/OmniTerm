@@ -25,6 +25,24 @@ val STACK_READ_ONLY_ACTIONS: List<Pair<String, Int>> = listOf(
     "config" to R.string.stack_action_config,
 )
 
+/**
+ * Verbs that act only on containers that already exist (`ps`, logs, follow, config, down,
+ * restart, and their service-level forms). These — and only these — may carry every profile
+ * the compose file declares, so a profiled service that is already running stays visible
+ * and controllable. A verb that can start something (up, update, force-recreate, pull,
+ * build, scale, remove-orphans, a Builder deploy) must never auto-enable a profile:
+ * profiles are opt-in, and enabling all of them starts the `[gpu]` variant, the one-shot
+ * `[tools]`/`[backup]` service and the `[debug]` admin panel the user meant to keep off.
+ * No profile is chosen by default; an explicitly passed set is the user's choice.
+ */
+val STACK_ALL_PROFILES_ACTIONS: Set<String> = setOf(
+    "ps", "logs", "followLogs", "config", "down", "restart",
+    "serviceLogs", "serviceRestart", "serviceStop",
+)
+
+/** Whether [action] may carry every declared profile (see [STACK_ALL_PROFILES_ACTIONS]). */
+fun stackActionEnablesAllProfiles(action: String): Boolean = action in STACK_ALL_PROFILES_ACTIONS
+
 /** Actions that change the host. Every one of these must warn first. */
 val STACK_MUTATING_ACTIONS: List<Pair<String, Int>> = listOf(
     "update" to R.string.stack_action_update,

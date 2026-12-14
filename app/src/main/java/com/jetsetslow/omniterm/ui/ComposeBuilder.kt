@@ -2189,12 +2189,11 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                             return@OmniActionButton
                         }
                         val yaml = yamlToDeploy()
-                        // The exact text being deployed names its profiles (visual draft or raw
-                        // edits alike): a profiled service starts only when Compose is told so.
-                        val deployProfiles = parseDockerComposeYaml(yaml, draft.projectName).services
-                            .filterNot { it.isCommentedOut }
-                            .flatMap { it.profiles }
-                            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                        // A deploy enables no profile by default (U4-1): profiles are opt-in,
+                        // so every profiled service in the file stays down unless the user
+                        // starts it deliberately (e.g. over SSH with `--profile`). Passing
+                        // every declared profile here started `[gpu]` variants, one-shot
+                        // `[tools]` services and `[debug]` panels nobody asked for.
                     // Always operate on the EXACT absolute compose-file path (deployFilePath
                     // above): for an existing stack the running file Docker reported; for a
                     // new stack, ~/<project>/<file>.
@@ -2216,7 +2215,6 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                                 runtime = draft.runtime,
                                 expectedServerId = draftServerId,
                                 removeOrphans = dropsServices,
-                                profiles = deployProfiles,
                             ) { ok, out ->
                             viewModel.recordComposeDeployResult(draftServerId, ok to out, deployFilePath, deployProject)
                         }
