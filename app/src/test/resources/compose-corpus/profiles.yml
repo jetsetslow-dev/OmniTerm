@@ -1,0 +1,26 @@
+# Profiled services start only under `docker compose --profile <name>`; unprofiled ones always run.
+# `sidecar` waits for a profiled service but carries the same profile itself, so it is fine.
+name: profiled
+
+services:
+  app:
+    image: myorg/app:1.0
+    ports:
+      - "8080:80"
+
+  debug-tools:
+    image: busybox:1.36
+    profiles: [debug, tools]
+    command: sleep infinity
+
+  metrics:
+    image: prom/node-exporter:v1.0
+    profiles:
+      - observability
+
+  sidecar:
+    image: myorg/sidecar:1.0
+    profiles:
+      - debug
+    depends_on:
+      - debug-tools

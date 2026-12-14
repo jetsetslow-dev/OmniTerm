@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm.ui
 
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -14,7 +15,9 @@ import androidx.compose.runtime.setValue
  * Invariants it owns:
  *  - While [followTail] is true the viewport pins to the newest rows on every content change.
  *  - Scrolling up detaches from the tail; scrolling back to the very bottom re-attaches.
- *  - Sub-row drag deltas accumulate in a pixel remainder so slow drags still move rows.
+ *  - Sub-row drag deltas accumulate in [scrollOffsetPx] (published as Compose state) so the
+ *    canvas can translate content pixel-for-pixel under the finger; the offset snaps to the
+ *    nearest row via [snapScrollOffset] when the gesture settles.
  *  - Fling consumption is honest: at either boundary the delta is reported unconsumed (0) so a
  *    fling decays and stops instead of appearing to scroll forever (the old "jump to oldest on
  *    short swipe" bug came from unconditional consumption).
@@ -27,7 +30,15 @@ class TerminalViewportState {
         private set
     var followTail by mutableStateOf(true)
         private set
-    private var remainderPx = 0f
+    /**
+     * Fractional drag offset in pixels, in (-cellHeight, cellHeight): the sub-row remainder of
+     * the last [consumeScroll]. Positive = content pushed up (toward newer rows), negative =
+     * pulled down (toward older rows), matching the remainder sign of the row math. The canvas
+     * draws translated by `-scrollOffsetPx` so content tracks the finger before a full row of
+     * drag has accumulated; [snapScrollOffset] folds it into [firstVisibleRow] on settle.
+     */
+    var scrollOffsetPx by mutableStateOf(0f)
+        private set
 
     /** True once the user has scrolled up off the live tail (drives the jump-to-bottom control). */
     val scrolledUp: Boolean get() = !followTail
@@ -40,6 +51,7 @@ class TerminalViewportState {
     fun restore(firstRow: Int, followTail: Boolean) {
         this.followTail = followTail
         this.firstVisibleRow = firstRow.coerceAtLeast(0)
+        scrollOffsetPx = 0f
     }
 
     private fun maxFirst(totalRows: Int, visibleRows: Int) = (totalRows - visibleRows).coerceAtLeast(0)
@@ -51,6 +63,12 @@ class TerminalViewportState {
     fun onContentChanged(totalRows: Int, visibleRows: Int) {
         val max = maxFirst(totalRows, visibleRows)
         firstVisibleRow = if (followTail) max else firstVisibleRow.coerceIn(0, max)
+        // A fractional offset only makes sense against the row it was dragged from: pinning to
+        // the tail (or clamping onto a boundary the offset pushes past) must not leave the
+        // canvas translated away from the rows actually published.
+        if (followTail) scrollOffsetPx = 0f
+        else if (firstVisibleRow >= max && scrollOffsetPx > 0f) scrollOffsetPx = 0f
+        else if (firstVisibleRow <= 0 && scrollOffsetPx < 0f) scrollOffsetPx = 0f
     }
 
     /**
@@ -70,15 +88,37 @@ class TerminalViewportState {
         val atOldest = firstVisibleRow <= 0
         val atTail = firstVisibleRow >= max
         if ((deltaPx > 0 && atOldest) || (deltaPx < 0 && atTail)) return 0f
-        val rawRows = (remainderPx - deltaPx) / cellHeightPx.coerceAtLeast(1f)
+        val cell = cellHeightPx.coerceAtLeast(1f)
+        val rawRows = (scrollOffsetPx - deltaPx) / cell
         val rowDelta = rawRows.toInt()
-        remainderPx = (rawRows - rowDelta) * cellHeightPx.coerceAtLeast(1f)
+        scrollOffsetPx = (rawRows - rowDelta) * cell
         if (rowDelta != 0) {
             firstVisibleRow = (firstVisibleRow + rowDelta).coerceIn(0, max)
             followTail = firstVisibleRow == max
+            // Clamping onto a boundary swallows the overshoot rows; the matching-sign
+            // fractional remainder would translate past the boundary, so drop it.
+            if (firstVisibleRow >= max && scrollOffsetPx > 0f) scrollOffsetPx = 0f
+            if (firstVisibleRow <= 0 && scrollOffsetPx < 0f) scrollOffsetPx = 0f
             onRowsScrolled()
         }
         return deltaPx
+    }
+
+    /**
+     * Settle a fractional drag: fold [scrollOffsetPx] into the nearest whole row and clear it.
+     * Called when the gesture/fling stops moving so the published snapshot and the canvas agree
+     * on a row boundary again. Returns the (possibly new) first visible row for publishing.
+     */
+    fun snapScrollOffset(totalRows: Int, visibleRows: Int, cellHeightPx: Float): Int {
+        val cell = cellHeightPx.coerceAtLeast(1f)
+        val rows = (scrollOffsetPx / cell).roundToInt()
+        scrollOffsetPx = 0f
+        if (rows != 0) {
+            val max = maxFirst(totalRows, visibleRows)
+            firstVisibleRow = (firstVisibleRow + rows).coerceIn(0, max)
+            followTail = firstVisibleRow == max
+        }
+        return firstVisibleRow
     }
 
     /**
@@ -87,7 +127,7 @@ class TerminalViewportState {
      * the tail. Returns the new first visible row for immediate publishing.
      */
     fun jumpToTail(totalRows: Int, visibleRows: Int): Int {
-        remainderPx = 0f
+        scrollOffsetPx = 0f
         followTail = true
         firstVisibleRow = maxFirst(totalRows, visibleRows)
         return firstVisibleRow
@@ -101,7 +141,7 @@ class TerminalViewportState {
     fun reveal(row: Int, totalRows: Int, visibleRows: Int, coveredTopRows: Int = 0): Int {
         val max = maxFirst(totalRows, visibleRows)
         if (row < firstVisibleRow + coveredTopRows || row >= firstVisibleRow + visibleRows) {
-            remainderPx = 0f
+            scrollOffsetPx = 0f
             firstVisibleRow = (row - maxOf(visibleRows / 3, coveredTopRows)).coerceIn(0, max)
             followTail = firstVisibleRow == max
         }

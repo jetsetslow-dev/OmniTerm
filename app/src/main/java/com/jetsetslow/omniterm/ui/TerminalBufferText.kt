@@ -103,6 +103,157 @@ fun terminalColumnToTextIndex(
     return textIndex
 }
 
+/**
+ * The result of a full-buffer capture: the joined [text], whether the byte cap cut it short
+ * ([truncated] — the caller must say so where the capture was asked for, never silently), how
+ * many rows existed and how many were captured, and the captured size in UTF-8 bytes.
+ */
+data class TerminalBufferCapture(
+    val text: String,
+    val truncated: Boolean,
+    val totalRows: Int,
+    val capturedRows: Int,
+    val capturedBytes: Int,
+)
+
+/**
+ * Byte cap for a full-scrollback capture and, separately, the largest text handed to the
+ * clipboard in one write: Android's Binder transaction buffer is about 1 MB per process, and a
+ * [android.content.ClipData] past it fails with TransactionTooLarge. Keeping one capture (and
+ * one clipboard write) under a round 900 KB leaves headroom for the rest of the transaction.
+ */
+internal const val TERMINAL_FULL_CAPTURE_MAX_BYTES = 900_000
+
+/** Rows per emulator-lock acquisition while capturing: the lock is released between chunks. */
+internal const val TERMINAL_CAPTURE_CHUNK_ROWS = 256
+
+/** The longest prefix of [text] whose UTF-8 encoding fits in [maxBytes] (never splits a scalar). */
+internal fun takeUtf8Prefix(text: String, maxBytes: Int): String {
+    if (maxBytes <= 0) return ""
+    var bytes = 0
+    var end = 0
+    while (end < text.length) {
+        val cp = text.codePointAt(end)
+        bytes += when {
+            cp < 0x80 -> 1
+            cp < 0x800 -> 2
+            cp < 0x10000 -> 3
+            else -> 4
+        }
+        if (bytes > maxBytes) break
+        end += Character.charCount(cp)
+    }
+    return text.substring(0, end)
+}
+
+/**
+ * Honest clipboard-size failure for the copy dialog: null when [text] fits, else a message
+ * naming its exact byte size and the limit. Callers must refuse the write (keeping the dialog
+ * open) rather than letting the clipboard transaction fail with a bare exception.
+ */
+internal fun terminalClipboardTooLargeMessage(
+    text: String,
+    maxBytes: Int = TERMINAL_FULL_CAPTURE_MAX_BYTES,
+): String? {
+    val bytes = text.toByteArray(Charsets.UTF_8).size
+    return if (bytes > maxBytes) {
+        "That text is $bytes bytes, over the $maxBytes-byte limit Android allows in one clipboard " +
+            "write. Copy a smaller range, for example the visible screen."
+    } else {
+        null
+    }
+}
+
+/**
+ * Captures the whole buffer (scrollback + live screen) in [chunkRows]-row chunks through
+ * [fetchChunk], so the emulator lock is held for one chunk at a time instead of for a whole-
+ * scrollback snapshot, and stops at [maxBytes] of UTF-8 text with [TerminalBufferCapture.truncated]
+ * set. [scrollbackRowsAtStart] is where the live screen began when the capture started (the
+ * boundary de-duplication's anchor); [fetchChunk] returns absolute-range snapshots whose
+ * trimmed-row counters expose head trims mid-capture — observed trim restarts the capture from
+ * the new head (bounded by [maxRestarts], then a truncated prefix), never appending a stale
+ * chunk that would skip or duplicate ranges (piecemeal N7).
+ */
+internal fun captureFullTerminalBuffer(
+    scrollbackRowsAtStart: Int,
+    maxBytes: Int = TERMINAL_FULL_CAPTURE_MAX_BYTES,
+    chunkRows: Int = TERMINAL_CAPTURE_CHUNK_ROWS,
+    maxRestarts: Int = 3,
+    fetchChunk: (firstRow: Int, count: Int) -> com.jetsetslow.omniterm.data.term.TerminalSnapshot,
+): TerminalBufferCapture {
+    val rows = ArrayList<com.jetsetslow.omniterm.data.term.TermRow>()
+    var totalRows = 0
+    var truncated = false
+    var boundary = scrollbackRowsAtStart.coerceAtLeast(0)
+    var baselineTrimmed: Long? = null
+    var restarts = 0
+    attempt@ while (true) {
+        rows.clear()
+        var capturedBytes = 0
+        var nextAbsolute = 0
+        var trimmedAtLastFetch: Long? = null
+        truncated = false
+        while (true) {
+            val snap = fetchChunk(nextAbsolute.coerceAtLeast(0), chunkRows.coerceAtLeast(1))
+            totalRows = snap.totalRows
+            if (baselineTrimmed == null) baselineTrimmed = snap.trimmedRows
+            val trimmedDelta = trimmedAtLastFetch?.let { (snap.trimmedRows - it).toInt().coerceAtLeast(0) } ?: 0
+            trimmedAtLastFetch = snap.trimmedRows
+            if (trimmedDelta > 0 && rows.isNotEmpty()) {
+                // Head rows were trimmed under us mid-capture (piecemeal N7): this chunk was
+                // fetched at a stale absolute start, so appending it would skip or duplicate
+                // ranges. Restart from the new head (bounded); on exhaustion keep the valid
+                // prefix collected in this attempt and report truncation honestly.
+                if (restarts >= maxRestarts) {
+                    truncated = true
+                    break@attempt
+                }
+                restarts++
+                continue@attempt
+            }
+            boundary = (scrollbackRowsAtStart - (snap.trimmedRows - baselineTrimmed).toInt()).coerceAtLeast(0)
+            if (snap.rows.isEmpty()) break@attempt
+            var stop = false
+            for (row in snap.rows) {
+                val rowBytes = row.spans.sumOf { it.text.toByteArray(Charsets.UTF_8).size } + 1
+                if (capturedBytes + rowBytes > maxBytes && rows.isNotEmpty()) {
+                    truncated = true
+                    stop = true
+                    break
+                }
+                rows += row
+                capturedBytes += rowBytes
+                nextAbsolute++
+                if (capturedBytes > maxBytes) {
+                    // A single row larger than the cap: kept whole above, cut to it below.
+                    truncated = true
+                    stop = true
+                    break
+                }
+            }
+            if (stop || nextAbsolute >= totalRows) break@attempt
+        }
+    }
+    val deduped = if (!truncated) {
+        dropBoundaryDuplication(rows, boundary.coerceAtMost(rows.size)) { row ->
+            row.spans.joinToString("") { it.text }.trimEnd()
+        }
+    } else {
+        rows
+    }
+    var text = joinRowsRespectingWraps(deduped)
+    if (text.toByteArray(Charsets.UTF_8).size > maxBytes) {
+        text = takeUtf8Prefix(text, maxBytes)
+    }
+    return TerminalBufferCapture(
+        text = text,
+        truncated = truncated,
+        totalRows = totalRows,
+        capturedRows = deduped.size,
+        capturedBytes = text.toByteArray(Charsets.UTF_8).size,
+    )
+}
+
 fun joinRowsRespectingWraps(rows: List<com.jetsetslow.omniterm.data.term.TermRow>): String {
     val lines = ArrayList<String>(rows.size)
     val current = StringBuilder()

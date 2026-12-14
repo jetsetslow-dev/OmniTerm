@@ -1,7 +1,10 @@
 package com.jetsetslow.omniterm
 
+import android.app.Instrumentation
 import android.app.Notification
 import android.app.NotificationManager
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -34,6 +37,7 @@ class E2eForegroundServiceProofTest {
         val previousKeepAlive = vm.isBackgroundKeepAlive
         val previousFlagSecure = vm.isFlagSecureEnabled
         TerminalSessionManager.clearAll()
+        makeKeepAlivePermissionMissing()
         try {
             // Keep endpoint setup completely black in screenrecord. Only the endpoint-free About
             // screen is allowed to become capturable below.
@@ -63,18 +67,7 @@ class E2eForegroundServiceProofTest {
             await("foreground-service disclosure", 10_000) {
                 device.hasText("Keep sessions active in background?")
             }
-            delay(4_000)
-            device.clickText("Grant Permissions")
-            await("Android notification permission", 10_000) { device.hasText("Allow") }
-            delay(4_000)
-            device.clickText("Allow")
-
-            // The app intentionally opens Android's neutral battery-optimization list. Return
-            // immediately; the recording pipeline removes this transition so other app names are
-            // never included in the uploadable proof.
-            delay(1_000)
-            DeviceShell.run("input keyevent KEYCODE_BACK")
-            delay(3_000)
+            grantKeepAlivePermissions(device)
             val notificationManager = composeRule.activity.getSystemService(NotificationManager::class.java)
             await("foreground service notification post", 10_000) {
                 notificationManager.activeNotifications.any { status ->
@@ -95,6 +88,7 @@ class E2eForegroundServiceProofTest {
                 vm.closeAllSessions()
                 vm.saveBackgroundKeepAliveToggle(previousKeepAlive)
             }
+            runCatching { restoreBatteryWhitelist() }
             runCatching { composeRule.blockE2eScreenshots(vm, previousFlagSecure) }
         }
     }
@@ -124,6 +118,7 @@ class E2eForegroundServiceProofTest {
         val previousFlagSecure = vm.isFlagSecureEnabled
         var demoId: Int? = null
         TerminalSessionManager.clearAll()
+        makeKeepAlivePermissionMissing()
         try {
             // ---- Off-camera setup under FLAG_SECURE: point at the demo fixture. ----
             //
@@ -198,14 +193,7 @@ class E2eForegroundServiceProofTest {
             DeviceShell.run("input keyevent KEYCODE_WAKEUP")
             DeviceShell.run("wm dismiss-keyguard")
             await("foreground-service disclosure", 10_000) { device.hasText("Keep sessions active in background?") }
-            delay(4_000)
-            device.clickText("Grant Permissions")
-            await("Android notification permission", 10_000) { device.hasText("Allow") }
-            delay(4_000)
-            device.clickText("Allow")
-            delay(1_000)
-            DeviceShell.run("input keyevent KEYCODE_BACK")
-            delay(3_000)
+            grantKeepAlivePermissions(device)
             val notificationManager = composeRule.activity.getSystemService(NotificationManager::class.java)
             await("foreground service notification post", 10_000) {
                 notificationManager.activeNotifications.any { status ->
@@ -276,6 +264,7 @@ class E2eForegroundServiceProofTest {
                 vm.closeAllSessions()
                 vm.saveBackgroundKeepAliveToggle(previousKeepAlive)
             }
+            runCatching { restoreBatteryWhitelist() }
             runCatching { composeRule.blockE2eScreenshots(vm, previousFlagSecure) }
             runCatching {
                 demoId?.let { repository.getAllServers().filter { s -> s.id == it }.forEach { s -> repository.deleteServerAndDependents(s.id) } }
@@ -283,6 +272,68 @@ class E2eForegroundServiceProofTest {
             TerminalSessionManager.clearAll()
         }
     }
+
+    /**
+     * The disclosure dialog only appears while a keep-alive permission is missing
+     * (`keepAlivePermissionsMissing`): it is correctly suppressed once POST_NOTIFICATIONS is
+     * granted and the app is battery-whitelisted. A first run on a fresh install starts
+     * denied, but the Allow this suite clicks, and earlier sweep suites granting the
+     * permission, leave it granted for the next test -- which then waits forever for a
+     * dialog the product rightly does not show. Removing the battery exemption before each
+     * test re-establishes the missing-permission precondition without revoking the runtime
+     * permission (a `pm revoke` mid-run kills the instrumentation process: "permissions
+     * revoked"). Wait until the exemption is actually gone; [restoreBatteryWhitelist]
+     * puts it back in teardown for the suites that follow.
+     */
+    private fun makeKeepAlivePermissionMissing() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val powerManager = context.getSystemService(PowerManager::class.java)
+        fun exempt() = powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
+        if (!exempt()) return
+        instrumentation.uiAutomation.executeShellCommand(
+            "dumpsys deviceidle whitelist -${context.packageName}",
+        ).close()
+        val until = SystemClock.uptimeMillis() + 5_000
+        while (exempt()) {
+            check(SystemClock.uptimeMillis() < until) { "the battery optimization exemption was not removed" }
+            Thread.sleep(100)
+        }
+    }
+
+    private fun restoreBatteryWhitelist() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.uiAutomation.executeShellCommand(
+            "dumpsys deviceidle whitelist +${instrumentation.targetContext.packageName}",
+        ).close()
+    }
+
+    /**
+     * Grant Permissions on the disclosure dialog, then return from Android's screens. When
+     * POST_NOTIFICATIONS is still missing the system permission dialog comes first; when an
+     * earlier test or suite already granted it, the product goes straight to the neutral
+     * battery-optimization list. Wait for either screen, click Allow only in the first
+     * case, and always return immediately from the battery list (the recording pipeline
+     * removes that transition so other app names are never in the uploadable proof).
+     */
+    private suspend fun grantKeepAlivePermissions(device: E2eAccessibility) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        delay(4_000)
+        device.clickText("Grant Permissions")
+        await("Android notification permission or battery settings", 10_000) {
+            device.hasText("Allow") || batterySettingsForeground(instrumentation)
+        }
+        if (device.hasText("Allow")) {
+            delay(4_000)
+            device.clickText("Allow")
+            delay(1_000)
+        }
+        DeviceShell.run("input keyevent KEYCODE_BACK")
+        delay(3_000)
+    }
+
+    private fun batterySettingsForeground(instrumentation: Instrumentation): Boolean =
+        instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString() == "com.android.settings"
 
     private fun latestHeartbeat(buffer: String): Int =
         Regex("session heartbeat (\\d{4})").findAll(buffer).lastOrNull()?.groupValues?.get(1)?.toIntOrNull() ?: -1

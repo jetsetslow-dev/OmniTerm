@@ -8,6 +8,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -15,6 +16,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.jetsetslow.omniterm.CrashGuard
@@ -125,19 +128,19 @@ class OmniTermWidgetConfigActivity : ComponentActivity() {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
-                                            if (selectedIds.contains(server.id)) {
-                                                selectedIds.remove(server.id)
-                                            } else {
-                                                selectedIds.add(server.id)
-                                            }
+                                        .toggleable(
+                                            value = selectedIds.contains(server.id),
+                                            role = Role.Checkbox,
+                                        ) { checked ->
+                                            if (checked) selectedIds.add(server.id) else selectedIds.remove(server.id)
                                         }
                                         .padding(16.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Checkbox(
                                         checked = selectedIds.contains(server.id),
-                                        onCheckedChange = null
+                                        onCheckedChange = null,
+                                        modifier = Modifier.clearAndSetSemantics {},
                                     )
                                     Spacer(modifier = Modifier.width(16.dp))
                                     Text(server.name.takeIf { it.isNotBlank() } ?: server.host)

@@ -4,12 +4,15 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.ServerIdentity
+import com.jetsetslow.omniterm.data.serverIdentity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.util.Locale
 
 /**
  * A lab host saved the way the user saves one (password login) and connected to once, its host key
@@ -18,7 +21,10 @@ import kotlinx.coroutines.withTimeout
 internal object E2eLabHosts {
     /**
      * Saves [name] at [host]:[port] and returns it. An earlier host of that name is removed first,
-     * or, with [keepExisting], returned as it is.
+     * or, with [keepExisting], returned as it is. A row left by an earlier suite under another
+     * name but with this login (same host, port, user, auth and direct route) is removed too:
+     * the app rightly refuses to save a second one, so the leftover would otherwise fail every
+     * later same-address add in the sweep group, lab-host provisioning included.
      */
     suspend fun add(
         vm: AppViewModel,
@@ -32,6 +38,17 @@ internal object E2eLabHosts {
     ): ServerEntity {
         vm.servers.value.firstOrNull { it.name == name }?.let { if (keepExisting) return it }
         remove(vm, name)
+        val candidate = ServerIdentity(host.trim().lowercase(Locale.ROOT), port, user, "password")
+        val collisions = vm.servers.value.filter {
+            it.name != name && serverIdentity(it, vm.profiles.value) == candidate
+        }
+        collisions.forEach { server ->
+            onMain { if (vm.selectedServerId == server.id) vm.selectedServerId = null }
+            vm.deleteServer(server)
+        }
+        if (collisions.isNotEmpty()) {
+            await("colliding host removed") { vm.servers.value.none { s -> collisions.any { it.id == s.id } } }
+        }
         var added: String? = "pending"
         onMain {
             vm.addServer(

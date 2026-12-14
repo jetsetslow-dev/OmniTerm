@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -108,13 +109,25 @@ class TaskerEditActivity : ComponentActivity() {
         onCancel: () -> Unit,
         onSave: (String, Grant) -> Unit,
     ) {
+        // Deliberately not saveable: a token is a secret, so rotation loses it rather than
+        // writing it into saved state. The pasted token can be re-pasted; it is never kept.
         var token by remember { mutableStateOf(saved.orEmpty()) }
         var grant by remember { mutableStateOf<Grant?>(null) }
-        var checked by remember { mutableStateOf(false) }
+        // The exact token text [grant] was looked up for, and its lookup's generation: a result
+        // that lands after the token changed must not describe (or save with) the new text.
+        var grantFor by remember { mutableStateOf<String?>(null) }
+        var generation by remember { mutableIntStateOf(0) }
+        // The token text the last finished lookup checked, known or not.
+        var checkedFor by remember { mutableStateOf<String?>(null) }
         SafeLaunchedEffect(token) {
-            checked = false
-            grant = token.trim().takeIf(Automation::looksLikeToken)?.let { lookUp(it) }
-            checked = true
+            val gen = ++generation
+            val requested = token.trim()
+            val result = requested.takeIf(Automation::looksLikeToken)?.let { lookUp(it) }
+            if (taskerGrantApplies(requested, token.trim(), gen, generation)) {
+                grant = result
+                grantFor = result?.let { requested }
+                checkedFor = requested
+            }
         }
         Column(
             modifier = Modifier.fillMaxSize().safeDrawingPadding().verticalScrollWithIndicators(rememberScrollState()).padding(16.dp),
@@ -130,7 +143,8 @@ class TaskerEditActivity : ComponentActivity() {
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 modifier = Modifier.fillMaxWidth().testTag("automation.plugin.token"),
             )
-            val g = grant
+            // Only the grant looked up for the text still in the field may be shown or saved.
+            val g = grant.takeIf { grantFor != null && grantFor == token.trim() }
             when {
                 g != null -> {
                     Text(
@@ -141,7 +155,7 @@ class TaskerEditActivity : ComponentActivity() {
                         Text(stringResource(R.string.automation_plugin_off), color = MaterialTheme.colorScheme.error)
                     }
                 }
-                checked && token.isNotBlank() -> Text(
+                checkedFor == token.trim() && token.isNotBlank() -> Text(
                     stringResource(R.string.automation_unknown_token),
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.testTag("automation.plugin.unknown"),
@@ -156,7 +170,11 @@ class TaskerEditActivity : ComponentActivity() {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
                 Button(
-                    onClick = { g?.let { onSave(token.trim(), it) } },
+                    // Re-checked at tap time: the blurb and the saved token are one generation.
+                    onClick = {
+                        val current = token.trim()
+                        if (grantFor == current) grant?.let { onSave(current, it) }
+                    },
                     enabled = g != null && caller != null,
                     modifier = Modifier.testTag("automation.plugin.save"),
                 ) { Text(stringResource(R.string.save)) }
@@ -164,3 +182,10 @@ class TaskerEditActivity : ComponentActivity() {
         }
     }
 }
+
+/**
+ * Whether a lookup started for [requested] at [generation] may still be applied to the field
+ * now showing [current]: only when nothing has changed under it since it started.
+ */
+internal fun taskerGrantApplies(requested: String, current: String, generation: Int, currentGeneration: Int): Boolean =
+    generation == currentGeneration && requested == current

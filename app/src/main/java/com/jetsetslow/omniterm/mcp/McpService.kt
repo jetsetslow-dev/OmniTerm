@@ -38,11 +38,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** What the server is doing, for the AI assistants screen and the notification. */
 data class McpServerState(
@@ -96,6 +99,8 @@ class McpService : Service() {
         /** The tunnel's id in [SshTunnelManager]: negative, so no saved port forward can share it. */
         const val TUNNEL_ID = -47_821
         private const val TUNNEL_RETRY_MS = 30_000L
+        private const val LISTEN_RETRY_MIN_MS = 1_000L
+        private const val LISTEN_RETRY_MAX_MS = 30_000L
         /** At most one refused request is recorded per this, so a flood cannot churn the record. */
         private const val REFUSED_RECORD_GAP_MS = 5_000L
 
@@ -116,8 +121,38 @@ class McpService : Service() {
     private val transport: SshTransport = JschSshTransport()
     @Volatile private var config = McpConfig()
     private var server: McpHttpServer? = null
+
+    /**
+     * Every server created and not yet closed. [listen] creates a fresh server per bind and
+     * only the newest was retained, so its predecessors' connection scopes leaked (one per
+     * retry/port change) and a call awaiting approval on an old server could still execute
+     * after a rebind or turn-off. Rebinding now closes the previous server fully (see
+     * [listen]) and drops it here; this set is what remains to close in [onDestroy].
+     */
+    private val liveServers = mutableSetOf<McpHttpServer>()
+
+    /** How many created servers are still live; internal so lifecycle tests can count them. */
+    internal val liveServerCount: Int get() = synchronized(liveServers) { liveServers.size }
+
     private var watching: Job? = null
     private var tunnelJob: Job? = null
+    private var listenRetryJob: Job? = null
+
+    /**
+     * Serialises [listen]: the settings collector and the bind-retry loop both bind, and two
+     * binds racing (a settings change landing while a backoff retry fires) could each close the
+     * other's predecessor, register two live servers, and publish whichever state landed last.
+     */
+    private val listenMutex = Mutex()
+
+    /** Whether the last bind failed (port in use); the retry loop below keeps trying. */
+    @Volatile private var listenFailed = false
+
+    /**
+     * Set first in [onDestroy]: a bind still completing cannot publish a running state (or
+     * leave a live server registered) after the service is gone.
+     */
+    @Volatile private var destroyed = false
     @Volatile private var lastRefusedRecord = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -156,7 +191,12 @@ class McpService : Service() {
                 }
                 val previous = applied
                 applied = next
-                if (previous == null || next.port != previous.port) listen(next)
+                // A failed bind (the port was in use) is retried on a backoff loop below (and on
+                // the next settings change), when the port may have freed, instead of waiting
+                // for a port change or a restart: distinctUntilChanged alone meant a freed port
+                // was never retried while the settings stood still.
+                if (previous == null || next.port != previous.port || listenFailed) listenFailed = !listen(next)
+                if (listenFailed) scheduleListenRetry()
                 if (previous == null || next.port != previous.port ||
                     next.tunnelHostId != previous.tunnelHostId || next.tunnelPort != previous.tunnelPort
                 ) {
@@ -165,20 +205,88 @@ class McpService : Service() {
             }
     }
 
-    private fun listen(next: McpConfig) {
-        server?.stop()
+    /**
+     * Retries a failed bind with exponential backoff (1s doubling to 30s) while the server is
+     * enabled, so a port freed by whatever held it is picked up without any settings change.
+     * Stops when a bind succeeds, when the settings turn the server off (the collector then
+     * stops the service), or with the service scope. One loop at a time, however often the
+     * collector notices the failure.
+     */
+    private fun scheduleListenRetry() {
+        if (listenRetryJob?.isActive == true) return
+        listenRetryJob = scope.launch {
+            var backoffMs = LISTEN_RETRY_MIN_MS
+            while (isActive && listenFailed) {
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(LISTEN_RETRY_MAX_MS)
+                if (!config.enabled) break
+                // Rechecked after the wait, not only at the loop top: a settings change during
+                // the backoff may already have bound successfully (the collector clears
+                // listenFailed), and listening again would close that healthy server.
+                if (!listenFailed) break
+                listenFailed = !listen(config)
+            }
+        }
+    }
+
+    /**
+     * Listens on [next]'s port; true when it bound, false when the port stayed in use.
+     *
+     * The previous server is closed in full, not merely stopped: stop() leaves its
+     * connection scope alive, so a call awaiting approval on the old port would still
+     * execute when answered after the port changed, the server was retried, or it was
+     * turned off — and each such rebind leaked that scope. Closing cancels the old
+     * scope: in-flight calls on the replaced server die with it, approvals pending on
+     * it included. That is the intent of changing the port or toggling the server off;
+     * (token/host revalidation at execution stays as the backstop for calls that
+     * somehow outlive it). Same-instance restart keeps stop()-only semantics in
+     * [McpHttpServer.start] for callers that reuse one server.
+     */
+    private suspend fun listen(next: McpConfig): Boolean = listenMutex.withLock {
+        if (destroyed) return@withLock false
+        server?.let { previous ->
+            previous.close()
+            synchronized(liveServers) { liveServers.remove(previous) }
+        }
+        server = null
         val fresh = McpHttpServer(
-            tokenHash = { config.tokenHash },
+            // Fresh from the database for every request (AppMcpBackend re-reads the settings
+            // table), not this service's cached config: a token rotated or revoked in the
+            // database must refuse at dispatch — reads included — before the settings
+            // collector happens to advance the cache.
+            tokenHash = { backend.currentTokenHash() },
             handler = { body, headers -> handler.handle(body, headers) },
             onRefused = ::recordRefused,
             onError = { Log.w(TAG, "An MCP request failed inside OmniTerm", it) },
         )
+        synchronized(liveServers) { liveServers.add(fresh) }
         server = fresh
         try {
             val port = fresh.start(next.port)
+            if (destroyed) {
+                // Destroyed while this bind was completing: nothing live, nothing published.
+                runCatching { fresh.close() }
+                synchronized(liveServers) { liveServers.remove(fresh) }
+                if (server === fresh) server = null
+                return@withLock false
+            }
             publish(_state.value.copy(running = true, port = port, problem = null))
+            true
+        } catch (e: CancellationException) {
+            // Cancelled mid-bind: this instance is not live whatever it half-bound.
+            runCatching { fresh.close() }
+            synchronized(liveServers) { liveServers.remove(fresh) }
+            if (server === fresh) server = null
+            throw e
         } catch (e: Exception) {
+            // A failed bind's instance is closed and deregistered at once, not left in
+            // liveServers for the next bind (or onDestroy) to trip over: while the retry
+            // backs off, no server is live and none is claimed to be.
+            runCatching { fresh.close() }
+            synchronized(liveServers) { liveServers.remove(fresh) }
+            if (server === fresh) server = null
             publish(_state.value.copy(running = false, port = null, problem = getString(R.string.mcp_port_busy, next.port)))
+            false
         }
     }
 
@@ -263,6 +371,9 @@ class McpService : Service() {
     private val backend by lazy { AppMcpBackend(applicationContext, repository, transport) { config } }
 
     private fun publish(next: McpServerState) {
+        // Never resurrect a state after destroy: a bind or tunnel result landing late must
+        // not bring the shared state (or its notification) back to life.
+        if (destroyed) return
         _state.value = next
         if (next.running || next.problem != null) {
             runCatching { getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification(next)) }
@@ -311,11 +422,20 @@ class McpService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         McpApprovals.denyAll()
-        server?.stop()
+        listenRetryJob?.cancel()
+        listenRetryJob = null
+        // The scope goes first, so a bind still completing is cancelled (and [listen]'s
+        // destroyed check keeps it from publishing) before the servers are closed; the
+        // close below still runs in full, so no accepted connection outlives the service.
+        scope.cancel()
+        synchronized(liveServers) {
+            liveServers.forEach { runCatching { it.close() } }
+            liveServers.clear()
+        }
         server = null
         SshTunnelManager.stop(TUNNEL_ID)
-        scope.cancel()
         _state.value = McpServerState()
         super.onDestroy()
     }

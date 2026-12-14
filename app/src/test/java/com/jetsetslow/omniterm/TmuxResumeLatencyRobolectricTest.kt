@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,7 +46,7 @@ class TmuxResumeLatencyRobolectricTest {
     fun newTmuxDoesNotWaitForHistoryBeforeItsSessionExists() = checkResume(controlMode = false, fresh = true)
 
     @Test
-    fun selectingAnOpenTmuxChecksTheHostWithVisibleProgressAndKeepsRecoveryOnFailure() =
+    fun selectingAnOpenTmuxChecksTheHostSilentlyAndKeepsRecoveryOnFailure() =
         checkResume(controlMode = false, reselect = true)
 
     @Test
@@ -108,10 +109,15 @@ class TmuxResumeLatencyRobolectricTest {
                 transport.blockPresence = true
                 transport.presenceReply = if (missing) "no" else "SSH Error: connection refused"
                 withContext(main) { model.resumePersistentSession(id, "omniterm-latency-fixture") }
-                assertTrue("Selecting an existing tmux must show progress while checking the host", model.isTerminalConnecting)
+                // The session is already on screen, so the check runs silently: it must not flip
+                // the whole body to the full-screen Connecting view while it is in flight.
+                assertFalse("Selecting an existing tmux must not replace the showing terminal while checking", model.isTerminalConnecting)
+                assertTrue("The selected terminal stays showing during the check", model.currentSession != null)
                 withTimeout(5_000) { transport.presenceStarted.await() }
                 transport.presenceRelease.complete(Unit)
-                waitWhileOnMain(main) { model.isTerminalConnecting }
+                // Completion is observable as the failure surfacing with the session marked down
+                // (both outcomes set both, the offline status landing before the session flag).
+                waitWhileOnMain(main) { model.terminalConnectError == null || model.currentSession?.isConnected == true }
                 // The held probe's verdict, so its write has landed before the status is read.
                 if (probeAcrossCheck) waitWhileOnMain(main, 10_000) { model.manualRefreshError == null }
                 assertTrue("Failed host check must be visible", !model.terminalConnectError.isNullOrBlank())

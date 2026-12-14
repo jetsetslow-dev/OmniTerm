@@ -94,7 +94,9 @@ class E2eTailscaleTunnelTest {
         try {
             // Added on the screen.
             composeRule.runOnUiThread { vm.navigateTo(Screen.VpnTunnels) }
-            composeRule.waitUntil(15_000) { has("vpn.add.tailscale") }
+            composeRule.waitUntil(15_000) { has("vpn.add") }
+            composeRule.onNodeWithTag("vpn.add").performClick()
+            composeRule.waitUntil(10_000) { has("vpn.add.tailscale") }
             composeRule.onNodeWithTag("vpn.add.tailscale").performClick()
             composeRule.waitUntil(10_000) { has("vpn.ts.control") }
             composeRule.onNodeWithTag("vpn.name").performTextInput(tunnelName)

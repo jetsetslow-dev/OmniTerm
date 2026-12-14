@@ -75,4 +75,21 @@ class LanNetworkTest {
         assertThat(LanNetwork.targets("nas.local/24", links)).isInstanceOf(Scope.Refused::class.java)
         assertThat(LanNetwork.targets("300.1.1.1", links)).isInstanceOf(Scope.Refused::class.java)
     }
+
+    @Test
+    fun broadcastAndMembershipComeFromTheRealPrefix() {
+        assertThat(LanNetwork.isIpv4Address("192.168.1.255")).isTrue()
+        assertThat(LanNetwork.isIpv4Address("192.168.1.300")).isFalse()
+        assertThat(LanNetwork.isIpv4Address("nas.lan")).isFalse()
+        assertThat(LanNetwork.broadcastAddress("192.168.4.20", 23)).isEqualTo("192.168.5.255")
+        assertThat(LanNetwork.broadcastAddress("192.168.4.20", 24)).isEqualTo("192.168.4.255")
+        assertThat(LanNetwork.broadcastAddress("10.1.2.3", 16)).isEqualTo("10.1.255.255")
+        assertThat(LanNetwork.broadcastAddress("nas.lan", 24)).isNull()
+        assertThat(LanNetwork.broadcastAddress("192.168.4.20", 33)).isNull()
+        assertThat(LanNetwork.broadcastForCidr("192.168.4.0/23")).isEqualTo("192.168.5.255")
+        assertThat(LanNetwork.broadcastForCidr("192.168.4.0")).isNull()
+        assertThat(LanNetwork.contains("192.168.4.0/23", "192.168.5.7")).isTrue()
+        assertThat(LanNetwork.contains("192.168.4.0/23", "192.168.6.7")).isFalse()
+        assertThat(LanNetwork.contains("192.168.4.0/23", "2001:db8::1")).isFalse()
+    }
 }

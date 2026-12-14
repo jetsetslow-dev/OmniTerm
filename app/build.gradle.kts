@@ -3,6 +3,10 @@ plugins {
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.roborazzi)
+  // Consumer side of the baseline profile: registers the generate<Variant>BaselineProfile
+  // tasks that run the :benchmark generator journey and merge the collected profile into
+  // this module. The producer side lives in benchmark/build.gradle.kts.
+  alias(libs.plugins.baselineprofile)
 }
 
 // Version identity comes from CI (.github/workflows/android-release.yml and android-debug.yml).
@@ -240,11 +244,17 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
 }
 
 dependencies {
+    // Logic shared with the iOS app. Its Compose Multiplatform UI is iOS-only for now, so Android's
+    // own dependencies are unchanged.
+    implementation(project(":shared"))
     implementation("androidx.glance:glance-appwidget:1.2.0")
     // Material3 for Glance
     implementation("androidx.glance:glance-material3:1.2.0")
     // Profile Installer for Baseline Profiles
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    // Baseline profile producer: generate<Variant>BaselineProfile runs this module's
+    // generator journey on device and copies the collected profile into src/.
+    add("baselineProfile", project(":benchmark"))
   constraints {
     implementation(libs.guava.android) {
       because("Play Ads transitively requests a Guava release with published security advisories")

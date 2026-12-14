@@ -1,6 +1,5 @@
 package com.jetsetslow.omniterm.ui
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.automirrored.filled.EventNote
 import androidx.compose.material3.AlertDialog
@@ -35,9 +36,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,16 +101,20 @@ internal fun KubernetesTab(viewModel: AppViewModel, srv: ServerEntity) {
 private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
     val clusters by viewModel.kubeClusters.collectAsStateWithLifecycle()
     val cluster = viewModel.kubeCluster(srv.id)
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "kube.source")
     ConfirmHost(confirm)
     var open by remember { mutableStateOf(false) }
-    var importing by remember { mutableStateOf<List<KubeContextConfig>?>(null) }
-    var importError by remember { mutableStateOf<String?>(null) }
+    // The parsed contexts and a parse error live in the view model (memory only — they carry
+    // client keys and tokens, so never saved-instance-state; after process death the file is
+    // picked again). Holding them there, rather than in a plain remember here, is what lets the
+    // dialog below — and its saveable picks and addresses — survive rotation at all.
+    val importing = viewModel.kubeImportContexts(srv.id)
+    val importError = viewModel.kubeImportError(srv.id)
     val pickKubeconfig = rememberTextFilePicker { text ->
         try {
-            importing = KubeConfigFile.parse(text)
+            viewModel.setKubeImportContexts(srv.id, KubeConfigFile.parse(text))
         } catch (e: KubeConfigFile.Invalid) {
-            importError = e.message
+            viewModel.setKubeImportError(srv.id, e.message)
         }
     }
     val viaHost = stringResource(R.string.kube_via_host, srv.name)
@@ -171,17 +178,17 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
         }
     }
     importing?.let { contexts ->
-        KubeImportDialog(contexts, onDismiss = { importing = null }) { picked ->
-            importing = null
+        KubeImportDialog(contexts, onDismiss = { viewModel.clearKubeImport(srv.id) }) { picked ->
+            viewModel.clearKubeImport(srv.id)
             viewModel.saveKubeClusters(srv.id, picked)
         }
     }
     importError?.let { message ->
         AlertDialog(
-            onDismissRequest = { importError = null },
+            onDismissRequest = { viewModel.setKubeImportError(srv.id, null) },
             title = { Text(stringResource(R.string.kube_import_title)) },
             text = { Text(message) },
-            confirmButton = { TextButton(onClick = { importError = null }) { Text(stringResource(R.string.ok)) } },
+            confirmButton = { TextButton(onClick = { viewModel.setKubeImportError(srv.id, null) }) { Text(stringResource(R.string.ok)) } },
         )
     }
 }
@@ -192,9 +199,24 @@ private fun KubeSourcePicker(viewModel: AppViewModel, srv: ServerEntity) {
  */
 @Composable
 private fun KubeImportDialog(contexts: List<KubeContextConfig>, onDismiss: () -> Unit, onSave: (List<KubeContextConfig>) -> Unit) {
-    var chosen by remember { mutableStateOf(contexts.filter { it.unsupported == null }.map { it.name }.toSet()) }
-    var addresses by remember { mutableStateOf(contexts.associate { it.name to it.server }) }
-    fun validAddress(name: String) = addresses[name].orEmpty().trim().let { it.startsWith("https://") && it.length > "https://".length }
+    // Saveable so rotating (or process death) with the dialog open keeps the picks and the edited
+    // addresses: both are plain strings. The contexts themselves stay out of saved state (above).
+    var chosen by rememberSaveable(
+        contexts,
+        saver = listSaver(save = { it.value.toList() }, restore = { mutableStateOf(it.toSet()) }),
+    ) { mutableStateOf(contexts.filter { it.unsupported == null }.map { it.name }.toSet()) }
+    var addresses by rememberSaveable(
+        contexts,
+        saver = listSaver<MutableState<Map<String, String>>, String>(
+            save = { state -> state.value.entries.flatMap { listOf(it.key, it.value) } },
+            restore = { saved ->
+                mutableStateOf(saved.chunked(2).filter { it.size == 2 }.associate { it[0] to it[1] })
+            },
+        ),
+    ) { mutableStateOf(contexts.associate { it.name to it.server }) }
+    // The same strict check the parser and the save boundary use, not a prefix test: an address
+    // with a space in it starts with https:// too, and only fails later, in the HTTP stack.
+    fun validAddress(name: String) = KubeConfigFile.isValidServerAddress(addresses[name].orEmpty(), requireHttps = true)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.kube_import_title)) },
@@ -281,6 +303,10 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
     val viaHost = viewModel.kubeCluster(serverId) == null
     // Ages count from when the lists arrived, like the rest of what they show.
     val now = remember(snapshot) { System.currentTimeMillis() }
+    var search by remember(serverId) { mutableStateOf("") }
+    val query = search.trim()
+    fun matches(name: String, namespace: String = "") =
+        query.isBlank() || name.contains(query, ignoreCase = true) || namespace.contains(query, ignoreCase = true)
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -309,14 +335,14 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
                 tag = "kube.namespace",
                 modifier = Modifier.weight(1f),
             )
-            OutlinedButton(onClick = { viewModel.kubeEvents(serverId) }, modifier = Modifier.testTag("kube.events")) {
+            OutlinedButton(onClick = { viewModel.kubeEvents(serverId) }, enabled = !viewModel.actionStreamRunning && !viewModel.composeDeployRunning, modifier = Modifier.testTag("kube.events")) {
                 Icon(Icons.AutoMirrored.Filled.EventNote, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(stringResource(R.string.kube_events), fontSize = 12.sp)
             }
         }
         Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().horizontalScrollWithIndicators(rememberScrollState()).padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -330,22 +356,45 @@ private fun KubeCluster(viewModel: AppViewModel, serverId: Int, snapshot: KubeSn
                 FilterChip(
                     selected = scope.view == view,
                     onClick = { viewModel.setKubeView(serverId, view) },
-                    label = { Text(stringResource(R.string.kube_view_count, stringResource(view.label), count), fontSize = 12.sp) },
-                    modifier = Modifier.testTag("kube.view.${view.name}"),
+                    // A view nobody has opened yet has no count to show — its empty list means
+                    // "not fetched", not "nothing there", so the chip carries no number until then.
+                    label = {
+                        Text(
+                            if (view in snapshot.loadedViews) {
+                                stringResource(R.string.kube_view_count, stringResource(view.label), count)
+                            } else {
+                                stringResource(view.label)
+                            },
+                            fontSize = 12.sp,
+                        )
+                    },
+                    modifier = Modifier.testTag("kube.view.${view.name}").heightIn(min = 48.dp),
                 )
             }
             if (loading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
         }
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            placeholder = { Text(stringResource(R.string.search), fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp).testTag("k8s.search"),
+        )
         val viewError = snapshot.errors[scope.view]
         Box(Modifier.fillMaxWidth().weight(1f)) {
             if (viewError != null) {
                 KubeErrorPanel(viewModel, serverId, viewError)
+            } else if (scope.view !in snapshot.loadedViews) {
+                // This view's list is still on its way (or about to be asked for): say so here
+                // instead of showing the empty not-yet-fetched list as an empty cluster.
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             } else {
                 when (scope.view) {
-                    KubeView.Pods -> PodList(viewModel, serverId, snapshot.pods, now)
-                    KubeView.Deployments -> DeploymentList(viewModel, serverId, snapshot.deployments, now)
-                    KubeView.Services -> ServiceList(viewModel, serverId, snapshot.services)
-                    KubeView.Nodes -> NodeList(viewModel, serverId, snapshot.nodes, now)
+                    KubeView.Pods -> PodList(viewModel, serverId, snapshot.pods.filter { matches(it.name, it.namespace) }, now)
+                    KubeView.Deployments -> DeploymentList(viewModel, serverId, snapshot.deployments.filter { matches(it.name, it.namespace) }, now)
+                    KubeView.Services -> ServiceList(viewModel, serverId, snapshot.services.filter { matches(it.name, it.namespace) })
+                    KubeView.Nodes -> NodeList(viewModel, serverId, snapshot.nodes.filter { matches(it.name) }, now)
                 }
             }
         }
@@ -440,8 +489,11 @@ private fun KubeActions(content: @Composable () -> Unit) {
 
 @Composable
 private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>, now: Long) {
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "kube.pods")
     ConfirmHost(confirm)
+    // While an action stream runs — or a Compose deploy runs anywhere, the same shared
+    // gate Containers uses — every button that would start another stream is disabled.
+    val streaming = viewModel.actionStreamRunning || viewModel.composeDeployRunning
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (pods.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_pods)) }
         uniqueItems(pods, key = { "${it.namespace}/${it.name}" }) { pod ->
@@ -456,15 +508,15 @@ private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>,
                     )
                     KubeLine(stringResource(R.string.kube_pod_line, pod.ready, pod.total, pod.restarts, Kube.age(pod.startedAt, now)))
                     KubeActions {
-                        OmniActionButton(stringResource(R.string.logs), onClick = { viewModel.kubePodLogs(serverId, pod) }, small = true)
-                        OmniActionButton(stringResource(R.string.follow), onClick = { viewModel.kubePodLogs(serverId, pod, follow = true) }, small = true)
+                        OmniActionButton(stringResource(R.string.logs), onClick = { viewModel.kubePodLogs(serverId, pod) }, small = true, enabled = !streaming)
+                        OmniActionButton(stringResource(R.string.follow), onClick = { viewModel.kubePodLogs(serverId, pod, follow = true) }, small = true, enabled = !streaming)
                         if (pod.restarts > 0) {
-                            OmniActionButton(stringResource(R.string.kube_previous_logs), onClick = { viewModel.kubePodLogs(serverId, pod, previous = true) }, containerColor = OmniTheme.status.warn, small = true)
+                            OmniActionButton(stringResource(R.string.kube_previous_logs), onClick = { viewModel.kubePodLogs(serverId, pod, previous = true) }, containerColor = OmniTheme.status.warn, small = true, enabled = !streaming)
                         }
                         PodShellButton(enabled = pod.status == "Running", containers = pod.containers) { container ->
                             viewModel.kubeExec(serverId, pod, container)
                         }
-                        OmniActionButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "pod", pod.namespace, pod.name) }, small = true)
+                        OmniActionButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "pod", pod.namespace, pod.name) }, small = true, enabled = !streaming)
                         OmniActionButton(
                             stringResource(R.string.delete),
                             onClick = {
@@ -476,6 +528,7 @@ private fun PodList(viewModel: AppViewModel, serverId: Int, pods: List<KubePod>,
                             },
                             containerColor = OmniTheme.status.error,
                             small = true,
+                            enabled = !streaming,
                         )
                     }
                 }
@@ -518,13 +571,14 @@ private fun PodShellButton(enabled: Boolean, containers: List<String>, onOpen: (
 
 @Composable
 private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: List<KubeDeployment>, now: Long) {
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "kube.deployments")
     ConfirmHost(confirm)
-    var scaling by remember { mutableStateOf<KubeDeployment?>(null) }
-    scaling?.let { deployment ->
-        ScaleDialog(deployment, onDismiss = { scaling = null }) { replicas ->
-            scaling = null
-            viewModel.kubeScale(serverId, deployment, replicas)
+    val streaming = viewModel.actionStreamRunning || viewModel.composeDeployRunning
+    // The Scale dialog is VM-held (pendingKubeScale), bound to its host+cluster key at open:
+    // rotation keeps the dialog and its binding, and kubeAction refuses if either changed.
+    viewModel.pendingKubeScale?.let { target ->
+        ScaleDialog(target.deployment, streaming = streaming, onDismiss = { viewModel.cancelKubeScale() }) { replicas ->
+            viewModel.confirmKubeScale(replicas)
         }
     }
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -559,8 +613,12 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
                         )
                     }
                     KubeActions {
-                        OmniActionButton(stringResource(R.string.logs), onClick = { viewModel.kubeDeploymentLogs(serverId, deployment) }, small = true)
-                        OmniActionButton(stringResource(R.string.scale), onClick = { scaling = deployment }, containerColor = OmniTheme.status.ok, small = true)
+                        OmniActionButton(stringResource(R.string.logs), onClick = { viewModel.kubeDeploymentLogs(serverId, deployment) }, small = true, enabled = !streaming)
+                        OmniActionButton(
+                            stringResource(R.string.scale),
+                            onClick = { viewModel.beginKubeScale(deployment, serverId) },
+                            containerColor = OmniTheme.status.ok, small = true, enabled = !streaming,
+                        )
                         OmniActionButton(
                             stringResource(R.string.restart),
                             onClick = {
@@ -573,8 +631,9 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
                             },
                             containerColor = OmniTheme.status.warn,
                             small = true,
+                            enabled = !streaming,
                         )
-                        OmniActionButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "deployment", deployment.namespace, deployment.name) }, small = true)
+                        OmniActionButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "deployment", deployment.namespace, deployment.name) }, small = true, enabled = !streaming)
                     }
                 }
             }
@@ -583,7 +642,7 @@ private fun DeploymentList(viewModel: AppViewModel, serverId: Int, deployments: 
 }
 
 @Composable
-private fun ScaleDialog(deployment: KubeDeployment, onDismiss: () -> Unit, onScale: (Int) -> Unit) {
+private fun ScaleDialog(deployment: KubeDeployment, streaming: Boolean, onDismiss: () -> Unit, onScale: (Int) -> Unit) {
     var text by rememberSaveable(deployment.namespace, deployment.name) { mutableStateOf(deployment.desired.toString()) }
     val replicas = text.toIntOrNull()?.takeIf { it in 0..Kube.MAX_REPLICAS }
     AlertDialog(
@@ -606,7 +665,7 @@ private fun ScaleDialog(deployment: KubeDeployment, onDismiss: () -> Unit, onSca
             )
         },
         confirmButton = {
-            TextButton(onClick = { replicas?.let(onScale) }, enabled = replicas != null, modifier = Modifier.testTag("kube.scale.confirm")) {
+            TextButton(onClick = { replicas?.let(onScale) }, enabled = replicas != null && !streaming, modifier = Modifier.testTag("kube.scale.confirm")) {
                 Text(stringResource(R.string.scale))
             }
         },
@@ -616,6 +675,7 @@ private fun ScaleDialog(deployment: KubeDeployment, onDismiss: () -> Unit, onSca
 
 @Composable
 private fun ServiceList(viewModel: AppViewModel, serverId: Int, services: List<KubeService>) {
+    val streaming = viewModel.actionStreamRunning || viewModel.composeDeployRunning
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (services.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_services)) }
         uniqueItems(services, key = { "${it.namespace}/${it.name}" }) { service ->
@@ -628,7 +688,7 @@ private fun ServiceList(viewModel: AppViewModel, serverId: Int, services: List<K
                     if (service.ports.isNotEmpty()) KubeLine(stringResource(R.string.kube_ports, service.ports.joinToString(", ")))
                     if (service.external.isNotEmpty()) KubeLine(stringResource(R.string.kube_external, service.external.joinToString(", ")))
                     KubeActions {
-                        OmniActionButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "service", service.namespace, service.name) }, small = true)
+                        OmniActionButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "service", service.namespace, service.name) }, small = true, enabled = !streaming)
                     }
                 }
             }
@@ -638,8 +698,9 @@ private fun ServiceList(viewModel: AppViewModel, serverId: Int, services: List<K
 
 @Composable
 private fun NodeList(viewModel: AppViewModel, serverId: Int, nodes: List<KubeNode>, now: Long) {
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "kube.nodes")
     ConfirmHost(confirm)
+    val streaming = viewModel.actionStreamRunning || viewModel.composeDeployRunning
     OverflowLazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (nodes.isEmpty()) item { EmptyList(stringResource(R.string.kube_no_nodes)) }
         uniqueItems(nodes, key = { it.name }) { node ->
@@ -668,7 +729,7 @@ private fun NodeList(viewModel: AppViewModel, serverId: Int, nodes: List<KubeNod
                             .filter { it.isNotBlank() }.joinToString(" · "),
                     )
                     KubeActions {
-                        OmniActionButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "node", null, node.name) }, small = true)
+                        OmniActionButton(stringResource(R.string.kube_describe), onClick = { viewModel.kubeDescribe(serverId, "node", null, node.name) }, small = true, enabled = !streaming)
                         if (node.schedulable) {
                             OmniActionButton(
                                 stringResource(R.string.kube_cordon),
@@ -681,9 +742,23 @@ private fun NodeList(viewModel: AppViewModel, serverId: Int, nodes: List<KubeNod
                                 },
                                 containerColor = OmniTheme.status.warn,
                                 small = true,
+                                enabled = !streaming,
                             )
                         } else {
-                            OmniActionButton(stringResource(R.string.kube_uncordon), onClick = { viewModel.kubeCordon(serverId, node, cordon = false) }, containerColor = OmniTheme.status.ok, small = true)
+                            OmniActionButton(
+                                stringResource(R.string.kube_uncordon),
+                                onClick = {
+                                    confirm.ask(
+                                        confirm.str(R.string.kube_uncordon_title),
+                                        confirm.str(R.string.kube_uncordon_message, node.name),
+                                        confirmLabel = confirm.str(R.string.kube_uncordon),
+                                        destructive = false,
+                                    ) { viewModel.kubeCordon(serverId, node, cordon = false) }
+                                },
+                                containerColor = OmniTheme.status.ok,
+                                small = true,
+                                enabled = !streaming,
+                            )
                         }
                     }
                 }

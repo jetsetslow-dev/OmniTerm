@@ -3,6 +3,9 @@ package com.jetsetslow.omniterm
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -24,6 +27,8 @@ import org.junit.Test
  * ./scripts/test-hosts.sh suite 'E2eLabHostProvisioner#provisionLabHost' \
  *   omniterm_e2e_provision_host=yes host port user pass
  * ./scripts/test-hosts.sh suite 'E2eLabHostProvisioner#trustLabHostKey' omniterm_e2e_trust_host=yes
+ * ./scripts/test-hosts.sh suite 'E2eLabHostProvisioner#provisionLabShares' \
+ *   omniterm_e2e_provision_shares=yes network_host host port user pass
  * ```
  *
  * A third step is required before any suite that drives the UI through accessibility:
@@ -119,6 +124,43 @@ class E2eLabHostProvisioner {
         Unit
     }
 
+    /**
+     * Seeds the four disposable shares the file suites await (one `E2E ...` row per protocol), as
+     * the transfer-life-cycle suite saves them: FTP, SMB ("fixture") and plain-HTTP WebDAV on the
+     * shares fixture at `network_host`, SFTP on the lab host at `host`:`port`, whose key
+     * [trustLabHostKey] has already trusted — so run this after it. No suite seeds these for the
+     * clean installs the sweep runs (the tunnel suites' shares are tunnel-bound and deleted), and
+     * [E2eLabSeedTest]'s seed is for a physical lab (other user, paths and a TLS WebDAV).
+     *
+     * Idempotent: earlier rows of these names are replaced.
+     */
+    @Test
+    fun provisionLabShares() = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("omniterm_e2e_provision_shares") == "yes")
+        val network = E2eArgs.require("network_host")
+        val host = E2eArgs.require("host")
+        val user = E2eArgs.require("user")
+        val pass = E2eArgs.require("pass")
+        val port = args.getString("port")?.toIntOrNull() ?: 2205
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = AppRepository(AppDatabase.getDatabase(context))
+        repository.getAllNetworkShares()
+            .filter { it.name in SHARE_NAMES }
+            .forEach { repository.deleteNetworkShare(it) }
+        listOf(
+            NetworkShareEntity(name = "E2E SMB", protocol = "SMB", address = network, port = 445, sharePath = "fixture", workgroup = "WORKGROUP", username = user, password = pass, anonymous = false),
+            NetworkShareEntity(name = "E2E FTP", protocol = "FTP", address = network, port = 21, sharePath = "/", username = user, password = pass, anonymous = false),
+            NetworkShareEntity(name = "E2E SFTP", protocol = "SFTP", address = host, port = port, username = user, password = pass, anonymous = false),
+            NetworkShareEntity(name = "E2E WebDAV", protocol = "WEBDAV", address = network, port = 8082, sharePath = "/fixture", username = user, password = pass, anonymous = false),
+        ).forEach { repository.insertNetworkShare(it) }
+        check(repository.getAllNetworkShares().count { it.name in SHARE_NAMES } == SHARE_NAMES.size) {
+            "seeded shares missing after insert"
+        }
+        Unit
+    }
+
     private suspend fun await(label: String, timeoutMs: Long = 10_000, predicate: () -> Boolean) {
         try {
             withTimeout(timeoutMs) { while (!predicate()) delay(100) }
@@ -130,5 +172,6 @@ class E2eLabHostProvisioner {
     private companion object {
         const val HOST_NAME = "E2E Foreground Demo"
         const val PERSISTENT_HOST_NAME = "E2E Split Persistent"
+        val SHARE_NAMES = setOf("E2E SMB", "E2E FTP", "E2E SFTP", "E2E WebDAV")
     }
 }

@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -152,7 +153,12 @@ class E2eImageUpdatesTest {
         assertEquals(null, report.problem)
         composeRule.waitForIdle()
         composeRule.onNode(hasText("1 image has an update"), useUnmergedTree = true).assertExists()
-        composeRule.onNodeWithTag("images.updates.check").assertIsNotEnabled()
+        // No ten-minute lockout any more (owner, 2026-12-12): a deliberate tap checks again
+        // at once, landing a later report. The button is busy only while a check runs.
+        composeRule.onNodeWithTag("images.updates.check").assertIsEnabled().performClick()
+        await("images checked again", 90_000) {
+            (vm.imageUpdateReports[host.id]?.checkedAt ?: 0) > report.checkedAt && host.id !in vm.imageUpdatesChecking
+        }
         val list = composeRule.onNode(hasScrollToNodeAction())
         for ((image, expected) in listOf(APP to "Update available", STEADY to "Up to date")) {
             val tag = "images.update.$runtime.${image.substringBeforeLast(':')}:${image.substringAfterLast(':')}"
@@ -161,7 +167,8 @@ class E2eImageUpdatesTest {
         }
         assertEquals(listOf(APP), report.updates.map { it.display })
         assertFalse("nothing was pulled", vm.dockerImages.count { it.runtime == runtime && it.repository == "$REG/omniterm/app" } > 1)
-        return report.checkedAt
+        // The latest report's time: the caller asserts the rule reuses it without re-asking.
+        return vm.imageUpdateReports.getValue(host.id).checkedAt
     }
 
     private fun model() = ViewModelProvider(composeRule.activity)[AppViewModel::class.java].also { vm ->

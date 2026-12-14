@@ -12,13 +12,16 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -46,12 +49,17 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,6 +81,8 @@ import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.jumpHostFields
+import com.jetsetslow.omniterm.data.missingCredentialMessage
 import com.jetsetslow.omniterm.data.SshConfigFile
 import com.jetsetslow.omniterm.data.SshConfigParser
 import kotlinx.coroutines.delay
@@ -502,6 +512,17 @@ fun rememberConfirm(): ConfirmController {
     return remember { ConfirmController() }.also { it.resources = resources }
 }
 
+/**
+ * The ViewModel-held confirm controller for [tag] (see AppViewModel.confirmController):
+ * rotation rebuilds the screen around its queued request instead of losing the confirm.
+ * Resources refresh on every composition, as [rememberConfirm] does.
+ */
+@Composable
+fun rememberVmConfirm(viewModel: AppViewModel, tag: String): ConfirmController {
+    val resources = LocalResources.current
+    return viewModel.confirmController(tag).also { it.resources = resources }
+}
+
 /** Renders the queued confirmation dialog (if any). Place once per screen. */
 @Composable
 fun ConfirmHost(controller: ConfirmController) {
@@ -528,7 +549,7 @@ fun ConfirmHost(controller: ConfirmController) {
                             ),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(checked = controller.optionChecked, onCheckedChange = null)
+                        Checkbox(checked = controller.optionChecked, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
                         Spacer(Modifier.width(8.dp))
                         Text(option)
                     }
@@ -571,6 +592,8 @@ internal fun hostDeleteMessage(confirm: ConfirmController, lead: String, counts:
         line(counts.alertRules, R.string.one_alert_rule, R.string.n_alert_rules),
         line(counts.savedTmuxSessions, R.string.one_saved_tmux_session, R.string.n_saved_tmux_sessions),
         line(counts.composeStacks, R.string.one_recorded_compose_stack, R.string.n_recorded_compose_stacks),
+        line(counts.ansiblePlaybooks, R.string.one_ansible_playbook, R.string.n_ansible_playbooks),
+        line(counts.terraformConfigs, R.string.one_terraform_config, R.string.n_terraform_configs),
         line(counts.trustedHostKeys, R.string.one_trusted_host_key, R.string.n_trusted_host_keys),
         confirm.str(R.string.monitoring_and_alert_history_and_launcher_shortcuts),
     )
@@ -585,6 +608,8 @@ internal fun BiometricPromptOnShow(
     @StringRes title: Int,
     @StringRes subtitle: Int,
     onAuthenticated: () -> Unit,
+    onUnavailable: () -> Unit = {},
+    onError: () -> Unit = {},
 ) {
     val context = LocalContext.current
     SafeLaunchedEffect(Unit) {
@@ -595,10 +620,43 @@ internal fun BiometricPromptOnShow(
                     title = activity.getString(title),
                     subtitle = activity.getString(subtitle),
                     onAuthenticated = onAuthenticated,
+                    onUnavailable = onUnavailable,
+                    onError = onError,
                 )
             }
         }
     }
+}
+
+/**
+ * One digit-only PIN entry field with an optional error, for the PIN setup, change and reset
+ * dialogs. [onValueChange] receives the filtered value (digits only, at most 8).
+ */
+@Composable
+internal fun PinEntryField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    @StringRes label: Int,
+    modifier: Modifier = Modifier,
+    testTagValue: String? = null,
+    isError: Boolean = false,
+    errorText: String? = null,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onValueChange(it.filter(Char::isDigit).take(8)) },
+        label = { Text(stringResource(label)) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+        visualTransformation = PasswordVisualTransformation(),
+        isError = isError,
+        supportingText = if (isError && errorText != null) {
+            { Text(errorText) }
+        } else {
+            null
+        },
+        singleLine = true,
+        modifier = if (testTagValue != null) modifier.testTag(testTagValue) else modifier,
+    )
 }
 
 /** The app PIN field of a confirmation dialog, with why the last PIN was refused beneath it. */
@@ -651,22 +709,38 @@ internal fun AppLockAuthDialog(
 ) {
     var pin by remember(key) { mutableStateOf("") }
     var error by remember(key) { mutableStateOf<String?>(null) }
-    BiometricPromptOnShow(viewModel, biometricTitle, biometricSubtitle, onAuthenticated)
+    val scope = rememberSafeCoroutineScope("AppUi")
+    val unavailableText = stringResource(R.string.device_credential_unavailable)
+    val failedText = stringResource(R.string.authentication_failed)
+    BiometricPromptOnShow(
+        viewModel, biometricTitle, biometricSubtitle, onAuthenticated,
+        onUnavailable = { error = unavailableText },
+        onError = { error = failedText },
+    )
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text(stringResource(title)) },
         text = {
-            Column {
+            // Capped and scrolling like the neighbouring dialogs: a long question at font
+            // scale 2 would otherwise push the PIN field and buttons off a small screen.
+            Column(Modifier.heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())) {
                 Text(text, fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
                 AppPinField(pin, onPinChange = { pin = it; error = null }, error = error)
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                val err = viewModel.verifyPinForSensitiveAction(pin)
-                if (err == null) onAuthenticated() else error = err
-            }) { Text(stringResource(R.string.confirm)) }
+            // The PBKDF2 verify runs off the main thread (see the ViewModel): while it runs the
+            // confirm is disabled, so a double-tap cannot queue a second counted attempt.
+            TextButton(
+                onClick = {
+                    scope.launch {
+                        val err = viewModel.verifyPinForSensitiveAction(pin)
+                        if (err == null) onAuthenticated() else error = err
+                    }
+                },
+                enabled = !viewModel.pinVerificationBusy,
+            ) { Text(stringResource(R.string.confirm)) }
         },
         dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) } },
     )
@@ -701,13 +775,20 @@ internal fun SensitiveActionDialog(
 
     val deviceLock = remember(key) { DeviceCredentialGate.isAvailable(context) }
     if (deviceLock) {
+        var deviceError by remember(key) { mutableStateOf<String?>(null) }
+        val unavailableText = stringResource(R.string.device_credential_unavailable)
+        val failedText = stringResource(R.string.authentication_failed)
         val askDevice = {
+            deviceError = null
             context.getActivity()?.let { activity ->
                 DeviceCredentialGate.authenticate(
                     activity,
                     activity.getString(biometricTitle),
                     question,
-                ) { onAuthenticated() }
+                    onAuthenticated = { onAuthenticated() },
+                    onUnavailable = { deviceError = unavailableText },
+                    onError = { message -> deviceError = message?.takeIf { it.isNotBlank() } ?: failedText },
+                )
             }
         }
         SafeLaunchedEffect(key) { askDevice() }
@@ -715,10 +796,13 @@ internal fun SensitiveActionDialog(
             onDismissRequest = onCancel,
             title = { Text(stringResource(title)) },
             text = {
-                Column {
+                Column(Modifier.heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())) {
                     Text(question, fontSize = 14.sp)
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(R.string.use_your_screen_lock_to_continue), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    deviceError?.let {
+                        Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { askDevice() }) { Text(stringResource(R.string.unlock)) } },
@@ -727,8 +811,16 @@ internal fun SensitiveActionDialog(
     } else {
         AlertDialog(
             onDismissRequest = onCancel,
-            title = { Text(question) },
-            text = { Text(stringResource(noScreenLockText), fontSize = 14.sp) },
+            title = { Text(stringResource(title)) },
+            // The question is capped and scrolling here too, like the other branches: as a
+            // dialog title it was uncapped and pushed the buttons off a small screen.
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScrollWithIndicators(rememberScrollState())) {
+                    Text(question, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text(stringResource(noScreenLockText), fontSize = 14.sp)
+                }
+            },
             confirmButton = {
                 TextButton(onClick = onAuthenticated, modifier = Modifier.testTag(confirmTag)) {
                     Text(stringResource(R.string.continue_label))
@@ -816,6 +908,12 @@ fun MainAppScreen(viewModel: AppViewModel) {
         }
         SafeLaunchedEffect(viewModel.hostEditNotice) {
             viewModel.consumeHostEditNotice()?.let { message ->
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+        // A refusal while an action stream owns the panel: a Toast, never the stream's output.
+        SafeLaunchedEffect(viewModel.actionStreamRefusalNotice) {
+            viewModel.consumeActionStreamRefusalNotice()?.let { message ->
                 android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
             }
         }
@@ -1088,7 +1186,13 @@ fun PinLockGateway(viewModel: AppViewModel) {
                 activity = activity,
                 title = activity.getString(R.string.unlock_omniterm),
                 subtitle = activity.getString(R.string.authenticate_to_continue),
-                onAuthenticated = { viewModel.biometricSuccessUnlock() },
+                onAuthenticated = { viewModel.launchBiometricSuccessUnlock() },
+                onUnavailable = {
+                    viewModel.lockScreenError = activity.getString(R.string.device_credential_unavailable)
+                },
+                onError = {
+                    viewModel.lockScreenError = activity.getString(R.string.authentication_failed)
+                },
             )
         }
     }
@@ -1099,6 +1203,27 @@ fun PinLockGateway(viewModel: AppViewModel) {
     // only stops), so an entry-keyed effect would not re-fire and the user came back to a bare PIN
     // screen. Re-prompting is safe against loops — BiometricCryptoGate is single-flight and a
     // user-cancelled prompt leaves the Activity resumed, so no ON_RESUME follows it.
+    // An unreadable stored PIN (its Keystore key is gone) keeps App Lock on: no PIN entry can ever
+    // match, so the only way forward is the phone's own screen lock, then a fresh PIN.
+    var showPinReset by remember { mutableStateOf(false) }
+    val triggerPinReset: () -> Unit = {
+        context.getActivity()?.let { activity ->
+            DeviceCredentialGate.authenticate(
+                activity,
+                activity.getString(R.string.reset_pin_with_screen_lock),
+                activity.getString(R.string.authenticate_to_reset_pin),
+                onAuthenticated = { showPinReset = true },
+                onUnavailable = {
+                    viewModel.lockScreenError = activity.getString(R.string.device_credential_unavailable)
+                },
+                onError = { message ->
+                    viewModel.lockScreenError = message?.takeIf { it.isNotBlank() }
+                        ?: activity.getString(R.string.authentication_failed)
+                },
+            )
+        }
+    }
+
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, viewModel.useBiometrics) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -1130,40 +1255,117 @@ fun PinLockGateway(viewModel: AppViewModel) {
                 modifier = Modifier.padding(bottom = 8.dp)
             )
             Text(
-                text = viewModel.lockScreenError ?: "Enter PIN to unlock",
-                color = if (viewModel.lockScreenError != null) OmniBlackPane.status.error else OmniBlackPane.muted,
-                fontSize = 16.sp,
-                modifier = Modifier.padding(bottom = 28.dp)
-            )
-
-            // System keyboard PIN entry (no custom keypad).
-            OmniSecretField(
-                value = viewModel.currentPinInput,
-                onValueChange = { input ->
-                    viewModel.lockScreenError = null
-                    viewModel.currentPinInput = input
+                text = viewModel.lockScreenError
+                    ?: if (viewModel.pinStorageUnreadable) {
+                        stringResource(R.string.pin_storage_unreadable)
+                    } else {
+                        "Enter PIN to unlock"
+                    },
+                color = if (viewModel.lockScreenError != null || viewModel.pinStorageUnreadable) {
+                    OmniBlackPane.status.error
+                } else {
+                    OmniBlackPane.muted
                 },
-                filter = { input -> input.filter { it.isDigit() }.take(8) },
-                label = { Text(stringResource(R.string.pin)) },
-                keyboardType = KeyboardType.NumberPassword,
-                imeAction = androidx.compose.ui.text.input.ImeAction.Done,
-                onImeAction = { viewModel.submitPinCode() },
-                colors = omniTextFieldColors(),
-                modifier = Modifier.fillMaxWidth(0.75f),
+                fontSize = 16.sp,
+                // A polite live region: a wrong-PIN error or a lockout appearing here is announced
+                // by TalkBack instead of only changing colour on a screen whose focus is the PIN
+                // field. Assertive would interrupt whatever the user is hearing; polite queues.
+                modifier = Modifier
+                    .padding(bottom = 28.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
-            Button(
-                onClick = { viewModel.submitPinCode() },
-                enabled = viewModel.currentPinInput.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth(0.75f),
-            ) { Text(stringResource(R.string.unlock)) }
+            if (viewModel.pinStorageUnreadable) {
+                if (remember { DeviceCredentialGate.isAvailable(context) }) {
+                    Button(
+                        onClick = triggerPinReset,
+                        modifier = Modifier.fillMaxWidth(0.75f),
+                    ) { Text(stringResource(R.string.reset_pin_with_screen_lock)) }
+                } else {
+                    Text(
+                        stringResource(R.string.pin_reset_no_screen_lock),
+                        color = OmniBlackPane.muted,
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(0.75f),
+                    )
+                }
+            } else {
+                // System keyboard PIN entry (no custom keypad).
+                OmniSecretField(
+                    value = viewModel.currentPinInput,
+                    onValueChange = { input ->
+                        viewModel.lockScreenError = null
+                        viewModel.currentPinInput = input
+                    },
+                    filter = { input -> input.filter { it.isDigit() }.take(8) },
+                    label = { Text(stringResource(R.string.pin)) },
+                    keyboardType = KeyboardType.NumberPassword,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                    onImeAction = { viewModel.submitPinCode() },
+                    colors = omniTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(0.75f),
+                )
 
-            if (viewModel.useBiometrics) {
-                Spacer(modifier = Modifier.height(12.dp))
-                BiometricUnlockButton(onClick = triggerBiometric)
+                Spacer(modifier = Modifier.height(20.dp))
+                Button(
+                    onClick = { viewModel.submitPinCode() },
+                    enabled = viewModel.currentPinInput.isNotEmpty() && !viewModel.pinVerificationBusy,
+                    modifier = Modifier.fillMaxWidth(0.75f),
+                ) { Text(stringResource(R.string.unlock)) }
+
+                if (viewModel.useBiometrics) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    BiometricUnlockButton(onClick = triggerBiometric)
+                }
             }
         }
+    }
+
+    if (showPinReset) {
+        var newPin by remember { mutableStateOf("") }
+        var confirmPin by remember { mutableStateOf("") }
+        val newPinValid = newPin.length in 4..8
+        val pinMismatch = confirmPin.isNotEmpty() && confirmPin != newPin
+        AlertDialog(
+            onDismissRequest = { showPinReset = false },
+            title = { Text(stringResource(R.string.reset_pin_with_screen_lock)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PinEntryField(
+                        value = newPin,
+                        onValueChange = { newPin = it },
+                        label = R.string.pin_4_8_digits,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTagValue = "lock.reset.newPin",
+                        isError = newPin.isNotEmpty() && !newPinValid,
+                        errorText = stringResource(R.string.pin_setup_error),
+                    )
+                    PinEntryField(
+                        value = confirmPin,
+                        onValueChange = { confirmPin = it },
+                        label = R.string.pin_setup_confirm_label,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTagValue = "lock.reset.confirmPin",
+                        isError = pinMismatch,
+                        errorText = stringResource(R.string.pin_mismatch_error),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newPinValid && confirmPin == newPin,
+                    onClick = {
+                        viewModel.launchReplaceUnreadablePin(newPin) { replaced ->
+                            if (replaced) showPinReset = false
+                        }
+                    },
+                ) { Text(stringResource(R.string.save_pin)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPinReset = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
     }
 }
 
@@ -1219,8 +1421,9 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
     val navTerm = stringResource(R.string.nav_term)
     val navFiles = stringResource(R.string.nav_files)
     val navContainers = stringResource(R.string.nav_containers)
+    val navContainersFull = stringResource(R.string.nav_containers_full)
     val navTools = stringResource(R.string.nav_tools)
-    val navItems = remember(navServers, navFleet, navMonitor, navTerm, navFiles, navContainers, navTools) {
+    val navItems = remember(navServers, navFleet, navMonitor, navTerm, navFiles, navContainers, navContainersFull, navTools) {
         listOf(
             OmniNavItem(Screen.Servers, navServers, Icons.Filled.Dns),
             OmniNavItem(Screen.Fleet, navFleet, Icons.Filled.Hub),
@@ -1229,7 +1432,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
             // The screen is more than SFTP now (transfers, cross-endpoint bookmarks, SMB/FTP/
             // WebDAV shares) — "Files" names what it does; SFTP is its first subtab.
             OmniNavItem(Screen.SFTP, navFiles, Icons.Filled.FolderZip),
-            OmniNavItem(Screen.Infra, navContainers, Icons.Filled.Layers),
+            OmniNavItem(Screen.Infra, navContainers, Icons.Filled.Layers, navContainersFull),
             OmniNavItem(Screen.Tools, navTools, Icons.Filled.Build),
         )
     }
@@ -1375,7 +1578,7 @@ fun AppCoreScaffold(viewModel: AppViewModel) {
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(8.dp)
-                                .size(44.dp),
+                                .size(48.dp),
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
                         ) {
                             BadgedBox(
@@ -1823,7 +2026,7 @@ private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
             ) {
                 Text(
                     viewModel.hostLimitReconciliationReason.ifBlank {
-                        "The free Play Store build supports one saved host."
+                        stringResource(R.string.free_build_one_host_fallback)
                     },
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1833,11 +2036,15 @@ private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { selectedId = server.id }
+                            .selectable(selected = selectedId == server.id, role = Role.RadioButton) { selectedId = server.id }
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RadioButton(selected = selectedId == server.id, onClick = { selectedId = server.id })
+                        RadioButton(
+                            selected = selectedId == server.id,
+                            onClick = null,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
                         Column(Modifier.weight(1f)) {
                             Text(server.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
@@ -1862,7 +2069,7 @@ private fun HostLimitReconciliationDialog(viewModel: AppViewModel) {
                             ),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(checked = endTmuxSessions, onCheckedChange = null)
+                        Checkbox(checked = endTmuxSessions, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
                         Spacer(Modifier.width(8.dp))
                         Text(
                             if (tmuxCount == 1) {
@@ -2107,7 +2314,7 @@ fun isToolSubScreen(screen: Screen): Boolean {
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ServersMainView(viewModel: AppViewModel) {
     val dismissKeyboard = rememberDismissKeyboard()
@@ -2123,19 +2330,26 @@ fun ServersMainView(viewModel: AppViewModel) {
             showAddSheet = true
         }
     }
-    var editingServer by remember { mutableStateOf<ServerEntity?>(null) }
+    // The open edit/duplicate sheet is held by host id (saveable, so a rotation or process
+    // death reopens it) and resolved from the loaded hosts: an entity itself is not saveable.
+    var editingServerId by rememberSaveable { mutableStateOf<Int?>(null) }
     // Source host for a "Duplicate": opens the add-sheet pre-filled from it (see AddServerSheet).
-    var duplicatingFrom by remember { mutableStateOf<ServerEntity?>(null) }
+    var duplicatingFromId by rememberSaveable { mutableStateOf<Int?>(null) }
+    val editingServer = editingServerId?.let { id -> srvList.firstOrNull { it.id == id } }
+    val duplicatingFrom = duplicatingFromId?.let { id -> srvList.firstOrNull { it.id == id } }
     var selectedForActionSheet by remember { mutableStateOf<ServerEntity?>(null) }
     // A host's stored history, which needs no connection, so it opens for an offline host too.
     var historyFor by remember { mutableStateOf<ServerEntity?>(null) }
     var showBulkGroupDialog by remember { mutableStateOf(false) }
     var bulkGroupName by remember { mutableStateOf("") }
+    // The bulk-edit dialog's open state is the ViewModel's (bulkEditDialogOpen): a
+    // rotation reopens it with its running progress instead of stranding the edit.
+    var showServerFilter by remember { mutableStateOf(false) }
     var scoreDialogServer by remember { mutableStateOf<ServerEntity?>(null) }
     val hostLimitReached = viewModel.hasHostLimit && srvList.size >= viewModel.hostLimit
     val wolTargets by viewModel.wolTargets.collectAsStateWithLifecycle()
     val copyWithConfirmation = rememberCopyWithConfirmation()
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "hosts.delete")
     ConfirmHost(confirm)
     val scope = rememberSafeCoroutineScope("AppUi")
     // One dialog for deleting one host or several. It lists what goes with them, and offers to end
@@ -2158,51 +2372,81 @@ fun ServersMainView(viewModel: AppViewModel) {
         }
     }
 
+    // Filter vocabularies and counts, shared by the title line, the active-filter row and
+    // the filter dialog, so none of the three can drift from the others.
+    val totalHosts = srvList.size
+    val onlineHosts = srvList.count { it.status == "online" }
+    // A host with auto refresh off is offline only when a check the user asked for found it so.
+    val offlineHosts = srvList.count { it.status == "offline" && (it.autoRefresh || viewModel.probedServerIds.containsKey(it.id)) }
+    // "Other" is the residual the first two chips don't cover: connecting hosts and
+    // auto-refresh-off hosts that were never probed (they are not proven offline).
+    val otherHosts = totalHosts - onlineHosts - offlineHosts
+    val statusChips = listOf(
+        Triple("All", stringResource(R.string.term_sessions_all_hosts), totalHosts),
+        Triple("Online", stringResource(R.string.online_3), onlineHosts),
+        Triple("Offline", stringResource(R.string.offline), offlineHosts),
+        Triple("Other", stringResource(R.string.servers_chip_other), otherHosts),
+    )
+    val distinctGroups = remember(srvList) {
+        srvList.mapNotNull { it.groupName?.takeIf { group -> group.isNotBlank() } }.distinct().sorted()
+    }
+    val distinctTags = remember(srvList) { HostTags.all(srvList) }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Direction A: a title line with the online count; the counts themselves live
-            // on the status filter chips below (no stat-strip banner).
-            val totalHosts = srvList.size
-            val onlineHosts = srvList.count { it.status == "online" }
-            // A host with auto refresh off is offline only when a check the user asked for found it so.
-            val offlineHosts = srvList.count { it.status == "offline" && (it.autoRefresh || viewModel.probedServerIds.containsKey(it.id)) }
+            // Direction A: a title line with the online count and the freshness count.
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(stringResource(R.string.servers), fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, fontFamily = OmniFonts.ui)
-                Text(stringResource(R.string.online_2, onlineHosts, totalHosts), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui)
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(stringResource(R.string.online_2, onlineHosts, totalHosts), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.ui)
+                    // The freshness count lives here, not in the search toolbar: crowded out
+                    // of the field's width, the placeholder wrapped to two lines there.
+                    UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true, intervalMs = viewModel.telemetryIntervalMs)
+                }
             }
 
-            // Search and Multi-Select action buttons
+            // Filter, sort and Multi-Select actions. Filtering lives behind the funnel
+            // (owner, 2026-12-12: hundreds of hosts need more than a search box and two
+            // chip rows); active filters show as removable chips under this toolbar.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
-                    value = viewModel.serverSearchText,
-                    onValueChange = { viewModel.serverSearchText = it },
-                    placeholder = { Text(stringResource(R.string.hostname_or_ip)) },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.search)) },
-                    trailingIcon = {
-                        if (viewModel.serverSearchText.isNotEmpty()) {
-                            IconButton(onClick = { viewModel.serverSearchText = "" }) {
-                                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear))
-                            }
+                Box {
+                    IconButton(
+                        onClick = { showServerFilter = true },
+                        modifier = Modifier.testTag("servers.filter"),
+                    ) {
+                        Icon(
+                            Icons.Filled.FilterList,
+                            contentDescription = stringResource(R.string.servers_filter_title),
+                            tint = if (viewModel.activeServerFilterCount > 0) MaterialTheme.colorScheme.primary else OmniTheme.status.muted,
+                        )
+                    }
+                    if (viewModel.activeServerFilterCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(16.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                viewModel.activeServerFilterCount.toString(),
+                                fontSize = 9.sp,
+                                lineHeight = 9.sp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
                         }
-                    },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    shape = RoundedCornerShape(8.dp),
-                    colors = omniTextFieldColors()
-                )
+                    }
+                }
                 Spacer(modifier = Modifier.width(8.dp))
-                // Compact auto-refresh countdown lives inline in the toolbar (no dedicated row).
-                UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true)
-                Spacer(modifier = Modifier.width(4.dp))
                 // One entry per order, with an arrow on the one in use; a second tap turns it round (owner, 2026-12-08).
                 SortMenu(
                     fields = hostSortFields(viewModel),
@@ -2239,37 +2483,47 @@ fun ServersMainView(viewModel: AppViewModel) {
                 )
             }
 
-            // Horizontal Filters: status chips with counts, then group chips.
-            val distinctGroups = remember(srvList) { listOf("All") + srvList.mapNotNull { it.groupName }.distinct() }
-            // "Other" is the residual the first two chips don't cover: connecting hosts and
-            // auto-refresh-off hosts that were never probed (they are not proven offline).
-            val otherHosts = totalHosts - onlineHosts - offlineHosts
-            val statusChips = listOf(
-                Triple("All", stringResource(R.string.term_sessions_all_hosts), totalHosts),
-                Triple("Online", stringResource(R.string.online_3), onlineHosts),
-                Triple("Offline", stringResource(R.string.offline), offlineHosts),
-                Triple("Other", stringResource(R.string.servers_chip_other), otherHosts),
-            )
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(statusChips) { (value, label, count) ->
-                    FilterChip(
-                        selected = viewModel.serversStatusChip == value,
-                        onClick = { viewModel.serversStatusChip = value },
-                        label = { Text("$label ($count)") },
-                    )
-                }
-                items(distinctGroups) { grp ->
-                    val selected = viewModel.selectedGroupChip == grp
-                    FilterChip(
-                        selected = selected,
-                        onClick = { viewModel.selectedGroupChip = grp },
-                        label = { Text(if (grp == "All") stringResource(R.string.all_groups) else grp) }
-                    )
+            // Active filters, removable here; the full controls live behind the funnel above.
+            if (viewModel.activeServerFilterCount > 0) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (viewModel.serverSearchText.isNotBlank()) {
+                        ActiveFilterChip(
+                            label = "“${viewModel.serverSearchText.trim()}”",
+                            tag = "servers.filter.active.search",
+                        ) { viewModel.serverSearchText = "" }
+                    }
+                    if (viewModel.serversStatusChip != "All") {
+                        ActiveFilterChip(
+                            label = when (viewModel.serversStatusChip) {
+                                "Online" -> stringResource(R.string.online_3)
+                                "Offline" -> stringResource(R.string.offline)
+                                else -> stringResource(R.string.servers_chip_other)
+                            },
+                            tag = "servers.filter.active.status",
+                        ) { viewModel.serversStatusChip = "All" }
+                    }
+                    viewModel.selectedGroupChips.forEach { group ->
+                        ActiveFilterChip(
+                            label = group,
+                            tag = "servers.filter.active.group.$group",
+                        ) { viewModel.selectedGroupChips = viewModel.selectedGroupChips - group }
+                    }
+                    viewModel.selectedTagChips.forEach { tag ->
+                        ActiveFilterChip(
+                            label = "#$tag",
+                            tag = "servers.filter.active.tag.$tag",
+                        ) { viewModel.selectedTagChips = viewModel.selectedTagChips - tag }
+                    }
+                    TextButton(
+                        onClick = { viewModel.clearServerFilters() },
+                        modifier = Modifier.testTag("servers.filter.clear_all"),
+                    ) { Text(stringResource(R.string.clear)) }
                 }
             }
 
@@ -2291,10 +2545,20 @@ fun ServersMainView(viewModel: AppViewModel) {
                         Text(text = stringResource(R.string.servers_selected, viewModel.selectedServerIdsForBulk.size), fontWeight = FontWeight.Medium)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { viewModel.selectAllServers() }) { Text(stringResource(R.string.select_all)) }
+                            TextButton(
+                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
+                                onClick = { viewModel.openBulkEditDialog() },
+                                modifier = Modifier.testTag("bulk.edit"),
+                            ) { Text(stringResource(R.string.bulk_edit_hosts)) }
+                            TextButton(
+                                enabled = viewModel.selectedServerIdsForBulk.isNotEmpty() && !viewModel.bulkTestRunning,
+                                onClick = { viewModel.testSelectedHosts() },
+                                modifier = Modifier.testTag("bulk.test"),
+                            ) { Text(stringResource(R.string.bulk_test_hosts)) }
                             Button(
                                 enabled = viewModel.selectedServerIdsForBulk.isNotEmpty(),
                                 onClick = {
-                                    bulkGroupName = viewModel.selectedGroupChip.takeUnless { it == "All" }.orEmpty()
+                                    bulkGroupName = viewModel.selectedGroupChips.singleOrNull().orEmpty()
                                     showBulkGroupDialog = true
                                 }
                             ) { Text(stringResource(R.string.group)) }
@@ -2326,21 +2590,18 @@ fun ServersMainView(viewModel: AppViewModel) {
             // Srv Cards Layout Feed. derivedStateOf caches the filter/sort across unrelated
             // recompositions; it recomputes when the list, search, group or sort inputs change,
             // or when the health/live snapshot reads inside the sort lambdas change.
-            val filteredList by remember(srvList, viewModel.serverSearchText, viewModel.selectedGroupChip, viewModel.serversStatusChip, viewModel.hostSort, viewModel.hostSortDirection) {
+            val filteredList by remember(srvList, viewModel.serverSearchText, viewModel.selectedGroupChips, viewModel.selectedTagChips, viewModel.serversTagsMatchAll, viewModel.serversStatusChip, viewModel.hostSort, viewModel.hostSortDirection) {
                 derivedStateOf {
                     sortHosts(
-                        srvList.filter {
-                            val matchesSearch = hostMatchesSearch(it, viewModel.serverSearchText)
-                            val matchesGroup = viewModel.selectedGroupChip == "All" || it.groupName == viewModel.selectedGroupChip
-                            val probedOffline = it.status == "offline" && (it.autoRefresh || viewModel.probedServerIds.containsKey(it.id))
-                            val matchesStatus = when (viewModel.serversStatusChip) {
-                                "Online" -> it.status == "online"
-                                "Offline" -> probedOffline
-                                "Other" -> it.status != "online" && !probedOffline
-                                else -> true
-                            }
-                            matchesSearch && matchesGroup && matchesStatus
-                        },
+                        filterHosts(
+                            srvList,
+                            searchText = viewModel.serverSearchText,
+                            groups = viewModel.selectedGroupChips,
+                            statusChip = viewModel.serversStatusChip,
+                            probedIds = viewModel.probedServerIds.keys,
+                            tags = viewModel.selectedTagChips,
+                            tagsAll = viewModel.serversTagsMatchAll,
+                        ),
                         viewModel.hostSort,
                         health = { viewModel.currentHealthScore(it) },
                         live = { viewModel.currentMetricsForServer(it.id) },
@@ -2408,7 +2669,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         .padding(horizontal = 12.dp)
                         .testTag("hosts.list"),
                     state = rememberTopAnchoredLazyListState(
-                        order = Triple(HostOrder(viewModel.hostSort, viewModel.hostSortDirection), viewModel.serverSearchText, viewModel.selectedGroupChip),
+                        order = Triple(HostOrder(viewModel.hostSort, viewModel.hostSortDirection), viewModel.serverSearchText, viewModel.selectedGroupChips),
                         keys = filteredList.map { it.id },
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2452,9 +2713,11 @@ fun ServersMainView(viewModel: AppViewModel) {
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                             if (viewModel.isMultiSelectMode) {
+                                                // Decorative: the card's combinedClickable toggles bulk selection.
                                                 Checkbox(
                                                     checked = viewModel.selectedServerIdsForBulk.contains(server.id),
-                                                    onCheckedChange = { viewModel.toggleBulkSelectServer(server.id) }
+                                                    onCheckedChange = null,
+                                                    modifier = Modifier.clearAndSetSemantics {},
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
                                             }
@@ -2474,18 +2737,57 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 },
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
+                                            // Name and address share their line (owner, 2026-12-12);
+                                            // latency, score and actions moved below it.
                                             Text(
                                                 text = server.name,
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontFamily = OmniFonts.ui,
                                                 fontSize = 16.sp,
                                                 color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 2,
+                                                maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "${HostDisplay.userAtHost(server)}:${server.port}",
+                                                fontSize = 13.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
                                             )
                                         }
+                                        IconButton(onClick = { selectedForActionSheet = server }, modifier = Modifier.testTag("server.actions.${server.id}")) {
+                                            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions))
+                                        }
+                                    }
 
+                                    // The group and tags, under the name/address line in a neutral
+                                    // colour so they no longer compete with the actions.
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TunnelRouteBadge(server.id)
+                                        server.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            OmniBadge(groupName, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        // The first few tags; search finds a host by any of them.
+                                        HostTags.parse(server.tags).take(HOST_CARD_TAGS).forEach { tag ->
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            OmniBadge("#$tag", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+
+                                    // Latency, health score and the quick actions, on their own
+                                    // line under the name/address instead of crowding the name.
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             val probed = viewModel.probedServerIds.containsKey(server.id)
                                             AutoRefreshMark(server.autoRefresh, Modifier.testTag("server.autoRefresh.${server.id}"))
@@ -2503,13 +2805,29 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
+                                            val healthScore = viewModel.currentHealthScore(server)
                                             Box(
-                                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).clickable { scoreDialogServer = server },
+                                                // One labelled button for assistive tech: the
+                                                // score as its label (the child's own description
+                                                // is cleared so it does not announce twice) and
+                                                // the details dialog as its click action.
+                                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                    .semantics(mergeDescendants = true) {
+                                                        role = Role.Button
+                                                        contentDescription = if (healthScore < 0) {
+                                                            "Health unavailable. Waiting for verified metrics."
+                                                        } else {
+                                                            "Health score: $healthScore out of 100"
+                                                        }
+                                                    }
+                                                    .clickable(role = Role.Button, onClickLabel = "Show health details") { scoreDialogServer = server },
                                                 contentAlignment = Alignment.Center,
                                             ) {
-                                                HealthScoreText(score = viewModel.currentHealthScore(server))
+                                                HealthScoreText(score = healthScore, modifier = Modifier.clearAndSetSemantics {})
                                             }
-                                            if (server.status == "online") {
+                                        }
+                                        if (server.status == "online") {
+                                            Row {
                                                 IconButton(onClick = {
                                                     viewModel.selectedServerId = server.id
                                                     viewModel.connectTerminal()
@@ -2527,36 +2845,6 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                     Icon(Icons.Filled.FolderOpen, contentDescription = stringResource(R.string.open_host_files))
                                                 }
                                             }
-                                            IconButton(onClick = { selectedForActionSheet = server }, modifier = Modifier.testTag("server.actions.${server.id}")) {
-                                                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions))
-                                            }
-                                        }
-                                    }
-
-                                    // Host line + the group tag, kept together below the name in a
-                                    // neutral colour so the tag no longer competes with the actions.
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "${HostDisplay.userAtHost(server)}:${server.port}",
-                                            fontSize = 14.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        TunnelRouteBadge(server.id, modifier = Modifier.padding(start = 8.dp))
-                                        server.groupName?.takeIf { it.isNotBlank() }?.let { groupName ->
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            OmniBadge(groupName, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        // The first few tags; search finds a host by any of them.
-                                        HostTags.parse(server.tags).take(HOST_CARD_TAGS).forEach { tag ->
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            OmniBadge("#$tag", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
 
@@ -2825,11 +3113,11 @@ fun ServersMainView(viewModel: AppViewModel) {
         }
 
         editingServer?.let { s ->
-            AddServerSheet(viewModel = viewModel, serverToEdit = s) { editingServer = null }
+            AddServerSheet(viewModel = viewModel, serverToEdit = s) { editingServerId = null }
         }
 
         duplicatingFrom?.let { s ->
-            AddServerSheet(viewModel = viewModel, serverToEdit = null, prefillFrom = s) { duplicatingFrom = null }
+            AddServerSheet(viewModel = viewModel, serverToEdit = null, prefillFrom = s) { duplicatingFromId = null }
         }
 
         historyFor?.let { srv -> MetricHistoryDialog(viewModel, srv, getServerColor(srv)) { historyFor = null } }
@@ -2846,7 +3134,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                         TextButton(
                             onClick = {
                                 selectedForActionSheet = null
-                                editingServer = srv
+                                editingServerId = srv.id
                             }
                         ) {
                             Icon(Icons.Filled.Edit, null)
@@ -2869,10 +3157,11 @@ fun ServersMainView(viewModel: AppViewModel) {
                         TextButton(
                             onClick = {
                                 selectedForActionSheet = null
-                                // Open a NEW-host draft pre-filled (incl. credentials) from this host.
-                                // Nothing is saved until the user confirms, so the copy is fully
-                                // independent and still passes the first-connect host-key trust gate.
-                                duplicatingFrom = srv
+                                // Open a NEW-host draft pre-filled (non-secret fields only; never
+                                // the source's passwords) from this host. Nothing is saved until
+                                // the user confirms, so the copy is fully independent and still
+                                // passes the first-connect host-key trust gate.
+                                duplicatingFromId = srv.id
                             }
                         ) {
                             Icon(Icons.Filled.ContentCopy, null)
@@ -3069,15 +3358,474 @@ fun ServersMainView(viewModel: AppViewModel) {
                 confirmButton = {
                     Button(
                         onClick = {
-                            viewModel.assignGroupToBulk(bulkGroupName)
-                            showBulkGroupDialog = false
-                            bulkGroupName = ""
+                            // Piecemeal N6: only close on a started assign. A refusal (another
+                            // bulk edit running) or an empty selection keeps this dialog open
+                            // and surfaces via the host-edit notice toast — never a silent no-op.
+                            if (viewModel.assignGroupToBulk(bulkGroupName)) {
+                                showBulkGroupDialog = false
+                                bulkGroupName = ""
+                            }
                         }
                     ) { Text(stringResource(R.string.apply)) }
                 },
                 dismissButton = {
                     TextButton(onClick = { showBulkGroupDialog = false }) { Text(stringResource(R.string.cancel)) }
                 }
+            )
+        }
+
+        // Bulk edit (owner, 2026-12-12): the editor's settings for a whole selection, except
+        // the per-host identity (name, address, port, username) and typed secrets. Every
+        // field starts at "don't change"; only what the user sets is applied.
+        if (viewModel.bulkEditDialogOpen) {
+            val bulkKeys by viewModel.keys.collectAsStateWithLifecycle()
+            val bulkProfiles by viewModel.profiles.collectAsStateWithLifecycle()
+            val bulkTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
+            var groupText by remember { mutableStateOf("") }
+            var tagsText by remember { mutableStateOf("") }
+            var colorTouched by remember { mutableStateOf(false) }
+            var colorChoice by remember { mutableStateOf("Default") }
+            var credentialProfileId by remember { mutableStateOf<Int?>(null) }
+            var credentialKeyAlias by remember { mutableStateOf<String?>(null) }
+            var tunnelTouched by remember { mutableStateOf(false) }
+            var tunnelChoice by remember { mutableStateOf<Int?>(null) }
+            var keepAliveChoice by remember { mutableStateOf<Int?>(null) }
+            var inFleetChoice by remember { mutableStateOf<Boolean?>(null) }
+            var autoRefreshChoice by remember { mutableStateOf<Boolean?>(null) }
+            var persistentChoice by remember { mutableStateOf<Boolean?>(null) }
+            var compressionChoice by remember { mutableStateOf<Boolean?>(null) }
+            var agentForwardingChoice by remember { mutableStateOf<Boolean?>(null) }
+            var notesText by remember { mutableStateOf("") }
+            val editDirty = groupText.isNotBlank() || tagsText.isNotBlank() || colorTouched ||
+                credentialProfileId != null || credentialKeyAlias != null || tunnelTouched ||
+                keepAliveChoice != null || inFleetChoice != null || autoRefreshChoice != null ||
+                persistentChoice != null || compressionChoice != null || agentForwardingChoice != null ||
+                notesText.isNotBlank()
+            AlertDialog(
+                onDismissRequest = {
+                    if (viewModel.bulkEditRunning) viewModel.cancelBulkEdit()
+                    viewModel.closeBulkEditDialog()
+                },
+                title = { Text(stringResource(R.string.bulk_edit_title)) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(stringResource(R.string.servers_selected, viewModel.selectedServerIdsForBulk.size))
+                        if (viewModel.bulkEditRunning) {
+                            // The dialog stays open while the edit applies: progress is visible
+                            // and Cancel (below) stops the run instead of abandoning it.
+                            val fraction = if (viewModel.bulkEditTotal > 0) {
+                                viewModel.bulkEditDone.toFloat() / viewModel.bulkEditTotal
+                            } else 0f
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                modifier = Modifier.fillMaxWidth().testTag("bulk.editProgress"),
+                            )
+                            Text(stringResource(R.string.bulk_edit_applying, viewModel.bulkEditDone, viewModel.bulkEditTotal))
+                        }
+                        viewModel.bulkEditRefusedMessage?.let { refused ->
+                            Text(refused, color = OmniTheme.status.error, fontSize = 12.sp)
+                        }
+                        OutlinedTextField(
+                            value = groupText,
+                            onValueChange = { groupText = it },
+                            label = { Text(stringResource(R.string.group_name)) },
+                            supportingText = { Text(stringResource(R.string.bulk_group_blank_help)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("bulk.group"),
+                        )
+                        OutlinedTextField(
+                            value = tagsText,
+                            onValueChange = { tagsText = it },
+                            label = { Text(stringResource(R.string.bulk_add_tags)) },
+                            supportingText = { Text(stringResource(R.string.bulk_add_tags_help)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("bulk.tags"),
+                        )
+                        Text(stringResource(R.string.accent_color), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !colorTouched,
+                                onClick = { colorTouched = false },
+                                label = { Text(stringResource(R.string.bulk_edit_dont_change)) },
+                                modifier = Modifier.testTag("bulk.color.keep"),
+                            )
+                            FilterChip(
+                                selected = colorTouched,
+                                onClick = { colorTouched = true },
+                                label = { Text(stringResource(R.string.bulk_edit_change)) },
+                                modifier = Modifier.testTag("bulk.color.change"),
+                            )
+                        }
+                        if (colorTouched) {
+                            HostColorPicker(selectedColor = colorChoice, onColorSelected = { colorChoice = it })
+                        }
+                        Text(stringResource(R.string.credentials), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .selectable(
+                                    selected = credentialProfileId == null && credentialKeyAlias == null,
+                                    role = Role.RadioButton,
+                                ) { credentialProfileId = null; credentialKeyAlias = null }
+                                .padding(vertical = 4.dp),
+                        ) {
+                            RadioButton(
+                                selected = credentialProfileId == null && credentialKeyAlias == null,
+                                onClick = null,
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.bulk_edit_dont_change))
+                        }
+                        if (bulkProfiles.isNotEmpty()) {
+                            Text(stringResource(R.string.select_credentials_profile))
+                            OverflowLazyColumn(modifier = Modifier.height(100.dp)) {
+                                items(bulkProfiles) { profile ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .selectable(
+                                                selected = credentialProfileId == profile.id,
+                                                role = Role.RadioButton,
+                                            ) { credentialProfileId = profile.id; credentialKeyAlias = null }
+                                            .padding(vertical = 4.dp),
+                                    ) {
+                                        RadioButton(
+                                            selected = credentialProfileId == profile.id,
+                                            onClick = null,
+                                            modifier = Modifier.clearAndSetSemantics {},
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Column {
+                                            Text(profile.profileName)
+                                            Text(stringResource(R.string.user, profile.username), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (bulkKeys.isNotEmpty()) {
+                            Text(stringResource(R.string.select_keypair_alias))
+                            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                bulkKeys.forEach { key ->
+                                    ElevatedFilterChip(
+                                        selected = credentialKeyAlias == key.alias,
+                                        onClick = { credentialKeyAlias = key.alias; credentialProfileId = null },
+                                        label = { Text(key.alias) },
+                                    )
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !tunnelTouched,
+                                onClick = { tunnelTouched = false },
+                                label = { Text(stringResource(R.string.bulk_edit_dont_change)) },
+                                modifier = Modifier.testTag("bulk.tunnel.keep"),
+                            )
+                            FilterChip(
+                                selected = tunnelTouched,
+                                onClick = { tunnelTouched = true },
+                                label = { Text(stringResource(R.string.bulk_edit_change)) },
+                                modifier = Modifier.testTag("bulk.tunnel.change"),
+                            )
+                        }
+                        if (tunnelTouched) {
+                            VpnTunnelPicker(
+                                tunnels = bulkTunnels,
+                                selected = tunnelChoice,
+                                onSelect = { tunnelChoice = it },
+                                tunnelHost = "",
+                                onTunnelHostChange = {},
+                                tagPrefix = "bulk",
+                                showTunnelHost = false,
+                            )
+                            Text(stringResource(R.string.bulk_tunnel_note), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(stringResource(R.string.keep_alive_interval))
+                        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FilterChip(
+                                selected = keepAliveChoice == null,
+                                onClick = { keepAliveChoice = null },
+                                label = { Text(stringResource(R.string.bulk_edit_dont_change)) },
+                            )
+                            listOf(10, 20, 30, 60, 120).forEach { seconds ->
+                                FilterChip(
+                                    selected = keepAliveChoice == seconds,
+                                    onClick = { keepAliveChoice = seconds },
+                                    label = { Text("${seconds}s") },
+                                )
+                            }
+                        }
+                        BulkTriStateRow(
+                            stringResource(R.string.server_in_fleet),
+                            stringResource(R.string.server_in_fleet_detail),
+                            inFleetChoice,
+                        ) { inFleetChoice = it }
+                        BulkTriStateRow(
+                            stringResource(R.string.server_auto_refresh),
+                            stringResource(R.string.server_auto_refresh_detail),
+                            autoRefreshChoice,
+                        ) { autoRefreshChoice = it }
+                        BulkTriStateRow(
+                            stringResource(R.string.persistent_session_tmux),
+                            stringResource(R.string.runs_shells_inside_tmux_so_a),
+                            persistentChoice,
+                        ) { persistentChoice = it }
+                        BulkTriStateRow(
+                            stringResource(R.string.use_ssh_payload_compression),
+                            null,
+                            compressionChoice,
+                        ) { compressionChoice = it }
+                        BulkTriStateRow(
+                            stringResource(R.string.forward_ssh_agent_ssh_a),
+                            stringResource(R.string.lets_onward_ssh_hops_from_this),
+                            agentForwardingChoice,
+                        ) { agentForwardingChoice = it }
+                        OutlinedTextField(
+                            value = notesText,
+                            onValueChange = { notesText = it },
+                            label = { Text(stringResource(R.string.server_notes)) },
+                            supportingText = { Text(stringResource(R.string.bulk_notes_blank_help)) },
+                            modifier = Modifier.fillMaxWidth().testTag("bulk.notes"),
+                            minLines = 2,
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = editDirty && viewModel.selectedServerIdsForBulk.isNotEmpty() && !viewModel.bulkEditRunning,
+                        onClick = {
+                            viewModel.applyBulkEditToSelected(
+                                BulkHostEdit(
+                                    groupName = groupText.takeIf { it.isNotBlank() },
+                                    serverColor = if (colorTouched) colorChoice else null,
+                                    addTags = tagsText,
+                                    credentialProfileId = credentialProfileId,
+                                    credentialKeyAlias = credentialKeyAlias,
+                                    tunnelTouched = tunnelTouched,
+                                    tunnelId = tunnelChoice,
+                                    keepAlive = keepAliveChoice,
+                                    notes = notesText.takeIf { it.isNotBlank() },
+                                    inFleet = inFleetChoice,
+                                    autoRefresh = autoRefreshChoice,
+                                    persistentSession = persistentChoice,
+                                    compression = compressionChoice,
+                                    agentForwarding = agentForwardingChoice,
+                                ),
+                                onFinished = { viewModel.closeBulkEditDialog() },
+                            )
+                            // The dialog stays open with progress while the run applies; it
+                            // closes from onFinished (all saved or some skipped — the skipped
+                            // report dialog follows), or from Cancel below.
+                        },
+                        modifier = Modifier.testTag("bulk.apply"),
+                    ) { Text(stringResource(R.string.bulk_edit_apply, viewModel.selectedServerIdsForBulk.size)) }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            if (viewModel.bulkEditRunning) viewModel.cancelBulkEdit()
+                            viewModel.closeBulkEditDialog()
+                        },
+                    ) { Text(stringResource(R.string.cancel)) }
+                },
+            )
+        }
+
+        val bulkEditSkipped = viewModel.bulkEditSkippedNames
+        if (bulkEditSkipped.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = { viewModel.bulkEditSkippedNames = emptyList() },
+                title = { Text(stringResource(R.string.bulk_edit_skipped_title)) },
+                text = { Text(stringResource(R.string.bulk_edit_skipped_body, bulkEditSkipped.joinToString(", "))) },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.bulkEditSkippedNames = emptyList() }) {
+                        Text(stringResource(R.string.ok))
+                    }
+                },
+            )
+        }
+
+        if (viewModel.bulkTestRunning || viewModel.bulkTestResults.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissBulkTestResults() },
+                title = { Text(stringResource(R.string.bulk_test_title)) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        viewModel.bulkTestResults.forEach { result ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (result.error == null) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = OmniTheme.status.ok,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = null,
+                                        tint = OmniTheme.status.error,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(result.serverName)
+                                    if (result.error != null) {
+                                        Text(result.error, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                        if (viewModel.bulkTestRunning) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    stringResource(
+                                        R.string.bulk_test_testing,
+                                        viewModel.bulkTestResults.size,
+                                        viewModel.bulkTestTotal,
+                                    ),
+                                )
+                            }
+                        }
+                        Text(
+                            stringResource(R.string.bulk_test_trust_note),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.dismissBulkTestResults() }) {
+                        Text(stringResource(R.string.close))
+                    }
+                },
+            )
+        }
+
+        if (showServerFilter) {
+            AlertDialog(
+                onDismissRequest = { showServerFilter = false },
+                title = { Text(stringResource(R.string.servers_filter_title)) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = viewModel.serverSearchText,
+                            onValueChange = { viewModel.serverSearchText = it },
+                            // Search covers name, address, group and tags (hostMatchesSearch).
+                            placeholder = { Text(stringResource(R.string.servers_search_placeholder)) },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.search)) },
+                            trailingIcon = {
+                                if (viewModel.serverSearchText.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.serverSearchText = "" }) {
+                                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("servers.filter.search"),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = omniTextFieldColors(),
+                        )
+                        Text(stringResource(R.string.servers_filter_status), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            statusChips.forEach { (value, label, count) ->
+                                FilterChip(
+                                    selected = viewModel.serversStatusChip == value,
+                                    onClick = { viewModel.serversStatusChip = value },
+                                    label = { Text("$label ($count)") },
+                                    modifier = Modifier.testTag("servers.filter.status.$value"),
+                                )
+                            }
+                        }
+                        if (distinctGroups.isNotEmpty()) {
+                            Text(stringResource(R.string.groups), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                distinctGroups.forEach { group ->
+                                    val picked = group in viewModel.selectedGroupChips
+                                    ElevatedFilterChip(
+                                        selected = picked,
+                                        onClick = {
+                                            viewModel.selectedGroupChips = if (picked) {
+                                                viewModel.selectedGroupChips - group
+                                            } else {
+                                                viewModel.selectedGroupChips + group
+                                            }
+                                        },
+                                        label = { Text("$group (${srvList.count { it.groupName == group }})") },
+                                        modifier = Modifier.testTag("servers.filter.group.$group"),
+                                    )
+                                }
+                            }
+                        }
+                        Text(stringResource(R.string.tags), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        if (distinctTags.isEmpty()) {
+                            Text(stringResource(R.string.broadcast_no_tags), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                distinctTags.forEach { tag ->
+                                    val picked = viewModel.selectedTagChips.any { it.equals(tag, ignoreCase = true) }
+                                    ElevatedFilterChip(
+                                        selected = picked,
+                                        onClick = {
+                                            viewModel.selectedTagChips = if (picked) {
+                                                viewModel.selectedTagChips.filterNot { it.equals(tag, ignoreCase = true) }.toSet()
+                                            } else {
+                                                viewModel.selectedTagChips + tag
+                                            }
+                                        },
+                                        label = { Text("$tag (${srvList.count { HostTags.has(it, tag) }})") },
+                                        modifier = Modifier.testTag("servers.filter.tag.$tag"),
+                                    )
+                                }
+                            }
+                            if (viewModel.selectedTagChips.size > 1) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(stringResource(R.string.broadcast_tags_match), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    FilterChip(
+                                        selected = !viewModel.serversTagsMatchAll,
+                                        onClick = { viewModel.serversTagsMatchAll = false },
+                                        label = { Text(stringResource(R.string.broadcast_tags_any)) },
+                                        modifier = Modifier.testTag("servers.filter.tags.any"),
+                                    )
+                                    FilterChip(
+                                        selected = viewModel.serversTagsMatchAll,
+                                        onClick = { viewModel.serversTagsMatchAll = true },
+                                        label = { Text(stringResource(R.string.broadcast_tags_all)) },
+                                        modifier = Modifier.testTag("servers.filter.tags.all"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showServerFilter = false }) { Text(stringResource(R.string.done)) }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { viewModel.clearServerFilters() },
+                        modifier = Modifier.testTag("servers.filter.clear_all.dialog"),
+                    ) { Text(stringResource(R.string.clear)) }
+                },
             )
         }
     }
@@ -3113,6 +3861,7 @@ private fun StoredSecretField(
     forgetStored: Boolean,
     onForgetStoredChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    storedUnreadable: Boolean = false,
 ) {
     Column(modifier) {
         OmniPasswordField(
@@ -3121,7 +3870,17 @@ private fun StoredSecretField(
             label = label,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (hasStored && value.isEmpty()) {
+        if (storedUnreadable && value.isEmpty()) {
+            // The stored secret exists but this phone can no longer decrypt it: it reads blank
+            // like "no password saved", so say plainly that blank does NOT keep a usable saved
+            // password here — typing one again is the way back.
+            Text(
+                stringResource(R.string.stored_password_unreadable_retype),
+                fontSize = 11.sp,
+                color = OmniTheme.status.error,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        } else if (hasStored && value.isEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (forgetStored) stringResource(R.string.saved_password_will_be_removed_when)
@@ -3144,11 +3903,13 @@ private fun StoredSecretField(
 fun AddServerSheet(
     viewModel: AppViewModel,
     serverToEdit: ServerEntity?,
-    // When set (and serverToEdit is null), this is a DUPLICATE: the form pre-fills from [prefillFrom]
-    // — including credentials — but the sheet stays in add-mode. Nothing is written until the user
-    // saves, the save goes through addServer() as a brand-new independent host, and the first-connect
-    // host-key trust gate is enforced (testedOkSignature starts null) exactly like any new host. This
-    // guarantees the copy shares no live state with its source.
+    // When set (and serverToEdit is null), this is a DUPLICATE: the form pre-fills the non-secret
+    // fields from [prefillFrom] — the source's passwords are deliberately NOT loaded (they must be
+    // retyped, so the reveal toggle can never expose a stored secret) — but the sheet stays in
+    // add-mode. Nothing is written until the user saves, the save goes through addServer() as a
+    // brand-new independent host, and the first-connect host-key trust gate is enforced
+    // (testedOkSignature starts null) exactly like any new host. This guarantees the copy shares
+    // no live state with its source.
     prefillFrom: ServerEntity? = null,
     // Address-only seed from a LAN scan result. Unlike [prefillFrom] this is NOT a host to copy —
     // it carries no credentials and no saved row, so the sheet stays an ordinary add form and every
@@ -3165,8 +3926,11 @@ fun AddServerSheet(
     val src = serverToEdit ?: prefillFrom
     val isDuplicate = serverToEdit == null && prefillFrom != null
 
-    // Form parameter captures
-    var name by remember {
+    // Form parameter captures. Non-secret fields are rememberSaveable, so a rotation or process
+    // death keeps the form instead of silently discarding it. Passwords below stay plain
+    // remember on purpose: saved instance state is persisted to disk, so a secret must never be
+    // put in it (the same reason testedOkSignature, which contains the secrets, is not saveable).
+    var name by rememberSaveable {
         mutableStateOf(
             when {
                 isDuplicate -> "${src?.name} copy"
@@ -3175,16 +3939,14 @@ fun AddServerSheet(
             },
         )
     }
-    // Non-secret fields only: host/port/username/tab survive process death and rotation.
-    // Passwords, keys and PINs below stay plain remember on purpose.
-    var host by remember { mutableStateOf(src?.host ?: prefillAddress?.host ?: "") }
-    var port by remember { mutableStateOf((src?.port ?: prefillAddress?.port ?: 22).toString()) }
-    var user by remember { mutableStateOf(src?.username ?: prefillAddress?.username ?: "") }
-    var group by remember { mutableStateOf(src?.groupName ?: "Default") }
-    var tags by remember { mutableStateOf(src?.tags.orEmpty()) }
-    var inFleet by remember { mutableStateOf(src?.inFleet ?: true) }
-    var autoRefresh by remember { mutableStateOf(src?.autoRefresh ?: true) }
-    var serverColor by remember { mutableStateOf(OmniColors.hostColorName(src?.serverColor ?: "Default")) }
+    var host by rememberSaveable { mutableStateOf(src?.host ?: prefillAddress?.host ?: "") }
+    var port by rememberSaveable { mutableStateOf((src?.port ?: prefillAddress?.port ?: 22).toString()) }
+    var user by rememberSaveable { mutableStateOf(src?.username ?: prefillAddress?.username ?: "") }
+    var group by rememberSaveable { mutableStateOf(src?.groupName ?: "Default") }
+    var tags by rememberSaveable { mutableStateOf(src?.tags.orEmpty()) }
+    var inFleet by rememberSaveable { mutableStateOf(src?.inFleet ?: true) }
+    var autoRefresh by rememberSaveable { mutableStateOf(src?.autoRefresh ?: true) }
+    var serverColor by rememberSaveable { mutableStateOf(OmniColors.hostColorName(src?.serverColor ?: "Default")) }
 
     // Existing group labels (so a typo can't silently fork a new label).
     val allServers by viewModel.servers.collectAsStateWithLifecycle()
@@ -3192,43 +3954,52 @@ fun AddServerSheet(
         (listOf("Default") + allServers.mapNotNull { it.groupName }).distinct()
     }
     val existingTags = remember(allServers) { HostTags.all(allServers) }
+    // Saved hosts offered as a jump/proxy host, never the host being edited (it cannot jump to itself).
+    val proxyHostCandidates = remember(allServers, serverToEdit?.id) {
+        allServers.filter { it.id != serverToEdit?.id }
+    }
 
     // Auth vars
-    var authType by remember { mutableStateOf(src?.authType ?: "password") } // password, key, profile
-    // Stored secrets are never loaded back into the form for an EDIT: an empty field means "keep the
-    // saved value" (or "remove it" when the matching forget* flag is set), keeping saved passwords out
-    // of the UI. For a DUPLICATE there is no saved row to fall back to, so the source's secrets ARE
-    // seeded here — that's the whole point of "reuse credentials" — and travel through addServer().
-    var password by remember { mutableStateOf(if (isDuplicate) prefillFrom.authPassword ?: "" else "") }
-    var forgetPassword by remember { mutableStateOf(false) }
-    var selectedKey by remember { mutableStateOf(src?.authKeyAlias ?: "") }
-    var selectedProfileId by remember { mutableStateOf<Int?>(src?.authProfileId) }
-    var saveProfile by remember { mutableStateOf(false) }
+    var authType by rememberSaveable { mutableStateOf(src?.authType ?: "password") } // password, key, profile
+    // Stored secrets are never loaded back into the form: an empty field on an EDIT means "keep the
+    // saved value" (or "remove it" when the matching forget* flag is set), keeping saved passwords
+    // out of the UI, and effectivePassword() falls back only to serverToEdit. A DUPLICATE therefore
+    // starts with blank secret fields (there is no row to fall back to) and the source's passwords
+    // are never loaded here, so its reveal toggle cannot expose them; the user retypes what the
+    // copy needs. Secrets stay plain remember: never saveable (see above).
+    var password by remember { mutableStateOf("") }
+    var forgetPassword by rememberSaveable { mutableStateOf(false) }
+    var selectedKey by rememberSaveable { mutableStateOf(src?.authKeyAlias ?: "") }
+    var selectedProfileId by rememberSaveable { mutableStateOf<Int?>(src?.authProfileId) }
+    var saveProfile by rememberSaveable { mutableStateOf(false) }
     val hasStoredPassword = !serverToEdit?.authPassword.isNullOrEmpty()
+    val storedPasswordUnreadable = serverToEdit?.authPasswordUnreadable == true
 
     // Advanced vars
-    var notes by remember { mutableStateOf(src?.notes ?: "") }
-    var keepAlive by remember { mutableStateOf(src?.keepAlive?.toString() ?: "30") }
-    var compression by remember { mutableStateOf(src?.sshCompression ?: false) }
-    var persistentSession by remember { mutableStateOf(src?.persistentSession ?: false) }
-    var agentForwarding by remember { mutableStateOf(src?.agentForwarding ?: false) }
-    var sudoPassword by remember { mutableStateOf(if (isDuplicate) prefillFrom.sudoPassword else "") }
-    var forgetSudoPassword by remember { mutableStateOf(false) }
+    var notes by rememberSaveable { mutableStateOf(src?.notes ?: "") }
+    var keepAlive by rememberSaveable { mutableStateOf(src?.keepAlive?.toString() ?: "30") }
+    var compression by rememberSaveable { mutableStateOf(src?.sshCompression ?: false) }
+    var persistentSession by rememberSaveable { mutableStateOf(src?.persistentSession ?: false) }
+    var agentForwarding by rememberSaveable { mutableStateOf(src?.agentForwarding ?: false) }
+    var sudoPassword by remember { mutableStateOf("") }
+    var forgetSudoPassword by rememberSaveable { mutableStateOf(false) }
     val hasStoredSudoPassword = !serverToEdit?.sudoPassword.isNullOrEmpty()
-    var proxyType by remember { mutableStateOf(src?.proxyType ?: "none") }
-    var proxyHost by remember { mutableStateOf(src?.proxyHost ?: "") }
-    var proxyPort by remember { mutableStateOf(src?.proxyPort?.takeIf { it > 0 }?.toString() ?: "") }
-    var proxyUser by remember { mutableStateOf(src?.proxyUser ?: "") }
-    var proxyPassword by remember { mutableStateOf(if (isDuplicate) prefillFrom.proxyPassword else "") }
-    var forgetProxyPassword by remember { mutableStateOf(false) }
+    var proxyType by rememberSaveable { mutableStateOf(src?.proxyType ?: "none") }
+    var proxyHost by rememberSaveable { mutableStateOf(src?.proxyHost ?: "") }
+    var proxyPort by rememberSaveable { mutableStateOf(src?.proxyPort?.takeIf { it > 0 }?.toString() ?: "") }
+    var proxyUser by rememberSaveable { mutableStateOf(src?.proxyUser ?: "") }
+    var proxyPassword by remember { mutableStateOf("") }
+    var forgetProxyPassword by rememberSaveable { mutableStateOf(false) }
     val hasStoredProxyPassword = !serverToEdit?.proxyPassword.isNullOrEmpty()
-    var proxyKeyAlias by remember { mutableStateOf(src?.proxyKeyAlias ?: "") }
+    var proxyKeyAlias by rememberSaveable { mutableStateOf(src?.proxyKeyAlias ?: "") }
+    var showSavedProxyHostPicker by remember { mutableStateOf(false) }
+    var proxyHostPickedId by remember { mutableStateOf<Int?>(null) }
     var showGenerateKeyForHost by remember { mutableStateOf(false) }
     var showGenerateJumpKey by remember { mutableStateOf(false) }
     var showCreateProfileForHost by remember { mutableStateOf(false) }
     var generatedForHost by remember { mutableStateOf<GeneratedKey?>(null) }
-    var tunnelId by remember { mutableStateOf(src?.tunnelId) }
-    var tunnelHost by remember { mutableStateOf(src?.tunnelHost ?: "") }
+    var tunnelId by rememberSaveable { mutableStateOf(src?.tunnelId) }
+    var tunnelHost by rememberSaveable { mutableStateOf(src?.tunnelHost ?: "") }
 
     var errorText by remember { mutableStateOf<String?>(null) }
     var savingServer by remember { mutableStateOf(false) }
@@ -3279,13 +4050,14 @@ fun AddServerSheet(
         selectedProfileId?.toString() ?: "", proxyType, proxyHost.trim(), proxyPort, proxyUser,
         effectiveProxyPassword(), proxyKeyAlias, tunnelId?.toString() ?: "", tunnelHost.trim(),
     ).joinToString("\u0000")
+    // Plain remember, never saveable: the signature contains the effective passwords.
     var testedOkSignature by remember {
         mutableStateOf(if (serverToEdit != null) connectionSignature() else null)
     }
 
     // Every problem in the draft, by tab: Save, Next and the tabs run this one check. A tab's problems
     // show once the user has left it, and every tab's once Save was pressed.
-    val problems = hostDraftProblems(name, host, port, user, authType, selectedProfileId, selectedKey, proxyType, proxyPort)
+    val problems = hostDraftProblems(name, host, port, user, authType, selectedProfileId, selectedKey, proxyType, proxyHost, proxyPort)
     var checkedTabs by remember { mutableStateOf(emptySet<Int>()) }
     // Why Test could not run; it goes once the problem is fixed.
     var testRefusal by remember { mutableStateOf<String?>(null) }
@@ -3358,7 +4130,9 @@ fun AddServerSheet(
                     tags = HostTags.format(HostTags.parse(tags)),
                     serverColor = serverColor,
                     authType = authType,
-                    authPassword = effectivePassword(),
+                    // Only password sign-in stores the host's own password: switching to a
+                    // key or a profile clears whatever was typed or saved under password.
+                    authPassword = if (authType == "password") effectivePassword() else null,
                     authKeyAlias = selectedKey,
                     authProfileId = selectedProfileId,
                     notes = notes,
@@ -3403,7 +4177,7 @@ fun AddServerSheet(
                 persistentSession = persistentSession,
                 agentForwarding = agentForwarding,
                 proxy = "",
-                password = password,
+                password = if (authType == "password") password else null,
                 keyAlias = selectedKey,
                 profileId = selectedProfileId,
                 createProfile = saveProfile,
@@ -3433,8 +4207,12 @@ fun AddServerSheet(
 
     // After the connection check (passed, or deliberately skipped): warn about a reused address, then save.
     fun saveAfterVerification() {
+        // Warn only about the same address on the same port: another host sharing the address
+        // on a different port is a different endpoint, not a duplicate. (The identity-exact
+        // collision is still refused outright in trySave/saveUniqueServer.)
         val duplicate = allServers.firstOrNull {
-            it.id != (serverToEdit?.id ?: 0) && it.host.equals(host.trim(), ignoreCase = true)
+            it.id != (serverToEdit?.id ?: 0) && it.host.equals(host.trim(), ignoreCase = true) &&
+                it.port == port.trim().toIntOrNull()
         }
         if (serverToEdit == null && duplicate != null) confirmDuplicateHost = duplicate else saveServerDraft()
     }
@@ -3445,6 +4223,33 @@ fun AddServerSheet(
         problems.firstOrNull()?.let { problem ->
             errorText = null
             activeTab = problem.tab.ordinal
+            return
+        }
+        // The selected key/profile may have been deleted since this form (or the saved host)
+        // picked it: refuse the save naming it, on the Credentials tab. The ViewModel repeats
+        // this check against the database, so a deletion racing this form cannot slip through.
+        missingCredentialMessage(
+            authType, selectedKey, selectedProfileId, savedKeys, savedProfiles,
+            proxyKeyAlias.takeIf { it.isNotBlank() && proxyType == "ssh" },
+        )?.let { message ->
+            errorText = message
+            activeTab = HostEditorTab.Credentials.ordinal
+            return
+        }
+        // Duplicate name, caught here with the message inline in the form instead of only
+        // after the save attempt (the transaction in saveUniqueServer still enforces it).
+        val nameClash = allServers.firstOrNull {
+            it.id != (serverToEdit?.id ?: 0) && it.name.trim().equals(name.trim(), ignoreCase = true)
+        }
+        if (nameClash != null) {
+            errorText = "A host named \"${nameClash.name}\" already exists. Choose another name."
+            return
+        }
+        // Tags past the limits would be silently dropped at save; warn here instead.
+        if (com.jetsetslow.omniterm.data.HostTags.wouldTruncate(tags)) {
+            errorText = "Tags are limited to ${com.jetsetslow.omniterm.data.HostTags.MAX_TAGS} per host, " +
+                "each up to ${com.jetsetslow.omniterm.data.HostTags.MAX_LENGTH} characters. " +
+                "Shorten or remove tags so none are silently dropped."
             return
         }
         val candidate = ServerEntity(
@@ -3627,11 +4432,15 @@ fun AddServerSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable { authType = type }
+                                        .selectable(selected = authType == type, role = Role.RadioButton) { authType = type }
                                         .padding(end = 8.dp)
                                         .testTag("addHost.auth.$type"),
                                 ) {
-                                    RadioButton(selected = authType == type, onClick = { authType = type })
+                                    RadioButton(
+                                        selected = authType == type,
+                                        onClick = null,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
                                     Text(stringResource(label))
                                 }
                             }
@@ -3646,6 +4455,7 @@ fun AddServerSheet(
                                 forgetStored = forgetPassword,
                                 onForgetStoredChange = { forgetPassword = it },
                                 modifier = Modifier.fillMaxWidth(),
+                                storedUnreadable = storedPasswordUnreadable,
                             )
                             CheckboxRow(
                                 saveProfile, { saveProfile = it }, stringResource(R.string.save_securely_to_credential_store),
@@ -3690,9 +4500,15 @@ fun AddServerSheet(
                                     items(savedProfiles) { profile ->
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.fillMaxWidth().clickable { selectedProfileId = profile.id }.padding(vertical = 4.dp)
+                                            modifier = Modifier.fillMaxWidth()
+                                                .selectable(selected = selectedProfileId == profile.id, role = Role.RadioButton) { selectedProfileId = profile.id }
+                                                .padding(vertical = 4.dp)
                                         ) {
-                                            RadioButton(selected = selectedProfileId == profile.id, onClick = null)
+                                            RadioButton(
+                                                selected = selectedProfileId == profile.id,
+                                                onClick = null,
+                                                modifier = Modifier.clearAndSetSemantics {},
+                                            )
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Column {
                                                 Text(profile.profileName)
@@ -3700,6 +4516,13 @@ fun AddServerSheet(
                                             }
                                         }
                                     }
+                                }
+                                if (savedProfiles.firstOrNull { it.id == selectedProfileId }?.passwordUnreadable == true) {
+                                    Text(
+                                        stringResource(R.string.stored_password_unreadable_retype),
+                                        color = OmniTheme.status.error,
+                                        fontSize = 11.sp,
+                                    )
                                 }
                             }
                         }
@@ -3763,6 +4586,12 @@ fun AddServerSheet(
                             }
                         }
                         if (proxyType != "none") {
+                            if (proxyHostCandidates.isNotEmpty()) {
+                                TextButton(onClick = { showSavedProxyHostPicker = true }, modifier = Modifier.testTag("serverForm.proxyHost.pick")) {
+                                    Text(stringResource(R.string.use_a_saved_host), fontSize = 12.sp)
+                                }
+                                Spacer(Modifier.height(4.dp))
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(value = proxyHost, onValueChange = { proxyHost = it }, label = { Text(stringResource(R.string.proxy_host)) }, modifier = Modifier.weight(2f), singleLine = true)
                                 OutlinedTextField(
@@ -3816,6 +4645,38 @@ fun AddServerSheet(
             }
         },
     )
+
+    if (showSavedProxyHostPicker) {
+        HostPickerDialog(
+            title = stringResource(R.string.use_a_saved_host),
+            servers = proxyHostCandidates,
+            selectedIds = proxyHostPickedId?.let { setOf(it) } ?: emptySet(),
+            onToggle = { id ->
+                proxyHostCandidates.find { it.id == id }?.let { candidate ->
+                    proxyHostPickedId = id
+                    // Resolve through the candidate's credential profile: a profile-auth jump
+                    // contributed a blank user and no key before. A password profile sets the
+                    // user only; its password is never copied into a form field.
+                    val fields = jumpHostFields(candidate, savedProfiles)
+                    proxyHost = fields.host
+                    proxyPort = fields.port.toString()
+                    proxyUser = fields.username
+                    proxyKeyAlias = fields.keyAlias
+                    // Also forget any previously saved proxy password, so an edit does not keep
+                    // it for a different jump host.
+                    proxyPassword = ""
+                    forgetProxyPassword = true
+                }
+                showSavedProxyHostPicker = false
+            },
+            singleSelect = true,
+            allHostsOption = false,
+            isSelectable = { true },
+            onSelectAll = null,
+            onClear = null,
+            onDismiss = { showSavedProxyHostPicker = false },
+        )
+    }
 
     if (showGenerateKeyForHost || showGenerateJumpKey) {
         GenerateKeyDialog(
@@ -3963,6 +4824,54 @@ private fun AutoRefreshOffLine(viewModel: AppViewModel, server: ServerEntity) {
 }
 
 /** The Hosts list's sort fields ([SortMenu]): each order's own way is the one it always had. */
+/** One active Servers filter, shown under the toolbar so it can be seen and taken off. */
+@Composable
+internal fun ActiveFilterChip(label: String, tag: String, onRemove: () -> Unit) {
+    FilterChip(
+        selected = true,
+        onClick = onRemove,
+        label = { Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        trailingIcon = {
+            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.clear), modifier = Modifier.size(14.dp))
+        },
+        modifier = Modifier.testTag(tag),
+    )
+}
+
+/**
+ * One switch in the bulk-edit dialog: a tick applies on, a cross off, and the dash (the start)
+ * changes nothing. Tapping cycles dash → on → off → dash, back to changing nothing.
+ */
+@Composable
+internal fun BulkTriStateRow(label: String, detail: String?, value: Boolean?, onChange: (Boolean?) -> Unit) {
+    // One merged control: the row carries the tri-state semantics and the label merges into
+    // it, so TalkBack reads label and state as one stop. A plain semantics(mergeDescendants)
+    // on the row cannot do this alone — a parent cannot merge a merging (toggleable) child —
+    // so the drawn checkbox's own semantics are cleared, as in CheckboxRow's pattern.
+    val state = when (value) {
+        null -> ToggleableState.Indeterminate
+        true -> ToggleableState.On
+        false -> ToggleableState.Off
+    }
+    val cycle = { onChange(when (value) { null -> true; true -> false; false -> null }) }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.triStateToggleable(state = state, role = Role.Checkbox, onClick = cycle),
+    ) {
+        TriStateCheckbox(
+            state = state,
+            onClick = cycle,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+        Column {
+            Text(label)
+            if (detail != null) {
+                Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
 internal fun hostSortFields(viewModel: AppViewModel) = SortFields(
     fields = HostSort.entries,
     choice = SortChoice(viewModel.hostSort, viewModel.hostSortDirection),

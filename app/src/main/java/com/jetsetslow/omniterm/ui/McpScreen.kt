@@ -7,10 +7,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -25,6 +25,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -77,6 +80,21 @@ fun McpToolView(viewModel: AppViewModel) {
                         fontSize = 13.sp,
                         modifier = Modifier.testTag("mcp.token.state"),
                     )
+                    if (config.tokenHash != null) {
+                        // The scope is editable below at any time (hosts, any-command); say
+                        // what it currently is here, where the token itself is.
+                        Text(
+                            pluralStringResource(
+                                R.plurals.mcp_token_scope,
+                                config.hostIds.size,
+                                config.hostIds.size,
+                                stringResource(if (config.anyCommand) R.string.mcp_token_scope_any else R.string.mcp_token_scope_saved),
+                            ),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("mcp.token.scope"),
+                        )
+                    }
                     Row {
                         TextButton(onClick = { makingToken = true }, modifier = Modifier.testTag("mcp.token.make")) {
                             Text(stringResource(if (config.tokenHash != null) R.string.mcp_token_replace else R.string.mcp_token_make))
@@ -92,20 +110,19 @@ fun McpToolView(viewModel: AppViewModel) {
 
             SettingsCardHeader(stringResource(R.string.mcp_hosts_header), stringResource(R.string.mcp_hosts_help), OmniTheme.status.info)
             OmniCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                Column(modifier = Modifier.padding(16.dp)) {
                     if (servers.isEmpty()) {
-                        Text(stringResource(R.string.mcp_no_hosts_saved), fontSize = 13.sp, modifier = Modifier.padding(16.dp))
-                    }
-                    servers.forEach { srv ->
-                        val shared = srv.id in config.hostIds
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                            Checkbox(
-                                checked = shared,
-                                onCheckedChange = { on -> viewModel.saveMcpHosts(if (on) config.hostIds + srv.id else config.hostIds - srv.id) },
-                                modifier = Modifier.testTag("mcp.host.${srv.id}"),
-                            )
-                            Text(srv.name, fontSize = 13.sp)
-                        }
+                        Text(stringResource(R.string.mcp_no_hosts_saved), fontSize = 13.sp)
+                    } else {
+                        HostPickerField(
+                            label = stringResource(R.string.mcp_hosts_header),
+                            servers = servers,
+                            selectedIds = config.hostIds,
+                            onToggle = { id ->
+                                viewModel.saveMcpHosts(if (id in config.hostIds) config.hostIds - id else config.hostIds + id)
+                            },
+                            modifier = Modifier.testTag("mcp.hosts"),
+                        )
                     }
                 }
             }
@@ -234,8 +251,16 @@ private fun mcpStatusText(state: com.jetsetslow.omniterm.mcp.McpServerState): St
 
 @Composable
 private fun ReachRow(label: String, selected: Boolean, tag: String, onPick: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        RadioButton(selected = selected, onClick = onPick, modifier = Modifier.testTag(tag))
+    // The whole row is the radio choice (the label was a dead stop before); the inner
+    // button is decorative only, and the test tag moved up to the row it now names.
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton) { onPick() }
+            .testTag(tag)
+            .padding(horizontal = 8.dp),
+    ) {
+        RadioButton(selected = selected, onClick = null, modifier = Modifier.clearAndSetSemantics {})
         Text(label, fontSize = 13.sp)
     }
 }
@@ -253,6 +278,7 @@ private fun PortField(label: String, port: Int, tag: String, modifier: Modifier,
         },
         label = { Text(label) },
         isError = !valid,
+        supportingText = if (valid) null else ({ Text(stringResource(R.string.mcp_port_range)) }),
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = modifier.testTag(tag),
@@ -294,6 +320,10 @@ fun McpApprovalDialog(viewModel: AppViewModel) {
                 if (pending.size > 1) {
                     Text(stringResource(R.string.mcp_approval_more, pending.size - 1), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                // Back is deliberately dead here (onDismissRequest above): an approval must be
+                // answered, not shrugged away. Say so where the eye lands, so the dead back
+                // gesture reads as "use Deny" instead of a broken dialog.
+                Text(stringResource(R.string.mcp_approval_use_deny), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = {

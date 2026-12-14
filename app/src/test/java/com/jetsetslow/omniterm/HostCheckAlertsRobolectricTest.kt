@@ -1,6 +1,8 @@
 package com.jetsetslow.omniterm
 
+import android.Manifest
 import android.app.Application
+import android.app.NotificationManager
 import android.app.job.JobScheduler
 import android.net.ConnectivityManager
 import androidx.lifecycle.ViewModelStore
@@ -8,6 +10,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.automation.AlertRunbooks
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.BackupChecks
+import com.jetsetslow.omniterm.data.AlertForwarding
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.HostChecks
 import com.jetsetslow.omniterm.data.QuickScriptEntity
@@ -16,6 +19,7 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.alertNotificationId
 import com.jetsetslow.omniterm.ui.BackupSelection
 import com.jetsetslow.omniterm.ui.FleetTargetMode
 import com.jetsetslow.omniterm.ui.Screen
@@ -28,6 +32,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -39,6 +44,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import com.sun.net.httpserver.HttpServer
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -291,6 +299,238 @@ class HostCheckAlertsRobolectricTest {
     }
 
     /**
+     * A host-check probe that finishes after its host was deleted opens nothing for that host:
+     * neither from a rule the deletion took with it, nor from a global rule that survives it.
+     * The probe answers only once the gate opens, by which time the host is gone.
+     */
+    @Test
+    fun probeCompletingAfterHostDeletionCreatesNoIncident() {
+        for (global in listOf(false, true)) {
+            val gate = CountDownLatch(1)
+            val host = AnsweringHost(probeGate = gate)
+            withModel(host) { repository, model, hostId ->
+                try {
+                    val application = ApplicationProvider.getApplicationContext<Application>()
+                    shadowOf(application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+                    withContext(main) {
+                        model.addAlertRule(if (global) 0 else hostId, HostChecks.FAILED_SERVICES, "/", 0f, "WARNING", "0m")
+                    }
+                    withTimeout(15_000) {
+                        while (host.probeStarted.count > 0) {
+                            withContext(main) { model.refreshServer(hostId) }
+                            delay(200)
+                        }
+                    }
+                    val ruleId = repository.getAllRules().single().id
+                    withContext(Dispatchers.IO) { repository.deleteServerAndDependents(hostId) }
+                    assertNull(repository.getServerById(hostId))
+                    if (global) {
+                        assertEquals("a global rule survives its host", ruleId, repository.getAllRules().single().id)
+                    }
+
+                    gate.countDown()
+                    // Nothing should ever appear, so this waits it out; with the defect the
+                    // probe's reading opens an incident for the deleted host within milliseconds.
+                    val raised = withTimeoutOrNull(5_000) {
+                        while (repository.getActiveAlerts().none { it.serverId == hostId }) delay(50)
+                    }
+                    assertNull("no incident for the deleted host (global=$global)", raised)
+                    assertTrue(repository.getActiveAlerts().isEmpty())
+                    val manager = application.getSystemService(NotificationManager::class.java)
+                    assertNull(
+                        "nor a notification",
+                        shadowOf(manager).getNotification(alertNotificationId(ruleId, hostId)),
+                    )
+                } finally {
+                    gate.countDown()
+                }
+            }
+        }
+    }
+
+    /**
+     * A Script Check probe that finishes after its script was deleted opens nothing: the delete
+     * (which now takes the alert lock and collects the doomed rules before its cascade) wins the
+     * race, and the probe's reading is dropped when it re-reads its rule under the same lock.
+     * The probe answers only once the gate opens, by which time the script, its rule and any
+     * incident are gone.
+     */
+    @Test
+    fun probeCompletingAfterScriptDeletionCreatesNoIncident() {
+        val gate = CountDownLatch(1)
+        val host = AnsweringHost(scriptGate = gate)
+        withModel(host) { repository, model, hostId ->
+            try {
+                val application = ApplicationProvider.getApplicationContext<Application>()
+                shadowOf(application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+                val scriptId = saveScript(repository, "Backups fresh", "check-backups one")
+                withContext(main) {
+                    model.addAlertRule(hostId, HostChecks.SCRIPT_CHECK, "/", 0f, "WARNING", "0m", target = scriptId.toString())
+                }
+                withTimeout(15_000) {
+                    while (host.scriptStarted.count > 0) {
+                        withContext(main) { model.refreshServer(hostId) }
+                        delay(200)
+                    }
+                }
+                val ruleId = repository.getAllRules().single().id
+                val script = repository.getAllScripts().single { it.id == scriptId }
+                withContext(main) { model.deleteQuickScript(script) }
+                withTimeout(15_000) {
+                    while (repository.getAllScripts().any { it.id == scriptId }) delay(50)
+                }
+                assertTrue("its script check went with it", repository.getAllRules().none { it.id == ruleId })
+
+                gate.countDown()
+                val raised = withTimeoutOrNull(5_000) {
+                    while (repository.getActiveAlerts().none { it.serverId == hostId }) delay(50)
+                }
+                assertNull("no incident for the deleted script's rule", raised)
+                assertTrue(repository.getActiveAlerts().isEmpty())
+                val manager = application.getSystemService(NotificationManager::class.java)
+                assertNull(
+                    "nor a notification",
+                    shadowOf(manager).getNotification(alertNotificationId(ruleId, hostId)),
+                )
+            } finally {
+                gate.countDown()
+            }
+        }
+    }
+
+    /**
+     * Backgrounding the app pauses host checks between checks: a round already running finishes
+     * the check in flight (its exec cannot be un-sent), but the next check in the round never
+     * reaches the host while probing is stopped.
+     */
+    @Test
+    fun stoppingPausesHostChecksBetweenChecks() {
+        val gate = CountDownLatch(1)
+        val host = AnsweringHost(scriptGate = gate)
+        withModel(host) { repository, model, hostId ->
+            try {
+                val first = saveScript(repository, "First check", "check-backups one")
+                val second = saveScript(repository, "Second check", "check-backups two")
+                withContext(main) {
+                    model.addAlertRule(hostId, HostChecks.SCRIPT_CHECK, "/", 0f, "WARNING", "0m", target = first.toString())
+                    model.addAlertRule(hostId, HostChecks.SCRIPT_CHECK, "/", 0f, "WARNING", "0m", target = second.toString())
+                }
+                withTimeout(15_000) {
+                    while (host.scriptStarted.count > 0) {
+                        withContext(main) { model.refreshServer(hostId) }
+                        delay(200)
+                    }
+                }
+                model.setTelemetryProbingStopped(true)
+                gate.countDown()
+                delay(4_000)
+                assertEquals("only the check in flight ran", 1, host.scriptRuns.get())
+                assertTrue(
+                    "the next check in the round never reached the host",
+                    host.commands.none { "check-backups two" in it },
+                )
+            } finally {
+                gate.countDown()
+                model.setTelemetryProbingStopped(false)
+            }
+        }
+    }
+
+    /**
+     * Probing stopped while a script check is in flight: its reading is rechecked inside the
+     * alert lock and dropped — no incident and no notification while stopped — and the due
+     * time is rewound, so the first poll after resume checks again and raises the incident.
+     */
+    @Test
+    fun stoppingMidFlightDropsTheReadingAndResumeRechecks() {
+        val gate = CountDownLatch(1)
+        val host = AnsweringHost(scriptGate = gate)
+        withModel(host) { repository, model, hostId ->
+            try {
+                val scriptId = saveScript(repository, "Gated check", "check-backups gated")
+                var ruleId = 0
+                withContext(main) {
+                    model.addAlertRule(hostId, HostChecks.SCRIPT_CHECK, "/", 0f, "WARNING", "0m", target = scriptId.toString())
+                }
+                withTimeout(15_000) {
+                    while (host.scriptStarted.count > 0) {
+                        withContext(main) { model.refreshServer(hostId) }
+                        delay(200)
+                    }
+                }
+                ruleId = repository.getAllRules().single { it.metricName == HostChecks.SCRIPT_CHECK }.id
+                model.setTelemetryProbingStopped(true)
+                gate.countDown()
+                delay(4_000)
+                assertTrue("no incident from the stopped reading", repository.getActiveAlerts().isEmpty())
+                val application = ApplicationProvider.getApplicationContext<Application>()
+                val manager = application.getSystemService(NotificationManager::class.java)
+                assertNull(
+                    "and no notification while stopped",
+                    shadowOf(manager).getNotification(alertNotificationId(ruleId, hostId)),
+                )
+
+                // Resume: the rewound due time makes the next poll check again at once.
+                model.setTelemetryProbingStopped(false)
+                withTimeout(15_000) {
+                    while (repository.getActiveAlerts().none { it.ruleId == ruleId }) {
+                        withContext(main) { model.refreshServer(hostId) }
+                        delay(200)
+                    }
+                }
+                assertEquals(2, host.scriptRuns.get())
+            } finally {
+                gate.countDown()
+                model.setTelemetryProbingStopped(false)
+            }
+        }
+    }
+
+    /**
+     * A forwarded alert whose first delivery fails with a server error is retried from the
+     * settings as they stand when the retry comes: switching forwarding off in between stops it.
+     */
+    @Test
+    fun forwardingRetryStopsWhenForwardingIsSwitchedOff() {
+        val hits = AtomicInteger()
+        val reached = CountDownLatch(1)
+        val site = HttpServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0)
+        site.createContext("/hook") { exchange ->
+            hits.incrementAndGet()
+            reached.countDown()
+            exchange.sendResponseHeaders(500, -1)
+            exchange.close()
+        }
+        site.start()
+        try {
+            withModel(Unreachable()) { repository, model, hostId ->
+                withContext(main) {
+                    model.saveAlertForwarding(
+                        AlertForwarding.Config(
+                            kind = AlertForwarding.KIND_WEBHOOK,
+                            url = "http://127.0.0.1:${site.address.port}/hook",
+                        ),
+                    )
+                    model.addAlertRule(hostId, HostChecks.HOST_OFFLINE, "/", 0f, "CRITICAL", "0m")
+                }
+                withTimeout(15_000) {
+                    while (reached.count > 0) {
+                        withContext(main) { model.refreshServer(hostId) }
+                        delay(200)
+                    }
+                }
+                // The first delivery failed with a 500; its retry is due in a few seconds.
+                withContext(main) { model.saveAlertForwarding(AlertForwarding.Config()) }
+                delay(7_000)
+                assertEquals("no retry once forwarding is off", 1, hits.get())
+                assertTrue(repository.getActiveAlerts().single().serverId == hostId)
+            }
+        } finally {
+            site.stop(0)
+        }
+    }
+
+    /**
      * A Backup Age rule reads its repository with the password on the command's input, opens an
      * incident for a backup older than its limit, and reads the repository once in 15 minutes
      * however often the host is polled. The password is kept only encrypted.
@@ -334,8 +574,10 @@ class HostCheckAlertsRobolectricTest {
 
     /**
      * An Image Updates rule counts the images whose registry digest the host never pulled, and the
-     * registries are asked once however often the host is polled; Containers → Images then shows
-     * that same check, and its button asks again only after 10 minutes.
+     * registries are asked once however often the host is polled (the rule path reuses a check up
+     * to 6 hours old). Containers → Images then shows that same check, but its button is a deliberate
+     * tap: it always asks again, however fresh the report is — the busy state while one runs is
+     * the only throttle.
      */
     @Test
     fun anImageWithANewerBuildOpensAnIncidentAndRegistriesAreAskedOnce() {
@@ -360,14 +602,47 @@ class HostCheckAlertsRobolectricTest {
                     delay(100)
                 }
             }
-            assertEquals("the registries were asked once", 1, host.registryChecks.get())
-            withContext(main) {
+            assertEquals("the rule check asked the registries once", 1, host.registryChecks.get())
+
+            // A manual tap is deliberate, so it forces a fresh check even though the rule's
+            // report is seconds old; a second tap, once the first has finished (the busy
+            // state is the only throttle), forces another.
+            val ruleCheckedAt = withContext(main) {
                 model.selectedServerId = hostId
                 assertEquals(1, model.imageUpdateReports.getValue(hostId).updates.size)
-                model.checkImageUpdates()
+                model.imageUpdateReports.getValue(hostId).checkedAt
             }
-            delay(500)
-            assertEquals("a check minutes old is not repeated", 1, host.registryChecks.get())
+            withContext(main) { model.checkImageUpdates() }
+            waitWhileOnMain(main, 15_000) {
+                model.imageUpdateReports[hostId]?.checkedAt == ruleCheckedAt || hostId in model.imageUpdatesChecking
+            }
+            val firstManualCheckedAt = withContext(main) {
+                assertEquals(1, model.imageUpdateReports.getValue(hostId).updates.size)
+                model.imageUpdateReports.getValue(hostId).checkedAt
+            }
+            assertEquals("a manual check always re-asks", 2, host.registryChecks.get())
+            assertTrue("the manual check replaced the rule's report", firstManualCheckedAt > ruleCheckedAt)
+
+            // Let the clock tick past that timestamp, so the next check's is strictly later.
+            delay(100)
+            withContext(main) { model.checkImageUpdates() }
+            waitWhileOnMain(main, 15_000) {
+                model.imageUpdateReports[hostId]?.checkedAt == firstManualCheckedAt || hostId in model.imageUpdatesChecking
+            }
+            val secondManualCheckedAt = withContext(main) { model.imageUpdateReports.getValue(hostId).checkedAt }
+            assertEquals("a second manual check re-asks again", 3, host.registryChecks.get())
+            assertTrue("the second manual check advanced the report", secondManualCheckedAt > firstManualCheckedAt)
+
+            // The automatic rule path still reuses that fresh report: polling the host again
+            // within its interval asks nothing more.
+            val polledAfterManual = host.metricsRuns.get()
+            withTimeout(15_000) {
+                while (host.metricsRuns.get() < polledAfterManual + 6) {
+                    withContext(main) { model.refreshServer(hostId) }
+                    delay(100)
+                }
+            }
+            assertEquals("the rule check reuses the fresh report within its interval", 3, host.registryChecks.get())
         }
     }
 
@@ -477,11 +752,15 @@ class HostCheckAlertsRobolectricTest {
      * exit 2. It keeps every command it was sent. Given [probeGate], the host-check probe answers
      * only once the gate opens.
      */
-    private class AnsweringHost(private val probeGate: CountDownLatch? = null) : FakeTransport() {
+    private class AnsweringHost(
+        private val probeGate: CountDownLatch? = null,
+        private val scriptGate: CountDownLatch? = null,
+    ) : FakeTransport() {
         val probeRuns = AtomicInteger()
         val probeStarted = CountDownLatch(1)
         val metricsRuns = AtomicInteger()
         val scriptRuns = AtomicInteger()
+        val scriptStarted = CountDownLatch(1)
         val commands = ConcurrentLinkedQueue<String>()
         val backupInputs = ConcurrentLinkedQueue<String>()
         val registryChecks = AtomicInteger()
@@ -506,6 +785,8 @@ class HostCheckAlertsRobolectricTest {
                 }
                 "check-backups" in command -> {
                     scriptRuns.incrementAndGet()
+                    scriptStarted.countDown()
+                    scriptGate?.await(10, TimeUnit.SECONDS)
                     "SSH Error: command failed (2): nas is 3 days old"
                 }
                 "echo '@FAILED'" in command -> {

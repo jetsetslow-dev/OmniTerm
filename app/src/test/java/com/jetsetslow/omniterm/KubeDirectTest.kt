@@ -3,12 +3,19 @@ package com.jetsetslow.omniterm
 import com.google.common.truth.Truth.assertThat
 import com.jetsetslow.omniterm.data.Kube
 import com.jetsetslow.omniterm.data.KubeApi
+import com.jetsetslow.omniterm.data.KubeApiTooLarge
 import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.KubeConfigFile
 import com.jetsetslow.omniterm.data.KubeExecSession
 import com.jetsetslow.omniterm.data.KubeHealth
 import com.jetsetslow.omniterm.data.KubePem
+import com.jetsetslow.omniterm.ui.awaitKubeClusterIn
 import com.squareup.moshi.Moshi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.bouncycastle.asn1.ASN1ObjectIdentifier
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
 import org.bouncycastle.util.encoders.Base64
@@ -152,6 +159,141 @@ class KubeDirectTest {
         assertThrows(KubeConfigFile.Invalid::class.java) { KubeConfigFile.parse("{not json") }
     }
 
+    /** One cluster, user and context around [clusters]/[users]/[contexts], for the duplicate tests. */
+    private fun kubeconfig(clusters: String, users: String, contexts: String) =
+        "clusters:\n$clusters\nusers:\n$users\ncontexts:\n$contexts\n"
+
+    private val oneCluster = """
+        - cluster:
+            server: https://a.example.com:6443
+          name: lab
+    """.trimIndent()
+    private val oneUser = """
+        - name: admin
+          user:
+            token: t
+    """.trimIndent()
+    private val oneContext = """
+        - context:
+            cluster: lab
+            user: admin
+          name: lab
+    """.trimIndent()
+
+    @Test
+    fun aNameListedTwiceIsRefusedAndNamed() {
+        // Resolution and the import dialog both key by name: a second "lab" would silently
+        // collapse two different clusters (or users, or contexts) into one.
+        val dupCluster = assertThrows(KubeConfigFile.Invalid::class.java) {
+            KubeConfigFile.parse(kubeconfig("$oneCluster\n$oneCluster", oneUser, oneContext))
+        }
+        assertThat(dupCluster.message).contains("lab")
+
+        val dupUser = assertThrows(KubeConfigFile.Invalid::class.java) {
+            KubeConfigFile.parse(kubeconfig(oneCluster, "$oneUser\n$oneUser", oneContext))
+        }
+        assertThat(dupUser.message).contains("admin")
+
+        val dupContext = assertThrows(KubeConfigFile.Invalid::class.java) {
+            KubeConfigFile.parse(kubeconfig(oneCluster, oneUser, "$oneContext\n$oneContext"))
+        }
+        assertThat(dupContext.message).contains("lab")
+    }
+
+    /** Parses [text] on a thread with a deliberately small stack, returning what it threw, if anything. */
+    private fun parseOnSmallStack(text: String): Throwable? {
+        var thrown: Throwable? = null
+        var parsed = false
+        val thread = Thread(
+            null,
+            {
+                try {
+                    KubeConfigFile.parse(text)
+                    parsed = true
+                } catch (t: Throwable) {
+                    thrown = t
+                }
+            },
+            "deep-kubeconfig",
+            128L * 1024,
+        )
+        thread.start()
+        thread.join(10_000)
+        assertThat(thread.isAlive).isFalse()
+        assertThat(parsed).isFalse()
+        return thrown
+    }
+
+    @Test
+    fun deeplyNestedFilesAreRefusedInsteadOfOverflowingTheStack() {
+        // The picker catches Exception only, so a StackOverflowError here would crash the app:
+        // both parsers must stop at their depth cap and say so as Invalid, on any stack.
+        val deepYaml = (0 until 1_000).joinToString("\n") { " ".repeat(it * 2) + "a:" }
+        assertThat(parseOnSmallStack(deepYaml)).isInstanceOf(KubeConfigFile.Invalid::class.java)
+
+        val deepJson = "{\"a\":".repeat(1_000) + "1" + "}".repeat(1_000)
+        assertThat(parseOnSmallStack(deepJson)).isInstanceOf(KubeConfigFile.Invalid::class.java)
+    }
+
+    @Test
+    fun anAddressWithASpaceIsNotAUsableClusterAddress() {
+        // "https://exa mple.com" passes the old prefix test and only fails inside the HTTP stack.
+        val withSpace = """
+            - cluster:
+                server: https://exa mple.com:6443
+              name: lab
+        """.trimIndent()
+        val contexts = KubeConfigFile.parse(kubeconfig(withSpace, oneUser, oneContext))
+        assertThat(contexts.single().unsupported).contains("not a valid cluster address")
+
+        assertThat(KubeConfigFile.isValidServerAddress("https://10.0.0.1:6443")).isTrue()
+        assertThat(KubeConfigFile.isValidServerAddress("https://k.example.com")).isTrue()
+        assertThat(KubeConfigFile.isValidServerAddress("http://10.0.0.1:8080")).isTrue()
+        assertThat(KubeConfigFile.isValidServerAddress("http://10.0.0.1:8080", requireHttps = true)).isFalse()
+        assertThat(KubeConfigFile.isValidServerAddress("https://exa mple.com:6443")).isFalse()
+        assertThat(KubeConfigFile.isValidServerAddress(" https://k.example.com:6443 ")).isTrue()
+        assertThat(KubeConfigFile.isValidServerAddress("https://")).isFalse()
+        assertThat(KubeConfigFile.isValidServerAddress("ftp://k.example.com")).isFalse()
+        assertThat(KubeConfigFile.isValidServerAddress("k.example.com:6443")).isFalse()
+    }
+
+    @Test
+    fun awaitKubeClusterWaitsForTheRowHoweverLateTheFlowListsIt() = runBlocking {
+        // The seam behind saveKubeClusters: the row is waited for without a timeout, because
+        // setting the tab's source before the flow lists it made the next load drop the source
+        // and fall back to the host's kubectl without a word.
+        val clusters = MutableStateFlow<List<KubeClusterEntity>>(emptyList())
+        val row = KubeClusterEntity(id = 7, name = "lab", server = "https://10.0.0.1:6443", namespace = "shop")
+        val awaiting = async { awaitKubeClusterIn(clusters, 7) }
+        delay(50)
+        assertThat(awaiting.isCompleted).isFalse()
+        clusters.value = listOf(row)
+        assertThat(withTimeout(5_000) { awaiting.await() }).isEqualTo(row)
+    }
+
+    @Test
+    fun awaitKubeClusterBoundedGivesUpInsteadOfHangingWhenTheRowNeverLists() = runBlocking {
+        // The save path uses the bounded wait: a row deleted under the save (or a wedged
+        // flow) must end in null — source left unset, said plainly — not in a hang.
+        val clusters = MutableStateFlow<List<KubeClusterEntity>>(emptyList())
+        val started = System.nanoTime()
+        val result = com.jetsetslow.omniterm.ui.awaitKubeClusterInBounded(clusters, 7, timeoutMs = 150)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertThat(result).isNull()
+        assertThat(elapsedMs).isLessThan(5_000)
+        // And it still confirms promptly when the row does list within the bound.
+        val row = KubeClusterEntity(id = 7, name = "lab", server = "https://10.0.0.1:6443", namespace = "shop")
+        clusters.value = listOf(row)
+        assertThat(com.jetsetslow.omniterm.ui.awaitKubeClusterInBounded(clusters, 7, timeoutMs = 150)).isEqualTo(row)
+    }
+
+    @Test
+    fun aContextWithNothingUnsupportedStillParsesBesideTheNewChecks() {
+        val contexts = KubeConfigFile.parse(kubeconfig(oneCluster, oneUser, oneContext))
+        assertThat(contexts.single().unsupported).isNull()
+        assertThat(contexts.single().server).isEqualTo("https://a.example.com:6443")
+    }
+
     private fun pem(type: String, der: ByteArray) =
         pemBegin(type) + "\n" + Base64.toBase64String(der).chunked(64).joinToString("\n") + "\n" + pemEnd(type) + "\n"
 
@@ -241,6 +383,65 @@ class KubeDirectTest {
             ),
         ).isEqualTo("The shell in the pod exited with status 3")
         assertThat(KubeExecSession.exitReason("""{"status":"Failure","message":"container not found"}""")).isEqualTo("container not found")
+    }
+
+    @Test
+    fun paginationStopsWhenTheContinueTokenDoesNotAdvance() {
+        runBlocking {
+            val stuck: suspend (String?) -> Pair<List<Any?>, String?> = { token ->
+                listOf<Any?>("item") to (token ?: "page-2")
+            }
+            val thrown = assertThrows(KubeApiTooLarge::class.java) {
+                runBlocking { KubeApi.collectPages(fetchPage = stuck) }
+            }
+            assertThat(thrown.message).contains("did not advance")
+        }
+    }
+
+    @Test
+    fun paginationIsBoundedByPagesAndItems() {
+        runBlocking {
+        // More pages than the cap: each page advances, so only the page bound can stop it.
+        var page = 0
+        val manyPages: suspend (String?) -> Pair<List<Any?>, String?> = {
+            page++
+            listOf<Any?>("item-$page") to "page-$page"
+        }
+        assertThrows(KubeApiTooLarge::class.java) {
+            runBlocking { KubeApi.collectPages(maxPages = 3, maxItems = 1_000, fetchPage = manyPages) }
+        }
+        assertThat(page).isEqualTo(3)
+
+        // One huge page: the item bound stops it however few the pages.
+        val huge: suspend (String?) -> Pair<List<Any?>, String?> = { _ ->
+            (1..50).map { it as Any? } to null
+        }
+        assertThrows(KubeApiTooLarge::class.java) {
+            runBlocking { KubeApi.collectPages(maxPages = 20, maxItems = 10, fetchPage = huge) }
+        }
+        }
+    }
+
+    @Test
+    fun paginationCollectsEveryPageInOrder() = runBlocking {
+        val pages = mapOf<String?, Pair<List<Any?>, String?>>(
+            null to (listOf<Any?>("a", "b") to "p2"),
+            "p2" to (listOf<Any?>("c") to "p3"),
+            "p3" to (listOf<Any?>("d", "e") to null),
+        )
+        assertThat(KubeApi.collectPages { token -> pages.getValue(token) })
+            .containsExactly("a", "b", "c", "d", "e").inOrder()
+    }
+
+    @Test
+    fun aBodyLargerThanTheCapIsRefusedInsteadOfBuffered() {
+        val big = okio.Buffer().writeUtf8("x".repeat(2_000))
+        assertThrows(KubeApiTooLarge::class.java) { KubeApi.readLimited(big, 1_024) }
+        val small = okio.Buffer().writeUtf8("hello")
+        assertThat(KubeApi.readLimited(small, 1_024).toString(Charsets.UTF_8)).isEqualTo("hello")
+        // Exactly at the cap is still read whole.
+        val atCap = okio.Buffer().writeUtf8("y".repeat(1_024))
+        assertThat(KubeApi.readLimited(atCap, 1_024).size).isEqualTo(1_024)
     }
 
     private companion object {

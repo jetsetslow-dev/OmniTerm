@@ -3,12 +3,14 @@ package com.jetsetslow.omniterm
 import android.app.Application
 import android.app.Dialog
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -19,14 +21,23 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.CredentialProfileEntity
+import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.SshKeyEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
@@ -61,10 +72,11 @@ import java.util.concurrent.Executors
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35])
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalTestApi::class)
 class HostEditorActionsRobolectricTest {
 
     @get:Rule val composeTestRule = createComposeRule()
+    @get:Rule val keyStore = TestAndroidKeyStore()
 
     @Test
     fun savingFromAdvancedRefusesAPortOutOfRangeAndOpensItsTab() = withEditor { model, _ ->
@@ -176,6 +188,203 @@ class HostEditorActionsRobolectricTest {
         }
     }
 
+    /** A password typed under password sign-in must not be stored when the host switches to a key. */
+    @Test
+    fun typingAPasswordThenSwitchingToKeyStoresNoPassword() {
+        runBlocking {
+            repository().insertKey(
+                SshKeyEntity(
+                    alias = "authfixkey",
+                    keyType = "ED25519",
+                    privateKey = "fixture-private-key",
+                    publicKey = "fixture-public-key",
+                    fingerprint = "fixture-fingerprint",
+                ),
+            )
+        }
+        withEditor { model, _ ->
+            field("Display Name (Unique)").performTextInput("Key switch fixture")
+            field("IP Address / Hostname").performTextInput("keyswitch.invalid")
+            composeTestRule.onNodeWithText("Credentials").performClick()
+            field("SSH Username").performTextInput("fixture-user")
+            field("SSH Password").performTextInput("typedpass123")
+
+            composeTestRule.onNodeWithTag("addHost.auth.key").performClick()
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodesWithText("authfixkey").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithText("authfixkey").performClick()
+
+            composeTestRule.onNodeWithText("Save Server").performClick()
+            awaitText("Save without testing?")
+            composeTestRule.onNodeWithText("Save anyway").performClick()
+
+            composeTestRule.waitUntil(10_000) {
+                model.servers.value.any { it.name == "Key switch fixture" }
+            }
+            val saved = model.servers.value.first { it.name == "Key switch fixture" }
+            check(saved.authType == "key") { "saved as ${saved.authType}, not key sign-in" }
+            check(saved.authPassword.isNullOrEmpty()) {
+                "a key host stored a password: switching sign-in method must clear it"
+            }
+        }
+    }
+
+    /** An SSH jump with no jump host must not save (it used to dial the target directly). */
+    @Test
+    fun jumpHostWithABlankProxyHostIsRefusedOnSave() = withEditor { model, _ ->
+        field("Display Name (Unique)").performTextInput("Proxy draft fixture")
+        field("IP Address / Hostname").performTextInput("proxydraft.invalid")
+        composeTestRule.onNodeWithText("Credentials").performClick()
+        field("SSH Username").performTextInput("fixture-user")
+        composeTestRule.onNodeWithText("Advanced").performClick()
+        // The proxy chips sit far down the scrolling Advanced tab: scroll one into view first.
+        composeTestRule.onNodeWithText("SSH Jump").performScrollTo()
+        composeTestRule.onNodeWithText("SSH Jump").performClick()
+
+        composeTestRule.onNodeWithText("Save Server").performClick()
+
+        awaitText("Proxy host is required.")
+        check(model.servers.value.none { it.name == "Proxy draft fixture" }) {
+            "a host with an incomplete proxy was saved"
+        }
+    }
+
+    /** The name label says unique: renaming onto another host's name, in any case, is refused. */
+    @Test
+    fun renamingAHostToAnotherHostsNameInAnotherCaseIsRefused() {
+        val bravo = runBlocking {
+            val repo = repository()
+            repo.insertServer(
+                ServerEntity(name = "Alpha fixture", host = "alpha.invalid", username = "fixture-user", authPassword = "alphapass123"),
+            )
+            val bravoId = repo.insertServer(
+                ServerEntity(name = "Bravo fixture", host = "bravo.invalid", username = "fixture-user", authPassword = "bravopass123"),
+            )
+            repository().getServerById(bravoId.toInt())!!
+        }
+        withEditor(serverToEdit = bravo) { model, _ ->
+            field("Display Name (Unique)").performTextReplacement("ALPHA FIXTURE")
+            composeTestRule.onNodeWithText("Update Server").performClick()
+
+            awaitText("already exists")
+            val saved = model.servers.value.first { it.id == bravo.id }
+            check(saved.name == "Bravo fixture") { "the rename went through as ${saved.name}" }
+        }
+    }
+
+    /** A host whose key was deleted after it was saved cannot be re-saved until another key is picked. */
+    @Test
+    fun savingAHostWhoseKeyWasDeletedIsRefusedNamingTheKey() {
+        val dangling = runBlocking {
+            val repo = repository()
+            val id = repo.insertServer(
+                ServerEntity(
+                    name = "Dangling key fixture", host = "dangling.invalid", username = "fixture-user",
+                    authType = "key", authKeyAlias = "gonekey",
+                ),
+            )
+            repo.getServerById(id.toInt())!!
+        }
+        withEditor(serverToEdit = dangling) { model, _ ->
+            composeTestRule.onNodeWithText("Update Server").performClick()
+
+            awaitText("gonekey")
+            awaitText("no longer exists")
+            check(composeTestRule.onAllNodes(hasTestTag("serverForm.unverified.dialog")).fetchSemanticsNodes().isEmpty()) {
+                "Save went on to the save-without-testing question with a deleted key"
+            }
+            val saved = model.servers.value.first { it.id == dangling.id }
+            check(saved.authKeyAlias == "gonekey") { "the refused save changed the stored key to ${saved.authKeyAlias}" }
+        }
+    }
+
+    /** A stored password this phone can no longer decrypt warns in the editor instead of showing blank-as-if-none. */
+    @Test
+    fun editingAHostWhoseStoredPasswordIsUnreadableWarnsToRetypeIt() {
+        val unreadable = runBlocking {
+            val repo = repository()
+            val id = repo.insertServer(
+                ServerEntity(
+                    name = "Unreadable password fixture", host = "unreadablepw.invalid",
+                    username = "fixture-user", authType = "password", authPassword = "fixture-secret",
+                ),
+            ).toInt()
+            val db = AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>())
+            val raw = db.serverDao().getServerById(id)!!
+            db.serverDao().updateServer(raw.copy(authPassword = "enc:v1:AAAAcorruptAAAA"))
+            repo.getServerById(id)!!
+        }
+        check(unreadable.authPasswordUnreadable) { "fixture must read back flagged unreadable" }
+        withEditor(serverToEdit = unreadable) { _, _ ->
+            composeTestRule.onNodeWithText("Credentials").performClick()
+            awaitText("unreadable on this phone")
+            check(composeTestRule.onAllNodesWithText("A password is saved").fetchSemanticsNodes().isEmpty()) {
+                "the editor presented an unreadable password as a usable saved one"
+            }
+        }
+    }
+
+    /** Same refusal for a host whose credential profile was deleted after it was saved. */
+    @Test
+    fun savingAHostWhoseProfileWasDeletedIsRefusedNamingIt() {
+        val dangling = runBlocking {
+            val repo = repository()
+            val profileId = repo.insertProfile(
+                CredentialProfileEntity(
+                    profileName = "Deleted profile", username = "fixture-user",
+                    authType = "password", password = "fixture-profile-secret",
+                ),
+            ).toInt()
+            val hostId = repo.insertServer(
+                ServerEntity(
+                    name = "Dangling profile fixture", host = "danglingprofile.invalid", username = "",
+                    authType = "profile", authProfileId = profileId,
+                ),
+            )
+            val host = repo.getServerById(hostId.toInt())!!
+            repo.deleteProfile(repo.getCredentialProfileById(profileId)!!)
+            host
+        }
+        withEditor(serverToEdit = dangling) { model, _ ->
+            composeTestRule.onNodeWithText("Update Server").performClick()
+
+            awaitText("no longer exists")
+            check(composeTestRule.onAllNodes(hasTestTag("serverForm.unverified.dialog")).fetchSemanticsNodes().isEmpty()) {
+                "Save went on to the save-without-testing question with a deleted profile"
+            }
+            val saved = model.servers.value.first { it.id == dangling.id }
+            check(saved.authProfileId == dangling.authProfileId) { "the refused save changed the stored profile" }
+        }
+    }
+
+    /**
+     * Rotation keeps the typed form (non-secret fields) but never the typed password.
+     * Robolectric's activity-scenario recreation does not carry the compose rule's saved-state
+     * registry into a re-presented hierarchy, so rotation is simulated through the exact
+     * contract a real recreation uses: performSave on the saveable registry (what the activity
+     * wrapper parcels into its saved-instance-state Bundle), dispose the composition, and
+     * restore those values into a fresh registry over the same content.
+     */
+    @Test
+    fun rotationKeepsTheFormFieldsButNotTheTypedPassword() =
+        withEditor(rotationRegistry = EditorSaveableRegistry()) { _, _ ->
+        field("Display Name (Unique)").performTextInput("Rotation fixture")
+        field("IP Address / Hostname").performTextInput("rotation.invalid")
+        composeTestRule.onNodeWithText("Credentials").performClick()
+        field("SSH Username").performTextInput("fixture-user")
+        field("SSH Password").performTextInput("rotationpass123")
+
+        simulateRotation()
+
+        composeTestRule.onNodeWithText("Connection").performClick()
+        org.junit.Assert.assertEquals("Rotation fixture", editableText("Display Name (Unique)"))
+        org.junit.Assert.assertEquals("rotation.invalid", editableText("IP Address / Hostname"))
+        composeTestRule.onNodeWithText("Credentials").performClick()
+        org.junit.Assert.assertEquals("fixture-user", editableText("SSH Username"))
+        org.junit.Assert.assertEquals("", editableText("SSH Password"))
+    }
+
     private var open by mutableStateOf(true)
     private var editorDialog: Dialog? = null
 
@@ -188,6 +397,10 @@ class HostEditorActionsRobolectricTest {
 
     private fun field(label: String): SemanticsNodeInteraction =
         composeTestRule.onNode(hasSetTextAction() and hasText(label))
+
+    /** The text typed into the field labelled [label] (assertTextEquals would include the label). */
+    private fun editableText(label: String): String =
+        field(label).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
 
     private fun awaitText(text: String) {
         composeTestRule.waitUntil(10_000) {
@@ -203,7 +416,40 @@ class HostEditorActionsRobolectricTest {
         editorDialog = ShadowDialog.getLatestDialog()
     }
 
-    private fun withEditor(body: (AppViewModel, RecordingHost) -> Unit) {
+    private fun repository(): AppRepository =
+        AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+
+    /** The saveable registry the editor is composed under in [withEditor], swapped by [simulateRotation]. */
+    private val editorRotationRegistry = mutableStateOf<EditorSaveableRegistry?>(null)
+
+    /** A rotation, through the saveable registry: save it, dispose the editor, restore it. */
+    private fun simulateRotation() {
+        val saved = checkNotNull(editorRotationRegistry.value) { "rotation without a registry" }.save()
+        // Closing the editor takes AddServerSheet out of composition (its saveable registrations
+        // go with it), as activity destruction would; reopening it under the restored registry
+        // consumes the saved values. (The rule itself allows only one setContent per activity.)
+        open = false
+        composeTestRule.waitForIdle()
+        editorRotationRegistry.value = EditorSaveableRegistry(saved)
+        open = true
+        composeTestRule.waitForIdle()
+        editorDialog = ShadowDialog.getLatestDialog()
+    }
+
+    /**
+     * A stand-in for the activity's saveable registry: [SaveableStateRegistry.performSave] here
+     * is what the activity wrapper parcels into the saved-instance-state Bundle on recreation.
+     */
+    private class EditorSaveableRegistry(restored: Map<String, List<Any?>> = emptyMap()) {
+        val registry: SaveableStateRegistry = SaveableStateRegistry(restored) { true }
+        fun save(): Map<String, List<Any?>> = registry.performSave()
+    }
+
+    private fun withEditor(
+        serverToEdit: ServerEntity? = null,
+        rotationRegistry: EditorSaveableRegistry? = null,
+        body: (AppViewModel, RecordingHost) -> Unit,
+    ) {
         assumeFalse(
             "Robolectric native runtime is not available on Linux aarch64 hosts.",
             System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
@@ -218,13 +464,22 @@ class HostEditorActionsRobolectricTest {
             val model = runBlocking { withContext(main) { AppViewModel(application, transport) } }
             store.put("test", model)
             open = true
-            composeTestRule.setContent {
+            editorRotationRegistry.value = rotationRegistry
+            val content: @Composable () -> Unit = {
                 MyApplicationTheme {
                     CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) {
-                        if (open) AddServerSheet(model, serverToEdit = null, onDismiss = { open = false })
+                        val holder = editorRotationRegistry.value
+                        if (holder != null) {
+                            CompositionLocalProvider(LocalSaveableStateRegistry provides holder.registry) {
+                                if (open) AddServerSheet(model, serverToEdit = serverToEdit, onDismiss = { open = false })
+                            }
+                        } else if (open) {
+                            AddServerSheet(model, serverToEdit = serverToEdit, onDismiss = { open = false })
+                        }
                     }
                 }
             }
+            composeTestRule.setContent(content)
             captureEditor()
             body(model, transport)
         } finally {

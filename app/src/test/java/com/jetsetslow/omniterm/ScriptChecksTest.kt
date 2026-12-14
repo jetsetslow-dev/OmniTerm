@@ -4,7 +4,7 @@ import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.HostChecks
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.ScriptChecks
-import com.jetsetslow.omniterm.ui.commandDangerHits
+import com.jetsetslow.omniterm.data.commandDangerHits
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

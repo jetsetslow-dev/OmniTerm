@@ -1,11 +1,23 @@
 package com.jetsetslow.omniterm
 
+import android.app.Application
+import android.app.job.JobScheduler
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.automation.AutomationJobs
 import com.jetsetslow.omniterm.automation.AutomationReplies
 import com.jetsetslow.omniterm.automation.AutomationRequest
+import com.jetsetslow.omniterm.automation.scheduleAutomationRequest
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.AutomationGrantEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -20,6 +32,48 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AutomationRobolectricTest {
+
+    @Test
+    fun automationOffWithoutACompletionIntentIsAnsweredWithoutScheduling() = runBlocking {
+        val application: Application = ApplicationProvider.getApplicationContext()
+        val db = AppDatabase.getDatabase(application)
+        val repository = AppRepository(db)
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        try {
+            repository.insertScript(QuickScriptEntity(emoji = "", name = "gated", command = "uptime", color = "cyan"))
+            val scriptId = repository.getAllScripts().single().id
+            val token = Automation.newToken()
+            val grantId = repository.insertAutomationGrant(
+                AutomationGrantEntity(scriptId = scriptId, serverIds = "1", tokenHash = Automation.hash(token), label = "test", createdAt = 1L),
+            )
+            val scheduler = application.getSystemService(JobScheduler::class.java)
+            scheduler.cancelAll()
+            val request = AutomationRequest(grantId, Automation.hash(token))
+
+            // Off, and nobody to hear why on a completion intent: not scheduled, so the
+            // synchronous answer is a failure (Tasker's RESULT_FAILED), never a false OK.
+            repository.insertSetting(Automation.SETTING_ENABLED, "false")
+            val (startedOff, refusal) = scheduleAutomationRequest(application, repository, request)
+            assertFalse(startedOff)
+            assertTrue(refusal.orEmpty(), refusal!!.contains("Automation is off"))
+            assertTrue("nothing was scheduled", scheduler.allPendingJobs.isEmpty())
+
+            // Off with a completion intent: scheduled as before, and the job refuses there.
+            val (startedOffWithCompletion, _) = scheduleAutomationRequest(
+                application, repository, request.copy(completionIntent = "intent:#Intent;end"),
+            )
+            assertTrue(startedOffWithCompletion)
+            assertTrue(scheduler.allPendingJobs.isNotEmpty())
+            scheduler.cancelAll()
+
+            repository.insertSetting(Automation.SETTING_ENABLED, "true")
+            val (startedOn, _) = scheduleAutomationRequest(application, repository, request)
+            assertTrue(startedOn)
+        } finally {
+            application.getSystemService(JobScheduler::class.java).cancelAll()
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+        }
+    }
 
     @Test
     fun tokensAreRandomUrlSafeAndOnlyTheirHashIsKept() {
@@ -167,5 +221,22 @@ class AutomationRobolectricTest {
         assertEquals(request, AutomationRequest.from(extras))
         assertFalse("only the hash travels", extras.keySet().any { extras.getString(it)?.startsWith("omt_") == true })
         assertNull(AutomationRequest.from(android.os.PersistableBundle()))
+    }
+
+    @Test
+    fun automationJobIdsCountDeterministicallyFromThePersistedCounter() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("automation_jobs", Context.MODE_PRIVATE)
+        // A fresh install starts at the base, and the counter advances before each id is
+        // handed out: a later process continues it instead of redrawing a waiting job's id.
+        prefs.edit().clear().commit()
+        assertEquals(0x4F4D_0000, AutomationJobs.nextJobId(context))
+        assertEquals(0x4F4D_0001, AutomationJobs.nextJobId(context))
+        assertEquals(0x4F4D_0002, AutomationJobs.nextJobId(context))
+        assertEquals(3, prefs.getInt("next_job_id", -1))
+        // And it wraps within its own range rather than escaping into another job kind's.
+        prefs.edit().putInt("next_job_id", 0xFFFF).commit()
+        assertEquals(0x4F4D_FFFF, AutomationJobs.nextJobId(context))
+        assertEquals(0x4F4D_0000, AutomationJobs.nextJobId(context))
     }
 }

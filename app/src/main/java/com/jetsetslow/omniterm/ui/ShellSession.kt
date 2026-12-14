@@ -105,6 +105,9 @@ internal fun CoroutineScope.launchTerminalResizeConsumer(
     }
 }
 
+/** Which range the copy dialog is showing (in place of comparing translated title strings). */
+enum class CopyDialogKind { Visible, Full }
+
 /** What a terminal session runs over, as its header names it. */
 enum class TerminalTransport(val label: String) { Ssh("SSH"), Telnet("Telnet"), Serial("USB serial"), Kubernetes("Kubernetes") }
 
@@ -153,18 +156,41 @@ class ShellSession(
      */
     var tmuxScrolledBack by mutableStateOf(false)
     /**
-     * Key-bar Ctrl, Alt and Shift armed on this terminal. Kept per session: armed on one host and
-     * carried to another, the next key there would become, say, Ctrl+C on a machine the user never
+     * Key-bar Ctrl/Alt/Shift state and the input lock on this terminal. Kept per session: armed on
+     * one host and carried to another, the next key there would become, say, Ctrl+C on a machine
+     * the user never
      * meant it for. Switching back finds them as they were left.
      */
     var inputLocked by mutableStateOf(false)
-    var ctrlArmed by mutableStateOf(false)
-    var altArmed by mutableStateOf(false)
-    var shiftArmed by mutableStateOf(false)
+    /**
+     * Key-bar Ctrl/Alt/Shift state on this terminal: each modifier is off, armed for the next
+     * keypress, or latched across keypresses (double-tapped). One immutable value replaced
+     * wholesale so the key bar recomposes on any change.
+     */
+    var keyModifiers by mutableStateOf(TerminalKeyModifiers())
     /** Incremented by terminal chrome to ask this pane to open its session options. */
     var terminalOptionsRequestGeneration by mutableStateOf(0L)
     /** The find bar's text while it is open on this terminal; null while it is closed. */
     var findQuery by mutableStateOf<String?>(null)
+    /**
+     * Copy-dialog state, held here rather than in the pane's composition so rotation (or the
+     * Activity being recreated) does not vanish a dialog the user has open — the session object
+     * outlives the composition in TerminalSessionManager. Null kind = dialog closed.
+     */
+    var copyOptionsOpen by mutableStateOf(false)
+    var copyDialogKind by mutableStateOf<CopyDialogKind?>(null)
+    var copyDialogText by mutableStateOf("")
+    var copyCaptureBusy by mutableStateOf(false)
+    /** The in-flight full-buffer capture, session-scoped (round-2 N11): survives pane recreation. */
+    var copyCaptureJob: Job? = null
+    /** Why the last full-buffer capture failed, shown where the capture was asked for. */
+    var copyCaptureError by mutableStateOf<String?>(null)
+    /** A tmux-buffer / host-clipboard fetch or send is in flight for this session. */
+    var remoteClipboardBusy by mutableStateOf(false)
+    /** The in-flight remote-clipboard job, session-scoped like [copyCaptureJob]. */
+    var remoteClipboardJob: Job? = null
+    /** Why the last tmux-buffer / host-clipboard action failed, shown in the terminal options. */
+    var remoteClipboardError by mutableStateOf<String?>(null)
     /** What [findQuery] found here, and which match is current. */
     val find = TerminalFindState()
     /**
@@ -204,6 +230,10 @@ class ShellSession(
     val pendingControlInput = ArrayList<ByteArray>()
     var pendingControlInputBytes: Int = 0
     var controlInputOverflowWarned: Boolean = false
+    /** The init-failure red line was re-posted for typed input in this failure episode. */
+    var controlInitFailureWarned: Boolean = false
+    /** The ready-but-no-pane red line was posted for typed input in this episode. */
+    var controlNoPaneWarned: Boolean = false
     /** Initialisation is session-owned so reconnect/close can cancel an obsolete generation. */
     var controlInitJob: Job? = null
     var controlPaneRefreshJob: Job? = null
@@ -302,6 +332,55 @@ class ShellSession(
     @Volatile var lastCols: Int = 80
     @Volatile var lastRows: Int = 24
 
+    // ── Endpoint this shell actually connected to (round-2 N1) ──
+    // Stamped when a channel is adopted. An address edit or a reconnect that would point this
+    // shell at a different host:port than the one it established on must not silently reuse the
+    // shell (its tmux name, scrollback and credentials) against the new machine.
+    @Volatile var connectedEndpointHost: String? = null
+    @Volatile var connectedEndpointPort: Int? = null
+
+    fun noteConnectedEndpoint(creds: SshCredentials) {
+        connectedEndpointHost = creds.host
+        connectedEndpointPort = creds.port
+    }
+
+    // ── Pointer/mouse drag state (round-2 N6–N8) ──
+    // Owned here, not in the pane's composition, so a lock, a reconnect adoption
+    // (wireSessionIo) or a cleanup can release/reset it even when no gesture is in flight.
+    // [mouseHeldButton] is the SGR button code (0 left, 1 middle, 2 right) of the press that
+    // is down; [mouseLastCol]/[mouseLastRow] remember where it went down so a lock engaged
+    // with no further pointer event can still release it at that cell.
+    @Volatile var mouseButtonDown: Boolean = false
+    @Volatile var mouseHeldButton: Int = 0
+    @Volatile var mouseLastCol: Int = 1
+    @Volatile var mouseLastRow: Int = 1
+    /** Pack of the last motion actually dispatched, for same-cell dedup; MIN_VALUE = none. */
+    @Volatile var mouseLastMotionKey: Long = Long.MIN_VALUE
+    /** Latest undispatched motion awaiting the coalesced dispatch (see terminalMouseMotionFor). */
+    @Volatile internal var mousePendingMotion: MouseMotionDispatch? = null
+    @Volatile var mouseMotionScheduled: Boolean = false
+    /**
+     * Transport generation for mouse dispatch (piecemeal N4): incremented by [resetMouseState]
+     * on every adoption/cleanup, and stamped onto pending motions. A flush whose generation
+     * no longer matches belongs to the previous channel and is dropped — never sent on the new
+     * transport. Guarded, with all other mouse state, by `synchronized(session)` discipline:
+     * every read-modify-write of this cluster happens under that lock (tracker reads of the
+     * @Volatile scalars are snapshots the VM rechecks under the lock before acting).
+     */
+    @Volatile internal var mouseGeneration: Long = 0
+
+    /** Forget button/dedup state without sending anything (reconnect adoption, cleanup). */
+    fun resetMouseState() {
+        synchronized(this) {
+            mouseButtonDown = false
+            mouseHeldButton = 0
+            mouseLastMotionKey = Long.MIN_VALUE
+            mousePendingMotion = null
+            mouseMotionScheduled = false
+            mouseGeneration++
+        }
+    }
+
     /**
      * Takes [emulator]'s grid as this session's own size, the one its channel was opened with. The
      * screen's size can change while a connection is being made, so the size it has now is not
@@ -317,9 +396,11 @@ class ShellSession(
     var persistent: Boolean = false
     /**
      * Unique tmux session name for THIS shell, so multiple persistent sessions to the same host each
-     * re-attach their own session rather than colliding on one shared name.
+     * re-attach their own session rather than colliding on one shared name. Observable, like
+     * [serverName]: the header and picker read it during composition, so a host-side rename must
+     * repaint them rather than leaving a stale label until the next output.
      */
-    var tmuxName: String = generateTmuxSessionName()
+    var tmuxName: String by mutableStateOf(generateTmuxSessionName())
     /**
      * The tmux session was already running on the host and the user attached to it by its own
      * name; its options are left alone (see [com.jetsetslow.omniterm.data.PersistentSessionEntity.adopted]).
@@ -336,6 +417,25 @@ class ShellSession(
 }
 
 enum class TerminalWriteOutcome { ACCEPTED, UNCERTAIN }
+
+/** One pointer-motion dispatch awaiting coalescing (round-2 N8): where, which button, held or hover. */
+internal data class MouseMotionDispatch(
+    val col: Int,
+    val row: Int,
+    val button: Int,
+    val pressed: Boolean,
+    val sgrEncoding: Boolean,
+    /** Transport generation the motion was coalesced under; stale on adoption (piecemeal N4). */
+    val generation: Long = 0,
+)
+
+/** Packs a mouse dispatch identity for dedup: same (cell, button, pressed, motion) = same key. */
+internal fun mouseDispatchKey(col: Int, row: Int, button: Int, pressed: Boolean, motion: Boolean): Long =
+    (if (motion) 1L shl 62 else 0L) or
+        (if (pressed) 1L shl 61 else 0L) or
+        ((button.coerceIn(0, 127).toLong()) shl 54) or
+        ((col.coerceIn(0, 8191).toLong()) shl 41) or
+        row.coerceIn(0, 8191).toLong()
 
 /**
  * Non-blocking, byte-budgeted wire queue. The channel itself is unlimited so a UI caller never

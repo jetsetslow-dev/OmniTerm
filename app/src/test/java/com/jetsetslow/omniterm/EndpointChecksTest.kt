@@ -2,6 +2,9 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
+import com.jetsetslow.omniterm.data.PingEngine
+import com.jetsetslow.omniterm.data.PingEvent
+import kotlinx.coroutines.flow.Flow
 import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,9 +14,13 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.atomic.AtomicInteger
 import java.nio.file.Files
 import java.security.KeyStore
 import javax.net.ssl.KeyManagerFactory
@@ -142,5 +149,177 @@ class EndpointChecksTest {
         // A port nothing listens on: free one, then close it.
         val closedPort = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
         assertEquals(EndpointChecks.URL_NO_RESPONSE, EndpointChecks.fetch("http://127.0.0.1:$closedPort/", 5_000).first)
+    }
+
+    @Test
+    fun aFetchAbandonsARedirectLoopInsteadOfFollowingItForever() {
+        // Redirects are followed by hand with a hard hop cap, each hop resolved inside the one
+        // deadline: a self-redirect must fail as too many redirects, not loop (the automatic
+        // follower's cap was its own, and its per-hop resolution was unbounded).
+        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        server.createContext("/loop") { it.responseHeaders.add("Location", "/loop"); it.sendResponseHeaders(302, -1); it.close() }
+        server.createContext("/chain") { ex ->
+            val hop = ex.requestURI.path.removePrefix("/chain").toIntOrNull() ?: 0
+            if (hop >= 3) {
+                ex.sendResponseHeaders(200, -1)
+            } else {
+                ex.responseHeaders.add("Location", "/chain${hop + 1}")
+                ex.sendResponseHeaders(302, -1)
+            }
+            ex.close()
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val (loopValue, loopProblem) = EndpointChecks.fetch("$base/loop", 5_000)
+            assertEquals(EndpointChecks.URL_NO_RESPONSE, loopValue)
+            assertTrue("loop problem: $loopProblem", loopProblem!!.contains("redirect"))
+            // A short chain inside the cap still lands.
+            assertTrue(EndpointChecks.fetch("$base/chain0", 5_000).first >= 0f)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun aDnsLookupEndsAtItsDeadlineDespiteAStreamOfStrayReplies() {
+        // The server answers the query with wrong-id replies every 40ms for 3.5s. A fixed
+        // per-receive timeout would restart on each stray packet and wait out the stream; the
+        // overall deadline must end the lookup at 900ms instead.
+        val server = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val worker = thread(isDaemon = true) {
+            val buf = ByteArray(512)
+            val queryPacket = DatagramPacket(buf, buf.size)
+            runCatching { server.receive(queryPacket) }.getOrElse { return@thread }
+            val stray = buf.copyOf(queryPacket.length)
+            stray[0] = (stray[0].toInt() + 1).toByte()
+            stray[2] = 0x81.toByte()
+            stray[3] = 0x80.toByte()
+            val until = System.nanoTime() + 3_500_000_000L
+            while (!server.isClosed && System.nanoTime() < until) {
+                runCatching { server.send(DatagramPacket(stray, stray.size, queryPacket.address, queryPacket.port)) }
+                Thread.sleep(40)
+            }
+        }
+        try {
+            val started = System.nanoTime()
+            val (value, _) = EndpointChecks.dnsLookup("example.com", "127.0.0.1", server.localPort, 900)
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertEquals(EndpointChecks.URL_NO_RESPONSE, value)
+            assertTrue("ended at the 900ms deadline, took ${elapsedMs}ms", elapsedMs < 2_500)
+        } finally {
+            server.close()
+            worker.join(2_000)
+        }
+    }
+
+    @Test
+    fun aTargetNamingTheTunnelAddressIsTheHostsOwnAddress() {
+        fun rule(metric: String, target: String) =
+            AlertRuleEntity(serverId = 1, metricName = metric, thresholdValue = 1f, severity = "WARNING", target = target)
+        val tunnel = AtomicInteger()
+        // A stand-in tunnel socket: like a real tunnel socket it takes the unresolved address
+        // the check hands it and connects on its own side (here, to the loopback listener),
+        // rather than resolving the tunnel address locally.
+        val openTunnel: () -> Socket = {
+            tunnel.incrementAndGet()
+            object : Socket() {
+                override fun connect(address: java.net.SocketAddress, timeout: Int) {
+                    super.connect(InetSocketAddress("127.0.0.1", (address as InetSocketAddress).port), timeout)
+                }
+            }
+        }
+        val noPing = object : PingEngine {
+            override fun echo(target: String, count: Int, timeoutMs: Int, ttl: Int?): Flow<PingEvent> =
+                error("pinged $target directly")
+            override suspend fun reachable(target: String, timeoutMs: Int): Boolean = error("probed $target directly")
+        }
+
+        // TCP to the tunnel address goes through the tunnel, at that address — never direct.
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { loopback ->
+            val tcp = EndpointChecks.run(
+                rule(EndpointChecks.TCP_PORT, "127.0.0.1:${loopback.localPort}"), "nas.lan",
+                tunnel = openTunnel, tunnelHost = "127.0.0.1",
+            )
+            assertTrue("connected through the tunnel: ${tcp.summary}", tcp.value != null && tcp.value >= 0f)
+            assertEquals("the tunnel opener carried it", 1, tunnel.get())
+        }
+
+        // Ping, web and DNS naming the tunnel address are refused, not run against it directly.
+        val ping = EndpointChecks.run(
+            rule(EndpointChecks.PING, "127.0.0.1"), "nas.lan",
+            tunnel = openTunnel, tunnelHost = "127.0.0.1", tunnelName = "home-wg", pings = noPing,
+        )
+        assertNull(ping.value)
+        assertEquals(EndpointChecks.pingNotThroughTunnel("home-wg"), ping.summary)
+
+        val web = EndpointChecks.run(
+            rule(EndpointChecks.URL_CHECK, "http://127.0.0.1/health"), "nas.lan",
+            tunnel = openTunnel, tunnelHost = "127.0.0.1",
+        )
+        assertNull(web.value)
+        assertEquals(EndpointChecks.NOT_THROUGH_TUNNEL, web.summary)
+
+        val dns = EndpointChecks.run(
+            rule(EndpointChecks.DNS_CHECK, "example.com@127.0.0.1"), "nas.lan",
+            tunnel = openTunnel, tunnelHost = "127.0.0.1",
+        )
+        assertNull(dns.value)
+        assertEquals(EndpointChecks.NOT_THROUGH_TUNNEL, dns.summary)
+        assertEquals("example.com @ 127.0.0.1", dns.target)
+    }
+
+    /**
+     * A resolver that never answers (a blackhole DNS): every direct check must still return
+     * inside its own budget, because the lookup rides the abandoned-thread bound instead of
+     * the JDK resolver's unbounded wait. The sleeping lookups are left on daemon threads.
+     */
+    private fun withBlockingResolver(block: () -> Unit) {
+        val original = EndpointChecks.addressLookup
+        EndpointChecks.addressLookup = {
+            Thread.sleep(60_000)
+            InetAddress.getByName("127.0.0.1")
+        }
+        try {
+            block()
+        } finally {
+            EndpointChecks.addressLookup = original
+        }
+    }
+
+    @Test
+    fun aConnectCheckGivesUpOnResolutionInsideItsTimeout() = withBlockingResolver {
+        val started = System.nanoTime()
+        val (value, problem) = EndpointChecks.connect("blackhole.invalid", 443, timeoutMs = 300)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(EndpointChecks.URL_NO_RESPONSE, value)
+        assertTrue("$problem", problem!!.contains("could not resolve"))
+        assertTrue("took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
+    @Test
+    fun aDnsLookupGivesUpOnResolutionInsideItsTimeout() = withBlockingResolver {
+        val started = System.nanoTime()
+        val (value, problem) = EndpointChecks.dnsLookup("example.com", "blackhole.invalid", 53, timeoutMs = 300)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(EndpointChecks.URL_NO_RESPONSE, value)
+        assertTrue("$problem", problem!!.contains("could not resolve"))
+        assertTrue("took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
+    @Test
+    fun aCertificateCheckGivesUpOnResolutionInsideItsTimeout() = withBlockingResolver {
+        val started = System.nanoTime()
+        val failure = runCatching { EndpointChecks.serverCertificate("blackhole.invalid", 443, timeoutMs = 300) }
+            .exceptionOrNull()
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("$failure", failure is java.io.IOException && failure.message!!.contains("could not resolve"))
+        assertTrue("took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
+    @Test
+    fun anIpLiteralNeedsNoResolverEvenWhenItWouldBlock() = withBlockingResolver {
+        assertEquals("127.0.0.1", EndpointChecks.resolveBounded("127.0.0.1", timeoutMs = 1)!!.hostAddress)
+        assertTrue(EndpointChecks.resolveBounded("::1", timeoutMs = 1)!!.isLoopbackAddress)
     }
 }

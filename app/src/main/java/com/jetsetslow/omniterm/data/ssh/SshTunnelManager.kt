@@ -262,10 +262,11 @@ object SshTunnelManager {
                 while (running.get() && session.isConnected && channel.isConnected && !socket.isClosed) {
                     Thread.sleep(100)
                 }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
                 // A malformed/aborted SOCKS handshake or an unreachable destination affects only
                 // that client connection. Never let a listener worker reach the process-wide
                 // uncaught-exception handler (which correctly records actual app crashes).
+                android.util.Log.w("OmniTermTunnel", "SOCKS client handling failed", t)
             } finally {
                 channel?.let { channels.remove(it); runCatching { it.disconnect() } }
                 clients.remove(socket)

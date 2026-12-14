@@ -84,7 +84,9 @@ class E2eNebulaTunnelTest {
         val screenshotsBlocked = rule.allowE2eScreenshots(vm)
         try {
             rule.runOnUiThread { vm.isAppLocked = false; vm.navigateTo(Screen.VpnTunnels) }
-            rule.waitUntil(15_000) { visible("vpn.add.nebula") }
+            rule.waitUntil(15_000) { visible("vpn.add") }
+            rule.onNodeWithTag("vpn.add").performClick()
+            rule.waitUntil(10_000) { visible("vpn.add.nebula") }
             rule.onNodeWithTag("vpn.add.nebula").performClick()
             rule.onNodeWithTag("vpn.name").performTextInput(name)
             rule.onNodeWithTag("vpn.config").performTextReplacement("pki: {key: /do-not-open}")

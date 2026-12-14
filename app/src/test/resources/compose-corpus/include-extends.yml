@@ -1,0 +1,27 @@
+# A top-level `include:` pulls whole files in at deploy time, and `extends:` takes a base service
+# from another file (`web`) or from this one (`local`). The builder cannot see the included files,
+# so it must keep both declarations byte-for-byte and only reason about the same-file extends.
+name: extended
+
+include:
+  - path: base.yml
+    project_directory: .
+  - other.yml
+
+services:
+  web:
+    extends:
+      file: base.yml
+      service: base-web
+    image: myorg/web:1.0
+    ports:
+      - "8080:80"
+
+  local:
+    extends:
+      service: shared
+    image: myorg/local:1.0
+
+  shared:
+    image: busybox:1.36
+    command: echo shared

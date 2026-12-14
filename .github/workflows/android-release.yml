@@ -404,7 +404,7 @@ jobs:
         if: github.event_name != 'workflow_run'
         run: >-
           ./scripts/gradle-with-offline-fallback.sh
-          testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest
+          testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest :shared:testAndroidHostTest
           lintOpenSourceDebug lintPlayStoreDebug
           --no-daemon --no-configuration-cache
           -Dorg.gradle.jvmargs=-Xmx4g

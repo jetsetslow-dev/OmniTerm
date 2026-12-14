@@ -48,6 +48,9 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
+/** A cluster reply beyond the bounds [KubeApi] reads (pages, items, body bytes): an [IOException] so the view's own error panel says why. */
+internal class KubeApiTooLarge(message: String) : IOException(message)
+
 /** PEM certificates and private keys as kubeconfigs carry them. */
 object KubePem {
     private val BLOCK = Regex("-----BEGIN ([A-Z0-9 ]+)-----([\\s\\S]*?)-----END \\1-----")
@@ -154,7 +157,12 @@ class KubeApi(private val cluster: KubeClusterEntity, baseClient: OkHttpClient =
     /** Runs [request] off the main thread; the API's own message when it refuses. */
     private suspend fun call(request: Request, http: OkHttpClient = client): String = withContext(Dispatchers.IO) {
         http.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
+            val declared = response.body?.contentLength() ?: -1L
+            if (declared > MAX_BODY_BYTES) {
+                throw KubeApiTooLarge("The cluster's reply was larger than ${MAX_BODY_BYTES / (1024 * 1024)} MB, so it was not read. Showing this list would use too much memory.")
+            }
+            val bytes = response.body?.source()?.let { readLimited(it, MAX_BODY_BYTES) } ?: ByteArray(0)
+            val body = bytes.toString(Charsets.UTF_8)
             if (!response.isSuccessful) throw IOException(statusMessage(response, body))
             body
         }
@@ -163,17 +171,12 @@ class KubeApi(private val cluster: KubeClusterEntity, baseClient: OkHttpClient =
     private suspend fun get(path: String, query: Map<String, String?> = emptyMap()): Any? =
         json.fromJson(call(request(url(path, query)).build()))
 
-    /** Every object of a list, a page of [PAGE_SIZE] at a time. */
-    private suspend fun items(path: String, query: Map<String, String?> = emptyMap()): List<Any?> {
-        val all = mutableListOf<Any?>()
-        var next: String? = null
-        do {
+    /** Every object of a list, a page of [PAGE_SIZE] at a time, bounded (see [collectPages]). */
+    private suspend fun items(path: String, query: Map<String, String?> = emptyMap()): List<Any?> =
+        collectPages { next ->
             val page = get(path, query + mapOf("limit" to PAGE_SIZE.toString(), "continue" to next))
-            all.addAll(page.list("items"))
-            next = page.text("metadata", "continue").ifEmpty { null }
-        } while (next != null)
-        return all
-    }
+            page.list("items") to page.text("metadata", "continue").ifEmpty { null }
+        }
 
     private fun scoped(group: String, resource: String, namespace: String) =
         if (namespace.isBlank()) "$group/$resource" else "$group/namespaces/$namespace/$resource"
@@ -242,7 +245,12 @@ class KubeApi(private val cluster: KubeClusterEntity, baseClient: OkHttpClient =
             try {
                 withContext(Dispatchers.IO) {
                     call.execute().use { response ->
-                        if (!response.isSuccessful) throw IOException(statusMessage(response, response.body?.string().orEmpty()))
+                        if (!response.isSuccessful) {
+                            val errorBody = response.body?.source()
+                                ?.let { runCatching { readLimited(it, MAX_BODY_BYTES).toString(Charsets.UTF_8) }.getOrDefault("") }
+                                .orEmpty()
+                            throw IOException(statusMessage(response, errorBody))
+                        }
                         val source = response.body!!.source()
                         while (true) {
                             val line = source.readUtf8Line() ?: break
@@ -348,6 +356,58 @@ class KubeApi(private val cluster: KubeClusterEntity, baseClient: OkHttpClient =
 
     companion object {
         private const val PAGE_SIZE = 500
+
+        /** List bounds: a cluster answering more than this is shown as a per-view error, not read whole. */
+        internal const val MAX_LIST_PAGES = 20
+        internal const val MAX_LIST_ITEMS = 10_000
+        internal const val MAX_BODY_BYTES = 4 * 1024 * 1024
+
+        /**
+         * Every page [fetchPage] returns (items to the continue token, null when the list ends),
+         * with progress and size bounds: a repeated continue token would paginate forever, and an
+         * unbounded list would be read whole into memory.
+         */
+        internal suspend fun collectPages(
+            maxPages: Int = MAX_LIST_PAGES,
+            maxItems: Int = MAX_LIST_ITEMS,
+            fetchPage: suspend (String?) -> Pair<List<Any?>, String?>,
+        ): List<Any?> {
+            val all = mutableListOf<Any?>()
+            var next: String? = null
+            var pages = 0
+            while (true) {
+                pages++
+                if (pages > maxPages) {
+                    throw KubeApiTooLarge("The cluster returned more than $maxPages pages for this list, so it is too large to show here.")
+                }
+                val (items, following) = fetchPage(next)
+                all.addAll(items)
+                if (all.size > maxItems) {
+                    throw KubeApiTooLarge("The cluster returned more than $maxItems items for this list, so it is too large to show here.")
+                }
+                if (following == null) return all
+                if (following == next) {
+                    throw KubeApiTooLarge("The cluster's list did not advance (the same page was returned again), so it was stopped instead of looping.")
+                }
+                next = following
+            }
+        }
+
+        /** Reads [source] to the end, refusing more than [maxBytes] instead of buffering it all. */
+        internal fun readLimited(source: okio.Source, maxBytes: Int): ByteArray {
+            val buffer = okio.Buffer()
+            while (true) {
+                val read = source.read(buffer, minOf(8_192L, (maxBytes + 1L - buffer.size).coerceAtLeast(1L)))
+                if (read == -1L) break
+                if (buffer.size > maxBytes) {
+                    throw KubeApiTooLarge("The cluster's reply was larger than ${maxBytes / (1024 * 1024)} MB, so it was not read. Showing it would use too much memory.")
+                }
+            }
+            if (buffer.size > maxBytes) {
+                throw KubeApiTooLarge("The cluster's reply was larger than ${maxBytes / (1024 * 1024)} MB, so it was not read. Showing it would use too much memory.")
+            }
+            return buffer.readByteArray()
+        }
         private const val KEY_STORE_PASSWORD = "omniterm"
         private val MERGE_PATCH = "application/merge-patch+json".toMediaType()
         private val moshi = Moshi.Builder().build()

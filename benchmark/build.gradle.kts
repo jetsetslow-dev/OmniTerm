@@ -1,5 +1,6 @@
 plugins {
     id("com.android.test")
+    alias(libs.plugins.baselineprofile)
 }
 
 android {
@@ -35,6 +36,10 @@ android {
 }
 
 dependencies {
+    // Producer side of the baseline profile: the generator journey
+    // (BaselineProfileGenerator) targets :app via targetProjectPath above. The
+    // generation tasks are registered by the consumer plugin in :app; the producer
+    // plugin collects what the journey records on device.
     implementation("androidx.test.ext:junit:1.3.0")
     implementation("androidx.test.espresso:espresso-core:3.7.0")
     implementation("androidx.test.uiautomator:uiautomator:2.4.1")

@@ -8,6 +8,9 @@ import java.util.TimeZone
  *
  * Local times are worked out with [TimeZone] alone, which every Android version the app runs on
  * has; java.time needs Android 8.
+ *
+ * Android-only by design: a schedule is enforced by Android's job scheduler, so there is no
+ * iOS counterpart for this timing maths to stay in step with.
  */
 object FleetScheduleTiming {
     const val EVERY = "every"

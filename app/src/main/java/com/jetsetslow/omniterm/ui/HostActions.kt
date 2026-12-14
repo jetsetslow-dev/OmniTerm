@@ -20,12 +20,18 @@ fun confirmAndWake(confirm: ConfirmController, viewModel: AppViewModel, target: 
         confirm.str(R.string.send_a_wake_on_lan_magic, target.name, target.macAddress),
         confirmLabel = confirm.str(R.string.wake),
     ) {
-        viewModel.triggerWol(target) { sent ->
+        viewModel.triggerWol(target, onResult = { sent ->
             Toast.makeText(
                 context,
                 context.getString(if (sent) R.string.magic_packet_sent_to else R.string.failed_to_send_magic_packet_to, target.name),
                 Toast.LENGTH_SHORT,
             ).show()
-        }
+        }, onBusy = { busyWith ->
+            Toast.makeText(
+                context,
+                context.getString(R.string.wol_already_sending_to, busyWith),
+                Toast.LENGTH_SHORT,
+            ).show()
+        })
     }
 }

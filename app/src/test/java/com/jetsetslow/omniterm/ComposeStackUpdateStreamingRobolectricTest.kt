@@ -11,6 +11,8 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.ComposeStackDraft
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -169,6 +171,104 @@ class ComposeStackUpdateStreamingRobolectricTest {
         }
     }
 
+    /**
+     * N3: a read-only Logs tap while a mutating Update streams must not cancel the update (the
+     * panel shows one stream at a time; the tap is refused and the update runs to its end).
+     */
+    @Test
+    fun updateSurvivesALogsTapWhileItRuns() = withUpdate { model, transport, main ->
+        transport.emit("[1/4] Pulling images\n")
+        waitWhileOnMain(main) { !model.actionStreamOutput.contains("[1/4]") }
+
+        withContext(main) { model.dockerContainerLogs("c0ffee000001", "web-1", "docker") }
+        delay(300)
+
+        assertTrue("the update is still streaming", model.actionStreamRunning)
+        assertTrue("its output is untouched", model.actionStreamOutput.contains("[1/4]"))
+        assertEquals("no second command was streamed", 1, transport.commands.size)
+
+        transport.emit("[4/4] Checking services\n")
+        transport.finish()
+        waitWhileOnMain(main) { model.actionStreamRunning }
+        assertTrue(model.actionStreamOutput.contains("[4/4]"))
+    }
+
+    /** N4: a deploy attempted while an update streams is refused before anything is sent. */
+    @Test
+    fun deployIsRefusedWhileAStackUpdateStreams() = withUpdate { model, transport, main ->
+        transport.emit("[1/4] Pulling images\n")
+        waitWhileOnMain(main) { !model.actionStreamOutput.contains("[1/4]") }
+        val hostId = model.selectedServerId
+        val deployed = CompletableDeferred<Pair<Boolean, String>>()
+        deployFixture(model, main, hostId, deployed)
+        val (ok, msg) = withTimeout(5_000) { deployed.await() }
+        assertFalse(msg, ok)
+        assertTrue(msg, msg.contains("Another action is running"))
+        assertTrue(
+            "no deploy script was sent",
+            transport.execCommands.none { "OMNITERM_DEPLOY_OK" in it },
+        )
+        assertEquals(1, transport.commands.size)
+        assertTrue("the update is still streaming", model.actionStreamRunning)
+        assertEquals("the refusal is the Builder-visible deploy outcome", false to msg, model.composeDeploySlot(hostId)?.result)
+        assertFalse(model.isComposeDeployRunning(hostId))
+
+        transport.finish()
+        waitWhileOnMain(main) { model.actionStreamRunning }
+    }
+
+    /** N4, vice versa: no action-panel stream may start while a deploy is in flight. */
+    @Test
+    fun stackActionsAreRefusedWhileADeployRuns() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val transport = UpdateTransport()
+        transport.deployGate = CompletableDeferred()
+        try {
+            val model = newModel(transport, store, main)
+            val hostId = model.selectedServerId
+            val deployed = CompletableDeferred<Pair<Boolean, String>>()
+            deployFixture(model, main, hostId, deployed)
+            withTimeout(5_000) { transport.deployStarted.await() }
+            assertTrue("the deploy is in flight in VM-visible state", model.isComposeDeployRunning(hostId))
+            assertTrue(model.composeDeployRunning)
+
+            withContext(main) {
+                model.dockerStackUpdate(project, workingDir, configFiles, "docker")
+                model.dockerContainerLogs("c0ffee000001", "web-1", "docker")
+            }
+            delay(300)
+            assertTrue("no stream started over the deploy", transport.commands.isEmpty())
+            assertFalse(model.actionStreamRunning)
+
+            transport.deployGate?.complete(Unit)
+            val (ok, msg) = withTimeout(5_000) { deployed.await() }
+            assertTrue(msg, ok)
+            assertFalse("the gate clears when the deploy lands", model.composeDeployRunning)
+            assertEquals(true to msg, model.composeDeploySlot(hostId)?.result)
+        } finally {
+            transport.deployGate?.complete(Unit)
+            transport.finish(); clearViewModelsAndAwaitTerminalJobs(store, main); Dispatchers.resetMain(); main.close()
+        }
+    }
+
+    /** Begin the fixture draft and deploy it, reporting the outcome into [deployed]. */
+    private suspend fun deployFixture(
+        model: AppViewModel,
+        main: CoroutineDispatcher,
+        hostId: Int?,
+        deployed: CompletableDeferred<Pair<Boolean, String>>,
+    ) {
+        withContext(main) { model.beginComposeDraft(ComposeStackDraft(projectName = project)) }
+        withContext(main) {
+            model.deployComposeStack(
+                "/srv/$project/$configFiles", project, "services: {}\n",
+                workingDir = workingDir, configFiles = configFiles, runtime = "docker", expectedServerId = hostId,
+            ) { ok, out -> deployed.complete(ok to out) }
+        }
+    }
+
     private fun withUpdate(body: suspend (AppViewModel, UpdateTransport, CoroutineDispatcher) -> Unit) = runBlocking {
         // Real time: AppViewModel does its database work on Dispatchers.IO.
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
@@ -212,6 +312,8 @@ class ComposeStackUpdateStreamingRobolectricTest {
      */
     private class UpdateTransport : SshTransport {
         val commands = CopyOnWriteArrayList<String>()
+        /** Every one-shot `exec` command, for the deploy script (which is not streamed). */
+        val execCommands = CopyOnWriteArrayList<String>()
         private val chunks = Channel<String>(Channel.UNLIMITED)
 
         suspend fun emit(chunk: String) { chunks.send(chunk) }
@@ -219,9 +321,21 @@ class ComposeStackUpdateStreamingRobolectricTest {
 
         var psOutput = ""
 
+        /** Gate that can hold a deploy's script open; [deployStarted] fires when it arrives. */
+        @Volatile var deployGate: CompletableDeferred<Unit>? = null
+        val deployStarted = CompletableDeferred<Unit>()
+        @Volatile var deployOutput = " Container web-1 Started\nOMNITERM_DEPLOY_OK\n"
+
         // loadDocker() runs as update's onComplete; it must find nothing rather than fail.
-        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String =
-            if (command.contains("ps -a --no-trunc")) psOutput else ""
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+            execCommands.add(command)
+            if ("OMNITERM_DEPLOY_OK" in command) {
+                deployStarted.complete(Unit)
+                deployGate?.await()
+                return deployOutput
+            }
+            return if (command.contains("ps -a --no-trunc")) psOutput else ""
+        }
 
         override suspend fun execStream(
             creds: SshCredentials,

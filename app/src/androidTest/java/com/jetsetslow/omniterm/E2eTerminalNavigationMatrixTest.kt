@@ -296,7 +296,7 @@ class E2eTerminalNavigationMatrixTest {
                 vm.currentScreen == Screen.Shell && vm.isMultiSsh &&
                     vm.multiSshSessionId1 == null && vm.multiSshSessionId2 == null
             }
-            clickText("Infrastructure")
+            clickText("Infra")
             await("empty split can leave without a prompt", 5_000) {
                 vm.currentScreen == Screen.Infra && !vm.showDisconnectTerminalDialog
             }
@@ -342,7 +342,7 @@ class E2eTerminalNavigationMatrixTest {
                 noneRemaining.forEach { vm.disconnectSession(it.id) }
             }
             await("both split panes disconnected", 5_000) { vm.activeSessions.isEmpty() }
-            clickText("Infrastructure")
+            clickText("Infra")
             await("zero-pane direct navigation", 5_000) {
                 vm.currentScreen == Screen.Infra && !vm.showDisconnectTerminalDialog
             }
@@ -505,6 +505,6 @@ class E2eTerminalNavigationMatrixTest {
 
     private companion object {
         const val ARGUMENT = "omniterm_e2e_terminal_nav_matrix"
-        val DESTINATION_TABS = listOf("Servers", "Fleet", "Monitor", "Files", "Infrastructure", "Tools")
+        val DESTINATION_TABS = listOf("Servers", "Fleet", "Monitor", "Files", "Infra", "Tools")
     }
 }

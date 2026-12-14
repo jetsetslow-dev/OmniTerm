@@ -65,6 +65,9 @@ class TerminalAnswersQueriesRobolectricTest {
                 model.connectTerminal()
             }
             waitWhileOnMain(main, 10_000) { model.currentSession?.isConnected != true || model.isTerminalConnecting }
+            val primaryEmulator = withContext(main) {
+                checkNotNull(model.currentSession?.emulator) { "the connected session's emulator" }
+            }
 
             val other = ShellSession(id, "Other query fixture", RecordingShell(), TerminalEmulator()).apply {
                 terminalInputQueue = TerminalInputQueue()
@@ -80,6 +83,15 @@ class TerminalAnswersQueriesRobolectricTest {
 
             shell.output.emit("\u001B[2J\u001B[H> \u001B[6n".toByteArray())
             assertEquals(listOf("\u001B[1;3R"), shell.awaitReplies())
+
+            // OSC 10/11 colour queries are answered on the same channel, when a responder is set.
+            primaryEmulator.colorQueryResponder = { background ->
+                if (background) 0xFF112233.toInt() else 0xFF445566.toInt()
+            }
+            shell.output.emit("\u001B]11;?\u0007".toByteArray())
+            assertEquals(listOf("\u001B]11;rgb:11/22/33\u0007"), shell.awaitReplies())
+            shell.output.emit("\u001B]10;?\u001B\\".toByteArray())
+            assertEquals(listOf("\u001B]10;rgb:44/55/66\u0007"), shell.awaitReplies())
             assertTrue("Device and cursor answers belong only to their requester",
                 checkNotNull(other.terminalInputQueue).channel.tryReceive().isFailure)
         } finally {
@@ -107,7 +119,9 @@ class TerminalAnswersQueriesRobolectricTest {
         override val remoteExited = MutableStateFlow(false)
         private val replies = CopyOnWriteArrayList<String>()
         override suspend fun write(bytes: ByteArray) {
-            bytes.decodeToString().takeIf { it.startsWith("\u001B[") }?.let { replies.add(it) }
+            bytes.decodeToString()
+                .takeIf { it.startsWith("\u001B[") || it.startsWith("\u001B]") }
+                ?.let { replies.add(it) }
         }
 
         /** Escape sequences written since the last call; anything the app types itself is ignored. */

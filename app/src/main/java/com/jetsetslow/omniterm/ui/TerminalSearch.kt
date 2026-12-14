@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.jetsetslow.omniterm.data.term.TermRow
+import com.jetsetslow.omniterm.data.term.TermSpan
 
 /**
  * One occurrence of a search in the terminal, from cell [startCol] of absolute [row] (scrollback
@@ -34,24 +35,22 @@ fun findInTerminal(rows: List<TermRow>, query: String, firstRow: Int = 0): List<
     val matches = ArrayList<TerminalMatch>()
     var i = 0
     while (i < rows.size) {
-        // One logical line: this row and every row it soft-wraps into.
+        // One logical line: this row and every row it soft-wraps into. Only the line's text and
+        // one segment per span are kept — the old per-character boxed index lists (cell/width/
+        // row per char) allocated several boxed Ints for every glyph of the whole scrollback on
+        // every rescan. Character→cell offsets are now resolved from span glyph widths around
+        // matches only, walking forward through the segments as match positions increase.
         val text = StringBuilder()
-        val cellOf = ArrayList<Int>()   // text index → first cell of its glyph, within its own row
-        val widthOf = ArrayList<Int>()  // text index → cells its glyph takes
-        val rowOf = ArrayList<Int>()    // text index → row index in [rows]
+        val segments = ArrayList<Segment>()
         while (true) {
             var col = 0
             for (span in rows[i].spans) {
-                val (glyphs, widths) = span.cellLayout()
+                segments += Segment(textStart = text.length, rowIndex = i, cellStart = col, span = span)
+                val glyphs = span.glyphs.ifEmpty { span.text.codePoints().toArray().map { String(Character.toChars(it)) } }
+                val widths = if (span.glyphWidths.size == glyphs.size) span.glyphWidths else null
                 for (g in glyphs.indices) {
-                    val width = widths[g].coerceIn(1, 2)
-                    for (c in glyphs[g]) {
-                        text.append(c)
-                        cellOf.add(col)
-                        widthOf.add(width)
-                        rowOf.add(i)
-                    }
-                    col += width
+                    text.append(glyphs[g])
+                    col += (widths?.getOrNull(g) ?: 1).coerceIn(1, 2)
                 }
             }
             if (!rows[i].softWrap || i + 1 >= rows.size) break
@@ -60,16 +59,37 @@ fun findInTerminal(rows: List<TermRow>, query: String, firstRow: Int = 0): List<
         val haystack = text.toString().lowercase()
         // lowercase() keeps the length for almost all text; where it does not, skip rather than misplace.
         if (haystack.length == text.length) {
+            var segmentPos = 0
+            fun resolve(at: Int): Triple<Int, Int, Int> {
+                while (segmentPos + 1 < segments.size && segments[segmentPos + 1].textStart <= at) segmentPos++
+                val seg = segments[segmentPos]
+                var offset = at - seg.textStart
+                val glyphs = seg.span.glyphs.ifEmpty {
+                    seg.span.text.codePoints().toArray().map { String(Character.toChars(it)) }
+                }
+                val widths = if (seg.span.glyphWidths.size == glyphs.size) seg.span.glyphWidths else null
+                var cell = seg.cellStart
+                for (g in glyphs.indices) {
+                    val width = (widths?.getOrNull(g) ?: 1).coerceIn(1, 2)
+                    if (offset < glyphs[g].length) return Triple(seg.rowIndex, cell, width)
+                    offset -= glyphs[g].length
+                    cell += width
+                }
+                // Past the segment's last glyph (trailing empty span): the next segment's start.
+                return Triple(seg.rowIndex, cell, 1)
+            }
             var from = 0
             while (true) {
                 val at = haystack.indexOf(needle, from)
                 if (at < 0) break
                 val last = at + needle.length - 1
+                val (startRow, startCol, _) = resolve(at)
+                val (endRow, endColCell, endWidth) = resolve(last)
                 matches += TerminalMatch(
-                    row = firstRow + rowOf[at],
-                    startCol = cellOf[at],
-                    endRow = firstRow + rowOf[last],
-                    endCol = cellOf[last] + widthOf[last],
+                    row = firstRow + startRow,
+                    startCol = startCol,
+                    endRow = firstRow + endRow,
+                    endCol = endColCell + endWidth,
                 )
                 from = at + needle.length
             }
@@ -78,6 +98,34 @@ fun findInTerminal(rows: List<TermRow>, query: String, firstRow: Int = 0): List<
     }
     return matches
 }
+
+/** One span's run within a logical line: where its text starts and the cell it begins at. */
+private class Segment(val textStart: Int, val rowIndex: Int, val cellStart: Int, val span: TermSpan)
+
+/**
+ * The first row of the logical line containing [fromRow] (round-2 N9): walk back while the row
+ * above soft-wraps into the next. A delta rescan that starts mid-logical-line cannot find a
+ * match straddling its boundary — the kept half is excluded by the split and the fresh half
+ * starts too late — so the window must start at the logical line's first row. [rowSoftWrap]
+ * answers for an absolute row index; out-of-range rows answer false.
+ */
+internal fun logicalLineStartRow(fromRow: Int, totalRows: Int, rowSoftWrap: (Int) -> Boolean): Int {
+    var start = fromRow.coerceIn(0, totalRows.coerceAtLeast(0))
+    while (start > 0 && rowSoftWrap(start - 1)) start--
+    return start
+}
+
+/**
+ * Joins a delta rescan's kept (above the window) and fresh (in the window) matches: duplicates
+ * at the overlap (a match both halves can see once the window backs up to a logical-line start)
+ * collapse to one, and the result is in reading order — [TerminalFindState.refresh] locates the
+ * current match by identity, so a duplicate would make stepping visit it twice.
+ */
+internal fun mergeDeltaFindMatches(
+    kept: List<TerminalMatch>,
+    fresh: List<TerminalMatch>,
+): List<TerminalMatch> =
+    (kept + fresh).distinct().sortedWith(compareBy({ it.row }, { it.startCol }, { it.endRow }, { it.endCol }))
 
 /**
  * The terminal find bar's matches and which one is current. A plain class, like
@@ -91,11 +139,23 @@ class TerminalFindState {
         private set
     var current by mutableIntStateOf(-1)
         private set
+    /**
+     * A search (or refresh) for the current query is still running: [matches] are the previous
+     * query's, so the bar must not present their count as current — it says it is searching
+     * instead, mirroring the code editor's stale-key rule.
+     */
+    var searching by mutableStateOf(false)
+        private set
     val currentMatch: TerminalMatch? get() = matches.getOrNull(current)
+
+    fun beginSearch() {
+        searching = true
+    }
 
     /** Results of a new search. The current match is the newest one at or above [bottomRow]. */
     fun showResults(found: List<TerminalMatch>, bottomRow: Int) {
         matches = found
+        searching = false
         current = found.indexOfLast { it.row <= bottomRow }.takeIf { it >= 0 } ?: if (found.isEmpty()) -1 else 0
     }
 
@@ -107,6 +167,7 @@ class TerminalFindState {
     fun refresh(found: List<TerminalMatch>, shift: Int) {
         val before = currentMatch?.let { it.copy(row = it.row - shift, endRow = it.endRow - shift) }
         matches = found
+        searching = false
         current = when {
             found.isEmpty() -> -1
             before == null -> current.coerceIn(0, found.lastIndex)
@@ -131,5 +192,6 @@ class TerminalFindState {
     fun clear() {
         matches = emptyList()
         current = -1
+        searching = false
     }
 }

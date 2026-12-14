@@ -62,30 +62,40 @@ internal fun quoted(value: String): String = buildString {
     append('"')
 }
 
+/**
+ * The escape at [index] in quoted [inner] content (no surrounding quotes): its decoded
+ * text and how many chars it spans, or null when no escape starts there. An unrecognized
+ * selector decodes to itself, as [unquoted] has always kept it.
+ */
+private fun decodedEscape(inner: String, index: Int): Pair<String, Int>? {
+    if (inner[index] != '\\' || index + 1 >= inner.length) return null
+    return when (val n = inner[index + 1]) {
+        'n' -> "\n" to 2
+        'r' -> "\r" to 2
+        't' -> "\t" to 2
+        '"' -> "\"" to 2
+        '\\' -> "\\" to 2
+        'u' -> {
+            val hex = inner.substring(index + 2, minOf(index + 6, inner.length))
+            (hex.toIntOrNull(16)?.toChar()?.toString().orEmpty()) to (2 + hex.length)
+        }
+        else -> n.toString() to 2
+    }
+}
+
 /** Inverse of [quoted] for the escapes it emits; anything else is kept verbatim. */
 internal fun unquoted(value: String): String {
     val text = value.trim()
     if (text.length < 2 || text.first() != '"' || text.last() != '"') return text
+    val inner = text.substring(1, text.lastIndex)
     val out = StringBuilder()
-    var i = 1
-    while (i < text.length - 1) {
-        val c = text[i]
-        if (c != '\\' || i + 1 >= text.length - 1) {
-            out.append(c); i++; continue
-        }
-        when (val n = text[i + 1]) {
-            'n' -> { out.append('\n'); i += 2 }
-            'r' -> { out.append('\r'); i += 2 }
-            't' -> { out.append('\t'); i += 2 }
-            '"' -> { out.append('"'); i += 2 }
-            '\\' -> { out.append('\\'); i += 2 }
-            'u' -> {
-                val hex = text.substring(i + 2, minOf(i + 6, text.length - 1))
-                val code = hex.toIntOrNull(16)
-                if (code != null) out.append(code.toChar())
-                i += 2 + hex.length
-            }
-            else -> { out.append(n); i += 2 }
+    var i = 0
+    while (i < inner.length) {
+        val escape = decodedEscape(inner, i)
+        if (escape == null) {
+            out.append(inner[i]); i++
+        } else {
+            out.append(escape.first); i += escape.second
         }
     }
     return out.toString()
@@ -359,15 +369,49 @@ data class TfVariable(val name: String, val defaultValue: String, val sensitive:
 /**
  * Quote a scalar for HCL: like [quoted], plus HCL template sequences (`${…}`, `%{…}`) are
  * doubled so a default is a literal string, never an interpolation.
+ *
+ * Order matters for a literal `$${…}` (or `%%{…}`): HCL's scanner takes `$$` as one
+ * template-escape token, so writing the extra dollar plainly (`$$${…}`) leaves the
+ * trailing `${…}` live. The first `$`/`%` of such a sequence is therefore escaped as
+ * `\u0024`/`\u0025` before the remaining `${`/`%{` is doubled — the one spelling HCL
+ * (and [parseVariablesTf], which mirrors its scan) reads back as the literal typed.
  */
-internal fun hclQuoted(value: String): String =
-    quoted(value).replace("\${", "\$\${").replace("%{", "%%{")
+internal fun hclQuoted(value: String): String {
+    // quoted()'s backslash escapes never introduce '$' or '%', so scanning its inner
+    // content for template openers cannot mistake an escape for one.
+    val inner = quoted(value).let { it.substring(1, it.lastIndex) }
+    return buildString {
+        append('"')
+        var i = 0
+        while (i < inner.length) {
+            val c = inner[i]
+            when {
+                (c == '$' || c == '%') && i + 2 < inner.length && inner[i + 1] == c && inner[i + 2] == '{' -> {
+                    append("\\u").append(if (c == '$') "0024" else "0025")
+                    append(c).append(c).append('{')
+                    i += 3
+                }
+                (c == '$' || c == '%') && i + 1 < inner.length && inner[i + 1] == '{' -> {
+                    append(c).append(c).append('{')
+                    i += 2
+                }
+                else -> {
+                    append(c)
+                    i++
+                }
+            }
+        }
+        append('"')
+    }
+}
 
 /** Render variables as `variables.tf` content (string-typed, defaults quoted). */
 fun generateVariablesTf(variables: List<TfVariable>): String {
+    // Names are trimmed here, exactly as the editor validates them, so a name the
+    // form accepted (" foo ") and the variable Terraform sees are the same variable.
     val blocks = variables.filter { it.name.isNotBlank() }.joinToString("\n\n") { variable ->
         buildString {
-            append("variable ").append(hclQuoted(variable.name)).append(" {\n")
+            append("variable ").append(hclQuoted(variable.name.trim())).append(" {\n")
             append("  type = string\n")
             append("  default = ").append(hclQuoted(variable.defaultValue)).append('\n')
             if (variable.sensitive) append("  sensitive = true\n")
@@ -379,8 +423,9 @@ fun generateVariablesTf(variables: List<TfVariable>): String {
 
 /**
  * Read variables back from [generateVariablesTf]'s output (the editor's form). Decoding is
- * the same single pass as [unquoted] — a backslash-n stays backslash-n, never a newline.
- * HCL template doubling is undone first (`$${` → `${`, `%%{` → `%{`).
+ * one left-to-right pass mirroring HCL's string scan: backslash escapes resolve where they
+ * stand (a backslash-n stays backslash-n, never a newline), `$${`/`%%{` undo to `${`/`%{`,
+ * and a lone `$$`/`%%` is taken whole as the literal pair HCL's scanner takes it as.
  */
 fun parseVariablesTf(tf: String): List<TfVariable> {
     val result = mutableListOf<TfVariable>()
@@ -393,8 +438,32 @@ fun parseVariablesTf(tf: String): List<TfVariable> {
         currentDefault = ""
         currentSensitive = false
     }
-    fun hclUnquote(raw: String): String =
-        unquoted(raw.trim().replace("\$\${", "\${").replace("%%{", "%{"))
+    fun hclUnquote(raw: String): String {
+        val text = raw.trim()
+        if (text.length < 2 || text.first() != '"' || text.last() != '"') return unquoted(text)
+        val inner = text.substring(1, text.lastIndex)
+        val out = StringBuilder()
+        var i = 0
+        while (i < inner.length) {
+            val c = inner[i]
+            val escape = decodedEscape(inner, i)
+            when {
+                escape != null -> {
+                    out.append(escape.first); i += escape.second
+                }
+                (c == '$' || c == '%') && i + 2 < inner.length && inner[i + 1] == c && inner[i + 2] == '{' -> {
+                    out.append(c).append('{'); i += 3
+                }
+                (c == '$' || c == '%') && i + 1 < inner.length && inner[i + 1] == c -> {
+                    out.append(c).append(c); i += 2
+                }
+                else -> {
+                    out.append(c); i++
+                }
+            }
+        }
+        return out.toString()
+    }
     tf.lines().forEach { line ->
         val trimmed = line.trim()
         when {

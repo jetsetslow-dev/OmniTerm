@@ -44,3 +44,12 @@
 # LABEL, the tests' pemBegin/pemEnd in PemBanners.kt), so they cannot match again.
 300faf40c4fa9b99cd1fe3577290d0e75f3af57e:app/src/main/java/com/jetsetslow/omniterm/data/ssh/OpenSshKeyFile.kt:private-key:12
 300faf40c4fa9b99cd1fe3577290d0e75f3af57e:app/src/test/java/com/jetsetslow/omniterm/SshKeyPassphraseTest.kt:private-key:103
+
+# ── Fake credential fixtures in Robolectric tests (generic-api-key). ──
+# A fake authPassword in a ServerEntity fixture and a fake 12-hex SecureOn password; neither
+# authenticates to anything. The current lines carry `gitleaks:allow` comments, so these entries
+# cover only the historical commits that already carried the bare values.
+2136c191bb53e20be53cc8f7760aa923decd9751:app/src/test/java/com/jetsetslow/omniterm/Round2TerminalRobolectricTest.kt:generic-api-key:188
+c1568510a378c1ea5eb08be19a095889cac75464:app/src/test/java/com/jetsetslow/omniterm/WakeOnLanRobolectricTest.kt:generic-api-key:129
+0305734a2e18e887690ae4852c2a84d65dd9a481:app/src/test/java/com/jetsetslow/omniterm/WakeOnLanRobolectricTest.kt:generic-api-key:129
+32257fe4251e1e88b83b9356644d6770f374637c:app/src/test/java/com/jetsetslow/omniterm/WakeOnLanRobolectricTest.kt:generic-api-key:163

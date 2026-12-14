@@ -3,7 +3,6 @@ package com.jetsetslow.omniterm.ui.markdown
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,6 +68,7 @@ import com.jetsetslow.omniterm.ui.highlightedText
 import com.jetsetslow.omniterm.ui.rememberHighlightPalette
 import com.jetsetslow.omniterm.ui.rememberSafeCoroutineScope
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
+import com.jetsetslow.omniterm.ui.horizontalScrollWithIndicators
 import com.jetsetslow.omniterm.ui.verticalScrollWithIndicators
 import kotlinx.coroutines.launch
 
@@ -294,7 +294,7 @@ private fun CodeBlock(block: MdCode, look: PreviewLook) {
         Modifier
             .fillMaxWidth()
             .background(look.codeBackground, shape)
-            .horizontalScroll(rememberScrollState())
+            .horizontalScrollWithIndicators(rememberScrollState())
             .padding(start = 10.dp, end = 10.dp, top = if (block.first) 8.dp else 0.dp, bottom = if (block.last) 8.dp else 0.dp),
     ) {
         Text(text, fontFamily = OmniFonts.mono, fontSize = 13.sp, softWrap = false, color = if (block.html) look.muted else look.text)
@@ -313,7 +313,7 @@ private fun TableRow(row: MdTableRow, look: PreviewLook, scroll: ScrollState, on
                 modifier = Modifier.padding(bottom = 4.dp),
             )
         }
-        Row(Modifier.horizontalScroll(scroll).height(IntrinsicSize.Min)) {
+        Row(Modifier.horizontalScrollWithIndicators(scroll).height(IntrinsicSize.Min)) {
             cells.forEachIndexed { i, cell ->
                 Box(
                     Modifier

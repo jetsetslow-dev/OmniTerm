@@ -46,16 +46,23 @@ internal fun FindFieldRow(
     modifier: Modifier = Modifier,
     fieldModifier: Modifier = Modifier,
     onSearch: (() -> Unit)? = null,
+    /** A search for the current text/query is still pending: Prev/Next wait with Replace. */
+    searching: Boolean = false,
 ) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        FindBarInput(query, onQuery, "Find", Modifier.weight(1f), fieldModifier, onSearch)
+        FindBarInput(query, onQuery, stringResource(R.string.find_hint), Modifier.weight(1f), fieldModifier, onSearch)
         Spacer(Modifier.width(6.dp))
-        val countLabel = if (query.isEmpty()) "" else if (matchCount == 0) "0/0" else "${currentIndex + 1}/$matchCount"
+        val countLabel = when {
+            searching && query.isNotEmpty() -> stringResource(R.string.code_find_searching)
+            query.isEmpty() || searching -> ""
+            matchCount == 0 -> "0/0"
+            else -> "${currentIndex + 1}/$matchCount"
+        }
         Text(countLabel, fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        IconButton(onClick = onPrev, enabled = matchCount > 0) {
+        IconButton(onClick = onPrev, enabled = matchCount > 0 && !searching) {
             Icon(Icons.Filled.ArrowUpward, contentDescription = stringResource(R.string.previous_match), modifier = Modifier.width(18.dp))
         }
-        IconButton(onClick = onNext, enabled = matchCount > 0) {
+        IconButton(onClick = onNext, enabled = matchCount > 0 && !searching) {
             Icon(Icons.Filled.ArrowDownward, contentDescription = stringResource(R.string.next_match), modifier = Modifier.width(18.dp))
         }
         IconButton(onClick = onClose) {

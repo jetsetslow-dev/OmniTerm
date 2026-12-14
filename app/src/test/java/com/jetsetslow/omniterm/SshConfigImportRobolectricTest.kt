@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.SshConfigHost
+import com.jetsetslow.omniterm.data.SshConfigJump
 import com.jetsetslow.omniterm.data.SshConfigParser
 import com.jetsetslow.omniterm.data.SshKeyEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
@@ -99,6 +101,52 @@ class SshConfigImportRobolectricTest {
             assertNull(nas.authKeyAlias)
             assertTrue(nas.notes, nas.notes.contains("Its key ~/.ssh/nas_key is not saved in OmniTerm"))
             assertEquals(4, saved.size)
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    @Test
+    fun hostsTheDraftCheckCannotEverConnectAreSkippedByAlias() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val db = AppDatabase.getDatabase(application)
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repository = AppRepository(db)
+            val model = withContext(main) { AppViewModel(application, QuietHosts()) }
+            store.put("test", model)
+
+            fun host(alias: String, port: Int = 22, jump: SshConfigJump? = null) = SshConfigHost(
+                alias = alias, hostName = "127.0.0.2", port = port, user = "deploy",
+                identityFile = null, jump = jump, forwardAgent = false, compression = false,
+                keepAliveSeconds = null, notes = emptyList(),
+            )
+            val summary = CompletableDeferred<String>()
+            withContext(main) {
+                model.importSshConfigHosts(
+                    listOf(
+                        host("good"),
+                        host("brokenjump", jump = SshConfigJump("jump.invalid", 0, "jump", null)),
+                        host("badport", port = 70000),
+                    ),
+                    defaultUser = "admin",
+                ) { summary.complete(it) }
+            }
+            assertEquals(
+                "Imported 1 host. Not imported: brokenjump: Proxy port: Must be 1-65535 " +
+                    "badport: SSH port: Must be 1-65535",
+                withTimeout(10_000) { summary.await() },
+            )
+            val saved = repository.getAllServers().map { it.name }
+            assertEquals(listOf("good"), saved)
         } finally {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)

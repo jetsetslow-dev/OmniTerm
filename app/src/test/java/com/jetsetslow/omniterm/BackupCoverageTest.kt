@@ -157,7 +157,7 @@ class BackupCoverageTest {
         val sources = code.walkTopDown().filter { it.extension == "kt" }.map { it.readText() }.toList()
         val constants = sources.flatMap { Regex("""const val (\w+)\s*=\s*"([\w.]+)"""").findAll(it).map { m -> m.groupValues[1] to m.groupValues[2] } }
             .groupBy({ it.first }, { it.second })
-        val uses = Regex("""(?:insertSetting|getSetting|saveSetting)\(\s*([\w."]+)\s*[,)]|\bit\.key == ([\w."]+)""")
+        val uses = Regex("""(?:insertSetting|getSetting|saveSetting|persistSettingNow)\(\s*([\w."]+)\s*[,)]|\bit\.key == ([\w."]+)""")
         return sources.flatMap { text ->
             uses.findAll(text).mapNotNull { m ->
                 val arg = m.groupValues[1].ifEmpty { m.groupValues[2] }
@@ -223,6 +223,10 @@ class BackupCoverageTest {
             "biometrics_enabled" to "a fingerprint or face belongs to each phone",
             "pin_failed_attempts" to "this phone's count of wrong PINs",
             "pin_locked_until" to "this phone's lockout after wrong PINs",
+            "pin_locked_until_elapsed_ms" to "this phone's lockout deadline in elapsed time",
+            "pin_lockout_boot_count" to "the boot this phone's lockout deadline belongs to",
+            "alert_runbook_cooldowns" to "when this phone last ran each alert runbook; a restored phone starts its own cooldown",
+            "alert_forward_pending" to "this phone's in-flight alert-forwarding retry; a restored phone does not resume another phone's delivery",
             "automation_enabled" to AUTOMATION,
             "mcp_enabled" to AUTOMATION,
             "mcp_token_hash" to AUTOMATION,
@@ -240,6 +244,7 @@ class BackupCoverageTest {
         val OTHER_STORES = mapOf(
             "MainActivity.kt" to "the last crash, shown once at the next start; this phone's",
             "OmniTermApplication.kt" to "the crash recorder writes MainActivity's last crash (this phone's) and Crash history (CrashLog)",
+            "automation/AutomationJobs.kt" to "the next automation job id counter: this phone's allocation counter, persisted so a waiting job is never replaced by a new run; a restored phone starts its own",
             "data/CrashLog.kt" to "crash logs: the backup's opt-in Crash logs section",
             "data/ssh/SshHostKeyTrust.kt" to "trusted host keys: the backup's knownHosts, with the hosts",
             "data/tunnel/CurrentWifi.kt" to "the Wi-Fi this phone is on, for background checks; never sent anywhere (PRIVACY.md)",

@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
+import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.RemoteTmuxSession
 import com.jetsetslow.omniterm.data.ServerEntity
 
@@ -48,6 +49,36 @@ internal sealed interface TmuxEndResult {
  * as ended: a kill that seemed to work but cannot be checked leaves the session saved, so nothing
  * still running on a server is ever forgotten by accident.
  */
+/** How renaming a host tmux session turned out; the dialog maps each case to its own message. */
+sealed interface TmuxRenameResult {
+    /** Renamed on the host and re-keyed locally. */
+    data object Renamed : TmuxRenameResult
+
+    /** The new name is the session's current name: nothing was sent to the host. */
+    data object AlreadyNamed : TmuxRenameResult
+
+    /** The typed name was refused before anything ran ([RemoteCommands.validateTmuxSessionName]). */
+    data class Invalid(val problem: RemoteCommands.TmuxSessionNameProblem) : TmuxRenameResult
+
+    /** A session with the new name already runs on the host; nothing was renamed. */
+    data object NameTaken : TmuxRenameResult
+
+    /**
+     * The host could not be asked, or tmux did not confirm the rename (for instance the session was
+     * killed elsewhere first). Local state is untouched. [reason] is the transport's own words when
+     * it has them.
+     */
+    data class NotConfirmed(val reason: String?) : TmuxRenameResult
+}
+
+/** Whether a typed name may be used for a NEW session on a host; see [TmuxRenameResult]. */
+sealed interface TmuxNameAvailability {
+    data object Available : TmuxNameAvailability
+    data object Taken : TmuxNameAvailability
+    data class Invalid(val problem: RemoteCommands.TmuxSessionNameProblem) : TmuxNameAvailability
+    data class Unreachable(val reason: String?) : TmuxNameAvailability
+}
+
 internal suspend fun endRemoteTmux(
     kill: suspend () -> String,
     stillExists: suspend () -> Boolean?,

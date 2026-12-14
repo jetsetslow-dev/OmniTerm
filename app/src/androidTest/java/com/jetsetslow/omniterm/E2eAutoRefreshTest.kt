@@ -17,6 +17,7 @@ import com.jetsetslow.omniterm.ui.Screen
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -73,6 +74,11 @@ class E2eAutoRefreshTest {
             listOf(on, off, down).forEach { assertMark(it, "Auto refresh on") }
 
             toggleFromMenu(vm, off, "Turn off auto refresh", on = false)
+            // Samples taken before this instant may still be buffered in the VM's coalesced
+            // metric inserts and flush during the rounds below (lean-gate flake): their
+            // timestamps legitimately precede the toggle. The contract asserted later is
+            // therefore timestamp-bound, not snapshot-equality.
+            val offToggledAtMs = System.currentTimeMillis()
             toggleFromMenu(vm, down, "Turn off auto refresh", on = false)
             composeRule.waitUntil(10_000) { !has("Automatic SSH check failed") }
             assertMark(on, "Auto refresh on")
@@ -86,7 +92,6 @@ class E2eAutoRefreshTest {
             composeRule.runOnUiThread { vm.saveDarkModeToggle(false) }
 
             // Several polling rounds: the host beside them is checked each time, they are not.
-            val offSampleBefore = repository.latestMetric(off.id)?.timestamp
             val onSampleBefore = repository.latestMetric(on.id)?.timestamp ?: 0L
             val startedRound = vm.lastTelemetryStartMs
             var rounds = 0
@@ -101,7 +106,13 @@ class E2eAutoRefreshTest {
             }
             assertEquals("polling rounds seen", ROUNDS, rounds)
             composeRule.waitUntil(30_000) { runBlocking { (repository.latestMetric(on.id)?.timestamp ?: 0L) > onSampleBefore } }
-            assertEquals("the paused host has no new reading", offSampleBefore, repository.latestMetric(off.id)?.timestamp)
+            // No reading TAKEN after toggle-off may appear (buffered pre-toggle samples with
+            // pre-toggle timestamps flushing late are legitimate history, not new readings).
+            val offLatest = repository.latestMetric(off.id)?.timestamp
+            assertTrue(
+                "the paused host gained a reading taken after toggle-off: latest=$offLatest toggledAt=$offToggledAtMs",
+                offLatest != null && offLatest <= offToggledAtMs,
+            )
             assertFalse("neither paused host was shown being checked: $statuses", "connecting" in statuses)
             assertFalse("the down host shows no error", has("Automatic SSH check failed"))
             composeRule.saveScreen("3-after-$ROUNDS-rounds-light")

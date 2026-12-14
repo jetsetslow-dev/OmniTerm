@@ -1,5 +1,7 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.RemoteCommands.TmuxSessionNameProblem
+import com.jetsetslow.omniterm.data.RemoteCommands.TmuxSessionNameValidation
 import com.jetsetslow.omniterm.data.RemoteParsers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -327,7 +329,12 @@ class RemoteParsersTest {
     fun tmuxReconnectRequiresExistingSessionAndNeverCreatesReplacement() {
         val cmd = com.jetsetslow.omniterm.data.RemoteCommands.tmuxAttachCommand("omniterm-test-name", 12_000)
         assertTrue(cmd.contains("grep -qxF -- omniterm-test-name"))
-        assertFalse(cmd.contains("new-session"))
+        // The resumed session itself is never created here — only the keepalive may be.
+        assertFalse("reconnect must not recreate its own session: $cmd", cmd.contains("new-session -d -s omniterm-test-name"))
+        assertTrue(
+            "the keepalive ensure segment runs on reconnect: $cmd",
+            cmd.contains("(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true)"),
+        )
     }
 
     @Test
@@ -437,9 +444,23 @@ class RemoteParsersTest {
         val c = com.jetsetslow.omniterm.data.RemoteCommands
         for (cmd in listOf(c.tmuxAttachCommand("main", adopted = true), c.tmuxControlAttachCommand("main", adopted = true))) {
             assertFalse("the user's other clients share these: $cmd", cmd.contains("set-option"))
-            assertTrue(cmd.contains("grep -qxF -- main && exec tmux"))
+            // Adopted reconnects skip configure (history/mouse/remain-on-exit) but still run the
+            // always-true keepalive ensure, between the exact-name gate and the exec.
+            assertTrue(
+                cmd,
+                cmd.contains(
+                    "grep -qxF -- main && (tmux has-session -t omniterm-keepalive 2>/dev/null || " +
+                        "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && exec tmux",
+                ),
+            )
+            assertFalse("adopted sessions gain no remain-on-exit: $cmd", cmd.contains("remain-on-exit"))
         }
-        assertTrue(c.tmuxAttachCommand("omniterm-own").contains("mouse off"))
+        val own = c.tmuxAttachCommand("omniterm-own")
+        assertTrue(own.contains("mouse off"))
+        assertTrue(
+            "an OmniTerm-owned resume gains remain-on-exit: $own",
+            own.contains("(tmux set-window-option -t omniterm-own remain-on-exit on >/dev/null 2>&1 || true)"),
+        )
     }
 
     @Test
@@ -447,6 +468,123 @@ class RemoteParsersTest {
         val c = com.jetsetslow.omniterm.data.RemoteCommands
         listOf("0", "main", "my_project", "web-1").forEach { assertTrue(it, c.isAttachableTmuxName(it)) }
         listOf("", "-x", "two words", "a;b", "it's", "x\$y").forEach { assertFalse(it, c.isAttachableTmuxName(it)) }
+    }
+
+    /**
+     * A typed name is refused, never silently rewritten: tmuxSafeName would strip `.`/`:`/spaces
+     * out of it, so those (and anything else it would alter) must be reported, not renamed to.
+     */
+    @Test
+    fun typedTmuxNamesAreValidatedNotSanitised() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        fun valid(name: String) = TmuxSessionNameValidation.Valid(name)
+        fun invalid(p: TmuxSessionNameProblem) = TmuxSessionNameValidation.Invalid(p)
+        assertEquals(valid("work"), c.validateTmuxSessionName("work"))
+        assertEquals(valid("my-work_2"), c.validateTmuxSessionName("my-work_2"))
+        assertEquals(valid("work"), c.validateTmuxSessionName("  work  "))
+        assertEquals(valid("0"), c.validateTmuxSessionName("0"))
+        assertEquals(invalid(TmuxSessionNameProblem.Blank), c.validateTmuxSessionName(""))
+        assertEquals(invalid(TmuxSessionNameProblem.Blank), c.validateTmuxSessionName("   "))
+        assertEquals(invalid(TmuxSessionNameProblem.LeadingDash), c.validateTmuxSessionName("-x"))
+        listOf("a.b", "a:b", "a/b", "a\\b", "a b", "a\tb", "a\u0007b", "a;b", "x\$y", "it's").forEach {
+            assertEquals("name: $it", invalid(TmuxSessionNameProblem.InvalidCharacter), c.validateTmuxSessionName(it))
+        }
+    }
+
+    @Test
+    fun tmuxRenameCommandTargetsExactlyTheOldSession() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        assertEquals(
+            c.TMUX_PATH + "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- main && tmux rename-session -t main job1",
+            c.tmuxRenameSessionCommand("main", "job1"),
+        )
+        // Both names go through the same sanitiser as every other tmux command.
+        assertTrue(c.tmuxRenameSessionCommand("a;b", "c d").contains("grep -qxF -- ab && tmux rename-session -t ab cd"))
+    }
+
+    @Test
+    fun tmuxCreateSessionCommandCreatesDetachedAndProvesItWithTheMarker() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        assertEquals(
+            c.TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " +
+                "tmux start-server \\; set-option -g history-limit 5000 \\; new-session -d -s work && " +
+                "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
+                "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
+                "(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && " +
+                "echo ${c.TMUX_SESSION_CREATED_MARKER}",
+            c.tmuxCreateSessionCommand("work", 5_000),
+        )
+        // The create-attach compound shares the same core: mouse off, remain-on-exit on the new
+        // session only (never on the keepalive pane), keepalive ensured, then exec.
+        assertTrue(
+            c.tmuxCreateAttachCommand("work", 5_000).endsWith(
+                "&& (tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
+                    "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
+                    "(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && " +
+                    "exec tmux attach-session -t work\n",
+            ),
+        )
+        assertFalse(
+            "remain-on-exit must not be set on the keepalive pane",
+            c.tmuxCreateAttachCommand("work", 5_000).contains("set-window-option -t omniterm-keepalive"),
+        )
+        assertFalse(
+            "remain-on-exit is per-session, never global: other clients' panes must not change",
+            c.tmuxCreateAttachCommand("work", 5_000).contains("set-window-option -g"),
+        )
+    }
+
+    /** The keepalive name is plain letters and a dash, so the sanitiser passes it through unchanged. */
+    @Test
+    fun tmuxKeepaliveNamePassesTheSanitiserUnchanged() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        assertEquals("omniterm-keepalive", c.TMUX_KEEPALIVE_SESSION)
+        assertTrue(c.isAttachableTmuxName(c.TMUX_KEEPALIVE_SESSION))
+        assertEquals(
+            TmuxSessionNameValidation.Valid(c.TMUX_KEEPALIVE_SESSION),
+            c.validateTmuxSessionName(c.TMUX_KEEPALIVE_SESSION),
+        )
+    }
+
+    /** Exact existing-session bootstrap: keepalive always, configure segments only when owned. */
+    @Test
+    fun tmuxExistingBootstrapPinsKeepaliveAndConfigureSegments() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        val keepalive = "(tmux has-session -t omniterm-keepalive 2>/dev/null || " +
+            "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true)"
+        val prefix = c.TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " +
+            "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- work && $keepalive && "
+        assertEquals(
+            prefix + "(tmux set-option -t work history-limit 5000 >/dev/null 2>&1 || true) && " +
+                "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
+                "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
+                "exec tmux attach-session -t work\n",
+            c.tmuxAttachCommand("work", 5_000),
+        )
+        assertEquals(prefix + "exec tmux attach-session -t work\n", c.tmuxAttachCommand("work", 5_000, adopted = true))
+        assertTrue(
+            c.tmuxControlAttachCommand("work", 5_000, adopted = true)
+                .endsWith("$keepalive && exec tmux -C attach-session -t work\n"),
+        )
+    }
+
+    /**
+     * No bootstrap moves the tmux server between cgroups. systemd delegates the user manager's
+     * tree to it alone; a server moved there was killed with that tree once the last login on a
+     * host without lingering ended (Dec 13).
+     */
+    @Test
+    fun noTmuxBootstrapMovesTheServerBetweenCgroups() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        listOf(
+            c.tmuxCreateSessionCommand("work", 5_000),
+            c.tmuxCreateAttachCommand("work", 5_000),
+            c.tmuxControlCreateAttachCommand("work", 5_000),
+            c.tmuxAttachCommand("work", 5_000),
+            c.tmuxControlAttachCommand("work", 5_000),
+            c.tmuxAttachCommand("work", 5_000, adopted = true),
+            c.tmuxControlAttachCommand("work", 5_000, adopted = true),
+        ).forEach { assertFalse(it, it.contains("cgroup")) }
     }
 
     @Test
@@ -459,6 +597,23 @@ class RemoteParsersTest {
         assertEquals(1_700_000_100_000L, sessions[1].createdAtMs)
         assertEquals(emptyList<Any>(), p.parseTmuxSessions(""))
         assertEquals(null, p.parseTmuxSessions(com.jetsetslow.omniterm.data.RemoteCommands.TMUX_MISSING_MARKER + "\n"))
+    }
+
+    /**
+     * The keepalive session is hidden from every list the user picks from, but a server whose
+     * only session is the keepalive is still alive — the raw liveness check must count it.
+     */
+    @Test
+    fun tmuxKeepaliveIsHiddenFromListingsButCountsAsAlive() {
+        val p = com.jetsetslow.omniterm.data.RemoteParsers
+        val keepaliveLine = "1700000200 0 1 ${com.jetsetslow.omniterm.data.RemoteCommands.TMUX_KEEPALIVE_SESSION}\n"
+        val sessions = checkNotNull(p.parseTmuxSessions(keepaliveLine + "1700000100 0 1 main\n"))
+        assertEquals(listOf("main"), sessions.map { it.name })
+        assertEquals(emptyList<Any>(), p.parseTmuxSessions(keepaliveLine))
+        assertTrue("keepalive alone still proves a live server", p.hasAnyTmuxSession(keepaliveLine))
+        assertTrue(p.hasAnyTmuxSession("1700000100 0 1 main\n"))
+        assertFalse(p.hasAnyTmuxSession(""))
+        assertFalse(p.hasAnyTmuxSession(com.jetsetslow.omniterm.data.RemoteCommands.TMUX_MISSING_MARKER + "\n"))
     }
 
     /**
@@ -475,6 +630,7 @@ class RemoteParsersTest {
             c.tmuxActivePaneQuery("x"), c.tmuxCursorQuery("x"), c.tmuxAlternateOnQuery("x"),
             c.tmuxPaneCursorQuery("%1"), c.tmuxCaptureScreenCommand("x"), c.tmuxCaptureScreenIfNoTuiCommand("x"),
             c.tmuxCapturePaneScreenCommand("%1"), c.tmuxHasSessionCommand("x"), c.tmuxKillCommand("x"),
+            c.tmuxRenameSessionCommand("x", "y"), c.tmuxCreateSessionCommand("x"),
             c.tmuxClearHistoryCommand("x"), c.tmuxCaptureHistoryCommand("x", 5_000), c.tmuxExitCopyModeCommand("x"),
         )
         commands.forEach { assertTrue("no Homebrew PATH in: $it", it.startsWith(c.TMUX_PATH)) }
@@ -681,5 +837,68 @@ class RemoteParsersTest {
         assertTrue(c.dockerPruneImages().contains("docker image prune -a -f"))
         assertTrue(c.dockerPruneVolumes().contains("docker volume prune -a -f"))
         assertTrue(c.dockerPruneNetworks().contains("docker network prune -f"))
+    }
+
+    @Test
+    fun framedTmuxShowBufferRoundTripsPayloadAndRefusesUnframed() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        fun framed(payload: String) = "${c.TMUX_BUFFER_BEGIN_MARKER}\n$payload\n${c.TMUX_BUFFER_END_MARKER}\n"
+        // Ordinary payload, including its own leading/trailing newlines, survives byte-exact.
+        assertEquals("hello\n", RemoteParsers.parseTmuxShowBuffer(framed("hello\n")))
+        assertEquals("\nhello", RemoteParsers.parseTmuxShowBuffer(framed("\nhello")))
+        assertEquals("", RemoteParsers.parseTmuxShowBuffer(framed("")))
+        // A payload containing the end marker text is not cut short (last marker wins).
+        assertEquals("a${c.TMUX_BUFFER_END_MARKER}b", RemoteParsers.parseTmuxShowBuffer(framed("a${c.TMUX_BUFFER_END_MARKER}b")))
+        // Unframed output — a failure, or a reply truncated from the front — is refused, not empty.
+        assertEquals(null, RemoteParsers.parseTmuxShowBuffer(""))
+        assertEquals(null, RemoteParsers.parseTmuxShowBuffer("SSH Error: command failed (1): no buffer"))
+        assertEquals(null, RemoteParsers.parseTmuxShowBuffer("payload\n${c.TMUX_BUFFER_END_MARKER}\n"))
+        // The command caps at one byte past the caller's limit and targets no pane (show-buffer
+        // has no -t); the session name is still the exact-session gate.
+        val show = c.tmuxShowBufferCommand("omniterm-1")
+        assertTrue(show, show.contains("tmux show-buffer"))
+        assertTrue(show, show.contains("head -c 900001"))
+        assertFalse(show, show.contains("show-buffer -t"))
+        assertTrue(show, show.contains("omniterm-1"))
+    }
+
+    @Test
+    fun framedHostClipboardDistinguishesNoToolFromEmptyClipboard() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        fun framed(payload: String) = "${c.HOST_CLIPBOARD_BEGIN_MARKER}\n$payload\n${c.HOST_CLIPBOARD_END_MARKER}\n"
+        val none = "${c.HOST_CLIPBOARD_BEGIN_MARKER}\n${c.HOST_CLIPBOARD_NONE_MARKER}\n"
+        assertEquals(RemoteParsers.HostClipboardRead(true, "clip text"), RemoteParsers.parseHostClipboard(framed("clip text")))
+        // A working tool with an empty clipboard is available-but-empty, a valid honest result.
+        assertEquals(RemoteParsers.HostClipboardRead(true, ""), RemoteParsers.parseHostClipboard(framed("")))
+        // Every tool missing/failing is unavailable — never confused with empty above.
+        assertEquals(RemoteParsers.HostClipboardRead(false, ""), RemoteParsers.parseHostClipboard(none))
+        assertEquals(RemoteParsers.HostClipboardRead(false, ""), RemoteParsers.parseHostClipboard(""))
+        // Fallback order in the one chain: wl-paste, xclip, xsel, pbpaste; capped output.
+        val chain = c.hostClipboardReadCommand()
+        val order = listOf("wl-paste --no-newline", "xclip -selection clipboard -o", "xsel --clipboard --output", "pbpaste")
+        val positions = order.map { chain.indexOf(it) }
+        assertTrue(chain, positions.all { it >= 0 } && positions.zipWithNext().all { (a, b) -> a < b })
+        assertTrue(chain, chain.contains("head -c 900001"))
+        assertTrue(chain, chain.contains(c.HOST_CLIPBOARD_NONE_MARKER))
+    }
+
+    @Test
+    fun tmuxBufferWriteCommandsKeepTextOutOfTheCommandString() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        // Stdin form: the command is only the loader (gated on the exact session); the text is
+        // the exec channel's stdin, supplied by the caller, so it cannot appear here.
+        val stdin = c.tmuxSetBufferCommand("omniterm-1")
+        assertTrue(stdin, stdin.contains("tmux load-buffer -"))
+        assertTrue(stdin, stdin.contains("omniterm-1"))
+        assertTrue(c.tmuxSetBufferCommand().endsWith("tmux load-buffer -"))
+        // Base64 fallback: only the encoded text rides in the command, quoted, through base64 -d.
+        val b64 = java.util.Base64.getEncoder().encodeToString("héllo\n".toByteArray(Charsets.UTF_8))
+        val fallback = c.tmuxSetBufferFromBase64Command(b64, "omniterm-1")
+        assertTrue(fallback, fallback.contains("printf %s '$b64' | base64 -d | tmux load-buffer -"))
+        assertFalse(fallback, fallback.contains("héllo"))
+        // Paste targets the session's active pane; no error swallowing (a user action).
+        val paste = c.tmuxPasteBufferCommand("omniterm-1")
+        assertTrue(paste, paste.contains("tmux paste-buffer -p -t omniterm-1:"))
+        assertFalse(paste, paste.contains("|| true"))
     }
 }

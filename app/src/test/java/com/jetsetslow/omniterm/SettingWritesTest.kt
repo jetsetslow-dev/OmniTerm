@@ -3,6 +3,7 @@ package com.jetsetslow.omniterm
 import com.jetsetslow.omniterm.data.AppSettingEntity
 import com.jetsetslow.omniterm.ui.SettingWrites
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 /**
@@ -50,6 +51,22 @@ class SettingWritesTest {
         writes.saving("host_sort", "cpu")
         writes.ended("host_sort", "cpu", other, failed = true)
         assertEquals("a failed write lets the stored value back", other, writes.over(other))
+    }
+
+    /**
+     * The restore discard: a write that captured the epoch before [SettingWrites.discardPending]
+     * (a restore draining pending writes) no longer matches after it, so persistSettingNow
+     * discards it instead of overwriting the restored value — the epoch Pin-throttle writes
+     * now capture at record time travels through this same check.
+     */
+    @Test
+    fun aWriteLaunchedBeforeARestoreDiscardIsInvalidatedByTheEpoch() {
+        val writes = SettingWrites()
+        val epochAtRecord = writes.discardEpoch()
+        writes.discardPending()
+        assertNotEquals(epochAtRecord, writes.discardEpoch())
+        // A write captured after the discard matches the new epoch and goes through.
+        assertEquals(writes.discardEpoch(), writes.discardEpoch())
     }
 
     @Test

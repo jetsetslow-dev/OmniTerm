@@ -221,8 +221,13 @@ class RemoteParserFuzzTest {
             "data/EndpointChecks.kt", "data/SystemPingEngine.kt", "ui/ComposeBuilder.kt", "data/FleetScheduleTiming.kt",
         )
         val literal = Regex("\"((?:[^\"\\\\\\n$]|\\\\.){1,60})\"")
+        // SshConfig moved to the shared KMP module; every other harvested file stayed in app.
+        val sharedRoot = generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "shared/src/commonMain/kotlin/com/jetsetslow/omniterm") }
+            .firstOrNull { it.isDirectory }
         return files.flatMap { name ->
-            literal.findAll(File(root, name).readText()).flatMap { m ->
+            val file = File(root, name).takeIf { it.exists() } ?: sharedRoot?.let { File(it, name) } ?: File(root, name)
+            literal.findAll(file.readText()).flatMap { m ->
                 val value = m.groupValues[1].replace("\\t", "\t").replace("\\n", "\n").replace("\\\"", "\"").replace("\\\\", "\\")
                 listOf(value) + value.split(' ', '\t', '\n', ',', ':', '=').filter { it.isNotEmpty() }
             }.toList()

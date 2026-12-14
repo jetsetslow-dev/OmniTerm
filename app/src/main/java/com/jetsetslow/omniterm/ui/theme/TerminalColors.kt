@@ -161,10 +161,10 @@ fun terminalPalette(key: String, kind: OmniThemeKind, scheme: ColorScheme): Term
     "matrix" -> TerminalPalette(Color(0xFF050805), Color(0xFF8CFF9A), Color(0xFF00FF41), CONSOLE_DARK_ANSI_FG)
     // The original OmniTerm look, kept as a scheme of its own: black, pale blue-grey text, a cyan cursor.
     "omni_dark" -> TerminalPalette(Color.Black, Color(0xFFC8D4E8), Color(0xFF00E5FF), CONSOLE_DARK_ANSI_FG)
-    "light" -> TerminalPalette(Color.White, Color(0xFF111827), Color(0xFF005FCC), LIGHT_ANSI_FG)
+    "light" -> TerminalPalette(Color.White, Color(0xFF111827), Color(0xFF005FCC), LIGHT_ANSI_FG, LIGHT_ANSI_FG)
     else -> when (kind) {
-        OmniThemeKind.Light -> TerminalPalette(Color.White, CONSOLE_TERMINAL_LIGHT_TEXT, scheme.primary, LIGHT_ANSI_FG)
-        OmniThemeKind.HighContrastLight -> TerminalPalette(Color.White, Color.Black, scheme.primary, HIGH_CONTRAST_LIGHT_ANSI_FG)
+        OmniThemeKind.Light -> TerminalPalette(Color.White, CONSOLE_TERMINAL_LIGHT_TEXT, scheme.primary, LIGHT_ANSI_FG, LIGHT_ANSI_FG)
+        OmniThemeKind.HighContrastLight -> TerminalPalette(Color.White, Color.Black, scheme.primary, HIGH_CONTRAST_LIGHT_ANSI_FG, HIGH_CONTRAST_LIGHT_ANSI_FG)
         OmniThemeKind.HighContrastDark -> TerminalPalette(Color.Black, Color.White, scheme.primary, HIGH_CONTRAST_DARK_ANSI_FG)
         OmniThemeKind.Amoled -> TerminalPalette(Color.Black, CONSOLE_TERMINAL_DARK_TEXT, scheme.primary, CONSOLE_DARK_ANSI_FG)
         OmniThemeKind.Dark -> TerminalPalette(CONSOLE_TERMINAL_DARK, CONSOLE_TERMINAL_DARK_TEXT, scheme.primary, CONSOLE_DARK_ANSI_FG)

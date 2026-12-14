@@ -4,6 +4,7 @@ import com.jetsetslow.omniterm.data.HostTags
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.FleetTargetMode
 import com.jetsetslow.omniterm.ui.FleetTargets
+import com.jetsetslow.omniterm.ui.fleetTagChoices
 import com.jetsetslow.omniterm.ui.hostMatchesSearch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,6 +29,45 @@ class HostTagsTest {
         val many = (1..30).joinToString(",") { "t$it" }
         assertEquals(HostTags.MAX_TAGS, HostTags.parse(many).size)
         assertEquals("x".repeat(HostTags.MAX_LENGTH), HostTags.parse("x".repeat(50)).single())
+    }
+
+    @Test
+    fun truncationIsReportedBeforeSaving() {
+        assertFalse(HostTags.wouldTruncate("prod, db"))
+        assertFalse(HostTags.wouldTruncate(""))
+        assertFalse(HostTags.wouldTruncate((1..HostTags.MAX_TAGS).joinToString(",") { "t$it" }))
+        assertTrue(HostTags.wouldTruncate((1..HostTags.MAX_TAGS + 1).joinToString(",") { "t$it" }))
+        assertTrue(HostTags.wouldTruncate("x".repeat(HostTags.MAX_LENGTH + 1)))
+        assertFalse(HostTags.wouldTruncate("x".repeat(HostTags.MAX_LENGTH)))
+    }
+
+    @Test
+    fun caseFoldingDoesNotDependOnTheDefaultLocale() {
+        val previous = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"))
+            // In Turkish, "I".lowercase() is dotless ı and would not dedupe against "i".
+            assertEquals(listOf("I"), HostTags.parse("I, i"))
+        } finally {
+            java.util.Locale.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun fleetTagChoicesMergePickedTagsWithTheSameRootFolding() {
+        val previous = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr"))
+            // The picker merges hosts' tags with already-picked ones: under a Turkish
+            // default locale a default-locale fold would keep "I" and "i" apart here
+            // while HostTags treats them as one tag.
+            assertEquals(
+                listOf("db", "I", "Prod"),
+                fleetTagChoices(listOf("I", "Prod"), listOf("i", "PROD", "db")),
+            )
+        } finally {
+            java.util.Locale.setDefault(previous)
+        }
     }
 
     @Test

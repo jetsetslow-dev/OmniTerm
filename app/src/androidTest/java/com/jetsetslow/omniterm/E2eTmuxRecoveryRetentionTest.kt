@@ -122,7 +122,11 @@ class E2eTmuxRecoveryRetentionTest {
             )
             assertTrue(
                 "removal must be explained rather than silent; got: ${vm.terminalConnectError}",
-                vm.terminalConnectError.orEmpty().contains("no longer exists"),
+                // Single-session wording when the server lives on, server-gone wording when
+                // this host's tmux server held no sessions at all (both forget the row).
+                vm.terminalConnectError.orEmpty().contains("no longer exists") ||
+                    vm.terminalConnectError.orEmpty().contains("tmux server on") ||
+                    vm.terminalConnectError.orEmpty().contains("no longer installed on"),
             )
             // The failure this guards against is the app "helpfully" opening a fresh tmux session
             // under the lost name, which looks like recovery and silently discards the user's work.

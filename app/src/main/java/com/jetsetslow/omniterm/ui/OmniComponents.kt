@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -48,9 +51,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -66,7 +71,10 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.tunnel.LiveRoute
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import com.jetsetslow.omniterm.data.tunnel.TunnelManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.jetsetslow.omniterm.ui.theme.OmniColors
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import com.jetsetslow.omniterm.ui.theme.OmniStatusColors
@@ -96,16 +104,28 @@ fun rememberClipboardCopy(): (String) -> Unit {
     }
 }
 
-/** [rememberClipboardCopy] followed by the "Copied to clipboard" toast. */
+/**
+ * Copies [String] and shows the "Copied to clipboard" toast only after the clipboard write has
+ * actually completed (it is a suspend call). The old fire-and-forget version toasted first and
+ * asked later, so a failed copy still announced success.
+ */
 @Composable
 fun rememberCopyWithConfirmation(): (String) -> Unit {
-    val copy = rememberClipboardCopy()
+    val clipboard = LocalClipboard.current
+    val scope = rememberSafeCoroutineScope("OmniComponents")
     val context = LocalContext.current
     val resources = LocalResources.current
-    return remember(copy, context, resources) {
+    return remember(clipboard, scope, context, resources) {
         { text ->
-            copy(text)
-            android.widget.Toast.makeText(context, resources.getString(R.string.copied_to_clipboard), android.widget.Toast.LENGTH_SHORT).show()
+            scope.launch {
+                try {
+                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("OmniTerm", text)))
+                    android.widget.Toast.makeText(context, resources.getString(R.string.copied_to_clipboard), android.widget.Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    android.widget.Toast.makeText(context, "Copy failed: ${e.message ?: "clipboard unavailable"}", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 }
@@ -271,7 +291,17 @@ fun HealthScoreText(score: Int, modifier: Modifier = Modifier) {
  * When the poller's last cycle started, as ticking "Updated N s ago" text (Direction A: the
  * host bar shows words instead of rings). [short] drops the "Updated" word for crowded bars
  * (toolbars, host bars). The tick is scoped to this leaf and runs at the display's own
- * 1-second cadence, so it never recomposes the host screen around it.
+ * 1-second cadence, so it never recomposes the host screen around it. The tick runs only
+ * while the lifecycle is STARTED: a stopped activity does not burn a wake-up every second
+ * for text nobody can see, and resuming re-reads the clock at once, so the foreground
+ * freshness is unchanged.
+ *
+ * When [intervalMs] is set, the configured refresh cadence rides along ("Updated 3 s ago ·
+ * every 15 s", or "3s ago · 15s" when short), in the visible text and in the semantics
+ * description alike. [intervalMs] is read fresh on every composition, so changing the setting
+ * updates the label live. It is the configured interval: while the activity is stopped or
+ * battery saver pauses the poller, the cadence pauses too, which is acceptable here because
+ * the label is only visible in the foreground.
  */
 @Composable
 fun UpdatedAgoText(
@@ -279,25 +309,58 @@ fun UpdatedAgoText(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     short: Boolean = false,
+    intervalMs: Long? = null,
 ) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    SafeLaunchedEffect(lastStartMs) {
-        while (true) {
-            now = System.currentTimeMillis()
-            kotlinx.coroutines.delay(1_000)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    SafeLaunchedEffect(lastStartMs, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now = System.currentTimeMillis()
+                kotlinx.coroutines.delay(1_000)
+            }
         }
     }
     val secs = ((now - lastStartMs).coerceAtLeast(0) / 1000).toInt()
-    val text = stringResource(if (short) R.string.updated_seconds_ago_short else R.string.updated_seconds_ago, secs)
+    val base = stringResource(if (short) R.string.updated_seconds_ago_short else R.string.updated_seconds_ago, secs)
+    val text = if (intervalMs == null) {
+        base
+    } else {
+        val secondUnit = stringResource(R.string.updated_interval_second_unit)
+        val minuteUnit = stringResource(if (short) R.string.updated_interval_minute_unit_short else R.string.updated_interval_minute_unit)
+        val duration = formatIntervalDuration(intervalMs, short, secondUnit, minuteUnit)
+        val cadence = if (short) duration else stringResource(R.string.updated_every, duration)
+        "$base · $cadence"
+    }
     Text(
         text,
         color = color,
         fontFamily = OmniFonts.mono,
         fontSize = 11.sp,
-        maxLines = 1,
+        // Short bars at font scale 2 truncated the cadence away: allow the soft wrap to
+        // a second line there (semantics already carried the whole text either way).
+        maxLines = if (short && intervalMs != null) 2 else 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier.semantics { contentDescription = text },
     )
+}
+
+/**
+ * A telemetry interval as a readable duration for [UpdatedAgoText]'s cadence: seconds under a
+ * minute ("15 s", or "15s" when [short]), then minutes ("1 min" / "1m", "1 min 30 s" /
+ * "1m30s"). The unit labels come from resources at the call site, so this stays a pure,
+ * JVM-testable formatter with no hardcoded wording of its own. [ageText]'s minute-based
+ * [formatAge] does not fit the 5–300 s settings range, hence this small helper.
+ */
+internal fun formatIntervalDuration(intervalMs: Long, short: Boolean, secondUnit: String, minuteUnit: String): String {
+    val totalSeconds = (intervalMs.coerceAtLeast(0) / 1000).toInt()
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return when {
+        minutes == 0 -> if (short) "$seconds$secondUnit" else "$seconds $secondUnit"
+        seconds == 0 -> if (short) "$minutes$minuteUnit" else "$minutes $minuteUnit"
+        else -> if (short) "$minutes$minuteUnit$seconds$secondUnit" else "$minutes $minuteUnit $seconds $secondUnit"
+    }
 }
 
 /** A list's empty state: the standard centred muted message (phase 4), instead of blank space. */
@@ -468,6 +531,8 @@ enum class OmniButtonRole { Filled, Tonal, Text, Destructive }
  * or destructive button (its content takes the readable tone on it); tonal buttons tint toward
  * it. Pass [enabled] = false while the action cannot run: the button greys out and ignores taps
  * instead of looking ready. Minimum heights keep these tappable without inflating dense rows.
+ * Pass [loading] = true while the action runs (with [enabled] = false): a spinner precedes the
+ * label inside the same button, so the button itself shows its work.
  */
 @Composable
 fun OmniActionButton(
@@ -479,10 +544,14 @@ fun OmniActionButton(
     small: Boolean = false,
     contentDescription: String? = null,
     enabled: Boolean = true,
+    loading: Boolean = false,
 ) {
     val cdMod = if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier
     val effectiveRole = if (small && role == OmniButtonRole.Filled) OmniButtonRole.Tonal else role
-    val buttonModifier = modifier.then(cdMod).defaultMinSize(minHeight = if (small) 36.dp else 44.dp)
+    // Measured (UiFixesSemanticsRobolectricTest): minimumInteractiveComponentSize does
+    // NOT enlarge the layout bounds — a small button laid out at 40.dp — so the 48.dp
+    // floor is a real layout floor on the button itself, visuals included.
+    val buttonModifier = modifier.then(cdMod).heightIn(min = 48.dp)
     val padding = PaddingValues(horizontal = if (small) 10.dp else 14.dp, vertical = 4.dp)
     val textStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = if (small) 11.sp else 13.sp)
     when (effectiveRole) {
@@ -493,7 +562,7 @@ fun OmniActionButton(
             shape = OmniShapes.control,
             colors = statusButtonColors(containerColor),
             contentPadding = padding,
-        ) { Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        ) { OmniActionButtonLabel(label, textStyle, loading) }
         OmniButtonRole.Tonal -> FilledTonalButton(
             onClick = onClick,
             modifier = buttonModifier,
@@ -504,7 +573,7 @@ fun OmniActionButton(
                 contentColor = containerColor,
             ),
             contentPadding = padding,
-        ) { Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        ) { OmniActionButtonLabel(label, textStyle, loading) }
         OmniButtonRole.Text -> TextButton(
             onClick = onClick,
             modifier = buttonModifier,
@@ -512,8 +581,18 @@ fun OmniActionButton(
             shape = OmniShapes.control,
             colors = ButtonDefaults.textButtonColors(contentColor = containerColor),
             contentPadding = padding,
-        ) { Text(label, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        ) { OmniActionButtonLabel(label, textStyle, loading) }
     }
+}
+
+/** The label of an [OmniActionButton], preceded by a spinner while its action is running. */
+@Composable
+private fun OmniActionButtonLabel(label: String, style: TextStyle, loading: Boolean) {
+    if (loading) {
+        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+        Spacer(Modifier.width(6.dp))
+    }
+    Text(label, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /**
@@ -619,7 +698,12 @@ fun OmniAppBar(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { onHome() }.padding(4.dp),
+            modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                .testTag("appbar.wordmark")
+                .minimumInteractiveComponentSize()
+                .heightIn(min = 48.dp)
+                .clickable(onClickLabel = stringResource(R.string.servers_home)) { onHome() }
+                .padding(4.dp),
         ) {
             // The app's one neutral accent, as on the selected tab; red, green and amber only mean a status.
             Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
@@ -651,9 +735,9 @@ fun OmniAppBar(
                 Icon(
                     Icons.Filled.Notifications,
                     contentDescription = if (alertCount > 0) {
-                        "Open alerts popup, $alertCount active"
+                        stringResource(R.string.open_alerts_popup_active, alertCount)
                     } else {
-                        "Open alerts popup"
+                        stringResource(R.string.open_alerts_popup)
                     },
                     tint = if (alertCount > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -664,8 +748,17 @@ fun OmniAppBar(
 
 // ─── Bottom navigation ───────────────────────────────────────────────────────
 
-/** A destination in the bottom bar and the landscape rail. The selected one takes the theme's `primary`. */
-data class OmniNavItem(val key: Any, val label: String, val icon: ImageVector)
+/**
+ * A destination in the bottom bar and the landscape rail. The selected one takes the theme's
+ * `primary`. [label] is the short visible text; [contentDescription] is what a screen reader
+ * hears — the full destination name when the short label truncates it (Infra → Containers).
+ */
+data class OmniNavItem(
+    val key: Any,
+    val label: String,
+    val icon: ImageVector,
+    val contentDescription: String = label,
+)
 
 @Composable
 fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNavigate: (Any) -> Unit, modifier: Modifier = Modifier) {
@@ -682,8 +775,13 @@ fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNaviga
             Column(
                 Modifier
                     .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp) // a11y touch-target floor
-                    .clickable { onNavigate(item.key) }
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp) // a11y touch-target floor
+                    .semantics(mergeDescendants = true) {
+                        if (item.contentDescription != item.label) {
+                            contentDescription = item.contentDescription
+                        }
+                    }
+                    .selectable(selected = active, role = Role.Tab) { onNavigate(item.key) }
                     .padding(top = 6.dp, bottom = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -697,7 +795,7 @@ fun OmniBottomNav(items: List<OmniNavItem>, isActive: (Any) -> Boolean, onNaviga
                 ) {
                     Icon(
                         item.icon,
-                        contentDescription = item.label,
+                        contentDescription = null,
                         tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
@@ -763,8 +861,10 @@ fun OmniLandscapeNav(
     ) {
         Box(
             Modifier
+                .testTag("rail.home")
                 .fillMaxWidth()
-                .height(40.dp)
+                .minimumInteractiveComponentSize()
+                .heightIn(min = 48.dp)
                 .clickable(onClickLabel = stringResource(R.string.servers_home)) { onHome() },
             contentAlignment = Alignment.Center,
         ) {
@@ -780,10 +880,11 @@ fun OmniLandscapeNav(
             val active = isActive(item.key)
             OmniRailItem(
                 label = item.label,
-                description = item.label,
+                description = item.contentDescription,
                 icon = item.icon,
                 color = if (active) selected else MaterialTheme.colorScheme.onSurfaceVariant,
                 marker = if (active) selected else null,
+                selected = active,
                 onClick = { onNavigate(item.key) },
             )
         }
@@ -797,7 +898,7 @@ fun OmniLandscapeNav(
         )
         OmniRailItem(
             label = stringResource(R.string.alerts),
-            description = if (alertCount > 0) "Open alerts popup, $alertCount active" else stringResource(R.string.open_alerts_popup),
+            description = if (alertCount > 0) stringResource(R.string.open_alerts_popup_active, alertCount) else stringResource(R.string.open_alerts_popup),
             icon = Icons.Filled.Notifications,
             color = if (alertCount > 0) OmniTheme.status.error else MaterialTheme.colorScheme.onSurfaceVariant,
             badge = alertCount,
@@ -824,14 +925,23 @@ private fun OmniRailItem(
     onClick: () -> Unit,
     marker: Color? = null,
     badge: Int = 0,
+    selected: Boolean? = null,
 ) {
+    // One merged node: the merge sits outside the interaction, so the description, the label
+    // text and (for a destination) the Tab role + selected state land on a single stop.
+    // A semantics block placed after clickable instead left a second, action-less node.
+    val interaction = if (selected != null) {
+        Modifier.selectable(selected = selected, role = Role.Tab, onClick = onClick)
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
     Column(
         Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .clickable { onClick() }
-            .drawBehind { if (marker != null) drawRect(marker, size = Size(3.dp.toPx(), size.height)) }
-            .semantics(mergeDescendants = true) { contentDescription = description },
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) { contentDescription = description }
+            .then(interaction)
+            .drawBehind { if (marker != null) drawRect(marker, size = Size(3.dp.toPx(), size.height)) },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -954,14 +1064,14 @@ fun HostPickerField(
     onSelectAll: (() -> Unit)? = null,
     onClear: (() -> Unit)? = null,
 ) {
-    var showDialog by remember { mutableStateOf(false) }
+    var showDialog by rememberSaveable { mutableStateOf(false) }
 
     val summary = when {
-        allHostsOption && 0 in selectedIds -> "All hosts"
-        selectedIds.isEmpty() -> "Choose hosts…"
+        allHostsOption && 0 in selectedIds -> stringResource(R.string.all_hosts)
+        selectedIds.isEmpty() -> stringResource(R.string.choose_hosts_ellipsis)
         else -> {
             val names = servers.filter { it.id in selectedIds }.map { if (isSelectable(it)) it.name else "${it.name} (offline)" }
-            if (singleSelect) names.firstOrNull() ?: "Choose host…"
+            if (singleSelect) names.firstOrNull() ?: stringResource(R.string.choose_host_ellipsis)
             else "${names.size} selected: ${names.joinToString(", ")}"
         }
     }
@@ -1025,7 +1135,7 @@ fun HostPickerDialog(
     onClear: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val filtered = servers.filter { hostMatchesSearch(it, query) }
 
     androidx.compose.material3.AlertDialog(
@@ -1038,7 +1148,7 @@ fun HostPickerDialog(
                     androidx.compose.material3.OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text(stringResource(R.string.search_hosts)) },
+                        label = { Text(stringResource(R.string.servers_search_placeholder)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1049,7 +1159,11 @@ fun HostPickerDialog(
                             Text(stringResource(R.string.select_all_2),
                                 fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.clickable { onSelectAll() }.padding(4.dp),
+                                // No wrapContentHeight here: it resets the min-height
+                                // constraint, defeating the 48dp floor it sits inside.
+                                modifier = Modifier.heightIn(min = 48.dp)
+                                    .clickable(onClickLabel = stringResource(R.string.select_all_2)) { onSelectAll() }
+                                    .padding(horizontal = 8.dp, vertical = 16.dp),
                             )
                         }
                         if (onClear != null) {
@@ -1057,7 +1171,9 @@ fun HostPickerDialog(
                             Text(stringResource(R.string.clear),
                                 fontSize = 12.sp, fontWeight = FontWeight.Bold,
                                 color = OmniTheme.status.error,
-                                modifier = Modifier.clickable { onClear() }.padding(4.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                                    .clickable(onClickLabel = stringResource(R.string.clear)) { onClear() }
+                                    .padding(horizontal = 8.dp, vertical = 16.dp),
                             )
                         }
                     }
@@ -1068,8 +1184,8 @@ fun HostPickerDialog(
                     if (allHostsOption && query.isBlank()) {
                         item(key = 0) {
                             HostPickerRow(
-                                name = "All hosts",
-                                detail = "Applies to every saved host",
+                                name = stringResource(R.string.all_hosts),
+                                detail = stringResource(R.string.all_hosts_detail),
                                 online = true,
                                 identity = null,
                                 checked = 0 in selectedIds,
@@ -1119,11 +1235,18 @@ private fun HostPickerRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // One control for the whole row, like CheckboxRow: the row carries the checkbox/radio
+    // semantics and state, and the inner control below is decorative only.
+    val rowToggle = if (singleSelect) {
+        Modifier.selectable(selected = checked, enabled = enabled, role = Role.RadioButton) { onClick() }
+    } else {
+        Modifier.toggleable(value = checked, enabled = enabled, role = Role.Checkbox) { onClick() }
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
-            .clickable(enabled = enabled) { onClick() }
+            .then(rowToggle)
             .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1144,9 +1267,9 @@ private fun HostPickerRow(
             Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         if (singleSelect) {
-            androidx.compose.material3.RadioButton(selected = checked, onClick = null, enabled = enabled)
+            androidx.compose.material3.RadioButton(selected = checked, onClick = null, enabled = enabled, modifier = Modifier.clearAndSetSemantics {})
         } else {
-            androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+            androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.clearAndSetSemantics {})
         }
     }
 }
@@ -1161,6 +1284,8 @@ fun OmniPasswordField(
     onValueChange: (String) -> Unit,
     label: String,
     modifier: Modifier = Modifier,
+    isError: Boolean = false,
+    supportingText: (@Composable () -> Unit)? = null,
 ) {
     var visible by remember { mutableStateOf(false) }
     OmniSecretField(
@@ -1168,6 +1293,8 @@ fun OmniPasswordField(
         onValueChange = onValueChange,
         label = { Text(label) },
         modifier = modifier,
+        isError = isError,
+        supportingText = supportingText,
         visible = visible,
         trailingIcon = {
             IconButton(onClick = { visible = !visible }) {

@@ -172,15 +172,8 @@ object RemoteCommands {
     // shell ([RemoteParsers.parseLoginShell]); cmd just echoes it all on the first.
     const val OS_PROBE = "uname -s || echo Windows; echo \$SHELL"
 
-    /**
-     * Directories package managers install into that a shell started for one command leaves off
-     * PATH. Such a shell reads no login profile, so on macOS its PATH is /usr/bin:/bin:/usr/sbin:/sbin
-     * and Homebrew's tmux, Docker Desktop's docker and Podman's own installer all read as missing.
-     * Appended, so the host's own tools still come first.
-     */
-    private const val EXTRA_PATH =
-        "/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:/home/linuxbrew/.linuxbrew/bin:" +
-            "/opt/podman/bin:/snap/bin:\$HOME/.docker/bin:\$HOME/.rd/bin"
+    /** See [HostShell.EXTRA_PATH]. */
+    private const val EXTRA_PATH = HostShell.EXTRA_PATH
 
     /** Bytes that reach the login shell as themselves in [inPosixShell]; every other byte is escaped. */
     private const val SHELL_NEUTRAL = " _./:=,@+-"
@@ -276,22 +269,27 @@ object RemoteCommands {
     /** Marks where a sudo-elevated read's real content begins, after sudo's own chatter. */
     const val SUDO_OUTPUT_MARKER = "---OMNITERM-BEGIN---"
 
+    /**
+     * Printed (after [SUDO_OUTPUT_MARKER]) by the sudo editor read when the host has no
+     * `base64` tool: without it the file's bytes cannot cross the exec channel byte-exactly,
+     * so the open is refused loudly instead of falling back to a lossy text read.
+     */
+    const val SUDO_BASE64_MISSING_MARKER = "__OT_SUDO_BASE64_MISSING__"
+
+    /**
+     * Printed alone by the recursive-find script when the host has neither python3 reader:
+     * the search refuses loudly with it instead of returning an empty success from a shell
+     * loop (`read -d ''`) the host's `/bin/sh` never ran.
+     */
+    const val FIND_READER_MISSING_MARKER = "__OT_FIND_READER_MISSING__"
+
     // ── tmux persistent-session support ───────────────────────────────────────────────────────
     // A shell launched inside tmux survives an SSH drop: the remote process group stays attached to
     // the tmux server, so reconnecting re-attaches the *same* session (and any long-running command
     // keeps running). These helpers detect tmux and (with user confirmation) install it.
 
-    /**
-     * Starts every tmux command: finds a tmux that a package manager put outside the system PATH.
-     *
-     * A command sent without a terminal starts a non-login shell, and on macOS that shell's PATH
-     * is only /usr/bin:/bin:/usr/sbin:/sbin; Homebrew's directory is added by ~/.zprofile, which
-     * only login shells read. So on a Mac with Homebrew's tmux the check said tmux was missing, and
-     * session checks, screen captures and End session failed quietly. Covers Homebrew on Apple
-     * silicon and Intel, MacPorts, and Homebrew on Linux, and leaves PATH alone wherever tmux is
-     * already found.
-     */
-    const val TMUX_PATH = "command -v tmux >/dev/null 2>&1 || PATH=\"\$PATH:$EXTRA_PATH\"; "
+    /** Starts every tmux command; see [HostShell.TMUX_PATH]. */
+    const val TMUX_PATH = HostShell.TMUX_PATH
 
     /** Prints "yes" if tmux is on PATH, else "no". */
     const val TMUX_CHECK = TMUX_PATH + "command -v tmux >/dev/null 2>&1 && echo yes || echo no"
@@ -316,6 +314,35 @@ object RemoteCommands {
     fun isAttachableTmuxName(name: String): Boolean =
         name.isNotEmpty() && name.first() != '-' && name.all { it.isTmuxNameChar() }
 
+    /** Why a typed tmux session name was refused; see [validateTmuxSessionName]. */
+    enum class TmuxSessionNameProblem { Blank, LeadingDash, InvalidCharacter }
+
+    /** The outcome of [validateTmuxSessionName]: the trimmed name, or why it was refused. */
+    sealed interface TmuxSessionNameValidation {
+        data class Valid(val name: String) : TmuxSessionNameValidation
+        data class Invalid(val problem: TmuxSessionNameProblem) : TmuxSessionNameValidation
+    }
+
+    /**
+     * Validates a name the user TYPED for a new or renamed session. Unlike [tmuxSafeName], which
+     * silently rewrites the names the app itself generates, a typed name is never sanitised: it is
+     * valid only when, trimmed, it is non-blank, does not start with `-` (tmux would read it as an
+     * option), and consists solely of characters [tmuxSafeName] passes through unchanged — letters,
+     * digits, `-` and `_`. That refuses every tmux target separator and shell hazard (`.`, `:`,
+     * `/`, `\`, whitespace, control characters) besides, since a name carrying `.` or `:` breaks
+     * session:window.pane addressing and any other character would be altered by [tmuxSafeName].
+     */
+    fun validateTmuxSessionName(raw: String): TmuxSessionNameValidation {
+        val name = raw.trim()
+        return when {
+            name.isEmpty() -> TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.Blank)
+            name.first() == '-' -> TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.LeadingDash)
+            name.any { !it.isTmuxNameChar() } ->
+                TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.InvalidCharacter)
+            else -> TmuxSessionNameValidation.Valid(name)
+        }
+    }
+
     /**
      * Succeeds only when a session is called exactly [safe]. `-t name` also accepts a session whose
      * name merely starts with it, so once a session called "0" has ended, `has-session -t 0` finds
@@ -331,30 +358,87 @@ object RemoteCommands {
     private fun tmuxPane(safe: String) = "$safe:"
 
     /**
+     * The throwaway session that keeps a host's tmux server alive. tmux exits silently when its
+     * last session closes — taking every other saved session's server with it — so each OmniTerm
+     * bootstrap ensures this one-session server anchor exists and is never the last to leave. It
+     * is filtered out of [RemoteParsers.parseTmuxSessions] everywhere a user picks a session, and
+     * plain letters/dashes only, so [tmuxSafeName] passes it through unchanged. The ensure segment
+     * runs in the connecting shell before attach (server-side tmux commands), never as a child of
+     * the user session's pane, so a pane-scope death cannot take the keepalive creation with it.
+     */
+    const val TMUX_KEEPALIVE_SESSION = "omniterm-keepalive"
+
+    /**
+     * Best-effort ensure of [TMUX_KEEPALIVE_SESSION]: creates it (default shell, detached) only
+     * when absent, leaves an existing one — ours from an earlier bootstrap, or the user's own —
+     * untouched, and can never fail the compound command it sits in (`|| true`, always true).
+     */
+    private fun tmuxKeepaliveSegment() =
+        "(tmux has-session -t $TMUX_KEEPALIVE_SESSION 2>/dev/null || " +
+            "tmux new-session -d -s $TMUX_KEEPALIVE_SESSION >/dev/null 2>&1 || true)"
+
+    /**
      * Configure an existing session before the regular/control client attaches to it. A session
      * the user attached from the host's own list is left as it is ([configure] false): their other
-     * tmux clients share its options.
+     * tmux clients share its options, so adopted reconnects skip the configure segments below —
+     * but the keepalive ensure runs regardless, before that branch, because resuming (or adopting
+     * a reconnect of) a pre-keepalive session is exactly when the server can be left empty.
      */
     private fun tmuxExistingBootstrap(safe: String, historyLimit: Int, configure: Boolean = true): String {
         val limit = historyLimit.coerceIn(1_000, 50_000)
-        val bootstrap = TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " + tmuxExactSession(safe) + " && "
+        val bootstrap = TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " + tmuxExactSession(safe) + " && " +
+            tmuxKeepaliveSegment() + " && "
         if (!configure) return bootstrap
         return bootstrap +
             "(tmux set-option -t $safe history-limit $limit >/dev/null 2>&1 || true) && " +
             // Touch scrolling is handled locally by the app. Keep tmux mouse mode off so normal
             // drags don't get captured by tmux copy-mode or terminal apps in surprising ways.
-            "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && "
+            "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && " +
+            // Per-session (not global), so an app-created pane stays visible after its shell
+            // exits instead of the window vanishing — without changing other clients' panes.
+            "(tmux set-window-option -t $safe remain-on-exit on >/dev/null 2>&1 || true) && "
     }
 
-    /** Atomically create a brand-new app-owned session; an existing same-name session is an error. */
-    private fun tmuxCreateBootstrap(safe: String, historyLimit: Int): String {
+    /** Printed by [tmuxCreateSessionCommand] only when `new-session` actually created the session. */
+    const val TMUX_SESSION_CREATED_MARKER = "__OMNITERM_TMUX_CREATED__"
+
+    /**
+     * Creates a brand-new detached session named [safe] (history-limit applied to its first pane,
+     * mouse off, remain-on-exit on, keepalive ensured), stopping at the creation: an existing
+     * same-name session is an error, never an attach. One tmux invocation starts the server, sets
+     * the global default, and creates the session; `new-session` fails rather than attaching if
+     * another client already owns the name.
+     * Shared by [tmuxCreateBootstrap] (create-then-attach in one shell) and
+     * [tmuxCreateSessionCommand] (create by side exec, caller attaches afterwards).
+     */
+    private fun tmuxCreateCore(safe: String, historyLimit: Int): String {
         val limit = historyLimit.coerceIn(1_000, 50_000)
         return TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " +
             // history-limit applies only to newly created panes. One tmux invocation starts the
             // server, sets the global default, and creates the unique session. new-session fails
             // rather than attaching if another client somehow already owns this high-entropy name.
             "tmux start-server \\; set-option -g history-limit $limit \\; new-session -d -s $safe && " +
-            "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && "
+            "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && " +
+            // Per-session remain-on-exit (never -g): the new pane stays visible when its shell
+            // exits, without marking other clients' panes on a shared host server. The keepalive
+            // pane deliberately gets no such option — its shell exiting should end it, and the
+            // next bootstrap recreates it.
+            "(tmux set-window-option -t $safe remain-on-exit on >/dev/null 2>&1 || true) && " +
+            tmuxKeepaliveSegment()
+    }
+
+    private fun tmuxCreateBootstrap(safe: String, historyLimit: Int): String =
+        tmuxCreateCore(safe, historyLimit) + " && "
+
+    /**
+     * Creates the session detached and prints [TMUX_SESSION_CREATED_MARKER] only when the creation
+     * landed, so a side-exec caller can tell "created" from "another client took the name in
+     * between" (the marker is then absent) instead of attaching to a shell whose `new-session`
+     * silently failed inside a compound command.
+     */
+    fun tmuxCreateSessionCommand(name: String, historyLimit: Int = 10_000): String {
+        val safe = tmuxSafeName(name)
+        return tmuxCreateCore(safe, historyLimit) + " && echo $TMUX_SESSION_CREATED_MARKER"
     }
 
     fun tmuxCreateAttachCommand(name: String, historyLimit: Int = 10_000): String {
@@ -456,6 +540,18 @@ object RemoteCommands {
     fun tmuxKillCommand(name: String): String {
         val safe = tmuxSafeName(name)
         return TMUX_PATH + tmuxExactSession(safe) + " && tmux kill-session -t $safe 2>/dev/null"
+    }
+
+    /**
+     * Renames the session called exactly [oldName] to [newName]. The exact-name guard comes first,
+     * as in [tmuxKillCommand], so a session that merely starts with [oldName] is never renamed by
+     * mistake; when it is absent (killed elsewhere) the chain stops and nothing is renamed.
+     * Callers confirm the rename landed by asking for [newName] afterwards ([tmuxHasSessionCommand]).
+     */
+    fun tmuxRenameSessionCommand(oldName: String, newName: String): String {
+        val oldSafe = tmuxSafeName(oldName)
+        val newSafe = tmuxSafeName(newName)
+        return TMUX_PATH + tmuxExactSession(oldSafe) + " && tmux rename-session -t $oldSafe $newSafe"
     }
 
     /** Printed by [broadcastTmuxStart] when the host has no tmux. */
@@ -560,11 +656,111 @@ object RemoteCommands {
         return TMUX_PATH + "tmux send-keys -X -t $safe cancel 2>/dev/null || true"
     }
 
-    /** Bound for a package-index refresh. Long enough for a slow mirror, short enough to report. */
-    const val PM_UPDATE_SECONDS = 180
+    // ── tmux buffer / host clipboard ──────────────────────────────────────────────────────────
+    // The buffer is server-global (the most recently added automatically named buffer), so
+    // show-buffer and load-buffer take no pane target — `tmux show-buffer -t` is not a flag
+    // (verified on tmux 3.6). The session name only gates the read/write on that exact session
+    // still existing, like [tmuxKillCommand]; paste-buffer does take the pane target below.
+    // Reads are framed with begin/end markers and capped one byte past the caller's 900_000-byte
+    // clipboard limit (so an over-limit read is told apart from one that fit exactly), because the
+    // exec transport itself caps its output too: a truncated reply loses the begin marker, and the
+    // parser then refuses it instead of handing truncated text to the phone clipboard as success.
 
-    /** Bound for the install itself; well under the transport's 30-minute stream cap. */
-    const val PM_INSTALL_SECONDS = 600
+    /** Starts [tmuxShowBufferCommand]'s framed payload. */
+    const val TMUX_BUFFER_BEGIN_MARKER = "__OMNITERM_TMUX_BUFFER_BEGIN__"
+    /** Ends [tmuxShowBufferCommand]'s framed payload. */
+    const val TMUX_BUFFER_END_MARKER = "__OMNITERM_TMUX_BUFFER_END__"
+    /** Starts [hostClipboardReadCommand]'s framed payload. */
+    const val HOST_CLIPBOARD_BEGIN_MARKER = "__OMNITERM_HOST_CLIPBOARD_BEGIN__"
+    /** Ends [hostClipboardReadCommand]'s framed payload. */
+    const val HOST_CLIPBOARD_END_MARKER = "__OMNITERM_HOST_CLIPBOARD_END__"
+    /** Printed instead of a payload when no host clipboard tool answered. */
+    const val HOST_CLIPBOARD_NONE_MARKER = "__OMNITERM_HOST_CLIPBOARD_NONE__"
+
+    /** Bytes a remote clipboard read may return: the caller's 900_000-byte limit plus one. */
+    const val REMOTE_CLIPBOARD_READ_CAP_BYTES = 900_001
+
+    /**
+     * The default tmux buffer of session [name], framed by [TMUX_BUFFER_BEGIN_MARKER] /
+     * [TMUX_BUFFER_END_MARKER] and capped at [REMOTE_CLIPBOARD_READ_CAP_BYTES]. A missing session
+     * or buffer frames an empty payload, which the caller treats as "empty", never as a copy.
+     */
+    fun tmuxShowBufferCommand(name: String): String {
+        val safe = tmuxSafeName(name)
+        return TMUX_PATH +
+            "printf '%s\\n' '$TMUX_BUFFER_BEGIN_MARKER'; " +
+            tmuxExactSession(safe) +
+            " && tmux show-buffer 2>/dev/null | head -c $REMOTE_CLIPBOARD_READ_CAP_BYTES; " +
+            "printf '\\n%s\\n' '$TMUX_BUFFER_END_MARKER'"
+    }
+
+    /**
+     * Paste the default tmux buffer into [name]'s active pane. Linefeeds become carriage returns
+     * (tmux's default separator) and `-p` brackets the paste when the pane application asked for
+     * bracketed paste, mirroring the phone-clipboard paste path. Deliberately not `|| true` and
+     * stderr is kept: this is a user action, so "no buffer" must reach the caller as a failure.
+     */
+    fun tmuxPasteBufferCommand(name: String): String =
+        TMUX_PATH + "tmux paste-buffer -p -t ${tmuxPane(tmuxSafeName(name))}"
+
+    /**
+     * Set the default tmux buffer from stdin: the caller passes the text as the exec channel's
+     * stdin (the `stdin` argument of the SSH transport's exec), never inside this command string.
+     *
+     * Stdin is the transport of choice because the SSH exec transport already supports it and
+     * uses it for secrets: `SshTransport.exec` documents stdin as never appearing in the command
+     * string, and JSch sets it on the exec channel in both the pooled and jump-host paths
+     * (`JschSshTransport.execOnce` / `execOnceJumped`). That keeps up to 900_000 bytes of
+     * clipboard text out of argv, shell audit logs and the `posixScript` octal escaping, and
+     * needs no `base64` binary on the host. [tmuxSetBufferFromBase64Command] remains as the
+     * fallback for a transport without stdin. With no [name] the buffer is set unconditionally
+     * (buffers are server-global); with one, only while that exact session exists.
+     */
+    fun tmuxSetBufferCommand(name: String? = null): String {
+        val gate = name?.let { tmuxExactSession(tmuxSafeName(it)) + " && " }.orEmpty()
+        return TMUX_PATH + gate + "tmux load-buffer -"
+    }
+
+    /**
+     * Fallback for [tmuxSetBufferCommand] on a transport without stdin: [base64] (built by the
+     * caller from the text's UTF-8 bytes) is decoded straight into `tmux load-buffer -`, so the
+     * text itself never appears in the command string. See [tmuxSetBufferCommand] for why the
+     * stdin form is preferred where the transport offers it.
+     */
+    fun tmuxSetBufferFromBase64Command(base64: String, name: String? = null): String {
+        val gate = name?.let { tmuxExactSession(tmuxSafeName(it)) + " && " }.orEmpty()
+        return TMUX_PATH + gate + "printf %s ${shellQuote(base64)} | base64 -d | tmux load-buffer -"
+    }
+
+    /**
+     * The host's own clipboard (not tmux's), framed like [tmuxShowBufferCommand]. Tools are
+     * tried in order — `wl-paste --no-newline` (Wayland), `xclip -selection clipboard -o` (X11),
+     * `xsel --clipboard --output` (X11), `pbpaste` (macOS) — and the first success wins; each
+     * tool writes a temp file whose exit status decides, because a pipeline's status is `head`'s
+     * and would hide a failing tool behind a successful cap. The winner's file is capped at
+     * [REMOTE_CLIPBOARD_READ_CAP_BYTES]. An empty clipboard from a working tool frames an empty
+     * payload (a valid, reportable result); only when every tool is missing or fails is
+     * [HOST_CLIPBOARD_NONE_MARKER] printed instead, so "no tool" never reads as "empty".
+     */
+    fun hostClipboardReadCommand(): String =
+        "PATH=\"\$PATH:$EXTRA_PATH\"; export PATH; " +
+            "F=\$(mktemp 2>/dev/null) || F=\$(mktemp \"\${TMPDIR:-/tmp}/omniterm-clip.XXXXXX\" 2>/dev/null) || " +
+            "F=\"\${TMPDIR:-/tmp}/omniterm-clip-\$\$\"; ok=0; " +
+            "if command -v wl-paste >/dev/null 2>&1 && wl-paste --no-newline > \"\$F\" 2>/dev/null; then ok=1; " +
+            "elif command -v xclip >/dev/null 2>&1 && xclip -selection clipboard -o > \"\$F\" 2>/dev/null; then ok=1; " +
+            "elif command -v xsel >/dev/null 2>&1 && xsel --clipboard --output > \"\$F\" 2>/dev/null; then ok=1; " +
+            "elif command -v pbpaste >/dev/null 2>&1 && pbpaste > \"\$F\" 2>/dev/null; then ok=1; fi; " +
+            "printf '%s\\n' '$HOST_CLIPBOARD_BEGIN_MARKER'; " +
+            "if [ \"\$ok\" = 1 ]; then head -c $REMOTE_CLIPBOARD_READ_CAP_BYTES \"\$F\"; " +
+            "printf '\\n%s\\n' '$HOST_CLIPBOARD_END_MARKER'; " +
+            "else printf '%s\\n' '$HOST_CLIPBOARD_NONE_MARKER'; fi; " +
+            "rm -f \"\$F\""
+
+    /** See [HostShell.PM_UPDATE_SECONDS]. */
+    const val PM_UPDATE_SECONDS = HostShell.PM_UPDATE_SECONDS
+
+    /** See [HostShell.PM_INSTALL_SECONDS]. */
+    const val PM_INSTALL_SECONDS = HostShell.PM_INSTALL_SECONDS
 
     /**
      * Best-effort, distro-agnostic tmux install; see [HostTool.installCommand]. The sudo password,
@@ -940,14 +1136,17 @@ object RemoteCommands {
      * root: a Fleet push to a folder the login may not write to. A [dest] that is a folder gets the
      * file inside it as [fileName]. The file is completed beside its destination and moved over it
      * in one step, so a failure never leaves half a file, and it takes the owner and permissions of
-     * the file it replaces. [stage] is removed either way.
+     * the file it replaces. [stage] is removed either way. The beside-destination temp carries the
+     * ".omniterm-part-" staging marker, so if the app or host dies mid-install the listing janitor
+     * (which sweeps only marked staging files) can reclaim it on a later visit instead of it
+     * sitting beside the destination forever.
      */
     fun sudoInstallFile(stage: String, dest: String, fileName: String): String =
         "s=${shellQuote(stage)}; d=${shellQuote(dest)}; trap 'rm -f -- \"\$s\"' EXIT; " +
             "if [ -d \"\$d\" ]; then d=\"\${d%/}/\"${shellQuote(fileName)}; fi; " +
             "p=\$(dirname \"\$d\"); " +
             "[ -d \"\$p\" ] || { echo \"$SUDO_PUSH_NO_FOLDER \$p\"; exit 3; }; " +
-            "t=\"\$p/.omniterm-push-\$\$.part\"; " +
+            "t=\"\$p/.omniterm-push-\$\$.omniterm-part-\$\$.part\"; " +
             "if [ -f \"\$d\" ]; then cp -p -- \"\$d\" \"\$t\" || { rm -f -- \"\$t\"; exit 4; }; fi; " +
             "{ cat -- \"\$s\" > \"\$t\" && mv -f -- \"\$t\" \"\$d\"; } || { rm -f -- \"\$t\"; exit 4; }; " +
             "printf '%s %s\\n' '$SUDO_PUSHED_MARKER' \"\$d\""
@@ -1142,11 +1341,13 @@ object RemoteCommands {
     }
 
     /** Run the first available 7-Zip binary with [args], or fail with a clear stderr message. */
-    private fun sevenZipInvocation(args: String): String =
-        "if command -v 7z >/dev/null 2>&1; then 7z $args >/dev/null; " +
-            "elif command -v 7zz >/dev/null 2>&1; then 7zz $args >/dev/null; " +
-            "elif command -v 7za >/dev/null 2>&1; then 7za $args >/dev/null; " +
+    private fun sevenZipInvocation(args: String, quiet: Boolean = true): String {
+        val redirect = if (quiet) " >/dev/null" else ""
+        return "if command -v 7z >/dev/null 2>&1; then 7z $args$redirect; " +
+            "elif command -v 7zz >/dev/null 2>&1; then 7zz $args$redirect; " +
+            "elif command -v 7za >/dev/null 2>&1; then 7za $args$redirect; " +
             "else echo '7-Zip is not installed on the host' >&2; false; fi"
+    }
 
     /**
      * The on-disk size of one folder, staying on its filesystem. stderr is folded in so a partial
@@ -1182,7 +1383,196 @@ object RemoteCommands {
                     "else echo 'unrar (or bsdtar) is not installed on the host' >&2; false; fi"
             else -> "echo 'Unsupported archive type' >&2; false"
         }
-        return "cd ${shellQuote(dir)} && mkdir -p $destQuoted && $extract 2>&1"
+        // Fail closed on a pre-planted symlink at the destination: `mkdir -p` accepts an
+        // existing symlink-to-directory and every extraction tool would then write THROUGH it,
+        // outside [dir]. A real pre-existing folder still extracts into (merge/overwrite), as
+        // before; answering with the refusal names the hazard instead of following it.
+        val destGuard = "if [ -L $destQuoted ]; then " +
+            "echo 'Extraction destination is a symbolic link — refusing to extract through it' >&2; exit 1; fi"
+        return "cd ${shellQuote(dir)} && $destGuard && mkdir -p $destQuoted && $extract 2>&1"
+    }
+
+    /** One entry of an archive listing ([archiveListCommand] output, parsed by [parseArchiveList]). */
+    data class ArchiveEntry(val name: String, val isLink: Boolean = false)
+
+    /** Sentinels framing an [archiveListCommand]'s listing, so a failed listing is never read as an empty archive. */
+    const val ARCHIVE_LIST_BEGIN = "__OT_ARCHIVE_LIST_BEGIN__"
+    const val ARCHIVE_LIST_END = "__OT_ARCHIVE_LIST_END__"
+    const val ARCHIVE_LIST_FAILED = "__OT_ARCHIVE_LIST_FAILED__"
+
+    /** Prefix a listing line with this when the entry it came from is a symbolic/hard link. */
+    private const val ARCHIVE_LINK_PREFIX = "__OT_LINK__\t"
+
+    /**
+     * List [archiveName]'s entries (in [dir]) without extracting anything: names one per line,
+     * with any link entries also emitted as [ARCHIVE_LINK_PREFIX] lines. Framed by the
+     * [ARCHIVE_LIST_BEGIN]/[ARCHIVE_LIST_END] sentinels (or [ARCHIVE_LIST_FAILED] when no listing
+     * tool succeeds), so the caller can tell "empty archive" from "could not check this archive".
+     * Refusing to extract an unchecked archive is the point: an entry named `/etc/cron.d/x` or
+     * `../../x`, or a symlink entry a later entry writes through, must be seen here, before any
+     * bytes land — the extraction tools' own path handling varies by build.
+     */
+    fun archiveListCommand(dir: String, archiveName: String): String {
+        val a = shellQuote(archiveName)
+        val lower = archiveName.lowercase()
+        val links = "true"
+        // The link scan is a pipeline (`tool | awk`), whose exit status is awk's: a missing
+        // or failing scan tool (no zipinfo/bsdtar) would otherwise emit nothing, exit 0, and
+        // let a symlink entry through unchecked. Each link step therefore first runs its tool
+        // for status alone (`tool >/dev/null`, twice-run: a listing is cheap next to an
+        // unchecked extraction) and only then the emitting pipeline, `&&`-chained so any
+        // scan failure fails the whole step and the caller refuses the extraction.
+        val (names, linkLines) = when {
+            lower.endsWith(".zip") -> (
+                "(unzip -Z1 -- $a 2>/dev/null || unzip -l -- $a 2>/dev/null)" to
+                    "(command -v zipinfo >/dev/null 2>&1 && zipinfo -l -- $a >/dev/null 2>&1) && " +
+                    "(zipinfo -l -- $a 2>/dev/null | awk '/^l[rwx-]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')"
+                )
+            // No `--` after tar's -f: the next token is taken as the archive file itself.
+            lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".tar.bz2") ||
+                lower.endsWith(".tbz2") || lower.endsWith(".tar.xz") || lower.endsWith(".txz") ||
+                lower.endsWith(".tar") -> (
+                "tar -tf $a 2>/dev/null" to
+                    "(tar -tvf $a >/dev/null 2>&1) && " +
+                    "(tar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')"
+                )
+            lower.endsWith(".7z") -> sevenZipInvocation("l -slt $a", quiet = false) to links
+            lower.endsWith(".rar") -> (
+                "(unrar lb $a 2>/dev/null || bsdtar -tf $a 2>/dev/null)" to
+                    "(command -v bsdtar >/dev/null 2>&1 && bsdtar -tvf $a >/dev/null 2>&1) && " +
+                    "(bsdtar -tvf $a 2>/dev/null | awk '/^[lh]/ {print \"$ARCHIVE_LINK_PREFIX\" \$0}')"
+                )
+            else -> "false" to links
+        }
+        val script = "printf '%s\\n' '$ARCHIVE_LIST_BEGIN'; " +
+            "{ $names; } || { printf '%s\\n' '$ARCHIVE_LIST_FAILED'; exit 1; }; " +
+            "{ $linkLines; } || { printf '%s\\n' '$ARCHIVE_LIST_FAILED'; exit 1; }; " +
+            "printf '%s\\n' '$ARCHIVE_LIST_END'"
+        return "cd ${shellQuote(dir)} && $script"
+    }
+
+    /**
+     * The entries in an [archiveListCommand] run's [output], or null when the listing failed (no
+     * end sentinel, or the failure sentinel): the caller must refuse extraction then, because an
+     * unchecked archive is exactly what this gate exists to stop.
+     */
+    fun parseArchiveList(archiveName: String, output: String): List<ArchiveEntry>? {
+        val lines = output.lineSequence().map { it.removeSuffix("\r") }.toList()
+        val begin = lines.indexOf(ARCHIVE_LIST_BEGIN)
+        // The LAST end sentinel, with nothing but blanks after it: an archive entry may itself
+        // be named [ARCHIVE_LIST_END] (crafted first, `../../evil` second), and taking the
+        // first occurrence truncated validation to "empty archive" before the evil entry was
+        // ever seen. The real sentinel is the script's last word, so it is the last occurrence
+        // in a complete run; anything non-blank after it is not this script's output at all.
+        val end = lines.indexOfLast { it == ARCHIVE_LIST_END }
+        if (begin < 0 || end < 0 || end < begin) return null
+        if (lines.subList(end + 1, lines.size).any { it.isNotBlank() }) return null
+        if (ARCHIVE_LIST_FAILED in lines.subList(begin + 1, end)) return null
+        val body = lines.subList(begin + 1, end)
+        val lower = archiveName.lowercase()
+        return when {
+            lower.endsWith(".zip") -> parseZipListing(body)
+            lower.endsWith(".7z") -> parseSevenZipTechnicalListing(body)
+            else -> body.map { line ->
+                if (line.startsWith(ARCHIVE_LINK_PREFIX)) {
+                    ArchiveEntry(line.removePrefix(ARCHIVE_LINK_PREFIX).trim(), isLink = true)
+                } else {
+                    ArchiveEntry(line)
+                }
+            }
+        }
+    }
+
+    /**
+     * Zip listings: raw names from `unzip -Z1`, or the columnar `unzip -l` table when that is all
+     * the host's unzip prints. Both readings are taken and unioned, never chosen between by
+     * content: with `-Z1` output a crafted filename that merely looks like a table row made the
+     * table reading non-empty, and every other raw name — `../../evil` included — vanished from
+     * validation. The union costs only the table's chrome lines (`Archive:` header, separators,
+     * the `N files` footer) as harmless extra pseudo-entries, which [archiveEntryRefusal] passes
+     * (none of them escapes) while any real entry from either reading is still judged.
+     */
+    private fun parseZipListing(lines: List<String>): List<ArchiveEntry> {
+        val tableEntry = Regex("""^\s*\d+\s+\S+\s+\d+(?:\s+\d+%)?\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?:\s+[0-9a-fA-F]+)?\s+(.+)$""")
+        // The plainer `unzip -l` table (Length, Date, Time, Name — no Method/Size columns).
+        val plainTableEntry = Regex("""^\s*\d+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s+(.+)$""")
+        val fromTable = lines.mapNotNull { line ->
+            tableEntry.matchEntire(line)?.groupValues?.get(1)
+                ?: plainTableEntry.matchEntire(line)?.groupValues?.get(1)
+        }
+        val rawNames = lines.filterNot { it.startsWith(ARCHIVE_LINK_PREFIX) || it.isEmpty() }
+        val names = (rawNames + fromTable).distinct()
+        val links = lines.filter { it.startsWith(ARCHIVE_LINK_PREFIX) }
+            .map { ArchiveEntry(it.removePrefix(ARCHIVE_LINK_PREFIX).trim(), isLink = true) }
+        return names.map { ArchiveEntry(it) } + links
+    }
+
+    /**
+     * `7z l -slt` blocks: `Path = <name>` opens a block and `Folder = ` marks a real entry (the
+     * leading archive block — Path/Type/Physical Size — has no Folder line and is not an entry).
+     */
+    private fun parseSevenZipTechnicalListing(lines: List<String>): List<ArchiveEntry> {
+        val entries = mutableListOf<ArchiveEntry>()
+        var current: ArchiveEntry? = null
+        var sawFolder = false
+        fun flush() {
+            if (sawFolder) current?.let(entries::add)
+            current = null
+            sawFolder = false
+        }
+        for (line in lines) {
+            when {
+                line.startsWith("Path = ") -> {
+                    flush()
+                    current = ArchiveEntry(line.removePrefix("Path = "))
+                }
+                current == null -> Unit
+                line.startsWith("Folder = ") -> sawFolder = true
+                line.startsWith("Symbolic Link = ") -> {
+                    val value = line.removePrefix("Symbolic Link = ").trim()
+                    if (value.isNotEmpty() && value != "-" && !value.equals("No", ignoreCase = true)) {
+                        current = current?.copy(isLink = true)
+                    }
+                }
+                line.startsWith("Hard Link = ") -> {
+                    val value = line.removePrefix("Hard Link = ").trim()
+                    if (value.isNotEmpty() && value != "-") current = current?.copy(isLink = true)
+                }
+                line.startsWith("Attributes = ") -> {
+                    val value = line.removePrefix("Attributes = ").trim()
+                    if (value.any { it == 'l' || it == 'L' }) current = current?.copy(isLink = true)
+                }
+            }
+        }
+        flush()
+        return entries
+    }
+
+    /**
+     * Why [entries] must not be extracted, or null when every entry stays inside the destination
+     * folder: an entry that is a symbolic/hard link (a later entry could be written through it,
+     * outside the folder), an absolute entry (leading `/`, `\`, or a drive prefix), or an entry
+     * with a `..` segment. Entry names are judged on both separators: a backslash is a separator
+     * on every host this app drives over SSH/Windows-flavoured tools, and refusing it costs only
+     * exotic archives whose names contain literal backslashes next to dot segments.
+     */
+    fun archiveEntryRefusal(entries: List<ArchiveEntry>): String? {
+        // `C:\...` / `C:/...` / bare `C:` drive forms; compared on the raw name.
+        val drivePrefix = Regex("^[A-Za-z]:")
+        for (entry in entries) {
+            if (entry.isLink) {
+                return "contains a symbolic or hard link entry \"${entry.name}\""
+            }
+            val name = entry.name.trimEnd('\r')
+            if (name.isEmpty()) continue
+            if (name.startsWith("/") || name.startsWith("\\") || drivePrefix.containsMatchIn(name)) {
+                return "contains an absolute-path entry \"$name\""
+            }
+            if (name.split('/', '\\').any { it == ".." }) {
+                return "contains an entry that escapes the destination folder: \"$name\""
+            }
+        }
+        return null
     }
 
     /** True on the host when the resolved compose provider is podman-compose. */
@@ -1230,8 +1620,8 @@ object RemoteCommands {
             project, "", "com.docker.compose.service", "printf '%s\\n' \"\$services\" | grep -qxF -- \"\$v\"",
         )
 
-    fun dockerComposeAction(project: String, workingDir: String, configFiles: String, action: String, service: String? = null, replicas: Int? = null, removeOrphans: Boolean = false, runtime: String = ""): String {
-        val flags = composeFlags(project, configFiles)
+    fun dockerComposeAction(project: String, workingDir: String, configFiles: String, action: String, service: String? = null, replicas: Int? = null, removeOrphans: Boolean = false, runtime: String = "", profiles: List<String> = emptyList()): String {
+        val flags = composeFlags(project, configFiles, profiles)
         val orphansFlag = if (removeOrphans) " --remove-orphans" else ""
         val resolver = composeResolve(runtime)
         val c = "\$OT_COMPOSE $flags"
@@ -1315,7 +1705,8 @@ object RemoteCommands {
      *   4. Back up the current live file (if any) to `<name>.omniterm.bak`, move the temp file into
      *      place, and `up -d`.
      *   5. If `up -d` fails, restore the backup over the live file so the on-disk config matches the
-     *      still-running (old) stack, and exit non-zero so the UI reports failure.
+     *      still-running (old) stack, and exit non-zero so the UI reports failure. If it succeeds,
+     *      the backup is removed (a failed deploy's restore/move already consumed it).
      *
      * The new file's contents go to the command's stdin, byte for byte. Written into the command,
      * a large stack outgrew the longest argument a host accepts, and needed a `base64` the host
@@ -1336,6 +1727,7 @@ object RemoteCommands {
         configFiles: String = "",
         runtime: String = "",
         removeOrphans: Boolean = false,
+        profiles: List<String> = emptyList(),
     ): String {
         // Expand a leading ~ at runtime on the remote host; shell won't expand it inside single quotes.
         fun expandPath(p: String) = if (p.startsWith("~/")) "\$HOME/${shellQuote(p.removePrefix("~/"))}" else shellQuote(p)
@@ -1344,9 +1736,12 @@ object RemoteCommands {
             workingDir.isNotBlank() -> "${workingDir.trimEnd('/')}/$p"
             else -> p
         }
+        // A service under `profiles:` starts only when its profile is named, however the file got
+        // here; without the flags `up` silently skips it while the deploy still reports success.
+        val profileFlags = composeProfileFlags(profiles)
         fun flagsWithReplacement(replacement: String): String {
             val rawFiles = configFiles.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-            if (rawFiles.isEmpty()) return "-f $replacement -p ${shellQuote(project)}"
+            if (rawFiles.isEmpty()) return "-f $replacement -p ${shellQuote(project)}$profileFlags"
             var matched = false
             val flags = rawFiles.joinToString(" ") { raw ->
                 val resolved = resolveConfigPath(raw)
@@ -1359,7 +1754,7 @@ object RemoteCommands {
                 "-f $flagPath"
             }
             val finalFlags = if (matched) flags else "-f $replacement $flags"
-            return "$finalFlags -p ${shellQuote(project)}"
+            return "$finalFlags -p ${shellQuote(project)}$profileFlags"
         }
         val file = expandPath(composeFilePath)
         val bak = expandPath("$composeFilePath.omniterm.bak")
@@ -1375,8 +1770,8 @@ object RemoteCommands {
             append("{ $resolver; } </dev/null")
             append(" && umask 077")
             append(" && mkdir -p $dir")
-            append(" && tmp=\$(mktemp ${dir}/.omniterm-compose.XXXXXX)")
-            append(" && err=\$(mktemp ${dir}/.omniterm-compose-err.XXXXXX)")
+            append(" && tmp=\$(mktemp ${dir}/.omniterm-compose.omniterm-part-XXXXXX)")
+            append(" && err=\$(mktemp ${dir}/.omniterm-compose-err.omniterm-part-XXXXXX)")
             append(" && trap 'rm -f \"\$tmp\" \"\$err\"' EXIT")
             append(" && { existed=0; [ -f $file ] && existed=1; true; }")
             // 2. stage the new contents next to the real file
@@ -1401,6 +1796,10 @@ object RemoteCommands {
                 append(" && { if $IS_PODMAN_COMPOSE; then { ${removePodmanComposeOrphans("\$OT_COMPOSE $liveFlags", project)}; } 2>&1 ")
                 append("|| echo 'Some containers of removed services could not be removed.' >&2; fi; }")
             }
+            // Reached only when up succeeded (a failure above restores or removes and exits 1):
+            // the backup has done its job, so remove it — keeping it would leave stale configs,
+            // which may carry secrets, beside every stack ever redeployed.
+            append(" && rm -f $bak")
             append(" && echo 'OMNITERM_DEPLOY_OK'")
         }
     }
@@ -1438,13 +1837,49 @@ object RemoteCommands {
         return "if { $test; } 2>/dev/null; then echo OMNITERM_COMPOSE_OK; else echo OMNITERM_COMPOSE_MISSING; fi"
     }
 
-    private fun composeFlags(project: String, configFiles: String): String {
+    /**
+     * Asks the host which profiles a stack's compose files declare (`compose config --profiles`,
+     * one per line), under the same flags every stack verb runs with. A service under `profiles:`
+     * starts — and is listed, logged and scaled — only when its profile is named, so every verb
+     * resolves the stack's profiles first and passes them through [dockerComposeAction].
+     */
+    fun composeProfiles(project: String, workingDir: String, configFiles: String, runtime: String = ""): String {
+        val flags = composeFlags(project, configFiles)
+        val c = "\$OT_COMPOSE $flags"
+        return "${composeResolve(runtime)} && cd ${shellQuote(workingDir)} && { $c config --profiles; } 2>&1"
+    }
+
+    /**
+     * [composeProfiles] output: one profile name per line. Only single-token lines matching
+     * `^[A-Za-z0-9_.-]+$` survive — warnings, `level=` chatter, quoted or spaced lines are
+     * not profiles and must never become `--profile` flags.
+     */
+    fun parseComposeProfiles(output: String): List<String> =
+        output.lineSequence()
+            .map { it.trim() }
+            .filter { PROFILE_NAME.matches(it) }
+            .distinct()
+            .take(64)
+            .toList()
+
+    private val PROFILE_NAME = Regex("^[A-Za-z0-9._-]+$")
+
+    /**
+     * `--profile <name>` for each distinct non-blank profile, quoted: profile names come from a
+     * compose file, so they are data, never shell. Empty when the stack declares no profiles —
+     * the command is then byte-identical to one built without them.
+     */
+    private fun composeProfileFlags(profiles: List<String>): String =
+        profiles.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            .joinToString("") { " --profile ${shellQuote(it)}" }
+
+    private fun composeFlags(project: String, configFiles: String, profiles: List<String> = emptyList()): String {
         val configFlags = configFiles
             .split(',')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString(" ") { "-f ${shellQuote(it)}" }
-        return listOf(configFlags, "-p ${shellQuote(project)}")
+        return listOf(configFlags, "-p ${shellQuote(project)}", composeProfileFlags(profiles).trim())
             .filter { it.isNotBlank() }
             .joinToString(" ")
     }
@@ -1623,6 +2058,56 @@ object RemoteCommands {
 
     /** Quote a string for safe single-quoted shell use. */
     fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+
+    /**
+     * Best-effort sweep of orphaned Ansible run dirs directly under [parentDir]
+     * (`<home>/.omniterm-ansible`): a run whose app process died before its in-process
+     * cleanup would otherwise leave credential-bearing dirs there forever. Bounds, all
+     * required at once: directly under [parentDir] (no recursion into anything else),
+     * a real directory (not a symlink) named `run-<digits>-<digits>-<digits>` (the
+     * runner's own naming), permission exactly 700 (what the runner creates), owned by
+     * the user the command runs as, and untouched for over an hour. Each candidate is
+     * re-checked against [parentDir] before removal, the command always ends in `true`,
+     * and a missing [parentDir] is silent — it must never fail the run that sweeps.
+     */
+    fun staleAnsibleRunDirs(parentDir: String): String {
+        val parent = shellQuote(parentDir)
+        return "find $parent -maxdepth 1 -type d -name 'run-[0-9]*-[0-9]*-[0-9]*' -mmin +60 -perm 700 " +
+            "-user \"\$(id -un)\" 2>/dev/null | " +
+            "while IFS= read -r ot_d; do " +
+            "case \"\$ot_d\" in $parent/run-[0-9]*-[0-9]*-[0-9]*) " +
+            "[ -d \"\$ot_d\" ] && [ ! -L \"\$ot_d\" ] && rm -rf -- \"\$ot_d\" ;; esac; done; true"
+    }
+
+    /**
+     * Best-effort sweep of orphaned Terraform config dirs directly under [parentDir]
+     * (`<home>/.omniterm-tf`): a config whose control host changed in the editor, or whose
+     * row was deleted while the app was dead, leaves its state dir (which can carry secrets)
+     * behind forever. Unlike Ansible run dirs these are persistent state, so the bounds are
+     * stricter — all required at once: directly under [parentDir], a real directory (not a
+     * symlink) named exactly `config-<digits>` (the runner's own naming; the digits-only
+     * suffix is re-checked in the loop, `find`'s glob alone would also match `config-1x`),
+     * permission exactly 700 (what the runner creates), owned by the user the command runs
+     * as, untouched for over an hour — and **not** the dir of any id in [liveConfigIds],
+     * excluded by exact name (`! -name 'config-<id>'`), so a live config's state is never
+     * swept however old it is. With no live configs on this host every stale `config-*` dir
+     * goes: no row points at them. Each candidate is re-checked against [parentDir] before
+     * removal, the command always ends in `true`, and a missing [parentDir] is silent.
+     */
+    fun staleTerraformDirs(parentDir: String, liveConfigIds: Collection<Int>): String {
+        val parent = shellQuote(parentDir)
+        val exclusions = liveConfigIds.distinct().filter { it >= 0 }
+            .joinToString(" ") { "! -name ${shellQuote("config-$it")}" }
+        val excluded = if (exclusions.isEmpty()) "" else " $exclusions"
+        return "find $parent -maxdepth 1 -type d -name 'config-[0-9]*'$excluded -mmin +60 -perm 700 " +
+            "-user \"\$(id -un)\" 2>/dev/null | " +
+            "while IFS= read -r ot_d; do " +
+            "case \"\$ot_d\" in $parent/config-[0-9]*) " +
+            "ot_n=\${ot_d##*/}; ot_n=\${ot_n#config-}; " +
+            "case \"\$ot_n\" in *[!0-9]*|\"\") : ;; *) " +
+            "[ -d \"\$ot_d\" ] && [ ! -L \"\$ot_d\" ] && rm -rf -- \"\$ot_d\" ;; esac; " +
+            "esac; done; true"
+    }
 
     /**
      * Where a path typed into the SFTP address box should navigate to, or null when there is
@@ -2025,6 +2510,50 @@ object RemoteParsers {
         if (marker < 0) return null
         val after = marker + RemoteCommands.SUDO_OUTPUT_MARKER.length
         return output.substring(after).removePrefix("\n")
+    }
+
+    /**
+     * The payload framed by [begin] / [end] in [output], or null when either marker is missing.
+     * The framing adds exactly one newline after [begin] and one before [end]; both are removed,
+     * so a payload that itself starts or ends with newlines survives byte-exact. The end marker is
+     * matched at its last occurrence, so a payload containing the marker text is not cut short. A
+     * missing begin marker (the exec transport truncated the reply from the front) is a refusal,
+     * not an empty payload: truncated clipboard text must never pass as a successful copy.
+     */
+    private fun framedClipboardPayload(output: String, begin: String, end: String): String? {
+        val beginAt = output.indexOf(begin)
+        if (beginAt < 0) return null
+        val payloadStart = beginAt + begin.length
+        val endAt = output.lastIndexOf(end)
+        if (endAt < payloadStart) return null
+        var payload = output.substring(payloadStart, endAt)
+        if (payload.startsWith("\n")) payload = payload.removePrefix("\n")
+        if (payload.endsWith("\n")) payload = payload.dropLast(1)
+        return payload
+    }
+
+    /**
+     * [RemoteCommands.tmuxShowBufferCommand]'s output: the tmux buffer's text (empty when the
+     * session or buffer is missing), or null when the framing never arrived intact.
+     */
+    fun parseTmuxShowBuffer(output: String): String? =
+        framedClipboardPayload(output, RemoteCommands.TMUX_BUFFER_BEGIN_MARKER, RemoteCommands.TMUX_BUFFER_END_MARKER)
+
+    /** What a host-clipboard read found: whether a tool answered, and its text when one did. */
+    data class HostClipboardRead(val available: Boolean, val text: String)
+
+    /**
+     * [RemoteCommands.hostClipboardReadCommand]'s output. [HostClipboardRead.available] is false
+     * when no tool answered (the none marker, or framing lost outright) — deliberately distinct
+     * from an available-but-empty clipboard, which is a valid result to report as empty.
+     */
+    fun parseHostClipboard(output: String): HostClipboardRead {
+        val payload = framedClipboardPayload(
+            output,
+            RemoteCommands.HOST_CLIPBOARD_BEGIN_MARKER,
+            RemoteCommands.HOST_CLIPBOARD_END_MARKER,
+        )
+        return if (payload != null) HostClipboardRead(true, payload) else HostClipboardRead(false, "")
     }
 
     fun parseJournal(output: String): List<SimLog> =
@@ -2666,22 +3195,39 @@ object RemoteParsers {
 
     /**
      * The sessions [RemoteCommands.TMUX_LIST_SESSIONS] listed, oldest first, or null when the host
-     * has no tmux. No running tmux server is simply no sessions.
+     * has no tmux. No running tmux server is simply no sessions. The keepalive session
+     * ([RemoteCommands.TMUX_KEEPALIVE_SESSION]) is dropped centrally here, so no picker ever
+     * offers it and it is never saved as a restorable entry; callers that must tell a live
+     * keepalive-only server from a gone one use [hasAnyTmuxSession] on the raw reply instead.
      */
     fun parseTmuxSessions(output: String): List<RemoteTmuxSession>? {
         if (output.contains(RemoteCommands.TMUX_MISSING_MARKER)) return null
-        return output.lineSequence().map { it.trimEnd('\r') }.mapNotNull { line ->
+        return parseTmuxSessionLines(output, includeKeepalive = false).sortedBy { it.createdAtMs }
+    }
+
+    /**
+     * Whether a raw [RemoteCommands.TMUX_LIST_SESSIONS] reply lists at least one live session,
+     * counting the keepalive session [parseTmuxSessions] hides: a server whose only remaining
+     * session is the keepalive is alive, not gone. The missing-tmux marker counts as none.
+     */
+    fun hasAnyTmuxSession(output: String): Boolean {
+        if (output.contains(RemoteCommands.TMUX_MISSING_MARKER)) return false
+        return parseTmuxSessionLines(output, includeKeepalive = true).isNotEmpty()
+    }
+
+    private fun parseTmuxSessionLines(output: String, includeKeepalive: Boolean): List<RemoteTmuxSession> =
+        output.lineSequence().map { it.trimEnd('\r') }.mapNotNull { line ->
             val t = line.split(' ', limit = 4)
             val created = t.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
             val name = t.getOrNull(3)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            if (!includeKeepalive && name == RemoteCommands.TMUX_KEEPALIVE_SESSION) return@mapNotNull null
             RemoteTmuxSession(
                 name = name,
                 windows = t[2].toIntOrNull() ?: 0,
                 attachedClients = t[1].toIntOrNull() ?: 0,
                 createdAtMs = created * 1000,
             )
-        }.sortedBy { it.createdAtMs }.toList()
-    }
+        }.toList()
 
     /** The whitespace-split lines of the section [marker] starts, up to the next one. */
     private fun processSection(output: String, marker: String): List<List<String>> =

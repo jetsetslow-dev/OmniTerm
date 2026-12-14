@@ -1,5 +1,8 @@
 package com.jetsetslow.omniterm.ui
 
+import androidx.annotation.StringRes
+import com.jetsetslow.omniterm.R
+
 /**
  * Which compose-stack actions the Infra screen offers, and what each one must warn before running.
  *
@@ -9,26 +12,29 @@ package com.jetsetslow.omniterm.ui
  * checkable — the audit found `up` (UP -D) and `pull` had drifted out of it, dispatched straight to
  * the daemon with no warning, while every sibling in the same row confirmed and while the
  * *identical* UP -D on a downed stack did confirm.
+ *
+ * Labels and warning copy are string resources (resolved by the screen, which has them); the
+ * action keys are the verbs [com.jetsetslow.omniterm.data.RemoteCommands.dockerComposeAction] takes.
  */
 
 /** Actions that only read from the host. No confirmation — see [stackActionConfirm]. */
-val STACK_READ_ONLY_ACTIONS: List<Pair<String, String>> = listOf(
-    "ps" to "PS",
-    "logs" to "Logs",
-    "followLogs" to "FOLLOW",
-    "config" to "CONFIG",
+val STACK_READ_ONLY_ACTIONS: List<Pair<String, Int>> = listOf(
+    "ps" to R.string.stack_action_ps,
+    "logs" to R.string.logs,
+    "followLogs" to R.string.stack_action_follow,
+    "config" to R.string.stack_action_config,
 )
 
 /** Actions that change the host. Every one of these must warn first. */
-val STACK_MUTATING_ACTIONS: List<Pair<String, String>> = listOf(
-    "update" to "Update",
-    "build" to "Build",
-    "pull" to "Pull",
-    "up" to "UP -D",
-    "forceRecreate" to "Force Recreate",
-    "restart" to "Restart",
-    "down" to "DOWN",
-    "removeOrphans" to "Remove Orphans",
+val STACK_MUTATING_ACTIONS: List<Pair<String, Int>> = listOf(
+    "update" to R.string.stack_action_update,
+    "build" to R.string.stack_action_build,
+    "pull" to R.string.stack_action_pull,
+    "up" to R.string.stack_action_up,
+    "forceRecreate" to R.string.stack_action_force_recreate,
+    "restart" to R.string.restart,
+    "down" to R.string.down,
+    "removeOrphans" to R.string.stack_action_remove_orphans,
 )
 
 /**
@@ -39,8 +45,18 @@ val STACK_MUTATING_ACTIONS: List<Pair<String, String>> = listOf(
  */
 const val STACK_ACTION_WITH_ITS_OWN_DIALOG = "down"
 
-/** Title, body and button for the warning an action shows before it runs. */
-data class StackActionConfirm(val title: String, val message: String, val confirmLabel: String)
+/**
+ * The warning [action] must show: [titleRes] and [messageRes] formatted with the stack name
+ * (the up warning's message takes the working directory instead — see [messageArgs]), and the
+ * confirm button's [confirmRes].
+ */
+data class StackActionConfirm(
+    @StringRes val titleRes: Int,
+    @StringRes val messageRes: Int,
+    @StringRes val confirmRes: Int,
+    /** The message's `%1$s`: the stack name, except `up`, whose message names the directory it runs from. */
+    val messageUsesWorkingDir: Boolean = false,
+)
 
 /**
  * The warning [action] must show for [stackName], or null when it needs none.
@@ -50,45 +66,46 @@ data class StackActionConfirm(val title: String, val message: String, val confir
 fun stackActionConfirm(action: String, stackName: String, workingDir: String): StackActionConfirm? =
     when (action) {
         "update" -> StackActionConfirm(
-            "Update $stackName?",
-            "Pull updated registry images, (re)build any Dockerfile-based images, then recreate this stack's containers?",
-            "Update",
+            R.string.stack_warn_update_title,
+            R.string.stack_warn_update_message,
+            R.string.stack_action_update,
         )
         "build" -> StackActionConfirm(
-            "Build $stackName?",
-            "Build this stack's Dockerfile-based images (refreshing their base images). Containers are not recreated — run Update or UP -D afterwards to apply.",
-            "Build",
+            R.string.stack_warn_build_title,
+            R.string.stack_warn_build_message,
+            R.string.stack_action_build,
         )
         // Same warning as the downed-stack UP -D, which already confirmed. This path is the more
         // disruptive of the two, because containers that are already running get recreated.
         "up" -> StackActionConfirm(
-            "Bring $stackName up?",
-            "Run compose up -d from $workingDir? Containers and networks are recreated from the compose file where it has changed.",
-            "UP -D",
+            R.string.stack_warn_up_title,
+            R.string.stack_warn_up_message,
+            R.string.stack_action_up,
+            messageUsesWorkingDir = true,
         )
         // Build confirms for the same reason: it fetches rather than recreates, but it still spends
         // the host's disk and bandwidth.
         "pull" -> StackActionConfirm(
-            "Pull images for $stackName?",
-            "Download updated images for this stack's services. Containers are not recreated — run Update or UP -D afterwards to apply.",
-            "Pull",
+            R.string.stack_warn_pull_title,
+            R.string.stack_warn_pull_message,
+            R.string.stack_action_pull,
         )
         "forceRecreate" -> StackActionConfirm(
-            "Force Recreate $stackName?",
-            "Recreate all containers even if nothing changed? Running containers will briefly restart.",
-            "Recreate",
+            R.string.stack_warn_force_recreate_title,
+            R.string.stack_warn_force_recreate_message,
+            R.string.stack_warn_recreate_label,
         )
         "restart" -> StackActionConfirm(
-            "Restart $stackName?",
-            "Restart all services in this stack? They will briefly go down.",
-            "Restart",
+            R.string.stack_warn_restart_title,
+            R.string.stack_warn_restart_message,
+            R.string.restart,
         )
         // Named the stack like every other warning here. It was the one that did not, which matters
         // most on this screen: the list shows many stacks and the buttons repeat down the page.
         "removeOrphans" -> StackActionConfirm(
-            "Remove orphans from $stackName?",
-            "Remove containers for services no longer defined in the compose file for $stackName.",
-            "Remove Orphans",
+            R.string.stack_warn_remove_orphans_title,
+            R.string.stack_warn_remove_orphans_message,
+            R.string.stack_action_remove_orphans,
         )
         else -> null
     }

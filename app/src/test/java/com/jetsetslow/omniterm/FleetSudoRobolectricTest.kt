@@ -4,10 +4,20 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import android.app.job.JobScheduler
+import com.jetsetslow.omniterm.automation.FleetScheduleRunner
+import com.jetsetslow.omniterm.automation.FleetSchedules
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.AutomationGrantEntity
+import com.jetsetslow.omniterm.data.FleetScheduleEntity
+import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.UseOutcome
+import com.jetsetslow.omniterm.ui.FleetTargetMode
+import com.jetsetslow.omniterm.ui.FleetTargets
 import com.jetsetslow.omniterm.data.shares.RemoteFsClient
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
@@ -99,6 +109,130 @@ class FleetSudoRobolectricTest {
         assertTrue(hosts.ran.isEmpty())
         assertTrue(withContext(main) { model.broadcastResults.isEmpty() })
         assertTrue(repository.fleetRunsFlow.first().isEmpty())
+        // ...but not silently: the confirmed run's sudo check was cancelled, and the outputs say so.
+        assertEquals(
+            "Sudo authentication was cancelled, so the run was not started. Nothing ran.",
+            withContext(main) { model.fleetSudoCancelledNotice },
+        )
+    }
+
+    @Test
+    fun runNowKeepsItsCardBusyUntilTheRunRecordsItsResult() = withFleet { model, main, hosts, ids ->
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        repository.insertScript(QuickScriptEntity(emoji = "", name = "uptime script", command = "uptime", color = "cyan", availableForFleet = true))
+        val script = repository.getAllScripts().single { it.name == "uptime script" }
+        val picks = FleetTargets(FleetTargetMode.Servers, serverIds = setOf(ids[0])).toSet("Nightly")
+        val scheduleId = repository.saveFleetSchedule(
+            FleetScheduleEntity(name = "Nightly", scriptId = script.id, mode = picks.mode, serverIds = picks.serverIds, groups = picks.groups, tags = picks.tags, allTags = picks.allTags),
+        )
+
+        val outcome = withContext(main) { model.runFleetScheduleNow(scheduleId) }
+        assertEquals(FleetSchedules.RunNowOutcome.STARTED, outcome)
+        assertEquals("its card is busy from the tap", true, withContext(main) { model.fleetScheduleRunNowBusy[scheduleId] })
+        assertNotNull(
+            "Android holds its job",
+            application.getSystemService(JobScheduler::class.java).getPendingJob(FleetSchedules.nowJobId(scheduleId)),
+        )
+
+        // The job runs it (as Android would): once it records its last run, the card frees.
+        FleetScheduleRunner(application, repository, hosts).run(scheduleId)
+        waitWhileOnMain(main, 10_000) { model.fleetScheduleRunNowBusy[scheduleId] == true }
+        assertTrue(repository.fleetSchedule(scheduleId)!!.lastOutcome != UseOutcome.RUNNING)
+    }
+
+    @Test
+    fun turningPresetsOffAndOnKeepsTokensAndSchedulesAndResetsTheScript() = withFleet { model, main, _, ids ->
+        repository.getAllScripts().filter { it.presetKey == "fleet.cpu" }.forEach { repository.deleteScript(it) }
+        repository.insertScript(
+            QuickScriptEntity(emoji = "CPU", name = "CPU/RAM", command = "edited-command", color = "cyan", category = "Fleet", availableForFleet = true, presetKey = "fleet.cpu"),
+        )
+        val preset = repository.getAllScripts().single { it.presetKey == "fleet.cpu" }
+        val grantId = repository.insertAutomationGrant(
+            AutomationGrantEntity(scriptId = preset.id, serverIds = ids[0].toString(), tokenHash = Automation.hash(Automation.newToken()), label = "preset token", createdAt = 1L),
+        ).toInt()
+        val picks = FleetTargets(FleetTargetMode.Servers, serverIds = setOf(ids[0])).toSet("Preset nightly")
+        val scheduleId = repository.saveFleetSchedule(
+            FleetScheduleEntity(name = "Preset nightly", scriptId = preset.id, mode = picks.mode, serverIds = picks.serverIds, groups = picks.groups, tags = picks.tags, allTags = picks.allTags),
+        )
+
+        withContext(main) { model.toggleFleetPresets(false) }
+        withTimeout(10_000) { while (repository.getAllScripts().any { it.presetKey == "fleet.cpu" }) delay(10) }
+        // Off: the script is gone and its schedule switched off, but the token is only dormant.
+        assertNotNull("the token survives OFF", repository.automationGrantById(grantId))
+        assertFalse(repository.fleetSchedule(scheduleId)!!.enabled)
+
+        withContext(main) { model.toggleFleetPresets(true) }
+        withTimeout(10_000) {
+            while (repository.getAllScripts().none { it.presetKey == "fleet.cpu" && it.command != "edited-command" }) delay(10)
+        }
+        withTimeout(10_000) { while (!repository.fleetSchedule(scheduleId)!!.enabled) delay(10) }
+        val restored = repository.getAllScripts().single { it.presetKey == "fleet.cpu" }
+        assertEquals("reset under its old row id", preset.id, restored.id)
+        assertEquals("the token kept its script", preset.id, repository.automationGrantById(grantId)!!.scriptId)
+        assertTrue("the schedule is on again", repository.fleetSchedule(scheduleId)!!.enabled)
+    }
+
+    /**
+     * Fast OFF→ON→OFF: the ON's rearm must not land after the final OFF. Rearming after the
+     * alert mutex was released let a stale rearm list switch a schedule back on (and arm its
+     * job) after the last OFF had deleted its script — an enabled schedule on a deleted
+     * script, firing forever into a refusal.
+     */
+    @Test
+    fun fastPresetOffOnOffLeavesNoEnabledScheduleOnTheDeletedScript() = withFleet { model, main, _, ids ->
+        repository.getAllScripts().filter { it.presetKey == "fleet.cpu" }.forEach { repository.deleteScript(it) }
+        repository.insertScript(
+            QuickScriptEntity(emoji = "CPU", name = "CPU/RAM", command = "edited-command", color = "cyan", category = "Fleet", availableForFleet = true, presetKey = "fleet.cpu"),
+        )
+        val preset = repository.getAllScripts().single { it.presetKey == "fleet.cpu" }
+        val picks = FleetTargets(FleetTargetMode.Servers, serverIds = setOf(ids[0])).toSet("Preset nightly")
+        val scheduleId = repository.saveFleetSchedule(
+            FleetScheduleEntity(name = "Preset nightly", scriptId = preset.id, mode = picks.mode, serverIds = picks.serverIds, groups = picks.groups, tags = picks.tags, allTags = picks.allTags),
+        )
+        // Three toggles back to back, none awaited in between.
+        withContext(main) {
+            model.toggleFleetPresets(false)
+            model.toggleFleetPresets(true)
+            model.toggleFleetPresets(false)
+        }
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val scheduler = application.getSystemService(JobScheduler::class.java)
+        withTimeout(15_000) {
+            while (repository.getAllScripts().any { it.presetKey == "fleet.cpu" } ||
+                repository.fleetSchedule(scheduleId)?.enabled != false
+            ) {
+                delay(10)
+            }
+        }
+        // Quiescence: nothing rearms afterwards.
+        delay(500)
+        assertTrue(
+            "no enabled schedule on the deleted script",
+            repository.fleetSchedule(scheduleId)?.enabled == false,
+        )
+        assertNull(
+            "no timer job waits for the deleted script",
+            scheduler.getPendingJob(FleetSchedules.timerJobId(scheduleId)),
+        )
+    }
+
+    @Test
+    fun deletingAScriptCancelsItsSchedulesJobs() = withFleet { model, main, _, ids ->
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        repository.insertScript(QuickScriptEntity(emoji = "", name = "doomed script", command = "uptime", color = "cyan", availableForFleet = true))
+        val script = repository.getAllScripts().single { it.name == "doomed script" }
+        val picks = FleetTargets(FleetTargetMode.Servers, serverIds = setOf(ids[0])).toSet("Doomed nightly")
+        val scheduleId = repository.saveFleetSchedule(
+            FleetScheduleEntity(name = "Doomed nightly", scriptId = script.id, mode = picks.mode, serverIds = picks.serverIds, groups = picks.groups, tags = picks.tags, allTags = picks.allTags),
+        )
+        FleetSchedules.apply(application, repository, scheduleId)
+        val scheduler = application.getSystemService(JobScheduler::class.java)
+        assertNotNull(scheduler.getPendingJob(FleetSchedules.timerJobId(scheduleId)))
+
+        withContext(main) { model.deleteQuickScript(script) }
+        withTimeout(10_000) { while (scheduler.getPendingJob(FleetSchedules.timerJobId(scheduleId)) != null) delay(10) }
+        assertNull("no job waits for a deleted script", scheduler.getPendingJob(FleetSchedules.timerJobId(scheduleId)))
+        assertFalse(repository.fleetSchedule(scheduleId)!!.enabled)
     }
 
     @Test
@@ -170,9 +304,10 @@ class FleetSudoRobolectricTest {
             withContext(main) { model.confirmPendingSudoAction() }
             waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting || model.broadcastResults.size < 2 }
 
-            // The whole file arrived in the login's own home, under a hidden name...
+            // The whole file arrived in the login's own home, under a hidden name carrying the
+            // staging marker, so a leaked stage is janitor-swept from a later home listing...
             val staged = nas.files.keys.single()
-            assertTrue(staged, staged.startsWith("/home/u/.omniterm-push-") && staged.endsWith(".part"))
+            assertTrue(staged, staged.startsWith("/home/u/.omniterm-push-") && staged.contains(".omniterm-part-") && staged.endsWith(".part"))
             assertEquals(CONTENT, String(nas.files.getValue(staged)))
             // ...and root was asked to put it in place, with the password on the input.
             val asked = hosts.ran.single { it.host == NAS }
@@ -200,6 +335,7 @@ class FleetSudoRobolectricTest {
     fun rootsScriptNamesItsPathsSafelyAndSaysWhereTheFileWent() {
         val script = RemoteCommands.sudoInstallFile("/home/u/.omniterm-push-1.part", "/etc/it's here/", "a b.conf")
         assertTrue(script, script.startsWith("s='/home/u/.omniterm-push-1.part'; d='/etc/it'\\''s here/'; "))
+        assertTrue("the beside-destination temp carries the staging marker the janitor sweeps by", ".omniterm-part-" in script)
         assertTrue("the file is finished beside its destination, then moved over it", "mv -f -- \"\$t\" \"\$d\"" in script)
         assertTrue("what was uploaded goes either way", "trap 'rm -f -- \"\$s\"' EXIT" in script)
         assertEquals("/etc/app/app.conf", RemoteCommands.sudoPushedPath("We trust you have received the usual lecture.\nomniterm_pushed /etc/app/app.conf\n"))

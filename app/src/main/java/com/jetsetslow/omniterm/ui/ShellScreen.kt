@@ -4,12 +4,15 @@ import androidx.annotation.StringRes
 import com.jetsetslow.omniterm.ui.theme.OmniFonts
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,6 +22,8 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.gestures.stopScroll
+import androidx.compose.foundation.overscroll
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
@@ -27,18 +32,26 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SettingsEthernet
+import androidx.compose.material.icons.filled.Splitscreen
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.ViewColumn
+import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -46,11 +59,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
@@ -74,6 +89,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -95,6 +115,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -111,13 +132,16 @@ import androidx.compose.ui.zIndex
 import androidx.compose.runtime.rememberUpdatedState
 import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
+import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.jumpHostFields
 import com.jetsetslow.omniterm.data.term.TermRow
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.data.term.TerminalSnapshot
 import com.jetsetslow.omniterm.ui.theme.OmniShapes
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
@@ -255,6 +279,15 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                         }
                     }
                 }
+                // The shown host's tmux choice, offered here as on the connect card (see
+                // PersistentSessionOptions): whenever saved/active sessions divert Shell to
+                // this picker instead of the connect card, a new session on this host can
+                // still be started control-mode or not without opening the host picker
+                // first. As the list's last item it scrolls with the sessions and never
+                // squeezes the list itself to zero height on short screens.
+                item {
+                    PersistentSessionOptions(srv, viewModel, Modifier.fillMaxWidth().padding(top = 10.dp))
+                }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -280,12 +313,28 @@ private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel,
     if (!srv.persistentSession) return
     val chrome = shellChromePalette()
     val checked = viewModel.tmuxControlModeFor(srv)
-    // The box and its label are one control (CheckboxRow); what control mode is, when to use it,
-    // and that it is experimental, on a tap of the "i".
-    CheckboxRow(
-        checked, { viewModel.rememberTmuxControlMode(srv, it) }, stringResource(R.string.attach_in_control_mode),
-        modifier = modifier, tag = CONTROL_MODE_ROW_TAG, fontSize = 11.sp, labelColor = chrome.text,
+    // One compact, card-like control (owner, 2026-12-12: reused under every host in the
+    // pickers, a full-size CheckboxRow per host made them unwieldy): the whole row toggles,
+    // the box is visual only, and what control mode is stays behind the "i".
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .heightIn(min = 40.dp)
+            .toggleable(value = checked, role = Role.Checkbox) { viewModel.rememberTmuxControlMode(srv, it) }
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag(CONTROL_MODE_ROW_TAG),
     ) {
+        Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.size(20.dp).clearAndSetSemantics {})
+        Spacer(Modifier.width(8.dp))
+        Text(
+            stringResource(R.string.attach_in_control_mode),
+            fontSize = 12.sp,
+            color = chrome.text,
+            modifier = Modifier.weight(1f),
+        )
         InfoHint(
             title = stringResource(R.string.control_mode_info_title),
             text = stringResource(R.string.control_mode_explanation),
@@ -337,6 +386,9 @@ private data class ShellChromePalette(
     val latched: Color,
     val onLatched: Color,
     val latchedEdge: Color,
+    /** Stronger fill for a modifier latched (double-tapped) on, vs merely armed for one key. */
+    val latchedStrong: Color,
+    val onLatchedStrong: Color,
     val actionBackground: Color,
 )
 
@@ -362,6 +414,8 @@ private fun shellChromePalette(): ShellChromePalette {
         latched = scheme.primaryContainer,
         onLatched = scheme.onPrimaryContainer,
         latchedEdge = scheme.primary,
+        latchedStrong = scheme.primary,
+        onLatchedStrong = scheme.onPrimary,
         actionBackground = scheme.surfaceContainerHighest,
     )
 }
@@ -392,6 +446,47 @@ fun ShellScreen(viewModel: AppViewModel) {
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val compactIme = typingInLandscape()
     val currentSession = viewModel.currentSession
+    // OSC 10/11 color queries (TerminalEmulator.colorQueryResponder): every active session's
+    // emulator answers with the colors this theme actually draws, so a background session (not
+    // just the visible pane) replies correctly. Keyed on the palette's resolved background /
+    // foreground colors and the active session ids — currentTerminalPalette rebuilds the
+    // palette object per recomposition, so keying on it would re-arm on every recomposition —
+    // which covers both a theme switch and a newly opened session. The responder captures only
+    // those two ints: when a session leaves the list, its emulator (and the lambda it holds) is
+    // dropped with it, so no clearing on dispose is needed to avoid retaining a dead session.
+    val colorQueryPalette = currentTerminalPalette(viewModel.terminalTheme)
+    val colorQueryBgArgb = colorQueryPalette.background.toArgb()
+    val colorQueryFgArgb = colorQueryPalette.foreground.toArgb()
+    val sessionsForColorQueries = viewModel.activeSessions.toList()
+    // OSC 52 clipboard sets (TerminalEmulator.clipboardSetResponder): installed in the same
+    // session-id-keyed effect below, for every active session alike — plain SSH shells,
+    // QuickConnect and multi-pane sessions sit in activeSessions next to persistent tmux
+    // ones, and nothing here gates on session type. OSC 52 queries are never answered, so
+    // the remote cannot read the phone clipboard back. Two properties matter here:
+    // (1) the gate — the responder is installed only when clipboardSyncFromHost is on,
+    // and the setting is an effect key, so turning it off clears every responder to null
+    // (sets then drop whole in the emulator) and turning it on reinstalls them; the
+    // ViewModel applies the same gate on save/load for sessions existing while this
+    // screen is not composed.
+    // (2) the writer is process-scoped (TerminalSessionManager.osc52Responder: its own
+    // scope + application-context ClipboardManager, toast only after the write lands),
+    // NOT this composition's copy helper — a responder capturing a composition scope
+    // vanishes with the screen, which used to swallow background-session sets silently
+    // while the user was on another tab.
+    val clipboardSyncFromHost = viewModel.clipboardSyncFromHost
+    SafeLaunchedEffect(
+        colorQueryBgArgb,
+        colorQueryFgArgb,
+        sessionsForColorQueries.map { it.id },
+        clipboardSyncFromHost,
+    ) {
+        sessionsForColorQueries.forEach { session ->
+            session.emulator.colorQueryResponder = { background ->
+                if (background) colorQueryBgArgb else colorQueryFgArgb
+            }
+        }
+        TerminalSessionManager.applyClipboardSyncGate(clipboardSyncFromHost)
+    }
     // The header identifies exactly the focused terminal. Do not fall back to the other split pane
     // when the focused pane is empty; that made the top host name actively misleading.
     val headerSession = if (viewModel.isMultiSsh) {
@@ -434,9 +529,9 @@ fun ShellScreen(viewModel: AppViewModel) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                 Text(
                     if (servers.isEmpty()) {
-                        "Add a server first."
+                        stringResource(R.string.add_a_server_first)
                     } else {
-                        "No online hosts. To SSH into an offline host anyway, use its connect button on the Hosts tab."
+                        stringResource(R.string.no_online_hosts_offline_connect_via_hosts)
                     },
                     color = chrome.mutedText,
                     fontFamily = OmniFonts.mono,
@@ -588,9 +683,15 @@ fun ShellScreen(viewModel: AppViewModel) {
                     // Second row: the action chips previously sat inline and squeezed the
                     // name/user@host/latency text into ellipsis on narrow screens.
                     secondRowContent = {
-                        // Direction A: one session bar — the picker stays visible and every
-                        // session action lives in the ⋮ menu, with the content descriptions the
-                        // old header chips carried (tests drive those descriptions).
+                        // Direction A: one session bar — the picker stays visible. Quick
+                        // actions are the single home for Disconnect, Leave/Background,
+                        // Split, Read-only and Reconnect (owner, 2026-12-12, no
+                        // duplication), carrying the exact content descriptions the old
+                        // menu items had (tests drive those descriptions). The ⋮ menu
+                        // keeps only Terminal options, Keep screen on and Alerts (plus
+                        // Return to single terminal in split view). The quick row scrolls
+                        // horizontally rather than squeezing the host line, which is a
+                        // separate row in ServerSelectorBar and unaffected.
                         // In split view every session action must target the *focused pane's*
                         // session — currentSession can be the other pane (or a background session),
                         // and Disconnect/Background/Reconnect acting on it silently hit the wrong terminal.
@@ -604,10 +705,95 @@ fun ShellScreen(viewModel: AppViewModel) {
                         val keepScreenOnDescription = stringResource(
                             if (viewModel.isKeepScreenOnEnabled) R.string.disable_keep_screen_on else R.string.enable_keep_screen_on,
                         )
-                        TerminalOpenPicker(viewModel, actionSession, modifier = Modifier.weight(1f))
+                        TerminalOpenPicker(viewModel, actionSession, modifier = Modifier.widthIn(min = 56.dp, max = 120.dp))
+                        Row(
+                            modifier = Modifier.weight(1f).horizontalScrollWithIndicators(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            // Disconnect is ALWAYS available whenever a session exists — including
+                            // mid-reconnect (it cancels any in-flight reconnect and tears the
+                            // session down).
+                            IconButton(
+                                onClick = { actionSession?.let { viewModel.requestDisconnectSession(it.id) } },
+                                modifier = Modifier.testTag("term.disconnect.quick"),
+                                enabled = actionSession != null,
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ExitToApp,
+                                    contentDescription = stringResource(R.string.disconnect_current_session),
+                                    tint = OmniTheme.status.error,
+                                )
+                            }
+                            IconButton(
+                                onClick = { actionSession?.let { confirm.askLeaveOrBackgroundSession(viewModel, it) } },
+                                modifier = Modifier.testTag("term.quick.leave"),
+                                enabled = actionSession != null && (persistent || connected),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Archive,
+                                    contentDescription = if (persistent) "Leave current tmux session resumable" else "Send current session to background",
+                                )
+                            }
+                            if (viewModel.isMultiSsh) {
+                                IconButton(
+                                    onClick = {
+                                        viewModel.multiSshLayout =
+                                            if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) MultiSshLayout.Stacked
+                                            else MultiSshLayout.SideBySide
+                                    },
+                                    modifier = Modifier.testTag("term.quick.split"),
+                                ) {
+                                    Icon(
+                                        if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) Icons.Filled.ViewColumn else Icons.Filled.ViewModule,
+                                        contentDescription = if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) "Stack split panes" else "Show split panes side by side",
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = { viewModel.enterMultiSsh() },
+                                    modifier = Modifier.testTag("term.quick.split"),
+                                    enabled = !viewModel.isTerminalConnecting,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Splitscreen,
+                                        contentDescription = stringResource(R.string.open_split_terminal),
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    val newReadOnly = !viewModel.terminalReadOnly
+                                    viewModel.updateTerminalReadOnly(newReadOnly)
+                                    if (newReadOnly) {
+                                        keyboard?.hide()
+                                        focusManager.clearFocus(force = true)
+                                    }
+                                },
+                                modifier = Modifier.testTag("term.quick.readonly"),
+                            ) {
+                                Icon(
+                                    if (viewModel.terminalReadOnly) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                                    contentDescription = if (viewModel.terminalReadOnly) "Disable read-only terminal mode" else "Enable read-only terminal mode",
+                                )
+                            }
+                            // A dropped session that isn't already retrying gets a manual reconnect
+                            // here, so a stuck/exhausted auto-reconnect can be re-kicked without
+                            // leaving the terminal view.
+                            if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null) {
+                                IconButton(
+                                    onClick = { viewModel.retrySession(actionSession.id) },
+                                    modifier = Modifier.testTag("term.quick.reconnect"),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Refresh,
+                                        contentDescription = stringResource(R.string.reconnect_current_session),
+                                    )
+                                }
+                            }
+                        }
                         Box {
                             IconButton(onClick = { showSessionMenu = true }) {
-                                Icon(Icons.Filled.MoreVert, contentDescription = "Session actions")
+                                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.session_actions))
                             }
                             OverflowDropdownMenu(
                                 expanded = showSessionMenu,
@@ -625,68 +811,18 @@ fun ShellScreen(viewModel: AppViewModel) {
                                 } else {
                                     0
                                 }
-                                // Disconnect is ALWAYS available whenever a session exists — including
-                                // mid-reconnect (it cancels any in-flight reconnect and tears the
-                                // session down) — but lives behind the menu as the destructive item.
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(if (persistent) R.string.term_menu_leave_resumable else R.string.term_menu_send_background)) },
-                                    enabled = actionSession != null && (persistent || connected),
-                                    onClick = {
-                                        dismiss()
-                                        actionSession?.let { confirm.askLeaveOrBackgroundSession(viewModel, it) }
-                                    },
-                                    modifier = Modifier.semantics {
-                                        contentDescription = if (persistent) "Leave current tmux session resumable" else "Send current session to background"
-                                    },
-                                )
                                 if (viewModel.isMultiSsh) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) R.string.term_menu_stack_panes else R.string.term_menu_side_by_side)) },
-                                        onClick = {
-                                            dismiss()
-                                            viewModel.multiSshLayout =
-                                                if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) MultiSshLayout.Stacked
-                                                else MultiSshLayout.SideBySide
-                                        },
-                                        modifier = Modifier.semantics {
-                                            contentDescription = if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) "Stack split panes" else "Show split panes side by side"
-                                        },
-                                    )
+                                    val singleDesc = stringResource(R.string.return_to_single_terminal)
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.term_menu_single)) },
                                         onClick = {
                                             dismiss()
                                             viewModel.exitMultiSsh()
                                         },
-                                        modifier = Modifier.semantics { contentDescription = "Return to single terminal" },
-                                    )
-                                } else {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.term_menu_split)) },
-                                        enabled = !viewModel.isTerminalConnecting,
-                                        onClick = {
-                                            dismiss()
-                                            viewModel.enterMultiSsh()
-                                        },
-                                        modifier = Modifier.semantics { contentDescription = "Open split terminal" },
+                                        modifier = Modifier.semantics { contentDescription = singleDesc },
                                     )
                                 }
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(if (viewModel.terminalReadOnly) R.string.term_menu_allow_input else R.string.term_menu_readonly_view)) },
-                                    onClick = {
-                                        dismiss()
-                                        val newReadOnly = !viewModel.terminalReadOnly
-                                        viewModel.updateTerminalReadOnly(newReadOnly)
-                                        if (newReadOnly) {
-                                            keyboard?.hide()
-                                            focusManager.clearFocus(force = true)
-                                        }
-                                    },
-                                    modifier = Modifier.semantics {
-                                        // The description names the action, matching the visible text.
-                                        contentDescription = if (viewModel.terminalReadOnly) "Disable read-only terminal mode" else "Enable read-only terminal mode"
-                                    },
-                                )
+                                val openOptionsDesc = stringResource(R.string.open_terminal_options)
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.term_menu_options)) },
                                     enabled = actionSession != null,
@@ -694,21 +830,8 @@ fun ShellScreen(viewModel: AppViewModel) {
                                         dismiss()
                                         actionSession?.terminalOptionsRequestGeneration++
                                     },
-                                    modifier = Modifier.semantics { contentDescription = "Open terminal options" },
+                                    modifier = Modifier.semantics { contentDescription = openOptionsDesc },
                                 )
-                                // A dropped session that isn't already retrying gets a manual reconnect
-                                // here, so a stuck/exhausted auto-reconnect can be re-kicked without
-                                // leaving the terminal view.
-                                if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.reconnect)) },
-                                        onClick = {
-                                            dismiss()
-                                            viewModel.retrySession(actionSession.id)
-                                        },
-                                        modifier = Modifier.semantics { contentDescription = "Reconnect current session" },
-                                    )
-                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(if (viewModel.isKeepScreenOnEnabled) R.string.term_menu_keep_on else R.string.term_menu_keep_off)) },
                                     onClick = {
@@ -728,15 +851,6 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     modifier = Modifier.semantics {
                                         contentDescription = if (visibleAlertCount > 0) "Open alerts popup, $visibleAlertCount active" else "Open alerts popup"
                                     },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.disconnect), color = OmniTheme.status.error) },
-                                    enabled = actionSession != null,
-                                    onClick = {
-                                        dismiss()
-                                        actionSession?.let { viewModel.requestDisconnectSession(it.id) }
-                                    },
-                                    modifier = Modifier.semantics { contentDescription = "Disconnect current session" },
                                 )
                             }
                         }
@@ -960,7 +1074,7 @@ private fun rememberSessionAgeClock(active: Boolean): Long =
  * background session, resume a saved tmux session, or deliberately create a fresh terminal.
  */
 @Composable
-private fun TerminalOpenPicker(
+internal fun TerminalOpenPicker(
     viewModel: AppViewModel,
     currentSession: ShellSession?,
     modifier: Modifier = Modifier,
@@ -980,6 +1094,7 @@ private fun TerminalOpenPicker(
     // Session ages are minute-resolution, so re-read the clock once a minute while the menu is
     // open rather than recomposing the whole switcher on every frame.
     val ageNowMs = rememberSessionAgeClock(expanded)
+    val openSessionCd = stringResource(R.string.open_or_switch_terminal_session)
 
     Box(modifier) {
         Text(stringResource(R.string.open),
@@ -991,12 +1106,14 @@ private fun TerminalOpenPicker(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
+                .minimumInteractiveComponentSize()
                 .clickable(enabled = !viewModel.isTerminalConnecting) { expanded = true }
                 .background(scheme.primaryContainer, RoundedCornerShape(6.dp))
-                .heightIn(min = 34.dp)
-                .wrapContentHeight(Alignment.CenterVertically)
-                .padding(horizontal = 7.dp, vertical = 6.dp)
-                .semantics { contentDescription = "Open or switch terminal session" },
+                // No wrapContentHeight: it resets the min-height constraint, defeating this
+                // floor. Symmetric vertical padding centres the label instead.
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 7.dp, vertical = 17.dp)
+                .semantics { contentDescription = openSessionCd },
         )
         OverflowDropdownMenu(
             expanded = expanded,
@@ -1148,6 +1265,21 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
     val chrome = shellChromePalette()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val hosts = servers.filter { it.id > 0 }
+    // An optional typed tmux name for the new session: blank keeps today's automatic name.
+    // Rotation-safe (not a secret); a refused name is explained here and nothing is created.
+    var sessionName by rememberSaveable { mutableStateOf("") }
+    var nameError by rememberSaveable { mutableStateOf<String?>(null) }
+    var attachOfferHostId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var checkingHostName by rememberSaveable { mutableStateOf<String?>(null) }
+    val blankProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.Blank)
+    val dashProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.LeadingDash)
+    val charsProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.InvalidCharacter)
+    fun problemText(problem: RemoteCommands.TmuxSessionNameProblem): String = when (problem) {
+        RemoteCommands.TmuxSessionNameProblem.Blank -> blankProblemText
+        RemoteCommands.TmuxSessionNameProblem.LeadingDash -> dashProblemText
+        RemoteCommands.TmuxSessionNameProblem.InvalidCharacter -> charsProblemText
+    }
+    val notPersistentText = stringResource(R.string.tmux_name_host_not_persistent)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.new_session_choose_host)) },
@@ -1159,13 +1291,82 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
                     Modifier.heightIn(max = 420.dp)
                         .verticalScrollWithIndicators(rememberScrollState()),
                 ) {
+                    OutlinedTextField(
+                        value = sessionName,
+                        onValueChange = {
+                            sessionName = it
+                            nameError = null
+                            attachOfferHostId = null
+                        },
+                        label = { Text(stringResource(R.string.new_session_name_optional)) },
+                        singleLine = true,
+                        enabled = !viewModel.tmuxNameCheckBusy,
+                        isError = nameError != null,
+                        supportingText = {
+                            Text(nameError ?: stringResource(R.string.new_session_name_blank_hint))
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("term.newSession.nameField"),
+                    )
+                    if (viewModel.tmuxNameCheckBusy) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                stringResource(R.string.tmux_name_checking, checkingHostName.orEmpty()),
+                                fontSize = 12.sp,
+                                color = chrome.mutedText,
+                            )
+                        }
+                    }
+                    hosts.firstOrNull { it.id == attachOfferHostId }?.let { offerHost ->
+                        TextButton(
+                            onClick = {
+                                onDismiss()
+                                viewModel.openAttachTmux(offerHost)
+                            },
+                            modifier = Modifier.testTag("term.newSession.attachExisting"),
+                        ) { Text(stringResource(R.string.attach_existing_tmux)) }
+                    }
                     hosts.forEach { srv ->
+                        val takenText = stringResource(R.string.tmux_name_taken, sessionName.trim(), srv.name)
+                        val checkFailedText = stringResource(R.string.tmux_name_check_failed, srv.name)
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = !viewModel.isTerminalConnecting) {
-                                    onDismiss()
-                                    viewModel.connectTerminalTo(srv.id)
+                                .clickable(enabled = !viewModel.isTerminalConnecting && !viewModel.tmuxNameCheckBusy) {
+                                    if (sessionName.isBlank()) {
+                                        onDismiss()
+                                        viewModel.connectTerminalTo(srv.id)
+                                    } else when (val v = RemoteCommands.validateTmuxSessionName(sessionName)) {
+                                        is RemoteCommands.TmuxSessionNameValidation.Invalid -> {
+                                            nameError = problemText(v.problem)
+                                            attachOfferHostId = null
+                                        }
+                                        is RemoteCommands.TmuxSessionNameValidation.Valid -> {
+                                            if (!srv.persistentSession) {
+                                                nameError = notPersistentText
+                                                attachOfferHostId = null
+                                            } else {
+                                                checkingHostName = srv.name
+                                                viewModel.checkTmuxNameAvailable(srv, v.name) { availability ->
+                                                    when (availability) {
+                                                        TmuxNameAvailability.Available -> {
+                                                            onDismiss()
+                                                            viewModel.connectTerminalTo(srv.id, v.name)
+                                                        }
+                                                        TmuxNameAvailability.Taken -> {
+                                                            nameError = takenText
+                                                            attachOfferHostId = srv.id
+                                                        }
+                                                        is TmuxNameAvailability.Invalid ->
+                                                            nameError = problemText(availability.problem)
+                                                        is TmuxNameAvailability.Unreachable ->
+                                                            nameError = checkFailedText
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 .testTag("term.newSession.host.${srv.id}")
                                 .padding(vertical = 6.dp),
@@ -1187,7 +1388,8 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
                                 )
                             }
                         }
-                        PersistentSessionOptions(srv, viewModel, Modifier.padding(start = 8.dp))
+                        // Indented to sit under this host's name, as part of its row.
+                        PersistentSessionOptions(srv, viewModel, Modifier.padding(start = 16.dp, top = 2.dp, bottom = 2.dp))
                     }
                 }
             }
@@ -1329,7 +1531,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
     var port by rememberSaveable { mutableStateOf("22") }
     var user by rememberSaveable { mutableStateOf("") }
     var authType by rememberSaveable { mutableStateOf("password") }
-    var password by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var selectedKey by rememberSaveable { mutableStateOf("") }
     var selectedProfileId by rememberSaveable { mutableStateOf<Int?>(null) }
 
@@ -1337,7 +1539,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
     var proxyHost by rememberSaveable { mutableStateOf("") }
     var proxyPort by rememberSaveable { mutableStateOf("") }
     var proxyUser by rememberSaveable { mutableStateOf("") }
-    var proxyPassword by rememberSaveable { mutableStateOf("") }
+    var proxyPassword by remember { mutableStateOf("") }
     var proxyKeyAlias by rememberSaveable { mutableStateOf("") }
     var showProxyHostPicker by rememberSaveable { mutableStateOf(false) }
 
@@ -1352,28 +1554,35 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
 
     // Saved hosts offered as jump hosts. Only meaningful for an SSH jump (an HTTP/SOCKS proxy is not
     // a shell host), and a saved host's own key alias carries over so the jump authenticates the
-    // same way it does when that host is connected to directly.
+    // same way it does when that host is connected to directly. The typed target itself is never
+    // offered: a host cannot jump to itself.
+    val jumpCandidates = servers.filterNot { candidate ->
+        candidate.host.equals(host.trim(), ignoreCase = true) && candidate.port == port.trim().toIntOrNull()
+    }
     if (showProxyHostPicker) {
         AlertDialog(
             onDismissRequest = { showProxyHostPicker = false },
             title = { Text(stringResource(R.string.use_a_saved_host_as_jump)) },
             text = {
-                if (servers.isEmpty()) {
+                if (jumpCandidates.isEmpty()) {
                     Text(stringResource(R.string.no_saved_hosts_to_use_as))
                 } else {
                     OverflowLazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                        items(servers) { candidate ->
+                        items(jumpCandidates) { candidate ->
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
                                     .clickable {
-                                        proxyHost = candidate.host
-                                        proxyPort = candidate.port.toString()
-                                        proxyUser = candidate.username
-                                        proxyKeyAlias = candidate.authKeyAlias.orEmpty()
-                                        // Never copy a stored password into the form: it would be
-                                        // shown in a plain field. Key auth carries over; a
-                                        // password jump has to be typed here.
+                                        // Resolve through the candidate's credential profile: a
+                                        // profile-auth jump contributed a blank user and no key
+                                        // before. A password profile sets the user only; no stored
+                                        // password is ever copied into a form field.
+                                        val fields = jumpHostFields(candidate, savedProfiles)
+                                        proxyHost = fields.host
+                                        proxyPort = fields.port.toString()
+                                        proxyUser = fields.username
+                                        proxyKeyAlias = fields.keyAlias
                                         proxyPassword = ""
                                         showProxyHostPicker = false
                                     }
@@ -1390,7 +1599,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showProxyHostPicker = false }) { Text(stringResource(R.string.cancel)) } },
+            confirmButton = { TextButton(onClick = { showProxyHostPicker = false }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text(stringResource(R.string.cancel)) } },
         )
     }
 
@@ -1453,6 +1662,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                                 selected = authType == key,
                                 onClick = { authType = key },
                                 label = { Text(label, fontSize = 11.sp) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             )
                         }
                 }
@@ -1473,10 +1683,15 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { selectedKey = key.alias }
+                                        .selectable(selected = selectedKey == key.alias, role = Role.RadioButton) { selectedKey = key.alias }
+                                        .defaultMinSize(minHeight = 48.dp)
                                         .padding(vertical = 4.dp),
                                 ) {
-                                    RadioButton(selected = selectedKey == key.alias, onClick = null)
+                                    RadioButton(
+                                        selected = selectedKey == key.alias,
+                                        onClick = null,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
                                     Spacer(Modifier.width(8.dp))
                                     Text(key.alias, fontSize = 13.sp)
                                 }
@@ -1492,10 +1707,15 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { selectedProfileId = profile.id }
+                                        .selectable(selected = selectedProfileId == profile.id, role = Role.RadioButton) { selectedProfileId = profile.id }
+                                        .defaultMinSize(minHeight = 48.dp)
                                         .padding(vertical = 4.dp),
                                 ) {
-                                    RadioButton(selected = selectedProfileId == profile.id, onClick = null)
+                                    RadioButton(
+                                        selected = selectedProfileId == profile.id,
+                                        onClick = null,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
                                     Spacer(Modifier.width(8.dp))
                                     Column {
                                         Text(profile.profileName, fontSize = 13.sp)
@@ -1520,13 +1740,14 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                                 selected = proxyType == key,
                                 onClick = { proxyType = key },
                                 label = { Text(label, fontSize = 11.sp) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             )
                         }
                 }
 
                 if (proxyType != "none") {
                     if (proxyType == "ssh" && servers.isNotEmpty()) {
-                        TextButton(onClick = { showProxyHostPicker = true }) {
+                        TextButton(onClick = { showProxyHostPicker = true }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
                             Text(stringResource(R.string.use_a_saved_host), fontSize = 12.sp)
                         }
                     }
@@ -1570,13 +1791,19 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        // Tap again to deselect — key auth on the jump host is optional.
-                                        .clickable {
+                                        // Tap again to deselect — key auth on the jump host is
+                                        // optional, so the row toggles: Checkbox, not radio.
+                                        .toggleable(value = proxyKeyAlias == key.alias, role = Role.Checkbox) {
                                             proxyKeyAlias = if (proxyKeyAlias == key.alias) "" else key.alias
                                         }
+                                        .defaultMinSize(minHeight = 48.dp)
                                         .padding(vertical = 4.dp),
                                 ) {
-                                    RadioButton(selected = proxyKeyAlias == key.alias, onClick = null)
+                                    Checkbox(
+                                        checked = proxyKeyAlias == key.alias,
+                                        onCheckedChange = null,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
                                     Spacer(Modifier.width(8.dp))
                                     Text(key.alias, fontSize = 13.sp)
                                 }
@@ -1592,6 +1819,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
         },
         confirmButton = {
             Button(
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 enabled = !viewModel.isTerminalConnecting,
                 onClick = {
                     errorText = null
@@ -1621,7 +1849,7 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
                 },
             ) { Text(stringResource(R.string.connect)) }
         },
-        dismissButton = { TextButton(onClick = { dismiss() }) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = { TextButton(onClick = { dismiss() }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
@@ -1743,6 +1971,9 @@ fun TerminalPaneFrame(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val chrome = shellChromePalette()
+    val paneCd = stringResource(R.string.terminal_pane_cd, paneIndex, label)
+    val paneStateCd = stringResource(if (isFocused) R.string.active_terminal_pane else R.string.inactive_terminal_pane)
+    val focusPaneCd = stringResource(R.string.focus_terminal_pane_cd, paneIndex)
     Box(
         modifier
             .clip(RoundedCornerShape(6.dp))
@@ -1753,10 +1984,10 @@ fun TerminalPaneFrame(
             )
             .background(chrome.paneBackground)
             .semantics(mergeDescendants = false) {
-                contentDescription = "Terminal pane $paneIndex: $label"
+                contentDescription = paneCd
                 selected = isFocused
-                stateDescription = if (isFocused) "Active terminal pane" else "Inactive terminal pane"
-                onClick(label = "Focus terminal pane $paneIndex") {
+                stateDescription = paneStateCd
+                onClick(label = focusPaneCd) {
                     onRequestFocus()
                     true
                 }
@@ -1780,11 +2011,11 @@ private fun SplitHandle(stacked: Boolean, modifier: Modifier = Modifier, onReset
     val growLabel = stringResource(R.string.split_grow_first)
     val shrinkLabel = stringResource(R.string.split_shrink_first)
     val resetLabel = stringResource(R.string.split_reset_even)
-    // A comfortably large touch target (whole strip) wrapping a thin visible grip.
+    // A 48.dp touch strip wrapping a thin visible grip (F11: was 32.dp, under the floor).
     val strip = if (stacked) {
-        modifier.fillMaxWidth().height(32.dp)
+        modifier.fillMaxWidth().height(48.dp)
     } else {
-        modifier.fillMaxHeight().width(32.dp)
+        modifier.fillMaxHeight().width(48.dp)
     }
     Box(
         strip
@@ -1896,6 +2127,7 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
             )
             // Solid chip, not a bare glyph: the close affordance must read on every terminal
             // palette and stay a comfortable tap target.
+            val disconnectCd = stringResource(R.string.disconnect_cd, label)
             Text(
                 "✕",
                 color = scheme.onErrorContainer,
@@ -1909,7 +2141,7 @@ private fun MultiSshPaneHeader(viewModel: AppViewModel, confirm: ConfirmControll
                     .heightIn(min = 28.dp)
                     .wrapContentHeight(Alignment.CenterVertically)
                     .padding(horizontal = 8.dp, vertical = 2.dp)
-                    .semantics { contentDescription = "Disconnect $label" },
+                    .semantics { contentDescription = disconnectCd },
             )
         }
     }
@@ -1934,6 +2166,7 @@ private fun MultiSshPanePicker(
     val resumableSessions = viewModel.resumableSavedSessions
     var expanded by remember { mutableStateOf(false) }
     val ageNowMs = rememberSessionAgeClock(expanded)
+    val chooseForPaneCd = stringResource(R.string.choose_session_host_for_pane_cd, paneIndex)
 
     Box(modifier) {
         if (compact) {
@@ -1948,7 +2181,7 @@ private fun MultiSshPanePicker(
                     .heightIn(min = 28.dp)
                     .wrapContentHeight(Alignment.CenterVertically)
                     .padding(horizontal = 6.dp, vertical = 3.dp)
-                    .semantics { contentDescription = "Choose a session or host for pane $paneIndex" },
+                    .semantics { contentDescription = chooseForPaneCd },
             )
         } else {
             OutlinedButton(onClick = { expanded = true }) {
@@ -2123,6 +2356,14 @@ private fun PaneTerminal(
     }
 }
 
+/**
+ * How many characters of a copy dialog's text are rendered in its selectable view. The full
+ * text is always in memory for Copy all (which writes it to the clipboard directly); only the
+ * on-screen rendering is capped, so a huge scrollback does not make one TextView lay out
+ * megabytes on the UI thread.
+ */
+private const val COPY_RENDER_CAP_CHARS = 200_000
+
 @Composable
 private fun PaneTerminalContent(
     viewModel: AppViewModel,
@@ -2141,9 +2382,80 @@ private fun PaneTerminalContent(
     val linkResources = LocalResources.current
     val linkToolbarColor = MaterialTheme.colorScheme.surface.toArgb()
     val measurer = rememberTextMeasurer()
-    var showCopyOptions by remember { mutableStateOf(false) }
-    var copyDialogTitle by remember { mutableStateOf<String?>(null) }
-    var copyDialogText by remember { mutableStateOf("") }
+    // Copy-dialog state lives on the session (see ShellSession.copyOptionsOpen): rotation must
+    // not vanish a dialog/copy the user is in the middle of.
+    // At pane level, not inside the copy dialog: the clipboard write runs in this scope, and
+    // dismissing the dialog must not cancel it before it lands.
+    val copyWithConfirmation = rememberCopyWithConfirmation()
+    // Identity holder for the copy view's last rendered text (see the AndroidView update below).
+    val renderedCopyHolder = remember { object { var lastText: String? = null } }
+
+    @Composable
+    fun CopyCaptureBusyIndicator() {
+        if (currentSession.copyCaptureBusy) {
+            CircularProgressIndicator(Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+    }
+
+    // Full-buffer capture snapshots and joins the whole scrollback, so it runs off Main (the
+    // ViewModel suspend entry switches dispatchers) and only publishes the dialog state on
+    // return. A capture the user dismissed their way out of is dropped, not shown late.
+    fun captureFullBufferText(fromOptions: Boolean, kindBefore: CopyDialogKind?) {
+        if (currentSession.copyCaptureBusy) return
+        currentSession.copyCaptureBusy = true
+        currentSession.copyCaptureError = null
+        // Round-2 N11: the job lives on the session in the process scope, not in this pane's
+        // composition scope — rotation recreating the pane must not cancel a capture the user
+        // asked for and then silently leave the dialog showing stale text.
+        currentSession.copyCaptureJob = TerminalSessionManager.scope.launch {
+            try {
+                val capture = viewModel.terminalBufferTextFullAsync(currentSession)
+                withContext(Dispatchers.Main) {
+                    val stillWanted = if (fromOptions) currentSession.copyOptionsOpen else currentSession.copyDialogKind == kindBefore
+                    if (stillWanted) {
+                        currentSession.copyDialogKind = CopyDialogKind.Full
+                        currentSession.copyDialogText = capture.text
+                        currentSession.copyOptionsOpen = false
+                        if (capture.truncated) {
+                            // Round-2 N5: a capped capture says so where it was asked for.
+                            currentSession.copyCaptureError =
+                                "Full buffer is too large to copy in one piece: showing the first " +
+                                    "${capture.capturedRows} of ${capture.totalRows} rows " +
+                                    "(${capture.capturedBytes} bytes). Copy a smaller range for the rest."
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (!currentSession.userClosed) {
+                    currentSession.copyCaptureError = "Full buffer capture was interrupted. Try again."
+                }
+                throw e
+            } catch (e: Exception) {
+                // A failed capture used to vanish into the scope's handler with the button
+                // simply stopping its spinner; say so where the capture was asked for.
+                withContext(Dispatchers.Main) {
+                    currentSession.copyCaptureError =
+                        "Could not read the full buffer: ${e.message ?: "unknown error"}"
+                }
+            } finally {
+                // NonCancellable: a cancelled capture must still clear its busy flag.
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                    currentSession.copyCaptureBusy = false
+                    val owner = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+                    if (currentSession.copyCaptureJob === owner) currentSession.copyCaptureJob = null
+                }
+            }
+        }
+    }
+
+    /** The capture failure, where a capture can be asked for; empty when there is none. */
+    @Composable
+    fun CopyCaptureErrorText() {
+        currentSession.copyCaptureError?.let { message ->
+            Text(message, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+        }
+    }
     var hidePasteFeedback by remember(currentSession.pasteFeedback) { mutableStateOf(false) }
     val viewport = remember(sessionId) {
         TerminalViewportState().apply { restore(currentSession.viewportFirstRow, currentSession.followTail) }
@@ -2152,7 +2464,7 @@ private fun PaneTerminalContent(
 
     SafeLaunchedEffect(currentSession.terminalOptionsRequestGeneration) {
         if (currentSession.terminalOptionsRequestGeneration > 0L) {
-            showCopyOptions = true
+            currentSession.copyOptionsOpen = true
             currentSession.terminalOptionsRequestGeneration = 0L
         }
     }
@@ -2183,6 +2495,20 @@ private fun PaneTerminalContent(
         viewModel.updateTerminalViewportFor(currentSession, viewport.firstVisibleRow, visibleRowCount, viewport.followTail)
     }
 
+    // Reverse direction of the publish above: when the ViewModel moves this pane's viewport
+    // (typing re-attaches the tail; regular-tmux PageUp/PageDown page locally), restore the
+    // Compose viewport state from the published session viewport so the two never fight — the
+    // pane's next content change must not overwrite the ViewModel's move.
+    var lastViewportSyncGeneration by remember(sessionId) { mutableStateOf(0L) }
+    val viewportSyncTick = viewModel.terminalViewportSyncGeneration
+    SafeLaunchedEffect(viewportSyncTick, sessionId) {
+        val generation = viewModel.viewportSyncGenerationFor(currentSession)
+        if (generation > lastViewportSyncGeneration) {
+            lastViewportSyncGeneration = generation
+            viewport.restore(currentSession.viewportFirstRow, currentSession.followTail)
+        }
+    }
+
     // A pending paste confirmation is hosted only by its target pane; if focus or session moves
     // away, cancel it (with feedback) instead of leaving an orphan that silently swallows
     // typing and keys in whatever pane is shown next.
@@ -2204,7 +2530,12 @@ private fun PaneTerminalContent(
             runCatching { focusRequester.freeFocus() }
             keyboard?.hide()
         }
-        // A fresh session starts at its live tail; clear any stale tmux copy-mode scroll flag.
+    }
+
+    // A fresh session starts at its live tail; clear any stale tmux copy-mode scroll flag. Keyed
+    // on the session alone: focus/read-only toggles must not clear it, or a pane the user
+    // scrolled into tmux copy-mode would lose its jump-to-bottom state on every toggle.
+    SafeLaunchedEffect(sessionId) {
         currentSession.tmuxScrolledBack = false
     }
 
@@ -2266,6 +2597,7 @@ private fun PaneTerminalContent(
             // latest values without re-creating the scrollable state.
             val latestTotalRows by rememberUpdatedState(snapshot.totalRows)
             val latestVisibleRows by rememberUpdatedState(visibleRowCount)
+            val latestCols by rememberUpdatedState(snapshot.cols)
             val scrolledUp = viewport.scrolledUp
             val historySyncScope = rememberSafeCoroutineScope("ShellScreen")
             // Leaving the tail on a tmux session re-syncs local scrollback from the pane's real
@@ -2290,17 +2622,32 @@ private fun PaneTerminalContent(
             val tuiRouter = remember(currentSession.id) { TuiScrollRouter() }
             val tuiRouterScope = rememberSafeCoroutineScope("ShellScreen")
             var tuiRouterIdleGeneration by remember(currentSession.id) { mutableStateOf(0) }
-            SafeLaunchedEffect(tuiRouterIdleGeneration, currentSession.id) {
-                if (tuiRouterIdleGeneration > 0) {
-                    delay(900)
-                    tuiRouter.reset()
+            // Last pointer position (Initial pass; see the tracker on the canvas modifier) gives
+            // mouse-reporting gestures their real cell coordinates — the scrollable callback
+            // itself only receives a pixel delta.
+            var lastPointerPosition by remember(currentSession.id) { mutableStateOf(Offset.Zero) }
+            // Drag state (button held, its identity, dedup) lives on the session, owned by the
+            // ViewModel's mouse dispatch (round-2 N6–N8) — not here — so lock/reconnect/cleanup
+            // can release and reset it even with no gesture in flight.
+            // Sub-tick pixel remainder for mouse-reporting drags: one wheel tick per row dragged.
+            var mouseWheelRemainderPx by remember(currentSession.id) { mutableStateOf(0f) }
+            // Bumped on every local scroll; after a short quiet gap (fling ended) the fractional
+            // drag offset snaps to the nearest row and publishes.
+            var viewportSnapGeneration by remember(currentSession.id) { mutableStateOf(0) }
+            SafeLaunchedEffect(viewportSnapGeneration, currentSession.id) {
+                if (viewportSnapGeneration > 0) {
+                    delay(250)
+                    val first = viewport.snapScrollOffset(latestTotalRows, latestVisibleRows, cellHeight)
+                    viewModel.updateTerminalViewportFor(currentSession, first, visibleRowCount, viewport.followTail)
                 }
             }
+            val overscrollEffect = rememberOverscrollEffect()
             // Ordinary local-buffer scroll: honest boundary consumption plus the scrolled-up
             // history resync retries. Used directly when no TUI gesture is in flight, and for
             // replaying buffered deltas when a gesture resolves to the local route.
-            fun localScroll(deltaPx: Float): Float =
-                viewport.consumeScroll(deltaPx, cellHeight, latestTotalRows, latestVisibleRows) {
+            fun localScroll(deltaPx: Float): Float {
+                viewportSnapGeneration++
+                return viewport.consumeScroll(deltaPx, cellHeight, latestTotalRows, latestVisibleRows) {
                     viewModel.updateTerminalViewportFor(currentSession, viewport.firstVisibleRow, visibleRowCount, viewport.followTail)
                     // Dirty history can re-arm while we remain scrolled up (new output or a resize),
                     // so every actual user row movement is another safe retry opportunity. The
@@ -2311,6 +2658,7 @@ private fun PaneTerminalContent(
                         }
                     }
                 }
+            }
             fun applyTuiAction(action: TuiScrollRouter.Action) {
                 when (action) {
                     is TuiScrollRouter.Action.Pages ->
@@ -2319,36 +2667,91 @@ private fun PaneTerminalContent(
                     TuiScrollRouter.Action.Buffered -> Unit
                 }
             }
+            // Gesture end (quiet gap after the last delta — a fling keeps bumping the generation,
+            // so this never fires mid-fling): flush the router's accumulated sub-page remainder
+            // as a final page press instead of dropping it with a reset.
+            SafeLaunchedEffect(tuiRouterIdleGeneration, currentSession.id) {
+                if (tuiRouterIdleGeneration > 0) {
+                    delay(900)
+                    val finishPagePx = (latestVisibleRows * cellHeight * 0.5f).coerceAtLeast(1f)
+                    val finishFirstPagePx = (2f * cellHeight).coerceIn(1f, finishPagePx)
+                    applyTuiAction(tuiRouter.finish(finishPagePx, finishFirstPagePx))
+                }
+            }
             val terminalScrollState = rememberScrollableState { deltaPx ->
-                val pagePx = (latestVisibleRows * cellHeight * 0.8f).coerceAtLeast(1f)
-                val routerOwnsGesture = tuiRouter.routedToTui || tuiRouter.awaitingResolution ||
-                    (tuiRouter.isIdle && viewport.followTail)
-                if (routerOwnsGesture) {
-                    val startedPending = tuiRouter.isIdle
-                    val action = tuiRouter.onDelta(deltaPx, pagePx)
-                    if (startedPending && tuiRouter.awaitingResolution) {
-                        tuiRouterScope.launch {
-                            val tui = withTimeoutOrNull(600) { viewModel.isPaneTuiActiveFor(currentSession) }
-                            if (tui == null) {
-                                // No answer in time: replay what buffered into the local
-                                // scroll, then reset so the next delta re-asks instead of
-                                // sticking to LOCAL for the rest of the gesture.
-                                applyTuiAction(tuiRouter.resolve(false, pagePx))
-                                tuiRouter.reset()
-                            } else {
-                                applyTuiAction(tuiRouter.resolve(tui, pagePx))
-                            }
-                        }
+                val pagePx = (latestVisibleRows * cellHeight * 0.5f).coerceAtLeast(1f)
+                val firstPagePx = (2f * cellHeight).coerceIn(1f, pagePx)
+                // Apps that enabled mouse reporting (?1000/?1002/?1003) or alternate scroll
+                // (?1007) own the gesture outright: drags and hardware-wheel deltas become mouse
+                // sequences at the gesture's real cell (from the Initial-pass position tracker),
+                // one tick per row dragged, instead of local scrolling or router Page keys.
+                // Pane-local lock (N13): this pane's gestures answer to this pane's lock, not
+                // whichever pane happens to hold keyboard focus.
+                val remoteOwnsGesture = !currentSession.inputLocked &&
+                    viewModel.terminalScrollForwardsToRemoteFor(currentSession)
+                if (remoteOwnsGesture && viewModel.terminalMouseButtonTrackingFor(currentSession)) {
+                    // ?1002/?1003: drags are button-motion events, sent by the Initial-pass
+                    // tracker — converting them to wheel ticks here would double-report.
+                    deltaPx
+                } else if (remoteOwnsGesture) {
+                    mouseWheelRemainderPx += deltaPx
+                    val ticks = (mouseWheelRemainderPx / cellHeight.coerceAtLeast(1f)).toInt()
+                    if (ticks != 0) {
+                        mouseWheelRemainderPx -= ticks * cellHeight
+                        val col = ((lastPointerPosition.x / cellWidth).toInt() + 1)
+                            .coerceIn(1, latestCols.coerceAtLeast(1))
+                        val row = ((lastPointerPosition.y / cellHeight).toInt() + 1)
+                            .coerceIn(1, latestVisibleRows.coerceAtLeast(1))
+                        viewModel.terminalMouseWheelFor(
+                            currentSession,
+                            wheelUp = ticks > 0,
+                            ticks = kotlin.math.abs(ticks),
+                            col = col,
+                            row = row,
+                        )
                     }
-                    applyTuiAction(action)
-                    tuiRouterIdleGeneration++
-                    // Consume the full delta while the router owns the gesture so flings decay
-                    // against it, not the (motionless) local viewport.
                     deltaPx
                 } else {
-                    // Router resolved LOCAL (or the viewport is already off the tail): plain
-                    // local scrolling with its original honest boundary behavior.
-                    localScroll(deltaPx)
+                    val routerOwnsGesture = tuiRouter.routedToTui || tuiRouter.awaitingResolution ||
+                        (tuiRouter.isIdle && viewport.followTail)
+                    if (routerOwnsGesture) {
+                        val startedPending = tuiRouter.isIdle
+                        val action = tuiRouter.onDelta(deltaPx, pagePx, firstPagePx)
+                        if (startedPending && tuiRouter.awaitingResolution) {
+                            tuiRouterScope.launch {
+                                val answer = async {
+                                    viewModel.isPaneTuiActiveFor(
+                                        currentSession,
+                                        maxAgeMs = PANE_ALT_GESTURE_CACHE_MS,
+                                    )
+                                }
+                                val early = withTimeoutOrNull(120) { answer.await() }
+                                if (early != null) {
+                                    applyTuiAction(tuiRouter.resolve(early, pagePx, firstPagePx))
+                                } else {
+                                    // No answer within the slop window: replay the buffered
+                                    // deltas locally right away instead of freezing the gesture,
+                                    // then let the late answer switch the route mid-gesture if
+                                    // it turns out a TUI owns the pane (router.resolve handles
+                                    // the optimistic-local route).
+                                    applyTuiAction(tuiRouter.replayBufferedLocally())
+                                    val late = runCatching { answer.await() }.getOrNull()
+                                    if (late != null) {
+                                        applyTuiAction(tuiRouter.resolve(late, pagePx, firstPagePx))
+                                    }
+                                }
+                            }
+                        }
+                        applyTuiAction(action)
+                        tuiRouterIdleGeneration++
+                        // Consume the full delta while the router owns the gesture so flings decay
+                        // against it, not the (motionless) local viewport.
+                        deltaPx
+                    } else {
+                        // Router resolved LOCAL (or the viewport is already off the tail): plain
+                        // local scrolling with its original honest boundary behavior.
+                        localScroll(deltaPx)
+                    }
                 }
             }
 
@@ -2356,6 +2759,19 @@ private fun PaneTerminalContent(
                 val last = snapshot.firstRow + snapshot.rows.size
                 currentSession.find.matches.filter { it.endRow >= snapshot.firstRow && it.row < last }
             }
+            // Memoized on the snapshot's row list: recompositions that keep the same published
+            // snapshot (focus, font, cursor) skip the join; a new published snapshot rebuilds it,
+            // as its text may have changed anywhere.
+            val terminalOutputPrefix = stringResource(R.string.terminal_output_prefix)
+            val terminalContentDescription = remember(snapshot.rows, snapshot.cols, terminalOutputPrefix) {
+                terminalContentDescriptionText(snapshot.rows, snapshot.cols, terminalOutputPrefix)
+            }
+            // The canvas's reading/counting description is deliberately short; copying is
+            // its reading path. But the long-press copy dialog is suppressed under
+            // mouse-tracking apps, leaving TalkBack with no path at all — so the same two
+            // copy options ride here as custom actions, mouse-tracking or not.
+            val copyVisibleActionLabel = stringResource(R.string.copy_visible_screen_action)
+            val copyFullActionLabel = stringResource(R.string.copy_full_buffer_action)
             TerminalCanvas(
                 snapshot = snapshot,
                 palette = palette,
@@ -2365,24 +2781,140 @@ private fun PaneTerminalContent(
                 fontSizePx = fontSizePx,
                 findMatches = visibleFindMatches,
                 currentFindMatch = currentSession.find.currentMatch,
+                scrollOffsetPx = viewport.scrollOffsetPx,
                 modifier = Modifier
                     .fillMaxSize()
                     .semantics {
-                        contentDescription = "Terminal output: " + snapshot.rows
-                            .joinToString("\n") { row -> row.spans.joinToString("") { it.text } }
-                            .takeLast(2_000)
+                        contentDescription = terminalContentDescription
+                        customActions = listOf(
+                            CustomAccessibilityAction(copyVisibleActionLabel) {
+                                currentSession.copyCaptureError = null
+                                val liveSnapshot = currentSession.terminalScreen
+                                val start = viewport.firstVisibleRow.coerceIn(0, liveSnapshot.totalRows)
+                                currentSession.copyDialogKind = CopyDialogKind.Visible
+                                currentSession.copyDialogText = viewModel.terminalBufferTextFor(
+                                    currentSession,
+                                    full = false,
+                                    firstRow = start,
+                                    rowCount = visibleRowCount,
+                                )
+                                true
+                            },
+                            CustomAccessibilityAction(copyFullActionLabel) {
+                                currentSession.copyOptionsOpen = true
+                                captureFullBufferText(fromOptions = true, kindBefore = null)
+                                true
+                            },
+                        )
                     }
-                    .scrollable(state = terminalScrollState, orientation = Orientation.Vertical)
+                    .pointerInput(currentSession.id, isFocused, cellWidth, cellHeight) {
+                        // Initial-pass tracker: records the pointer's current position before
+                        // the scrollable consumes the event in the Main pass, so wheel sequences
+                        // can report the gesture's real cell coordinates — and forwards mouse
+                        // press/release (+ drag motion under ?1002/?1003) to an app that tracks
+                        // the mouse, at the gesture's cell. Routing (reporting modes, pane
+                        // lock) is the ViewModel's decision; local taps are untouched here.
+                        // Drag state lives on the session (see ShellSession.mouseButtonDown):
+                        // the ViewModel dispatches and tracks it, so a lock, a cancelled loop or
+                        // a reconnect can release/reset it (round-2 N6).
+                        awaitPointerEventScope {
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull() ?: continue
+                                    lastPointerPosition = change.position
+                                    val col = ((change.position.x / cellWidth).toInt() + 1)
+                                        .coerceIn(1, latestCols.coerceAtLeast(1))
+                                    val row = (((change.position.y + viewport.scrollOffsetPx) / cellHeight).toInt() + 1)
+                                        .coerceIn(1, latestVisibleRows.coerceAtLeast(1))
+                                    if (currentSession.inputLocked) {
+                                        // N6: release the held button at this cell before
+                                        // standing down — clearing the flag alone strands it.
+                                        if (currentSession.mouseButtonDown) {
+                                            viewModel.terminalMouseButtonFor(
+                                                currentSession, pressed = false, col, row,
+                                                button = currentSession.mouseHeldButton, forceRelease = true,
+                                            )
+                                        }
+                                        continue
+                                    }
+                                    // Real button identity (N7): this Compose version carries
+                                    // the held-button set on the event (no per-change button);
+                                    // a press event's set already names its button (right =
+                                    // secondary, middle = tertiary), motion follows the held
+                                    // set, falling back to the captured press for touch pointers
+                                    // (whose events carry no button bits).
+                                    val heldButton = heldMouseButtonCode(
+                                        primaryHeld = event.buttons.isPrimaryPressed,
+                                        secondaryHeld = event.buttons.isSecondaryPressed,
+                                        tertiaryHeld = event.buttons.isTertiaryPressed,
+                                        fallback = if (change.pressed && !change.previousPressed) 0 else currentSession.mouseHeldButton,
+                                    )
+                                    when {
+                                        change.pressed && !change.previousPressed -> {
+                                            if (!isFocused) {
+                                                // N7 focus-first: an unfocused pane takes focus
+                                                // instead of forwarding this press — the app
+                                                // never sees a press the user meant as a focus tap.
+                                                onRequestFocus()
+                                                continue
+                                            }
+                                            viewModel.terminalMouseButtonFor(currentSession, pressed = true, col, row, button = heldButton)
+                                        }
+                                        change.pressed && change.previousPressed -> {
+                                            if (currentSession.mouseButtonDown) {
+                                                viewModel.terminalMouseMotionFor(currentSession, pressed = true, col, row, button = heldButton)
+                                            }
+                                        }
+                                        !change.pressed && change.previousPressed -> {
+                                            if (currentSession.mouseButtonDown) {
+                                                viewModel.terminalMouseButtonFor(
+                                                    currentSession, pressed = false, col, row,
+                                                    button = currentSession.mouseHeldButton,
+                                                )
+                                            }
+                                        }
+                                        !change.pressed && !change.previousPressed && change.type == PointerType.Mouse -> {
+                                            // N7 ?1003 hover: unpressed motion, focused panes only.
+                                            if (isFocused) {
+                                                viewModel.terminalMouseMotionFor(currentSession, pressed = false, col, row, button = 3)
+                                            }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                // Loop cancelled (dispose/restart) mid-drag: release at the
+                                // last known cell so the remote button is never left held.
+                                viewModel.terminalMouseReleaseForcedFor(currentSession)
+                            }
+                        }
+                    }
+                    .overscroll(overscrollEffect)
+                    .scrollable(
+                        state = terminalScrollState,
+                        orientation = Orientation.Vertical,
+                        overscrollEffect = overscrollEffect,
+                    )
                     .pointerInput(isFocused, cellWidth, cellHeight) {
                         detectTapGestures(
                             onTap = { offset ->
+                                // An app that tracks the mouse owns the tap: its press/release
+                                // already went out from the Initial-pass tracker, so it must not
+                                // also open a link or summon the keyboard here.
+                                if (viewModel.terminalMouseReportsFor(currentSession)) {
+                                    if (!isFocused) onRequestFocus()
+                                    return@detectTapGestures
+                                }
                                 // A tap on a URL opens it; anywhere else keeps the old behavior
                                 // (summon keyboard / focus the pane). Read the session's snapshot
                                 // fresh — this closure outlives the composition it captured.
                                 // The logical line is rebuilt across soft-wrapped rows so a URL
                                 // that wrapped at the right edge still matches end to end.
                                 val snap = currentSession.terminalScreen
-                                val rowIdx = (offset.y / cellHeight).toInt()
+                                // Content is drawn translated by the fractional drag offset, so
+                                // the tapped row shifts back by the same amount.
+                                val rowIdx = ((offset.y + viewport.scrollOffsetPx) / cellHeight)
+                                    .toInt().coerceAtLeast(0)
                                 val col = (offset.x / cellWidth).toInt()
                                 val url = if (viewModel.terminalLinkDetection) {
                                     logicalLineAt(snap.rows, rowIdx)?.let { (line, colOffset) ->
@@ -2398,7 +2930,7 @@ private fun PaneTerminalContent(
                                             linkContext, linkResources.getString(R.string.no_app_on_this_device_can), android.widget.Toast.LENGTH_SHORT
                                         ).show()
                                     }
-                                } else if (isFocused && !viewModel.terminalReadOnly) {
+                                } else if (isFocused && !currentSession.inputLocked) {
                                     focusRequester.requestFocus()
                                     keyboard?.show()
                                 } else {
@@ -2409,10 +2941,14 @@ private fun PaneTerminalContent(
                             },
                             onLongPress = {
                                 if (!isFocused) onRequestFocus()
+                                // A mouse-tracking app owns the long press too (its press is
+                                // already down); the copy dialog is for local panes.
+                                if (viewModel.terminalMouseReportsFor(currentSession)) return@detectTapGestures
                                 val liveSnapshot = currentSession.terminalScreen
                                 val start = viewport.firstVisibleRow.coerceIn(0, liveSnapshot.totalRows)
-                                copyDialogTitle = "Visible screen"
-                                copyDialogText = viewModel.terminalBufferTextFor(
+                                currentSession.copyCaptureError = null
+                                currentSession.copyDialogKind = CopyDialogKind.Visible
+                                currentSession.copyDialogText = viewModel.terminalBufferTextFor(
                                     currentSession,
                                     full = false,
                                     firstRow = start,
@@ -2423,9 +2959,41 @@ private fun PaneTerminalContent(
                     },
             )
 
-            // Jump-to-bottom control. For local-scroll shells it shows once the user scrolls up off
-            // the tail; for tmux (persistent) sessions the scroll drives copy-mode instead of the
-            // local viewport, so we track that separately and exit copy-mode on tap.
+            // Position thumb while scrolled up: height ∝ visible/total rows, offset ∝ how far
+            // the viewport start sits in its [0, total-visible] range. Stateless — everything
+            // here derives from the already-published snapshot/viewport.
+            if (scrolledUp && snapshot.totalRows > latestVisibleRows) {
+                val maxFirst = (snapshot.totalRows - latestVisibleRows).coerceAtLeast(1)
+                val heightFraction = (latestVisibleRows.toFloat() / snapshot.totalRows)
+                    .coerceIn(0.02f, 1f)
+                val positionFraction = (snapshot.firstRow.toFloat() / maxFirst).coerceIn(0f, 1f)
+                val viewportHeightPx = constraints.maxHeight.toFloat()
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(
+                            top = with(density) {
+                                (viewportHeightPx * positionFraction * (1f - heightFraction)).toDp()
+                            },
+                            end = 2.dp,
+                        )
+                        .width(3.dp)
+                        .height(
+                            with(density) {
+                                (viewportHeightPx * heightFraction).toDp().coerceAtLeast(24.dp)
+                            },
+                        )
+                        .background(
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                            RoundedCornerShape(2.dp),
+                        ),
+                )
+            }
+
+            // Jump-to-bottom control. Shown once the user scrolls up off the tail (local
+            // viewport). A tap always jumps the local viewport to the tail, and when the pane
+            // is also suspected in tmux copy-mode (tmuxScrolledBack) it exits copy-mode too —
+            // the flagged remote state is never left diverged from the local jump.
             if (scrolledUp) {
                 val jumpScope = rememberSafeCoroutineScope("ShellScreen")
                 IconButton(
@@ -2434,6 +3002,11 @@ private fun PaneTerminalContent(
                         // land after the jump and drag the viewport straight back off the tail.
                         jumpScope.launch {
                             terminalScrollState.stopScroll()
+                            // Behind the same flag that tracked the remote scroll: also leave
+                            // tmux copy-mode so the pane itself returns to its live tail.
+                            if (currentSession.tmuxScrolledBack) {
+                                viewModel.terminalJumpToLiveTailFor(currentSession)
+                            }
                             val bottom = viewport.jumpToTail(currentSession.terminalScreen.totalRows, visibleRowCount)
                             viewModel.updateTerminalViewportFor(currentSession, bottom, visibleRowCount, followTail = true)
                         }
@@ -2441,13 +3014,13 @@ private fun PaneTerminalContent(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(22.dp))
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(24.dp))
                         .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.30f))
                         .border(
                             1.dp,
                             MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                            RoundedCornerShape(22.dp),
+                            RoundedCornerShape(24.dp),
                         ),
                 ) {
                     Icon(
@@ -2459,8 +3032,11 @@ private fun PaneTerminalContent(
                 }
             }
 
-            // Find in terminal. The search runs again as output arrives while the bar is open, at
-            // most twice a second, so the matches follow the text without a search every frame.
+            // Find in terminal. The search runs again as output arrives while the bar is open, but
+            // debounced: a changed published snapshot must stay put for a quiet period before its
+            // (full-scrollback) re-search runs, so an output burst costs one search, not one per
+            // poll tick. The published snapshot is only the visible range, so it cannot be searched
+            // instead without changing the match set — the search still takes the full buffer.
             val findQuery = currentSession.findQuery
             val find = currentSession.find
             val findScope = rememberSafeCoroutineScope("ShellScreen")
@@ -2478,6 +3054,7 @@ private fun PaneTerminalContent(
                     find.clear()
                     return@SafeLaunchedEffect
                 }
+                find.beginSearch()
                 delay(150)
                 var searched = currentSession.terminalScreen
                 find.showResults(
@@ -2487,11 +3064,49 @@ private fun PaneTerminalContent(
                 revealFindMatch(find.currentMatch)
                 while (true) {
                     delay(500)
-                    val now = currentSession.terminalScreen
+                    var now = currentSession.terminalScreen
+                    if (now === searched) continue
+                    // Quiet period: keep waiting while snapshots keep changing (300ms polls,
+                    // capped at ~1.2s so a continuously streaming pane still refreshes).
+                    var waitedMs = 0
+                    while (waitedMs < 1_200) {
+                        delay(300)
+                        waitedMs += 300
+                        val latest = currentSession.terminalScreen
+                        if (latest === now) break
+                        now = latest
+                    }
                     if (now === searched) continue
                     val trimmed = (now.trimmedRows - searched.trimmedRows).toInt()
+                    val previousTotal = searched.totalRows
                     searched = now
-                    find.refresh(withContext(Dispatchers.Default) { viewModel.terminalMatchesFor(currentSession, findQuery) }, trimmed)
+                    // Delta rescan: matches in rows that cannot have changed (above the live
+                    // screen window, less the trim) are kept, shifted by the trim; only the
+                    // tail window that may have been rewritten is re-searched. A shrink beyond
+                    // the trim (scrollback cleared/replaced) falls back to a full rescan.
+                    val shrankBeyondTrim = trimmed < 0 || now.totalRows < previousTotal - trimmed
+                    if (shrankBeyondTrim) {
+                        find.beginSearch()
+                        find.refresh(
+                            withContext(Dispatchers.Default) { viewModel.terminalMatchesFor(currentSession, findQuery) },
+                            trimmed.coerceAtLeast(0),
+                        )
+                    } else {
+                        // Round-2 N9: back the split row up to its logical line's first row
+                        // BEFORE splitting kept/fresh — a window starting mid-wrap cannot
+                        // find a straddling match (kept excludes it, fresh starts too late),
+                        // and backing up can overlap the kept set, which the merge dedups.
+                        val requestedFromRow = (previousTotal - trimmed - visibleRowCount - 2).coerceAtLeast(0)
+                        val fromRow = viewModel.terminalLogicalLineStartRowFor(currentSession, requestedFromRow)
+                        val kept = find.matches
+                            .filter { it.row - trimmed >= 0 && it.endRow - trimmed < fromRow }
+                            .map { it.copy(row = it.row - trimmed, endRow = it.endRow - trimmed) }
+                        find.beginSearch()
+                        val fresh = withContext(Dispatchers.Default) {
+                            viewModel.terminalMatchesFor(currentSession, findQuery, fromRow)
+                        }
+                        find.refresh(mergeDeltaFindMatches(kept, fresh), trimmed)
+                    }
                 }
             }
             if (findQuery != null) {
@@ -2592,7 +3207,9 @@ private fun PaneTerminalContent(
         // Invisible input sink: captures soft-keyboard text + hardware special keys. Only the
         // focused pane mounts it — in split view the unfocused pane is display + gesture only, so
         // there's a single keyboard target and no ambiguity about which remote receives typing.
-        if (isFocused && !viewModel.terminalReadOnly) {
+        // The gate is this pane's own lock: the focused pane is this pane, and its lock is the
+        // read-only state (a locked source fans out nowhere — receivers are filtered per pane).
+        if (isFocused && !currentSession.inputLocked) {
         val inputFieldState = remember(sessionId) { mutableStateOf(TextFieldValue("")) }
         var inputField by inputFieldState
         // Every edit is diffed against what the field's own buffer held, not against inputField: keys
@@ -2632,7 +3249,9 @@ private fun PaneTerminalContent(
                 // adds after the paste (one that commits a paste in pieces) joins the paste; every
                 // other edit is dropped.
                 viewModel.pendingTerminalPaste?.let { pending ->
-                    if (newText.length > prevText.length && newText.startsWith(prevText)) {
+                    // A tmux-buffer preview is not text being composed: keyboard pieces joining
+                    // it would make the preview lie about what paste-buffer will insert.
+                    if (!pending.tmuxBufferPaste && newText.length > prevText.length && newText.startsWith(prevText)) {
                         viewModel.pendingTerminalPaste = pending.copy(text = pending.text + newText.substring(prevText.length))
                     }
                     inputField = TextFieldValue("")
@@ -2666,8 +3285,21 @@ private fun PaneTerminalContent(
                         ) end++
                         val inserted = newText.substring(p, end)
                         if (inserted.isNotEmpty()) viewModel.typeText(inserted)
+                        inputField = TextFieldValue("")
+                    } else if (newText != prevText) {
+                        // A mid-line deletion (swipe revision, autocorrect) while a modifier is
+                        // armed: the old code dropped it on the floor — the field cleared and no
+                        // BACKSPACEs ever reached the shell. Route it as a plain line diff,
+                        // which does not touch the armed chord, and keep the field mirroring
+                        // the remote line the diff produced.
+                        diffToRemote(prevText, newText, viewModel)
+                        inputField = TextFieldValue(
+                            text = newText,
+                            selection = androidx.compose.ui.text.TextRange(newText.length),
+                        )
+                    } else {
+                        inputField = TextFieldValue("")
                     }
-                    inputField = TextFieldValue("")
                     return@BasicTextField
                 }
                 // Enter committed as text (rare for soft keyboards): submit the line up to it.
@@ -2742,9 +3374,10 @@ private fun PaneTerminalContent(
                     // Nothing typed is sent while a paste waits for the user's answer.
                     if (viewModel.pendingTerminalPaste != null) return@onPreviewKeyEvent true
                     fun physicalKey(key: TermKey): Boolean {
-                        viewModel.isCtrlPressed = e.isCtrlPressed
-                        viewModel.isAltPressed = e.isAltPressed
-                        viewModel.isShiftPressed = e.isShiftPressed
+                        // Hardware modifiers arm this chord only; they never clear a key-bar latch.
+                        viewModel.setHardwareKeyModifier(StickyModifier.CTRL, e.isCtrlPressed)
+                        viewModel.setHardwareKeyModifier(StickyModifier.ALT, e.isAltPressed)
+                        viewModel.setHardwareKeyModifier(StickyModifier.SHIFT, e.isShiftPressed)
                         viewModel.sendKey(key)
                         return true
                     }
@@ -2786,9 +3419,9 @@ private fun PaneTerminalContent(
                             if ((e.isCtrlPressed || e.isAltPressed) && !isAltGr) {
                                 val unicode = e.utf16CodePoint
                                 if (unicode > 0 && !Character.isISOControl(unicode)) {
-                                    viewModel.isCtrlPressed = e.isCtrlPressed
-                                    viewModel.isAltPressed = e.isAltPressed
-                                    viewModel.isShiftPressed = e.isShiftPressed
+                                    viewModel.setHardwareKeyModifier(StickyModifier.CTRL, e.isCtrlPressed)
+                                    viewModel.setHardwareKeyModifier(StickyModifier.ALT, e.isAltPressed)
+                                    viewModel.setHardwareKeyModifier(StickyModifier.SHIFT, e.isShiftPressed)
                                     viewModel.typeText(String(Character.toChars(unicode)))
                                     true
                                 } else false
@@ -2802,16 +3435,21 @@ private fun PaneTerminalContent(
         )
         } // end if (isFocused) — hidden input sink
 
-        if (showCopyOptions) {
+        if (currentSession.copyOptionsOpen) {
             val wideLayout = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
-            fun openSelectableText(title: String, text: String) {
-                copyDialogTitle = title
-                copyDialogText = text
-                showCopyOptions = false
+            fun openSelectableText(kind: CopyDialogKind, text: String) {
+                currentSession.copyCaptureError = null
+                currentSession.copyDialogKind = kind
+                currentSession.copyDialogText = text
+                currentSession.copyOptionsOpen = false
             }
 
             Dialog(
-                onDismissRequest = { showCopyOptions = false },
+                onDismissRequest = {
+                    currentSession.copyOptionsOpen = false
+                    currentSession.copyCaptureError = null
+                    currentSession.remoteClipboardError = null
+                },
                 properties = DialogProperties(usePlatformDefaultWidth = false),
             ) {
                 Box(
@@ -2823,7 +3461,8 @@ private fun PaneTerminalContent(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) { showCopyOptions = false }
+                            onClickLabel = stringResource(R.string.dismiss),
+                        ) { currentSession.copyOptionsOpen = false }
                         .padding(horizontal = 18.dp, vertical = if (wideLayout) 8.dp else 18.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -2833,25 +3472,30 @@ private fun PaneTerminalContent(
                             // No fixed height cap: the card may use the whole padded window so every
                             // option fits without scrolling on ordinary phones; the middle group
                             // still scrolls when large text or landscape leaves too little room.
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { /* swallow taps on the card so the scrim doesn't dismiss it */ },
+                            // Swallow taps on the card so the scrim doesn't dismiss it,
+                            // without a clickable (that announced a button doing nothing).
+                            .pointerInput(Unit) { detectTapGestures { } },
                         shape = RoundedCornerShape(8.dp),
                         tonalElevation = 6.dp,
                     ) {
+                        /** The phone clipboard's text, read here because the UI layer owns it. */
+                        fun phoneClipboardText(): String? {
+                            val clipboard = linkContext.getSystemService(android.content.ClipboardManager::class.java)
+                            val clip = clipboard?.primaryClip
+                            return if (clip != null && clip.itemCount > 0) {
+                                clip.getItemAt(0).coerceToText(linkContext)?.toString()
+                            } else null
+                        }
                         @Composable
                         fun PasteAction() {
                             Text(stringResource(R.string.terminal_input), fontWeight = FontWeight.Bold, fontSize = 18.sp)
                             Button(
                                 onClick = {
                                     val pasteTarget = viewModel.captureTerminalPasteTarget(currentSession)
-                                    val clipboard = linkContext.getSystemService(android.content.ClipboardManager::class.java)
-                                    val clip = clipboard?.primaryClip
-                                    val text = if (clip != null && clip.itemCount > 0) {
-                                        clip.getItemAt(0).coerceToText(linkContext)?.toString()
-                                    } else null
-                                    when (terminalClipboardPasteAction(text, viewModel.terminalReadOnly)) {
+                                    val text = phoneClipboardText()
+                                    // Round-2 N12: this pane's own lock, not the focused pane's —
+                                    // the options menu belongs to the pane it was opened on.
+                                    when (terminalClipboardPasteAction(text, currentSession.inputLocked)) {
                                         TerminalClipboardPasteAction.EMPTY -> android.widget.Toast.makeText(
                                             linkContext,
                                             linkResources.getString(R.string.clipboard_has_no_text_to_paste),
@@ -2863,21 +3507,111 @@ private fun PaneTerminalContent(
                                             android.widget.Toast.LENGTH_SHORT,
                                         ).show()
                                         TerminalClipboardPasteAction.CONFIRM -> {
-                                            showCopyOptions = false
+                                            currentSession.copyOptionsOpen = false
                                             viewModel.pendingTerminalPaste = PendingTerminalPaste(text.orEmpty(), pasteTarget)
                                         }
                                         TerminalClipboardPasteAction.SEND -> {
-                                            showCopyOptions = false
+                                            currentSession.copyOptionsOpen = false
                                             viewModel.pasteText(text.orEmpty(), pasteTarget)
                                         }
                                     }
                                 },
-                                enabled = !viewModel.terminalReadOnly && currentSession.pasteFeedback?.busy != true,
+                                enabled = !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(if (viewModel.terminalReadOnly) stringResource(R.string.paste_unavailable_in_read_only_mode) else stringResource(R.string.paste_from_clipboard))
+                                Text(if (currentSession.inputLocked) stringResource(R.string.paste_unavailable_in_read_only_mode) else stringResource(R.string.paste_from_clipboard))
+                            }
+                        }
+                        /**
+                         * Host-side clipboard actions, beside the phone-clipboard paste above. The
+                         * dialog stays open while one runs (busy disables the rows and the failure
+                         * shows inline); success closes it — copy through the awaited copy helper,
+                         * paste through the guarded paste path or host-side `paste-buffer`.
+                         */
+                        @Composable
+                        fun RemoteClipboardActions() {
+                            val busy = currentSession.remoteClipboardBusy
+                            val persistent = currentSession.persistent
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.copyRemoteClipboardToPhone(currentSession) { text ->
+                                        currentSession.copyOptionsOpen = false
+                                        copyWithConfirmation(text)
+                                    }
+                                },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("terminal.clipboard.copyHost"),
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(if (persistent) R.string.copy_tmux_buffer else R.string.copy_host_clipboard))
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.pasteRemoteClipboardIntoSession(currentSession) {
+                                        currentSession.copyOptionsOpen = false
+                                        if (persistent) {
+                                            android.widget.Toast.makeText(
+                                                linkContext,
+                                                linkResources.getString(R.string.tmux_buffer_pasted),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                enabled = !busy && !currentSession.inputLocked && currentSession.pasteFeedback?.busy != true,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("terminal.clipboard.pasteHost"),
+                            ) {
+                                Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    when {
+                                        currentSession.inputLocked -> stringResource(R.string.paste_unavailable_in_read_only_mode)
+                                        persistent -> stringResource(R.string.paste_tmux_buffer)
+                                        else -> stringResource(R.string.paste_host_clipboard)
+                                    },
+                                )
+                            }
+                            if (persistent) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val text = phoneClipboardText()
+                                        if (text.isNullOrEmpty()) {
+                                            android.widget.Toast.makeText(
+                                                linkContext,
+                                                linkResources.getString(R.string.clipboard_has_no_text_to_paste),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else {
+                                            viewModel.sendPhoneClipboardToTmuxBuffer(currentSession, text) {
+                                                currentSession.copyOptionsOpen = false
+                                                android.widget.Toast.makeText(
+                                                    linkContext,
+                                                    linkResources.getString(R.string.clipboard_sent_to_tmux_buffer),
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                    },
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("terminal.clipboard.sendToTmux"),
+                                ) {
+                                    Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.send_clipboard_to_tmux_buffer))
+                                }
+                            }
+                            if (busy) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.remote_clipboard_working), fontSize = 12.sp)
+                                }
+                            }
+                            currentSession.remoteClipboardError?.let { message ->
+                                Text(message, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                             }
                         }
                         @Composable
@@ -2899,7 +3633,7 @@ private fun PaneTerminalContent(
                                 // flipping it acts immediately. Unlike the copy actions, these stay on the
                                 // menu after toggling so the user can adjust both without re-opening it.
                                 OutlinedButton(onClick = {
-                                    showCopyOptions = false
+                                    currentSession.copyOptionsOpen = false
                                     viewModel.showTerminalTypingPicker = true
                                 }, modifier = Modifier.fillMaxWidth().testTag("terminal.typing.options")) {
                                     Text(stringResource(R.string.type_to_terminals))
@@ -2928,7 +3662,7 @@ private fun PaneTerminalContent(
                             Button(
                                 onClick = {
                                     val start = viewport.firstVisibleRow.coerceIn(0, snapshot.totalRows)
-                                    openSelectableText("Visible screen", viewModel.terminalBufferTextFor(currentSession, full = false, firstRow = start, rowCount = visibleRowCount))
+                                    openSelectableText(CopyDialogKind.Visible, viewModel.terminalBufferTextFor(currentSession, full = false, firstRow = start, rowCount = visibleRowCount))
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -2936,10 +3670,12 @@ private fun PaneTerminalContent(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    openSelectableText("Full buffer", viewModel.terminalBufferTextFor(currentSession, full = true))
+                                    captureFullBufferText(fromOptions = true, kindBefore = currentSession.copyDialogKind)
                                 },
+                                enabled = !currentSession.copyCaptureBusy,
                                 modifier = Modifier.weight(1f),
                             ) {
+                                CopyCaptureBusyIndicator()
                                 Text(stringResource(R.string.full_buffer))
                             }
                         }
@@ -2947,7 +3683,7 @@ private fun PaneTerminalContent(
                         fun RowScope.ClosingActions() {
                             OutlinedButton(
                                 onClick = {
-                                    showCopyOptions = false
+                                    currentSession.copyOptionsOpen = false
                                     confirm.ask(
                                         confirm.str(R.string.clear_scrollback_2),
                                         confirm.str(R.string.clear_the_current_terminal_scrollback_buffer),
@@ -2961,7 +3697,7 @@ private fun PaneTerminalContent(
                                 Text(stringResource(R.string.clear_scrollback))
                             }
                             TextButton(
-                                onClick = { showCopyOptions = false },
+                                onClick = { currentSession.copyOptionsOpen = false },
                             ) {
                                 Text(stringResource(R.string.cancel))
                             }
@@ -2970,7 +3706,7 @@ private fun PaneTerminalContent(
                         fun FindAction() {
                             OutlinedButton(
                                 onClick = {
-                                    showCopyOptions = false
+                                    currentSession.copyOptionsOpen = false
                                     currentSession.findQuery = currentSession.findQuery ?: ""
                                 },
                                 modifier = Modifier.fillMaxWidth(),
@@ -3001,22 +3737,26 @@ private fun PaneTerminalContent(
                                 ) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         PasteAction()
+                                        RemoteClipboardActions()
                                         SessionOptions()
                                     }
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         FindAction()
                                         CopyHeading(withDescription = false)
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { RangeActions() }
+                                        CopyCaptureErrorText()
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { ClosingActions() }
                                     }
                                 }
                             } else {
                                 PasteAction()
+                                RemoteClipboardActions()
                                 SessionOptions()
                                 HorizontalDivider()
                                 FindAction()
                                 CopyHeading(withDescription = true)
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { RangeActions() }
+                                CopyCaptureErrorText()
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { ClosingActions() }
                             }
                         }
@@ -3068,7 +3808,7 @@ private fun PaneTerminalContent(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(when {
-                            pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled ->
+                            !pending.tmuxBufferPaste && (pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled) ->
                                 pending.target.receivers.orEmpty().size.let { pluralStringResource(R.plurals.typing_paste_confirmation, it, it) }
                             pending.text.any { it == '\n' || it == '\r' } -> stringResource(R.string.paste_has_line_breaks)
                             else -> stringResource(R.string.you_re_about_to_paste_a)
@@ -3099,7 +3839,7 @@ private fun PaneTerminalContent(
                 confirmButton = {
                     TextButton(onClick = {
                         viewModel.pendingTerminalPaste = null
-                        viewModel.pasteText(pending.text, pending.target, confirmed = true)
+                        viewModel.confirmPendingTerminalPaste(pending)
                     }) { Text(stringResource(R.string.paste)) }
                 },
                 dismissButton = {
@@ -3108,11 +3848,17 @@ private fun PaneTerminalContent(
             )
         }
 
-        copyDialogTitle?.let { title ->
-            val copyWithConfirmation = rememberCopyWithConfirmation()
+        currentSession.copyDialogKind?.let { kind ->
+            val title = stringResource(
+                when (kind) {
+                    CopyDialogKind.Visible -> R.string.visible_screen
+                    CopyDialogKind.Full -> R.string.full_buffer
+                },
+            )
             fun dismiss() {
-                copyDialogTitle = null
-                copyDialogText = ""
+                currentSession.copyDialogKind = null
+                currentSession.copyDialogText = ""
+                currentSession.copyCaptureError = null
                 if (!viewModel.terminalReadOnly) {
                     focusRequester.requestFocus()
                     keyboard?.show()
@@ -3141,17 +3887,42 @@ private fun PaneTerminalContent(
                         val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
                         OutlinedButton(
                             onClick = {
-                                val full = copyDialogTitle != "Full buffer"
-                                copyDialogTitle = if (full) "Full buffer" else "Visible screen"
-                                copyDialogText = viewModel.terminalBufferTextFor(
-                                    currentSession, full = full,
-                                    firstRow = viewport.firstVisibleRow,
-                                    rowCount = visibleRowCount,
-                                )
+                                if (currentSession.copyDialogKind != CopyDialogKind.Full) {
+                                    // Full buffer captures off Main; the dialog keeps showing the
+                                    // visible screen (button busy) until the capture lands.
+                                    captureFullBufferText(fromOptions = false, kindBefore = currentSession.copyDialogKind)
+                                } else {
+                                    currentSession.copyDialogKind = CopyDialogKind.Visible
+                                    currentSession.copyDialogText = viewModel.terminalBufferTextFor(
+                                        currentSession, full = false,
+                                        firstRow = viewport.firstVisibleRow,
+                                        rowCount = visibleRowCount,
+                                    )
+                                }
                             },
+                            enabled = !currentSession.copyCaptureBusy,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(if (title == "Full buffer") stringResource(R.string.show_visible_screen) else stringResource(R.string.show_full_buffer))
+                            CopyCaptureBusyIndicator()
+                            Text(if (kind == CopyDialogKind.Full) stringResource(R.string.show_visible_screen) else stringResource(R.string.show_full_buffer))
+                        }
+                        CopyCaptureErrorText()
+                        // Only the rendering is capped: Copy all below writes the full text to
+                        // the clipboard directly, however long it is.
+                        val fullCopyText = currentSession.copyDialogText
+                        val renderedCopyText = remember(fullCopyText) {
+                            if (fullCopyText.length > COPY_RENDER_CAP_CHARS) {
+                                fullCopyText.substring(0, COPY_RENDER_CAP_CHARS)
+                            } else {
+                                fullCopyText
+                            }
+                        }
+                        if (fullCopyText.length > COPY_RENDER_CAP_CHARS) {
+                            Text(
+                                stringResource(R.string.copy_showing_first_of_total, COPY_RENDER_CAP_CHARS, fullCopyText.length),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         // Must be a theme surface, not a fixed dark token: with the light or
                         // high-contrast-light app theme, onSurface is near-black and a fixed
@@ -3193,8 +3964,11 @@ private fun PaneTerminalContent(
                                 val tv = scroll.getChildAt(0) as android.widget.TextView
                                 tv.setTextColor(textColor)
                                 tv.setBackgroundColor(backgroundColor)
-                                val nextText = copyDialogText.ifBlank { "No terminal text in this range." }
-                                if (tv.text.toString() != nextText) {
+                                val nextText = renderedCopyText.ifBlank { "No terminal text in this range." }
+                                // Identity, not toString(): comparing the full rendered text on
+                                // every recomposition built a second copy of the whole buffer.
+                                if (renderedCopyHolder.lastText !== nextText) {
+                                    renderedCopyHolder.lastText = nextText
                                     tv.text = nextText
                                     scroll.scrollTo(0, 0)
                                 }
@@ -3211,10 +3985,19 @@ private fun PaneTerminalContent(
                             }
                             Button(
                                 onClick = {
-                                    copyWithConfirmation(copyDialogText)
-                                    dismiss()
+                                    // Round-2 N5: a clipboard write past Android's Binder limit
+                                    // fails there with a bare transaction exception; refuse it
+                                    // here, naming the size, and keep the dialog (and text) open
+                                    // so the user can copy a smaller range instead.
+                                    val tooLarge = terminalClipboardTooLargeMessage(currentSession.copyDialogText)
+                                    if (tooLarge != null) {
+                                        currentSession.copyCaptureError = tooLarge
+                                    } else {
+                                        copyWithConfirmation(currentSession.copyDialogText)
+                                        dismiss()
+                                    }
                                 },
-                                enabled = copyDialogText.isNotBlank(),
+                                enabled = currentSession.copyDialogText.isNotBlank(),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -3264,7 +4047,7 @@ private fun TerminalToggleRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -3272,7 +4055,11 @@ private fun TerminalToggleRow(
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
     }
 }
 
@@ -3298,6 +4085,7 @@ private fun TerminalFindBar(
             onPrev = onOlder,
             onNext = onNewer,
             onClose = onClose,
+            searching = find.searching,
             modifier = Modifier.padding(start = 8.dp),
             fieldModifier = Modifier.focusRequester(focus).testTag("terminalFind.query"),
             onSearch = onOlder,
@@ -3316,6 +4104,10 @@ private fun TerminalCanvas(
     modifier: Modifier = Modifier,
     findMatches: List<TerminalMatch> = emptyList(),
     currentFindMatch: TerminalMatch? = null,
+    // Fractional drag offset from the viewport (see TerminalViewportState.scrollOffsetPx):
+    // rows are drawn translated by -scrollOffsetPx so content follows the finger pixel-for-
+    // pixel between row snaps. 0 whenever the gesture is settled.
+    scrollOffsetPx: Float = 0f,
 ) {
     val backgroundArgb = palette.background.toArgb()
     val foregroundArgb = palette.foreground.toArgb()
@@ -3360,7 +4152,10 @@ private fun TerminalCanvas(
         }
     }
     Canvas(modifier.background(palette.background)) {
-        val rowsToDraw = ceil(size.height / cellHeightPx).toInt().coerceAtLeast(1)
+        // One extra row while fractionally offset so the edge the content moves away from
+        // still draws a row instead of a background strip.
+        val rowsToDraw = ceil(size.height / cellHeightPx).toInt()
+            .plus(if (scrollOffsetPx != 0f) 1 else 0).coerceAtLeast(1)
         val end = rowsToDraw.coerceAtMost(snapshot.rows.size)
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
@@ -3369,6 +4164,8 @@ private fun TerminalCanvas(
             val fm = regularPaint.fontMetrics
             val baselineOffset = (cellHeightPx - fm.ascent - fm.descent) / 2f
             native.drawColor(backgroundArgb)
+            native.save()
+            native.translate(0f, -scrollOffsetPx)
 
             for (rowIndex in 0 until end) {
                 val absoluteRow = snapshot.firstRow + rowIndex
@@ -3382,8 +4179,11 @@ private fun TerminalCanvas(
                     val bgInt = if (span.inverse) span.fg else span.bg
                     val paint = if (span.bold) boldPaint else regularPaint
                     // Cell background: theme background for the default, theme foreground for an
-                    // inverse-of-default block, raw colour otherwise. (DEFAULT_FG can't collide with
-                    // a palette value — 0xFFC8D4E8 is not in the xterm 256 table.)
+                    // inverse-of-default block, raw colour otherwise; foreground likewise (an
+                    // inverse span whose bg was the default resolves to the theme background).
+                    // The DEFAULT_* sentinels carry alpha 0x00, which no SGR path emits (palette
+                    // and truecolour are always 0xFF), so they can't collide with a real colour:
+                    // explicit black and a truecolour in the old default's RGB stay distinct.
                     val effectiveBg = when {
                         bgInt == TerminalEmulator.DEFAULT_BG -> backgroundArgb
                         bgInt == TerminalEmulator.DEFAULT_FG -> foregroundArgb
@@ -3392,6 +4192,7 @@ private fun TerminalCanvas(
                     }
                     val resolvedFg = when {
                         fgInt == TerminalEmulator.DEFAULT_FG -> foregroundArgb
+                        fgInt == TerminalEmulator.DEFAULT_BG -> backgroundArgb
                         ansiFg != null -> ansi16Index(fgInt).let { if (it >= 0) ansiFg[it] else fgInt }
                         else -> fgInt
                     }
@@ -3460,9 +4261,20 @@ private fun TerminalCanvas(
                     }
                 }
             }
+            native.restore()
         }
     }
 }
+
+/**
+ * Accessibility text for the terminal canvas: a stable, short label naming the output's shape.
+ * It used to carry the last 2,000 characters of buffer text, which churned on every output
+ * tick and made TalkBack re-announce (or truncate mid-sentence) constantly; the copy dialog is
+ * the reading surface for buffer text. The shape still tells the user how much is on screen.
+ */
+internal fun terminalContentDescriptionText(rows: List<TermRow>, cols: Int, prefix: String): String =
+    if (rows.isEmpty()) prefix.trimEnd()
+    else "$prefix${rows.size} rows, ${cols.coerceAtLeast(0)} columns"
 
 /**
  * Mirror an editor-style field edit to the remote shell: keep the shared prefix, BACKSPACE away the
@@ -3591,9 +4403,9 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     // | and ~ which the SYM layer already covers.
                     KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
                     KeyCap("TAB", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.TAB) }
-                    KeyCap("CTRL", Modifier.weight(1f), active = viewModel.isCtrlPressed) { viewModel.isCtrlPressed = !viewModel.isCtrlPressed }
-                    KeyCap("ALT", Modifier.weight(1f), active = viewModel.isAltPressed) { viewModel.isAltPressed = !viewModel.isAltPressed }
-                    KeyCap("SHFT", Modifier.weight(1f), active = viewModel.isShiftPressed) { viewModel.isShiftPressed = !viewModel.isShiftPressed }
+                    ModifierKeyCap("CTRL", Modifier.weight(1f), StickyModifier.CTRL, viewModel)
+                    ModifierKeyCap("ALT", Modifier.weight(1f), StickyModifier.ALT, viewModel)
+                    ModifierKeyCap("SHFT", Modifier.weight(1f), StickyModifier.SHIFT, viewModel)
                     KeyCap("-", Modifier.weight(1f)) { viewModel.typeText("-") }
                     KeyCap("/", Modifier.weight(1f)) { viewModel.typeText("/") }
                     KeyCap("HOME", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.HOME) }
@@ -3662,7 +4474,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
             //   10 DEL/SHFT the rarer pair · 11 layer toggle, pinned
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                 KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
-                KeyCap("CTRL", Modifier.weight(1f), active = viewModel.isCtrlPressed) { viewModel.isCtrlPressed = !viewModel.isCtrlPressed }
+                ModifierKeyCap("CTRL", Modifier.weight(1f), StickyModifier.CTRL, viewModel)
                 KeyCap("-", Modifier.weight(1f)) { viewModel.typeText("-") }
                 KeyCap("|", Modifier.weight(1f)) { viewModel.typeText("|") }
                 KeyCap("HOME", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.HOME) }
@@ -3676,7 +4488,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                 KeyCap("TAB", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.TAB) }
-                KeyCap("ALT", Modifier.weight(1f), active = viewModel.isAltPressed) { viewModel.isAltPressed = !viewModel.isAltPressed }
+                ModifierKeyCap("ALT", Modifier.weight(1f), StickyModifier.ALT, viewModel)
                 KeyCap("/", Modifier.weight(1f)) { viewModel.typeText("/") }
                 KeyCap("~", Modifier.weight(1f)) { viewModel.typeText("~") }
                 KeyCap("←", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.LEFT) }
@@ -3684,7 +4496,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("→", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.RIGHT) }
                 KeyCap("PGDN", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.PAGE_DOWN) }
                 KeyCap("↵", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ENTER) }
-                KeyCap("SHFT", Modifier.weight(1f), active = viewModel.isShiftPressed) { viewModel.isShiftPressed = !viewModel.isShiftPressed }
+                ModifierKeyCap("SHFT", Modifier.weight(1f), StickyModifier.SHIFT, viewModel)
                 KeyCap("SYM", Modifier.weight(1f)) { showSymbols = true }
             }
         } else {
@@ -3722,27 +4534,149 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
     }
 }
 
+/** How long after a modifier cap's first tap a second tap still counts as its double tap. */
+internal const val MODIFIER_DOUBLE_TAP_WINDOW_MS: Long = 350L
+
+/** What one tap on a sticky-modifier cap should do, as decided by [ModifierDoubleTapTracker]. */
+internal sealed interface ModifierTapAction {
+    /** Fire the tap now as a single tap ([AppViewModel.tapKeyModifier]); no delay. */
+    data object SingleTap : ModifierTapAction
+
+    /** Second tap inside the window: set the modifier to [targetState] (the pair's net state). */
+    data class DoubleTap(val targetState: StickyModifierState) : ModifierTapAction
+}
+
+/**
+ * Manual double-tap detection for one sticky-modifier cap (pure logic; the cap supplies
+ * [SystemClock.uptimeMillis] and the modifier's current state).
+ *
+ * The first tap of a pair is reported immediately as [ModifierTapAction.SingleTap] so it arms
+ * (or disarms) with no double-tap disambiguation delay. A second tap within
+ * [MODIFIER_DOUBLE_TAP_WINDOW_MS] is reported as [ModifierTapAction.DoubleTap] whose target
+ * toggles the latch from the state *before the pair*: latched before the pair → OFF, otherwise
+ * → LATCHED. The target is set explicitly by the caller because the first tap has already moved
+ * the state machine to its intermediate state.
+ */
+internal class ModifierDoubleTapTracker(
+    private val windowMs: Long = MODIFIER_DOUBLE_TAP_WINDOW_MS,
+) {
+    private var lastTapUptimeMs: Long? = null
+    private var stateBeforePair: StickyModifierState? = null
+
+    fun onTap(nowMs: Long, stateBeforeTap: StickyModifierState): ModifierTapAction {
+        val lastTap = lastTapUptimeMs
+        val beforePair = stateBeforePair
+        val withinWindow = lastTap != null && beforePair != null &&
+            nowMs >= lastTap && nowMs - lastTap <= windowMs
+        return if (withinWindow) {
+            lastTapUptimeMs = null
+            stateBeforePair = null
+            ModifierTapAction.DoubleTap(
+                if (beforePair == StickyModifierState.LATCHED) {
+                    StickyModifierState.OFF
+                } else {
+                    StickyModifierState.LATCHED
+                },
+            )
+        } else {
+            lastTapUptimeMs = nowMs
+            stateBeforePair = stateBeforeTap
+            ModifierTapAction.SingleTap
+        }
+    }
+}
+
+/**
+ * A sticky-modifier cap (CTRL/ALT/SHFT): single tap arms it for the next keypress (or turns it
+ * off), double tap latches it across keypresses (or turns a latched one off). See
+ * [TerminalKeyModifiers] for the state machine; the cap renders armed and latched differently.
+ *
+ * Double-tap detection is manual ([ModifierDoubleTapTracker], remembered per cap) instead of
+ * `combinedClickable(onDoubleClick)`, which withheld every single tap for disambiguation:
+ * here the first tap fires immediately as a single tap, and a second tap inside the window
+ * resolves the pair to its latched/off net state via [AppViewModel.setKeyModifierState].
+ */
+@Composable
+private fun ModifierKeyCap(
+    label: String,
+    modifier: Modifier = Modifier,
+    keyModifier: StickyModifier,
+    viewModel: AppViewModel,
+) {
+    val state = viewModel.keyModifierState(keyModifier)
+    // Keyed by session as well as modifier: the key bar serves whichever pane is focused, and a
+    // tracker shared across panes let a tap on one terminal pair with a tap on another.
+    val sessionId = viewModel.focusedTerminalSession?.id
+    val tapTracker = remember(sessionId, keyModifier) { ModifierDoubleTapTracker() }
+    // TalkBack has no double-tap gesture for this cap, so its semantics carry an explicit
+    // latch action that drives the same tracker pair a physical double-tap would.
+    val latchNow: () -> Unit = {
+        val now = SystemClock.uptimeMillis()
+        fun apply(action: ModifierTapAction) {
+            when (action) {
+                ModifierTapAction.SingleTap -> viewModel.tapKeyModifier(keyModifier)
+                is ModifierTapAction.DoubleTap -> viewModel.setKeyModifierState(keyModifier, action.targetState)
+            }
+        }
+        val first = tapTracker.onTap(now, viewModel.keyModifierState(keyModifier))
+        apply(first)
+        if (first == ModifierTapAction.SingleTap) {
+            apply(tapTracker.onTap(now, viewModel.keyModifierState(keyModifier)))
+        }
+    }
+    KeyCap(
+        label,
+        modifier,
+        active = state != StickyModifierState.OFF,
+        latched = state == StickyModifierState.LATCHED,
+        onAccessibilityLatch = latchNow,
+    ) {
+        when (val action = tapTracker.onTap(
+            SystemClock.uptimeMillis(),
+            viewModel.keyModifierState(keyModifier),
+        )) {
+            ModifierTapAction.SingleTap -> viewModel.tapKeyModifier(keyModifier)
+            is ModifierTapAction.DoubleTap -> viewModel.setKeyModifierState(keyModifier, action.targetState)
+        }
+    }
+}
+
 @Composable
 private fun KeyCap(
     label: String,
     modifier: Modifier = Modifier,
     active: Boolean = false,
+    latched: Boolean = false,
     repeatable: Boolean = false,
+    /** TalkBack latch action for sticky-modifier caps; null on ordinary caps. */
+    onAccessibilityLatch: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val chrome = shellChromePalette()
     val haptics = LocalHapticFeedback.current
     val currentOnClick by rememberUpdatedState(onClick)
     val scope = rememberSafeCoroutineScope("ShellScreen")
+    val latchedCd = stringResource(R.string.key_latched)
+    val armedCd = stringResource(R.string.key_armed)
+    val latchHoldCd = stringResource(R.string.latch_hold_action)
+    // Measured (see OmniActionButton): minimumInteractiveComponentSize does not enlarge
+    // layout bounds, so the 48.dp floor is real layout here — this outer box is the
+    // clickable, and the drawn 34.dp cap sits centred inside it (below).
     Box(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .padding(horizontal = 2.dp)
-            .heightIn(min = 34.dp)
-            .background(if (active) chrome.latched else chrome.keyCap, OmniShapes.key)
-            .border(1.dp, if (active) chrome.latchedEdge else chrome.keyEdge, OmniShapes.key)
             .then(
                 if (repeatable) {
-                    Modifier.pointerInput(Unit) {
+                    // The clickable supplies focus and a Button semantics click (one press)
+                    // for TalkBack/keyboard, like the non-repeatable caps. Touch still goes
+                    // through the pointerInput inside it: that inner gesture runs first,
+                    // fires on the down and repeats on hold, and consumes the down, so the
+                    // clickable's tap never also fires for a touch press.
+                    Modifier.clickable(role = Role.Button) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        currentOnClick()
+                    }.pointerInput(Unit) {
                         awaitEachGesture {
                             awaitFirstDown()
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -3760,27 +4694,81 @@ private fun KeyCap(
                         }
                     }
                 } else {
-                    Modifier.clickable {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        currentOnClick()
-                    }
+                    // Plain clickable on purpose, modifier caps included: their double-tap
+                    // detection is manual (ModifierDoubleTapTracker in ModifierKeyCap), so no
+                    // gesture here withholds a tap for double-click disambiguation. Role.Button
+                    // plus the latch custom action give TalkBack the same two operations touch
+                    // has (tap, and latch) without a double-tap gesture.
+                    Modifier
+                        .clickable(role = Role.Button) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnClick()
+                        }
                 }
+            )
+            // Inside the clickable so state and the latch action land on its node: a
+            // semantics node placed before the clickable is a separate stop whose custom
+            // action TalkBack never offers on the cap itself (the SftpScreen pattern).
+            .then(
+                if (latched || active || onAccessibilityLatch != null) {
+                    Modifier.semantics {
+                        if (latched) stateDescription = latchedCd
+                        else if (active) stateDescription = armedCd
+                        if (onAccessibilityLatch != null) {
+                            customActions = listOf(
+                                CustomAccessibilityAction(latchHoldCd) {
+                                    onAccessibilityLatch()
+                                    true
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    Modifier
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
-        val fs = when (label) {
-            "↵", "-" -> 18.sp
-            else -> 12.sp
+        // The drawn cap: 34.dp visual height, centred in the 48.dp clickable above.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 34.dp)
+                .background(
+                    when {
+                        latched -> chrome.latchedStrong
+                        active -> chrome.latched
+                        else -> chrome.keyCap
+                    },
+                    OmniShapes.key,
+                )
+                .border(
+                    if (latched) 2.dp else 1.dp,
+                    if (active || latched) chrome.latchedEdge else chrome.keyEdge,
+                    OmniShapes.key,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            val fs = when (label) {
+                "↵", "-" -> 18.sp
+                else -> 12.sp
+            }
+            Text(
+                label,
+                color = when {
+                    latched -> chrome.onLatchedStrong
+                    active -> chrome.onLatched
+                    else -> chrome.keyText
+                },
+                fontSize = fs,
+                fontWeight = if (latched) FontWeight.Bold else FontWeight.Medium,
+                textDecoration = if (latched) TextDecoration.Underline else TextDecoration.None,
+                fontFamily = OmniFonts.mono,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
         }
-        Text(
-            label,
-            color = if (active) chrome.onLatched else chrome.keyText,
-            fontSize = fs,
-            fontWeight = FontWeight.Medium,
-            fontFamily = OmniFonts.mono,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

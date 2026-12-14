@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -67,7 +66,14 @@ private fun SnmpDeviceList(viewModel: AppViewModel) {
             HostScanPanel(viewModel, networkTools = false)
         }
     }
-    SafeLaunchedEffect(devices.map { it.id to it.hashCode() }) {
+    // Poll only while resumed: a stopped screen must not keep polling its devices every 30s.
+    var resumed by remember { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        resumed = true
+        onPauseOrDispose { resumed = false }
+    }
+    SafeLaunchedEffect(devices.map { it.id to it.hashCode() }, resumed) {
+        if (!resumed) return@SafeLaunchedEffect
         while (true) {
             devices.forEach(viewModel::pollSnmpDevice)
             delay(SNMP_SCREEN_POLL_MS)
@@ -161,11 +167,22 @@ private fun SnmpDeviceCard(
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontFamily = OmniFonts.mono,
                     )
                 }
-                OmniActionButton(stringResource(R.string.snmp_poll), onPoll, small = true, enabled = !polling, modifier = Modifier.testTag("snmp.poll.${device.id}"))
-                Spacer(Modifier.width(6.dp))
-                OmniActionButton(stringResource(R.string.edit), onEdit, small = true, modifier = Modifier.testTag("snmp.edit.${device.id}"))
-                Spacer(Modifier.width(6.dp))
-                OmniActionButton(stringResource(R.string.delete), onDelete, small = true, containerColor = OmniTheme.status.error, modifier = Modifier.testTag("snmp.delete.${device.id}"))
+                OmniActionButton(stringResource(R.string.snmp_poll), onPoll, small = true, enabled = !polling, loading = polling, modifier = Modifier.testTag("snmp.poll.${device.id}"))
+                AutomationCardOverflowMenu(
+                    testTag = "snmp.actions.${device.id}",
+                    actions = listOf(
+                        AutomationCardAction(
+                            label = stringResource(R.string.edit),
+                            testTag = "snmp.edit.${device.id}",
+                            onClick = onEdit,
+                        ),
+                        AutomationCardAction(
+                            label = stringResource(R.string.delete),
+                            testTag = "snmp.delete.${device.id}",
+                            onClick = onDelete,
+                        ),
+                    ),
+                )
             }
             alerts()
             Spacer(Modifier.size(6.dp))
@@ -292,6 +309,7 @@ private fun SnmpSnapshotView(id: Int, snap: SnmpDevices.Snapshot, rates: Map<Int
 /** Adds or edits a device. Secrets are shown hidden and saved encrypted. */
 @Composable
 internal fun SnmpDeviceDialog(viewModel: AppViewModel, start: SnmpDeviceEntity, onDone: () -> Unit) {
+    val savedServers by viewModel.servers.collectAsStateWithLifecycle()
     var d by remember { mutableStateOf(start) }
     var portText by remember { mutableStateOf(start.port.toString()) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -314,6 +332,7 @@ internal fun SnmpDeviceDialog(viewModel: AppViewModel, start: SnmpDeviceEntity, 
         NameAddressPortFields(
             d.name, { d = d.copy(name = it) }, d.host, { d = d.copy(host = it) }, portText, { portText = it },
             stringResource(R.string.snmp_address), stringResource(R.string.snmp_port), "snmp",
+            savedServers = savedServers,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(d.version == 2, { d = d.copy(version = 2) }, label = { Text("v2c") }, modifier = Modifier.testTag("snmp.version.2"))
