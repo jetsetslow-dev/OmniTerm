@@ -84,6 +84,11 @@ expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eShareTunnelT
 expect(suites([], ["com.hierynomus:smbj"]), SHARES + ["crash-smoke"], "SMB library")
 expect(suites([], ["io.github.takahirom.roborazzi:roborazzi", "junit:junit"]), [], "test tools")
 expect(suites([], ["com.android.application"]), SMOKE, "the Android Gradle Plugin")
+# OC-U7-ci-tests-4: the shared module's files route to the areas they serve, not smoke alone.
+SHARED = "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/"
+expect("auto-refresh" in suites([SHARED + "RefreshOutcome.kt"]), True, "shared RefreshOutcome selects monitor")
+expect("host-checks" in suites([SHARED + "HealthScoring.kt"]), True, "shared HealthScoring selects monitor")
+expect("terminal" in suites([SHARED + "SshConfig.kt"]), True, "shared SshConfig selects terminal")
 # The order device-sweep.sh needs: suites that must not meet the lab host first, then the Access
 # fixture library's, then scripts, which may install the app again.
 order = scope.ordered(["crash-smoke", "access", "app-surfaces", "host-sort", "vpn"], CONFIG)
@@ -135,6 +140,9 @@ expect(any("a script suite runs scripts/<name>.sh" in p
 expect(any("a script suite runs scripts/<name>.sh" in p
            for p in broken(lambda c: c["suite"]["crash-smoke"].update(script="/tmp/x.sh"))), True, "a script outside scripts/")
 expect(any("no [area.smoke]" in p for p in broken(lambda c: c["area"].pop("smoke"))), True, "no smoke area")
+expect(any("matches no tracked file" in p
+           for p in broken(lambda c: c["rule"].append({"paths": ["no/such/file.kt"], "areas": ["smoke"]}))), True,
+       "a rule pattern matching no tracked file")
 expect(any("short_lived ts_key" in p for p in broken(lambda c: c["short_lived"][0].update(renew="rm -rf state"))),
        True, "a short-lived credential renewed other than by test-hosts.sh")
 expect(any("short_lived nebula_config" in p for p in broken(lambda c: c["short_lived"][1].update(expires="age:3"))),

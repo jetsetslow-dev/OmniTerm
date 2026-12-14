@@ -761,7 +761,6 @@ paths = [
   "scripts/build-tunnel.sh",
   "scripts/go-toolchain.sh",
   "scripts/test-hosts/fixtures/wireguard/**",
-  "scripts/test-hosts/fixtures/tailnet*/**",
   "scripts/test-hosts/fixtures/headscale/**",
   "scripts/test-hosts/fixtures/nebula/**",
   "scripts/test-hosts/fixtures/cloudflare-access/**",
@@ -912,10 +911,14 @@ areas = ["alerts"]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/Monitor*.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/MetricHistoryCard.kt",
-  "app/src/main/java/com/jetsetslow/omniterm/data/RefreshOutcome.kt",
+  "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/RefreshOutcome.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/HostChecks.kt",
 ]
 areas = ["monitor"]
+
+[[rule]]
+paths = ["shared/**"]
+areas = ["monitor", "terminal", "containers", "shares"]
 
 [[rule]]
 # Nothing a device suite covers: documentation, the site, CI and repository tooling, JVM-only tests,

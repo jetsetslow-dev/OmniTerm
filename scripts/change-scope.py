@@ -485,6 +485,12 @@ def map_problems(config, dependabot=None):
         problems += [f"area {area}: no suite {s}" for s in entry["suites"] if s not in config["suite"]]
     for rule in config["rule"] + config["library"]:
         problems += [f"a rule names no such area {a}" for a in rule["areas"] if a not in config["area"]]
+    tracked = set(git("ls-files").splitlines()) - set(git("ls-files", "-d").splitlines())
+    tracked |= set(git("ls-files", "--others", "--exclude-standard").splitlines())
+    for rule in config["rule"]:
+        for pattern in rule["paths"]:
+            if not any(glob_regex(pattern).match(path) for path in tracked):
+                problems.append(f"a rule pattern {pattern} matches no tracked file")
     for entry in config.get("short_lived", []):
         kind = entry.get("expires", "").partition(":")[0]
         if entry.get("arg") not in known or kind not in ("env", "nebula") or \
