@@ -229,6 +229,49 @@ class TerminalTouchGesturesRobolectricTest {
         return last
     }
 
+    /**
+     * tmux with `mouse on` (the owner's setup): a drag's wheel-up ticks put the pane in copy-mode,
+     * where typed letters are copy-mode commands, so the next typed text never reached the shell.
+     * Typing first sends as many wheel-down ticks, which scroll tmux's `copy-mode -e` back to the
+     * bottom and out of it; with no OmniTerm drag outstanding, typing sends just the text.
+     */
+    @Test
+    fun typingAfterADragInTmuxLeavesTheDragsCopyModeFirst() = withTerminal(mouseApp = true) { main, shell, session, _ ->
+        withContext(main) { session.persistent = true }
+        compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        val ups = settled { Regex("\u001B\\[<64;").findAll(shell.writtenText()).count() }
+        assertTrue("the drag wheeled up", ups > 0)
+        shell.writes.clear()
+        withContext(main) { model.typeText("ls") }
+        val sent = settled { shell.writtenText() }
+        assertTrue(
+            "$ups wheel-down ticks, then the text: ${visible(sent)}",
+            Regex("(\u001B\\[<65;\\d+;\\d+M){$ups}ls").matches(sent),
+        )
+        shell.writes.clear()
+        withContext(main) { model.typeText("x") }
+        assertEquals("nothing outstanding: just the text", "x", settled { shell.writtenText() })
+    }
+
+    /**
+     * A drag over GNU screen (or tmux, zellij) inside a tmux pane pages nothing: the shell in it
+     * took PageUp/PageDown as history recall. A PageUp key press still goes through.
+     */
+    @Test
+    fun aDragOverANestedMultiplexerPagesNothing() = withTerminal(mouseApp = false) { main, shell, session, _ ->
+        withContext(main) {
+            session.persistent = true
+            session.paneNestedMultiplexer = true
+            model.terminalSendPageKeysFor(session, up = true, count = 2, fromDrag = true)
+        }
+        assertEquals("", settled { shell.writtenText() })
+        withContext(main) { model.terminalSendPageKeysFor(session, up = true, count = 1) }
+        assertEquals("\u001B[5~", settled { shell.writtenText() })
+    }
+
+    private lateinit var model: AppViewModel
+
     private class CountingKeyboard : SoftwareKeyboardController {
         @Volatile var shows = 0
         @Volatile var hides = 0
@@ -254,6 +297,7 @@ class TerminalTouchGesturesRobolectricTest {
             val repo = AppRepository(db)
             val id = repo.insertServer(ServerEntity(name = "gestures", host = "gestures.invalid", username = "fixture")).toInt()
             val model = withContext(main) { AppViewModel(application, transport) }
+            this@TerminalTouchGesturesRobolectricTest.model = model
             store.put("gestures", model)
             waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
             withContext(main) {

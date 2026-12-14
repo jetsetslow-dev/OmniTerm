@@ -238,6 +238,8 @@ private const val IMAGE_PREVIEW_MAX_DIMENSION = 4096
 
 /** How long a pane's `#{alternate_on}` answer stays fresh for non-gesture checks. */
 private const val PANE_ALT_CACHE_MS = 2_500L
+/** The most wheel-up ticks a typed key undoes at once (a long drag far into tmux history). */
+private const val MAX_TMUX_WHEEL_UNDO = 2_000
 
 /**
  * Shorter freshness window at gesture start: a touch-scroll decision is only as good as the
@@ -14376,8 +14378,10 @@ class AppViewModel @JvmOverloads constructor(
         // sendBytes drops bytes while App Locked, so return before the chord below can spend
         // armed modifiers on input that never leaves the device.
         if (isAppLocked) return
-        // Printable input exits tmux copy-mode, so the pane is back at the live tail — drop the
-        // jump-to-bottom flag to match. (Wheel scrolling re-arms it in terminalMouseWheel.)
+        // A pane OmniTerm's drag put in tmux copy-mode leaves it first, so the text reaches the
+        // shell and the pane is back at the live tail — drop the jump-to-bottom flag to match.
+        // (Wheel scrolling re-arms it in terminalMouseWheel.)
+        leaveDragCopyModeBeforeInput(session)
         if (session.tmuxScrolledBack) session.tmuxScrolledBack = false
         // Typing at the prompt re-attaches the live tail (remote output alone never does).
         reattachTailForUserInput(session)
@@ -14793,6 +14797,9 @@ class AppViewModel @JvmOverloads constructor(
         // Regular tmux shells page locally (see tryLocalPageForTmuxShell); consumed keys never
         // reach the PTY, hardware keyboard included (it routes through here).
         if (tryLocalPageForTmuxShell(session, key)) return
+        // Paging keys keep paging a scrolled-back pane; every other key leaves OmniTerm's
+        // drag copy-mode first, as typed text does.
+        if (key != TermKey.PAGE_UP && key != TermKey.PAGE_DOWN) leaveDragCopyModeBeforeInput(session)
         sendEncodedKey(session, key)
     }
 
@@ -14878,8 +14885,29 @@ class AppViewModel @JvmOverloads constructor(
             else -> MouseWheelSequences.encode(wheelUp, cappedTicks, col, row, sgrEncoding = true)
         }
         if (bytes.isEmpty()) return false
-        sendBytesTo(s, bytes)
+        val sent = sendBytesTo(s, bytes)
+        if (sent && reporting && s.persistent && !s.controlMode) {
+            s.tmuxWheelUpNet = (s.tmuxWheelUpNet + if (wheelUp) cappedTicks else -cappedTicks).coerceIn(0, MAX_TMUX_WHEEL_UNDO)
+            s.tmuxWheelCol = col
+            s.tmuxWheelRow = row
+            s.tmuxWheelSgr = sgrEncoding
+        }
         return true
+    }
+
+    /**
+     * Before typed input reaches a tmux pane that OmniTerm's own drag wheeled up (see
+     * [ShellSession.tmuxWheelUpNet]): send as many wheel-down ticks first. tmux's wheel copy-mode
+     * is `copy-mode -e`, which leaves at the bottom, and at the bottom outside copy-mode
+     * wheel-down does nothing, so the keys then reach the shell (tmux agent, 2026-12-14: typed
+     * text after a drag never arrived). In-band, on the same channel, so the keys always follow;
+     * a side-channel `send-keys -X cancel` could land after them.
+     */
+    private fun leaveDragCopyModeBeforeInput(s: ShellSession) {
+        val ticks = s.tmuxWheelUpNet
+        if (ticks <= 0) return
+        s.tmuxWheelUpNet = 0
+        sendBytesTo(s, MouseWheelSequences.encode(false, ticks, s.tmuxWheelCol, s.tmuxWheelRow, s.tmuxWheelSgr))
     }
 
     /** One emulator-lock snapshot of a session's mouse modes + encoding (round-2 N8). */
@@ -15086,10 +15114,11 @@ class AppViewModel @JvmOverloads constructor(
         val out = withContext(Dispatchers.IO) {
             runCatching { sshTransport.exec(creds, RemoteCommands.tmuxAlternateOnQuery(s.tmuxName)) }.getOrNull()
         }
-        val active = out?.trim() == "1"
-        s.paneAltActive = active
+        val answer = com.jetsetslow.omniterm.data.PaneAltState.parse(out)
+        s.paneAltActive = answer.tuiActive
+        s.paneNestedMultiplexer = answer.nestedMultiplexer
         s.paneAltCheckedAtMs = System.currentTimeMillis()
-        return active
+        return answer.tuiActive
     }
 
     /**
@@ -15099,10 +15128,20 @@ class AppViewModel @JvmOverloads constructor(
      * the focused read-only navigation path ([allowWhenLocked]): PageUp/PageDown are the keys
      * read-only mode deliberately keeps for scrolling, routed through here for the focused pane.
      */
-    fun terminalSendPageKeysFor(session: ShellSession?, up: Boolean, count: Int, allowWhenLocked: Boolean = false) {
+    fun terminalSendPageKeysFor(
+        session: ShellSession?,
+        up: Boolean,
+        count: Int,
+        allowWhenLocked: Boolean = false,
+        fromDrag: Boolean = false,
+    ) {
         val s = session ?: return
         if (!s.isConnected || count <= 0) return
         if (s.inputLocked && !allowWhenLocked) return
+        // A drag over GNU screen, tmux or zellij running inside the pane sends nothing: their own
+        // scrollback is not paged by keys, and the shell inside took PageUp/PageDown as history
+        // recall (pre-existing since #36). A PageUp/PageDown key press still goes through.
+        if (fromDrag && s.persistent && !s.controlMode && s.paneNestedMultiplexer) return
         val key = if (up) "\u001B[5~" else "\u001B[6~"
         sendBytesTo(s, key.repeat(count).toByteArray())
     }
@@ -15257,6 +15296,7 @@ class AppViewModel @JvmOverloads constructor(
         val s = session ?: return
         if (!s.isConnected || !s.persistent) return
         s.tmuxScrolledBack = false
+        s.tmuxWheelUpNet = 0
         val creds = s.creds
         if (creds != null) {
             safeScope.launch(Dispatchers.IO) {

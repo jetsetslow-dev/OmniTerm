@@ -2666,7 +2666,7 @@ private fun PaneTerminalContent(
             fun applyTuiAction(action: TuiScrollRouter.Action) {
                 when (action) {
                     is TuiScrollRouter.Action.Pages ->
-                        viewModel.terminalSendPageKeysFor(currentSession, action.up, action.count)
+                        viewModel.terminalSendPageKeysFor(currentSession, action.up, action.count, fromDrag = true)
                     is TuiScrollRouter.Action.Local -> localScroll(action.deltaPx)
                     TuiScrollRouter.Action.Buffered -> Unit
                 }
