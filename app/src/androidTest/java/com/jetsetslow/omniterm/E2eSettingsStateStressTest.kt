@@ -146,7 +146,8 @@ class E2eSettingsStateStressTest {
             val selection = BackupSelection.NONE.copy(settings = true)
             val passphrase = "e2e-settings-backup-passphrase"
             val export = CompletableDeferred<Boolean>()
-            vm.exportBackup(backupUri, passphrase, context, selection) { ok, _ -> export.complete(ok) }
+            // Stands in for the authenticated UI: while App Lock is on an export asks first.
+            vm.exportBackup(backupUri, passphrase, context, selection, sensitiveActionAuthenticated = true) { ok, _ -> export.complete(ok) }
             assertTrue(withTimeout(30_000) { export.await() })
             await("backup provider flush", 5_000) { SlowTransferContentProvider.payloads[backupUri.toString()]?.isNotEmpty() == true }
             val backup = requireNotNull(SlowTransferContentProvider.payloads[backupUri.toString()]).toString(Charsets.UTF_8)
