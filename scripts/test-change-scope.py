@@ -67,6 +67,16 @@ expect(suites(["README.md", "docs/RELEASE_RUNBOOK.md", "scripts/local-pr-check.s
 expect(suites([APP + "ui/SomethingNew.kt"]), SMOKE, "an unknown path gets the smoke set")
 expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eVpnTunnelTest.kt"]), ["vpn"],
        "a changed suite runs itself")
+# OC-U7-ci-tests-3: each namesake production file selects the suite written for its component.
+expect("mcp" in suites([APP + "mcp/McpService.kt"]), True, "McpService selects mcp")
+expect("mcp" in suites([APP + "data/mcp/McpHttpServer.kt"]), True, "data/mcp selects mcp")
+expect("mcp" in suites([APP + "ui/McpScreen.kt"]), True, "McpScreen selects mcp")
+expect("incoming" in suites([APP + "incoming/IncomingActivity.kt"]), True, "IncomingActivity selects incoming")
+expect("key-install" in suites([APP + "data/KeyInstall.kt"]), True, "KeyInstall selects key-install")
+expect("backup-checks" in suites([APP + "data/BackupChecks.kt"]), True, "BackupChecks selects backup-checks")
+expect("host-checks" in suites([APP + "data/HostChecks.kt"]), True, "HostChecks selects host-checks")
+expect("script-check" in suites([APP + "data/ScriptChecks.kt"]), True, "ScriptChecks selects script-check")
+expect("remote-files-stress" in suites([APP + "ui/SftpScreen.kt"]), True, "SftpScreen selects a shares suite")
 expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eShareTunnelTest.kt"]),
        ["share-wireguard", "share-tailscale", "share-nebula"], "every suite that runs a changed class")
 # Libraries from the version catalog: a runtime library runs its feature's suites, a tool none, and

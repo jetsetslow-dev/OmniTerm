@@ -775,12 +775,14 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/tunnel/**",
   "app/src/main/java/com/jetsetslow/omniterm/ui/VpnTunnelsScreen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/NebulaConfigTest.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/incoming/IncomingActivity.kt",
 ]
 areas = ["tunnels", "smoke"]
 
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/shares/**",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/SftpScreen.kt",
   "scripts/test-hosts/fixtures/shares/**",
 ]
 areas = ["shares"]
@@ -854,6 +856,11 @@ areas = ["theme"]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/Fleet*.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/HostTags.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/mcp/**",
+  "app/src/main/java/com/jetsetslow/omniterm/data/mcp/**",
+  "app/src/main/java/com/jetsetslow/omniterm/ui/McpScreen.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/KeyInstall.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/ScriptChecks.kt",
 ]
 areas = ["fleet"]
 
@@ -906,6 +913,7 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/Monitor*.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/MetricHistoryCard.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/RefreshOutcome.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/HostChecks.kt",
 ]
 areas = ["monitor"]
 
@@ -971,6 +979,7 @@ areas = ["kubernetes"]
 [[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/BackupHistory.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/BackupChecks.kt",
 ]
 areas = ["backup"]
 
