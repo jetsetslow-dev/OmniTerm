@@ -9,6 +9,7 @@ import com.jetsetslow.omniterm.data.KubeConfigFile
 import com.jetsetslow.omniterm.data.KubeExecSession
 import com.jetsetslow.omniterm.data.KubeHealth
 import com.jetsetslow.omniterm.data.KubePem
+import com.jetsetslow.omniterm.data.kubeLabelSelector
 import com.jetsetslow.omniterm.ui.awaitKubeClusterIn
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.async
@@ -442,6 +443,22 @@ class KubeDirectTest {
         // Exactly at the cap is still read whole.
         val atCap = okio.Buffer().writeUtf8("y".repeat(1_024))
         assertThat(KubeApi.readLimited(atCap, 1_024).size).isEqualTo(1_024)
+    }
+
+    /**
+     * The pod selector of a deployment as the API expresses it: a matchExpressions-only one must
+     * not read as empty, because an empty labelSelector lists every pod in the namespace.
+     */
+    @Test
+    fun aDeploymentsPodSelectorIsReadFromLabelsAndExpressions() {
+        val both = json.fromJson(
+            """{"matchLabels":{"app":"api"},"matchExpressions":[{"key":"tier","operator":"In","values":["backend","edge"]},{"key":"debug","operator":"DoesNotExist"}]}""",
+        )
+        assertThat(kubeLabelSelector(both)).isEqualTo("app=api,tier in (backend,edge),!debug")
+        assertThat(
+            kubeLabelSelector(json.fromJson("""{"matchExpressions":[{"key":"tier","operator":"Exists"}]}""")),
+        ).isEqualTo("tier")
+        assertThat(kubeLabelSelector(json.fromJson("""{}"""))).isEmpty()
     }
 
     private companion object {
