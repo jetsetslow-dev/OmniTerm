@@ -131,6 +131,7 @@ fun CodeEditor(
     // A field that loses the focus collapses its selection, which would also scroll to the collapsed
     // cursor. While hidden, a change that leaves the text as it is (that collapse) is ignored.
     val hiddenNow by rememberUpdatedState(hidden)
+    val currentValue by rememberUpdatedState(value)
     val inputFocus = remember { FocusRequester() }
     var inputFocused by remember { mutableStateOf(false) }
     var refocus by remember { mutableStateOf(false) }
@@ -236,7 +237,7 @@ fun CodeEditor(
                 )
                 when {
                     next == null -> regexError = findTimedOutText
-                    value == textAtStart -> onValueChange(next)
+                    currentValue == textAtStart -> onValueChange(next)
                 }
             } catch (e: CancellationException) {
                 throw e
