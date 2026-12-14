@@ -419,6 +419,47 @@ class AppLockPinFixesRobolectricTest {
     }
 
     /**
+     * U3-1: an unreadable stored PIN has no usable PIN to check, but the backup's PIN must not
+     * quietly take the lock over — the device-lock check stands in for the PIN check here.
+     */
+    @Test
+    fun unreadableStoredPinRestoreIsRefusedWithoutTheDeviceCheck() = withLock(hashPinForStorage("4826")) { harness ->
+        corruptStoredPin()
+        assertEquals(AppPinRead.Unreadable, harness.repository.readAppPin())
+        val vm = harness.open()
+        withContext(main) { vm.isAppLocked = false }
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put(
+                "settings", JSONObject()
+                    .put("app_pin", hashPinForStorage("2222")).put("app_lock_enabled", "true"),
+            )
+            .toString()
+        val selection = BackupSelection.NONE.copy(settings = true)
+
+        val refused = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            vm.restoreEncryptedBackup(backup, "", selection) { ok, message -> refused.complete(ok to message) }
+        }
+        val (refusedOk, refusedMessage) = withTimeout(20_000) { refused.await() }
+        waitWhileOnMain(main) { vm.backupRestoreRunning }
+        assertFalse("a restore replacing an unreadable PIN must be refused: $refusedMessage", refusedOk)
+        assertTrue("the unreadable PIN is still unreadable", vm.pinStorageUnreadable)
+        assertFalse("the backup's PIN was not installed", vm.verifyPin("2222"))
+
+        val accepted = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            vm.restoreEncryptedBackup(backup, "", selection, sensitiveActionAuthenticated = true) { ok, message ->
+                accepted.complete(ok to message)
+            }
+        }
+        val (acceptedOk, acceptedMessage) = withTimeout(20_000) { accepted.await() }
+        waitWhileOnMain(main) { vm.backupRestoreRunning }
+        assertTrue(acceptedMessage, acceptedOk)
+        assertTrue("after the device check the backup's PIN takes over", vm.verifyPin("2222"))
+    }
+
+    /**
      * Backup export: while App Lock is on, exporting (which writes keys and passwords to a
      * file) asks for App Lock / the device lock first. An unauthenticated export writes
      * nothing; an authenticated one writes as before.

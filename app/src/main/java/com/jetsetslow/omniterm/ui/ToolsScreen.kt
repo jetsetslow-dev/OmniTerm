@@ -4183,15 +4183,17 @@ fun BackupToolView(viewModel: AppViewModel) {
                                     confirmLabel = confirm.str(R.string.restore),
                                     onCancel = { cancelRestore() },
                                 ) {
-                                    // U3-1: when this phone has a PIN, App Lock is asked before
-                                    // the restore applies anything (a backup's PIN would
-                                    // otherwise replace this phone's without a check). The
-                                    // ViewModel refuses an unauthenticated replacement too.
-                                    if (viewModel.hasUsablePin) {
-                                        pendingLockAuthenticatedRestore =
-                                            PendingAuthenticatedRestore(content, pwd, selection, selectedHostIds)
-                                    } else {
-                                        viewModel.restoreEncryptedBackup(content, pwd, selection, selectedHostIds) { ok, msg ->
+                                    // U3-1: a PIN or the phone's screen lock (for an unreadable
+                                    // PIN) is asked before the restore can replace this phone's
+                                    // lock PIN; the ViewModel refuses an unauthenticated replacement too.
+                                    when {
+                                        viewModel.pinStorageUnreadable ->
+                                            pendingLockAuthenticatedRestore =
+                                                PendingAuthenticatedRestore(content, pwd, selection, selectedHostIds)
+                                        viewModel.hasUsablePin ->
+                                            pendingLockAuthenticatedRestore =
+                                                PendingAuthenticatedRestore(content, pwd, selection, selectedHostIds)
+                                        else -> viewModel.restoreEncryptedBackup(content, pwd, selection, selectedHostIds) { ok, msg ->
                                             viewModel.reportBackupFeedback(msg, ok)
                                         }
                                     }
@@ -4208,25 +4210,40 @@ fun BackupToolView(viewModel: AppViewModel) {
                     }
                 )
             }
-            // U3-1: the App Lock check (PIN or biometrics, as for saving security
-            // settings) between the restore confirmation and the restore itself.
+            // U3-1: the check before the restore applies. An unreadable PIN needs the
+            // phone's screen lock: no PIN entry can match it.
             pendingLockAuthenticatedRestore?.let { pending ->
-                SettingsSaveAuthDialog(
-                    viewModel = viewModel,
-                    onCancel = {
-                        pendingLockAuthenticatedRestore = null
-                        cancelRestore()
-                    },
-                    onAuthenticated = {
-                        pendingLockAuthenticatedRestore = null
-                        viewModel.restoreEncryptedBackup(
-                            pending.content, pending.password, pending.selection, pending.selectedHostIds,
-                            sensitiveActionAuthenticated = true,
-                        ) { ok, msg ->
-                            viewModel.reportBackupFeedback(msg, ok)
-                        }
-                    },
-                )
+                val onCancelRestore = {
+                    pendingLockAuthenticatedRestore = null
+                    cancelRestore()
+                }
+                val onAuthenticatedRestore = {
+                    pendingLockAuthenticatedRestore = null
+                    viewModel.restoreEncryptedBackup(
+                        pending.content, pending.password, pending.selection, pending.selectedHostIds,
+                        sensitiveActionAuthenticated = true,
+                    ) { ok, msg ->
+                        viewModel.reportBackupFeedback(msg, ok)
+                    }
+                }
+                if (viewModel.pinStorageUnreadable) {
+                    SensitiveActionDialog(
+                        viewModel = viewModel,
+                        key = "backup.restoreDevice",
+                        title = R.string.authenticate_to_save,
+                        question = stringResource(R.string.pin_storage_unreadable),
+                        biometricSubtitle = R.string.confirm_it_s_you,
+                        noScreenLockText = R.string.pin_reset_no_screen_lock,
+                        onCancel = onCancelRestore,
+                        onAuthenticated = onAuthenticatedRestore,
+                    )
+                } else {
+                    SettingsSaveAuthDialog(
+                        viewModel = viewModel,
+                        onCancel = onCancelRestore,
+                        onAuthenticated = onAuthenticatedRestore,
+                    )
+                }
             }
         }
     }

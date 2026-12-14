@@ -29234,10 +29234,10 @@ class AppViewModel @JvmOverloads constructor(
                         // U3-1: refusing here, still inside the transaction, rolls the whole
                         // restore back — no section of an unauthenticated PIN takeover lands.
                         // savedPin is still this phone's PIN at this point (a restored lock
-                        // engages only after the commit), and an unreadable stored PIN keeps
-                        // its existing repair path: there is no usable PIN to protect.
+                        // engages only after the commit); an unreadable stored PIN has no
+                        // usable PIN to check, so the device-lock check stands in for it.
                         val restoredPin = txnState.restoredLock["app_pin"]
-                        if (restoredPin != null && hasUsablePin && !sensitiveActionAuthenticated && restoredPin != savedPin) {
+                        if (restoredPin != null && (hasUsablePin || pinStorageUnreadable) && !sensitiveActionAuthenticated && restoredPin != savedPin) {
                             throw IllegalStateException(
                                 "This backup would replace your App Lock PIN. " +
                                     "Authenticate with App Lock, then restore again.",
