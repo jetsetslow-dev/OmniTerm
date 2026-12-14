@@ -20,6 +20,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -70,6 +71,41 @@ class SessionServiceRobolectricTest {
                 "Beta's row survives",
                 notifications.getNotification(reconnecting.id.hashCode()),
             )
+        } finally {
+            TerminalSessionManager.clearAll()
+        }
+    }
+
+    /** The re-posted rows follow the same rule: an ended session gets no Disconnect row. */
+    @Test
+    fun disconnectingOneRepostsRowsOnlyForSessionsWorthKeeping() {
+        TerminalSessionManager.clearAll()
+        try {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            val tapped = ShellSession(1, "Alpha", IdleShell(), TerminalEmulator()).apply { isConnected = true }
+            val live = ShellSession(2, "Beta", IdleShell(), TerminalEmulator()).apply { isConnected = true }
+            val ended = ShellSession(3, "Gamma", IdleShell(), TerminalEmulator()).apply {
+                isConnected = false
+                reconnecting = false
+            }
+            TerminalSessionManager.addSession(tapped)
+            TerminalSessionManager.addSession(live)
+            TerminalSessionManager.addSession(ended)
+
+            val service = Robolectric.buildService(SessionService::class.java).create().get()
+            service.onStartCommand(
+                Intent(app, SessionService::class.java)
+                    .setAction(SessionService.ACTION_DISCONNECT_SESSION)
+                    .putExtra(SessionService.EXTRA_SESSION_ID, tapped.id),
+                0,
+                1,
+            )
+
+            val notifications = shadowOf(
+                app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager,
+            )
+            assertNotNull("Beta's row stays", notifications.getNotification(live.id.hashCode()))
+            assertNull("an ended session gets no row", notifications.getNotification(ended.id.hashCode()))
         } finally {
             TerminalSessionManager.clearAll()
         }

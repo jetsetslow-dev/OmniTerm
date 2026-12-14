@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.decodeSessionNotificationPayload
+import com.jetsetslow.omniterm.ui.encodeSessionNotificationPayload
 import java.util.concurrent.atomic.AtomicInteger
 
 class SessionService : Service() {
@@ -118,7 +119,8 @@ class SessionService : Service() {
             }
             ACTION_DISCONNECT_SESSION -> {
                 intent.getStringExtra(EXTRA_SESSION_ID)?.let { TerminalSessionManager.disconnectFromNotification(it) }
-                updateNotifications(TerminalSessionManager.activeSessions.map { "${it.id}\n${it.serverName}" })
+                // The same rule as every other payload: an ended session gets no row back.
+                updateNotifications(encodeSessionNotificationPayload(TerminalSessionManager.activeSessions.toList()))
                 if (TerminalSessionManager.activeSessions.none { it.keepAliveEligible }) cleanupAndStop()
                 return START_NOT_STICKY
             }
