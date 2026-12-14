@@ -121,7 +121,7 @@ seconds = 16
 # The same-screen popups (runbook, VPN tunnels, SNMP's Find devices), Include in Fleet, and the sort
 # menus, in both themes and in landscape; pictures ux-* in the app's files folder.
 run = "E2eUxScreensTest"
-args = ["omniterm_e2e_ux_screens=yes", "host"]
+args = ["omniterm_e2e_ux_screens=yes"]
 fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 95
@@ -396,7 +396,7 @@ seconds = 180
 
 [suite.compose-deploy-stress]
 run = "E2eComposeDeployStressTest"
-args = ["omniterm_e2e_compose_deploy=yes", "host", "port", "user", "pass"]
+args = ["omniterm_e2e_compose_deploy=yes", "host", "user", "pass"]
 fixtures = ["omniterm-test-runtime-docker", "omniterm-test-runtime-podman"]
 lab_host = true
 seconds = 300

@@ -488,10 +488,13 @@ def map_problems(config, dependabot=None):
         if "#" in suite["run"] and f"fun {suite['run'].split('#')[1]}(" not in text:
             problems.append(f"suite {name}: {cls} has no test {suite['run'].split('#')[1]}")
         for arg in suite["args"]:
-            key, _, value = arg.partition("=")
-            if value and key.startswith("omniterm_e2e_") and f'"{key}"' not in text:
+            key, sep, value = arg.partition("=")
+            if f'"{key}"' not in text:
                 problems.append(f"suite {name}: {cls} never reads {key}")
-            if not value and key not in known:
+            if sep and re.search(rf'(?:getString\("{re.escape(key)}"\)\s*==\s*"yes"|\.on\("{re.escape(key)}"\))', text) \
+                    and value != "yes":
+                problems.append(f"suite {name}: {key} must be exactly yes (the class compares it to \"yes\"), not {value}")
+            if not sep and key not in known:
                 problems.append(f"suite {name}: test-hosts.sh suite does not fill in {key}")
     runs = {s["run"].split("#")[0] for s in config["suite"].values() if "run" in s}
     for source in sorted((ROOT / ANDROID_TEST).glob("E2e*Test.*")):

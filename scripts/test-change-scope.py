@@ -149,6 +149,13 @@ expect(any("never reads omniterm_e2e_nope" in p for p in broken(lambda c: c["sui
        True, "an opt-in the class never reads")
 expect(any("does not fill in secret_thing" in p for p in broken(lambda c: c["suite"]["vpn"]["args"].append("secret_thing"))),
        True, "a fixture name test-hosts.sh does not know")
+expect(any("never reads host" in p for p in broken(lambda c: c["suite"]["ux-screens"]["args"].append("host"))),
+       True, "a bare argument the class never reads")
+expect(any("omniterm_e2e_vpn must be exactly yes" in p
+           for p in broken(lambda c: c["suite"]["vpn"].update(
+               args=["omniterm_e2e_vpn=Yes" if a.startswith("omniterm_e2e_vpn=") else a
+                     for a in c["suite"]["vpn"]["args"]]))),
+       True, "an opt-in passed with a value other than yes")
 expect(any("no suite ghost" in p for p in broken(lambda c: c["area"]["tunnels"]["suites"].append("ghost"))),
        True, "an area naming no suite")
 expect(any("not both or neither" in p for p in broken(lambda c: c["suite"]["crash-smoke"].update(run="E2eVpnTunnelTest"))),

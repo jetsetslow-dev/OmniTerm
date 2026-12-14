@@ -26,7 +26,7 @@ import org.junit.Test
  * provisioned Docker lab host (`E2E Foreground Demo`) and the Podman fixture host, which this
  * suite saves itself beside it. Run with
  * `./scripts/test-hosts.sh suite E2eComposeDeployStressTest omniterm_e2e_compose_deploy=yes
- * host port user pass` (add `podman_port=<port>` when the Podman fixture is not on 2206).
+ * host user pass` (add `podman_port=<port>` when the Podman fixture is not on 2206).
  */
 class E2eComposeDeployStressTest {
     @get:Rule
