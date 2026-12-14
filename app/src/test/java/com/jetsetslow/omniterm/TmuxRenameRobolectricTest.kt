@@ -344,9 +344,47 @@ class TmuxRenameRobolectricTest {
             "the recovery row is forgotten, so Resume cannot reattach to the dead pane",
             repository.getPersistentSessions().none { it.tmuxName == "main" },
         )
+        assertTrue(
+            "the user attached main from the host's list, so it stays there: no kill is started",
+            synchronized(TerminalSessionManager.inFlightTmuxKills) { TerminalSessionManager.inFlightTmuxKills.isEmpty() },
+        )
         transport.shellOpened = false
         onMain { model.retrySession(live.id) }
         assertFalse("an ended session is never reopened", transport.shellOpened)
+        assertTrue(
+            "no kill reaches the host: ${transport.execCommands}",
+            transport.execCommands.none { it.contains("kill-session") },
+        )
+        assertTrue("main" in transport.sessionsOnHost)
+    }
+
+    /**
+     * U1-1: OmniTerm's own session whose panes are all dead is closed on the host too, through
+     * the tracked kill a disconnect uses. Left there, the keepalive keeps it for good and Attach
+     * existing tmux keeps offering it, where attaching shows only "Pane is dead".
+     */
+    @Test
+    fun aDeadPaneInAnAppCreatedSessionIsKilledOnTheHostOnce() = withHost { model, repository, transport, a ->
+        onMain { model.connectTerminalTo(a, "work") }
+        waitWhileOnMain(main, 10_000) { model.activeSessions.none { it.tmuxName == "work" } || model.isTerminalConnecting }
+        val live = model.activeSessions.single { it.tmuxName == "work" }
+        assertFalse("created by OmniTerm, not adopted", live.adopted)
+        awaitTrue { repository.getPersistentSessions().any { it.tmuxName == "work" } }
+        transport.deadPaneStatus["work"] = 1
+        transport.execCommands.clear()
+
+        assertTrue(model.endTmuxSessionIfPaneDead(live))
+        assertEquals(1, live.endedExitStatus)
+        awaitTrue {
+            "work" !in transport.sessionsOnHost &&
+                synchronized(TerminalSessionManager.inFlightTmuxKills) { TerminalSessionManager.inFlightTmuxKills.isEmpty() }
+        }
+        assertEquals(
+            "exactly one kill, for this session: ${transport.execCommands}",
+            listOf(RemoteCommands.tmuxKillCommand("work")),
+            transport.execCommands.filter { it.contains("kill-session") },
+        )
+        assertTrue(repository.getPersistentSessions().none { it.tmuxName == "work" })
     }
 
     private suspend fun awaitTrue(condition: suspend () -> Boolean) = withTimeout(10_000) {
@@ -464,6 +502,10 @@ class TmuxRenameRobolectricTest {
                     killStarted.complete(Unit)
                     killGate?.let { withContext(NonCancellable) { it.await() } }
                     sessionsOnHost.remove("main")
+                    ""
+                }
+                knownNames.any { command == RemoteCommands.tmuxKillCommand(it) } -> {
+                    sessionsOnHost.removeAll { command == RemoteCommands.tmuxKillCommand(it) }
                     ""
                 }
                 command.contains("new-session -d -s work") &&
