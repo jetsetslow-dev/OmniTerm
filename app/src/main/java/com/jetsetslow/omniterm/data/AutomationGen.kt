@@ -63,6 +63,13 @@ internal fun quoted(value: String): String = buildString {
 }
 
 /**
+ * [quoted] under YAML's `!unsafe` tag. Ansible templates inventory host vars when it uses
+ * them, so a password holding Jinja syntax (`{{…}}`, `{%…%}`, `{#…#}`) would otherwise be
+ * evaluated or fail with a template error; `!unsafe` keeps the value literal (U4-8).
+ */
+internal fun unsafeQuoted(value: String): String = "!unsafe " + quoted(value)
+
+/**
  * The escape at [index] in quoted [inner] content (no surrounding quotes): its decoded
  * text and how many chars it spans, or null when no escape starts there. An unrecognized
  * selector decodes to itself, as [unquoted] has always kept it.
@@ -338,13 +345,13 @@ fun buildInventory(group: String, hosts: List<InventoryHost>): InventoryFiles {
         entries.append("        ").append(quoted(alias)).append(":\n")
         if (host.local) {
             entries.append("          ansible_connection: local\n")
-            host.becomePassword?.let { entries.append("          ansible_become_password: ").append(quoted(it)).append('\n') }
+            host.becomePassword?.let { entries.append("          ansible_become_password: ").append(unsafeQuoted(it)).append('\n') }
             continue
         }
         entries.append("          ansible_host: ").append(quoted(host.address)).append('\n')
         if (host.port != 22) entries.append("          ansible_port: ").append(host.port).append('\n')
         entries.append("          ansible_user: ").append(quoted(host.user)).append('\n')
-        host.password?.let { entries.append("          ansible_password: ").append(quoted(it)).append('\n') }
+        host.password?.let { entries.append("          ansible_password: ").append(unsafeQuoted(it)).append('\n') }
         host.keyPem?.let { pem ->
             val keyPath = "keys/$alias.pem"
             files[keyPath] = pem
@@ -360,7 +367,7 @@ fun buildInventory(group: String, hosts: List<InventoryHost>): InventoryFiles {
             if (host.keyPem != null) append(" -o IdentitiesOnly=yes")
         }
         entries.append("          ansible_ssh_common_args: ").append(quoted(commonArgs)).append('\n')
-        host.becomePassword?.let { entries.append("          ansible_become_password: ").append(quoted(it)).append('\n') }
+        host.becomePassword?.let { entries.append("          ansible_become_password: ").append(unsafeQuoted(it)).append('\n') }
     }
     // Ansible forbids a group named "all" under all.children ("can't add group to itself"),
     // so the blank/all case puts hosts directly under all.hosts (the entry indent then

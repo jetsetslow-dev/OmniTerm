@@ -67,14 +67,28 @@ class AutomationGenTest {
         assertTrue(files.inventoryYaml.contains("\"Web_1\":"))
         assertTrue(files.inventoryYaml.contains("\"Web-1\":"))
         assertTrue(files.inventoryYaml.contains("\"Web_1_2\":"))
-        assertTrue(files.inventoryYaml.contains("ansible_password: \"s3cret\""))
-        assertTrue(files.inventoryYaml.contains("ansible_become_password: \"sudo1\""))
+        assertTrue(files.inventoryYaml.contains("ansible_password: !unsafe \"s3cret\""))
+        assertTrue(files.inventoryYaml.contains("ansible_become_password: !unsafe \"sudo1\""))
         assertTrue(files.inventoryYaml.contains("ansible_port: 2222"))
         assertFalse(files.inventoryYaml.contains("ansible_port: 22\n"))
         assertEquals("KEYDATA", files.files["keys/Web-1.pem"])
         // OpenSSH looks for "<key>-cert.pub" (suffix applies to the whole path).
         assertEquals("CERTDATA", files.files["keys/Web-1.pem-cert.pub"])
         assertTrue(files.inventoryYaml.contains("keys/Web-1.pem"))
+    }
+
+    @Test
+    fun inventorySecretsAreUnsafeQuotedAgainstJinjaTemplating() {
+        // U4-8: Ansible templates inventory values when it uses them, so a password holding
+        // Jinja syntax must be tagged !unsafe to stay a literal instead of breaking the run.
+        val files = buildInventory(
+            "",
+            listOf(
+                InventoryHost("Templ", "10.0.0.7", 22, "admin", password = "a{{b", becomePassword = "x{%y"),
+            ),
+        )
+        assertTrue(files.inventoryYaml, files.inventoryYaml.contains("ansible_password: !unsafe \"a{{b\""))
+        assertTrue(files.inventoryYaml, files.inventoryYaml.contains("ansible_become_password: !unsafe \"x{%y\""))
     }
 
     @Test
@@ -112,7 +126,7 @@ class AutomationGenTest {
         assertTrue(files.inventoryYaml.contains("ansible_connection: local"))
         assertFalse(files.inventoryYaml.contains("must-not-leak"))
         assertFalse(files.inventoryYaml.contains("2205"))
-        assertTrue(files.inventoryYaml.contains("ansible_password: \"target-pw\""))
+        assertTrue(files.inventoryYaml.contains("ansible_password: !unsafe \"target-pw\""))
         assertTrue(files.files.isEmpty())
     }
 

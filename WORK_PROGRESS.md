@@ -3024,6 +3024,8 @@ red test first. Validation per finding: targeted JVM/Robolectric classes via `oc
   deploys enable no profile by default; only existing-container verbs carry the declared
   profiles. Test `updateAndUpDoNotEnableEveryDeclaredProfile` red-then-green; ContainerHostScope
   32/32, ComposeCommand 30/30, ComposeStackUpdateStreaming 8/8 (OpenSource).
+- U4-8 FIXED: inventory passwords are written with YAML `!unsafe`, so Jinja syntax in a
+  password stays literal instead of breaking the run. Test red-then-green; AutomationGen 17/17.
 - U4-7 FIXED: Ansible targets reached through a jump host, proxy or tunnel are refused up
   front with a per-host reason and left out of the inventory (the control host cannot dial
   that route), instead of being dialled directly from the control host. Tests red-then-green
