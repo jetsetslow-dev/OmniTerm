@@ -15311,6 +15311,9 @@ class AppViewModel @JvmOverloads constructor(
         val modes = mouseModesFor(s) ?: return false
         if (mouseGestureRoute(modes.normalTracking, modes.buttonEventTracking, modes.anyEventTracking, motion = true, pressed = pressed) != MouseGestureRoute.MOTION) return false
         synchronized(s) {
+            // Rechecked under the lock: an adoption reset since the UI read must not
+            // let a drag motion reach the new channel without a press.
+            if (pressed && !s.mouseButtonDown) return false
             val effectiveButton = when {
                 pressed && s.mouseButtonDown -> s.mouseHeldButton
                 pressed -> button
