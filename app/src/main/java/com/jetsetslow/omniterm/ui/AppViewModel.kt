@@ -25090,6 +25090,11 @@ class AppViewModel @JvmOverloads constructor(
             if (arrived != null && arrived != push.size) {
                 throw java.io.IOException(app.getString(R.string.fleet_push_short, formatBytes(arrived), formatBytes(push.size)))
             }
+            // The upload can take minutes: a host deleted meanwhile is not written to or
+            // installed on, and the staged file goes with the failure.
+            if (repository.getServerById(srv.id) == null) {
+                throw java.io.IOException(app.getString(R.string.unattended_host_deleted_mid_run))
+            }
             if (sudo) {
                 val out = executeSshCommand(
                     srv,
