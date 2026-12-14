@@ -4999,6 +4999,8 @@ class AppViewModel @JvmOverloads constructor(
         if (stopped) {
             activeProbes.values.forEach { it.cancel() }
             activeProbes.clear()
+            // Nothing new will arrive to flush the coalesced buffer while stopped.
+            safeScope.launch(Dispatchers.IO) { flushPendingMetricInserts() }
         }
     }
 
@@ -5018,25 +5020,32 @@ class AppViewModel @JvmOverloads constructor(
      * Telemetry writes coalesce here instead of one transaction per host per cycle: samples
      * accumulate and flush in one batchInsert at 32 rows, or when the oldest pending sample
      * is older than [telemetryIntervalMs] (checked on each new sample, so a quiet fleet still
-     * persists within one interval). History is append-only chart data; alert evaluation runs
-     * on the in-memory metrics and never waits for this flush. The history-changed revision
-     * bumps at flush time, when rows actually land.
+     * persists within one interval). Stopping probing and clearing the ViewModel flush what
+     * is pending, so the last interval survives either. History is append-only chart data;
+     * alert evaluation runs on the in-memory metrics and never waits for this flush. The
+     * history-changed revision bumps at flush time, when rows actually land.
      */
     private val pendingMetricInserts = mutableListOf<MetricHistoryEntity>()
 
     private suspend fun bufferMetricInsert(entity: MetricHistoryEntity) {
-        val batch = synchronized(pendingMetricInserts) {
+        val flush = synchronized(pendingMetricInserts) {
             pendingMetricInserts += entity
-            val bySize = pendingMetricInserts.size >= 32
-            val byAge = entity.timestamp - pendingMetricInserts.first().timestamp >= telemetryIntervalMs
-            if (bySize || byAge) {
-                pendingMetricInserts.toList().also { pendingMetricInserts.clear() }
-            } else {
-                null
-            }
-        } ?: return
+            pendingMetricInserts.size >= 32 ||
+                entity.timestamp - pendingMetricInserts.first().timestamp >= telemetryIntervalMs
+        }
+        if (flush) flushPendingMetricInserts()
+    }
+
+    /** Stores every buffered sample now; the revision bumps on Main, where readers reload. */
+    private suspend fun flushPendingMetricInserts() {
+        val batch = synchronized(pendingMetricInserts) {
+            pendingMetricInserts.toList().also { pendingMetricInserts.clear() }
+        }
+        if (batch.isEmpty()) return
         repository.insertMetrics(batch)
-        batch.map { it.serverId }.distinct().forEach { noteMetricHistoryChanged(it) }
+        withContext(Dispatchers.Main) {
+            batch.map { it.serverId }.distinct().forEach { noteMetricHistoryChanged(it) }
+        }
     }
 
     /** Telemetry refresh cadence (user-customisable), and the wall-clock start of the most recent
@@ -5300,6 +5309,8 @@ class AppViewModel @JvmOverloads constructor(
         super.onCleared()
         runCatching { getApplication<Application>().unregisterActivityLifecycleCallbacks(telemetryLifecycleCallbacks) }
         runCatching { getApplication<Application>().unregisterReceiver(batteryReceiver) }
+        // The process-owned scope outlives this ViewModel's, which is already cancelled here.
+        TerminalSessionManager.scope.launch(Dispatchers.IO) { flushPendingMetricInserts() }
         stopPing()
         stopTraceroute()
         // Release pooled SSH sessions held by the transport when the ViewModel goes away.
@@ -9294,6 +9305,7 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Drops every per-host cache keyed by [serverId]. See the call in [deleteServer]. */
     private fun forgetTelemetryFor(serverId: Int) {
+        synchronized(pendingMetricInserts) { pendingMetricInserts.removeAll { it.serverId == serverId } }
         hostMetricsById.remove(serverId)
         lastSeenAt.remove(serverId)
         cpuSparklineCache.remove(serverId)

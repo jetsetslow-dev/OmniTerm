@@ -105,6 +105,65 @@ class TelemetryReliabilityRobolectricTest {
         }
     }
 
+    @Test
+    fun stoppingProbingFlushesBufferedSamplesAndBumpsTheirRevision() = checkTelemetry(
+        initialReply = validMetrics,
+        telemetryIntervalSeconds = 5,
+    ) { model, repo, id, _ ->
+        try {
+            withTimeout(10_000) { while (model.hostMetricsById[id] == null) delay(20) }
+            assertTrue("coalesced: the sample is buffered, not yet stored", repo.getMetricsForServer(id).isEmpty())
+            val revisionBefore = model.metricHistoryRevision(id)
+
+            model.setTelemetryProbingStopped(true)
+
+            withTimeout(10_000) { while (repo.getMetricsForServer(id).isEmpty()) delay(20) }
+            assertTrue(
+                "the flush bumps the history revision",
+                model.metricHistoryRevision(id) > revisionBefore,
+            )
+        } finally {
+            model.setTelemetryProbingStopped(true)
+            repo.deleteServerAndDependents(id)
+        }
+    }
+
+    @Test
+    fun aDeletedHostsBufferedSampleNeverLandsAsAnOrphan() = checkTelemetry(
+        initialReply = validMetrics,
+        telemetryIntervalSeconds = 5,
+    ) { model, repo, id, _ ->
+        var otherId: Int? = null
+        try {
+            withTimeout(10_000) { while (model.hostMetricsById[id] == null) delay(20) }
+            val server = checkNotNull(repo.getServerById(id))
+            withContext(Dispatchers.Main) { model.deleteServer(server) }
+            withTimeout(10_000) { while (repo.getServerById(id) != null) delay(20) }
+
+            otherId = repo.insertServer(
+                ServerEntity(
+                    name = "Flush trigger", host = "flush-trigger.invalid", username = "fixture",
+                    proxyType = "http", proxyHost = "fixture-proxy.invalid", proxyPort = 8080,
+                ),
+            ).toInt()
+            val triggerId = otherId
+            // Past one interval from the deleted host's buffered sample, so the next sample
+            // flushes the whole pending batch, whatever is still in it.
+            delay(6_000)
+            withContext(Dispatchers.Main) { model.refreshServer(triggerId) }
+            withTimeout(10_000) { while (repo.getMetricsForServer(triggerId).isEmpty()) delay(20) }
+            delay(500)
+            assertTrue(
+                "no metric rows remain for the deleted host",
+                repo.getMetricsForServer(id).isEmpty(),
+            )
+        } finally {
+            model.setTelemetryProbingStopped(true)
+            repo.deleteServerAndDependents(id)
+            otherId?.let { repo.deleteServerAndDependents(it) }
+        }
+    }
+
     private fun checkTelemetry(
         initialReply: String,
         telemetryIntervalSeconds: Int? = null,
