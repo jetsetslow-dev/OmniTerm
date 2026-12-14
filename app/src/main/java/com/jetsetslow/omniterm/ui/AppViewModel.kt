@@ -7175,13 +7175,15 @@ class AppViewModel @JvmOverloads constructor(
         val rules = repository.getAllRules().filter { it.enabled && DeviceChecks.isDeviceCheck(it.metricName) && AlertSubjects.isDevice(it.serverId) }
         if (rules.isEmpty()) return
         val interval = deviceCheckIntervalMs()
-        coroutineScope {
-            for ((subject, subjectRules) in rules.groupBy { it.serverId }) {
-                val now = System.currentTimeMillis()
-                if (now < (deviceChecksDueAt[subject] ?: 0L)) continue
-                deviceChecksDueAt[subject] = now + interval
-                launch { checkDevice(subject, subjectRules, interval) }
-            }
+        val due = rules.groupBy { it.serverId }.mapNotNull { (subject, subjectRules) ->
+            val now = System.currentTimeMillis()
+            if (now < (deviceChecksDueAt[subject] ?: 0L)) return@mapNotNull null
+            deviceChecksDueAt[subject] = now + interval
+            subject to subjectRules
+        }
+        // Each device poll may wait a minute of its own: read a few at once, not all.
+        runLimited(due, DeviceChecks.PARALLEL_READS) { (subject, subjectRules) ->
+            checkDevice(subject, subjectRules, interval)
         }
     }
 
@@ -30395,4 +30397,15 @@ internal fun stoppedSleepMs(nextDue: Long?, now: Long, interval: Long): Long {
     if (nextDue == null) return capped
     val remaining = nextDue - now
     return if (remaining <= 0L) capped else remaining.coerceAtMost(capped)
+}
+
+/**
+ * Runs [block] for every item, at most [parallel] at a time: one round over many devices must
+ * not open every poll at once, since each may wait its own minute.
+ */
+internal suspend fun <T> runLimited(items: List<T>, parallel: Int, block: suspend (T) -> Unit) {
+    coroutineScope {
+        val limit = Semaphore(parallel)
+        items.forEach { item -> launch { limit.withPermit { block(item) } } }
+    }
 }
