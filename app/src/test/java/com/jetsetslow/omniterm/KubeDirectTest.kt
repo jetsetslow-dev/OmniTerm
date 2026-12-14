@@ -146,7 +146,7 @@ class KubeDirectTest {
         val contexts = KubeConfigFile.parse(yaml)
         val real = contexts.single { it.name == "real" }
         assertThat(real.server).isEqualTo("https://10.0.0.1:6443")
-        assertThat(real.token).isEqualTo("line-token\n")
+        assertThat(real.token).isEqualTo("line-token")
         assertThat(real.unsupported).isNull()
         // A flow map other than {} is not read; that context just has no cluster.
         assertThat(contexts.single { it.name == "home" }.unsupported).isNotNull()
