@@ -224,13 +224,19 @@ class ShareIntegrityRobolectricTest {
     }
 
     /**
-     * U2-1's safe side: a WebDAV-to-WebDAV copy keeps the encoded segment (`..%2Fevil` is one
-     * flat entry inside the destination folder), so the escaping decoded name is NOT skipped.
+     * U2-1: a hostile WebDAV listing's dot segments (`%2E%2E`, `.%2e`, `..%2Fevil`) decode to
+     * names that escape the folder, and OkHttp's addEncodedPathSegment turns `%2E%2E` back into
+     * `..` on the wire — they are skipped even when the destination carries encoded segments.
      */
     @Test
-    fun folderCopyKeepsAnEncodedEscapingNameWhenTheDestinationUsesEncodedSegments() = withModel { model, _, _ ->
+    fun folderCopySkipsEncodedDotNamesEvenToAnEncodedDestination() = withModel { model, _, _ ->
         val src = FakeFsClient(
-            files = mutableMapOf("/src/..%2Fevil" to "evil".toByteArray()),
+            files = mutableMapOf(
+                "/src/%2E%2E" to "dotdot".toByteArray(),
+                "/src/.%2e" to "dotdot2".toByteArray(),
+                "/src/..%2Fevil" to "evil".toByteArray(),
+                "/src/ok.txt" to "ok".toByteArray(),
+            ),
             dirs = mutableSetOf("/", "/src"),
         )
         src.webDavEncodedListings = true
@@ -244,8 +250,8 @@ class ShareIntegrityRobolectricTest {
             onSkippedLink = { skipped += it },
         )
         assertEquals(1, copied)
-        assertEquals(setOf("/dest/..%2Fevil"), dest.files.keys)
-        assertTrue("nothing skipped: $skipped", skipped.isEmpty())
+        assertEquals(setOf("/dest/ok.txt"), dest.files.keys)
+        assertEquals(setOf("/src/%2E%2E", "/src/.%2e", "/src/..%2Fevil"), skipped.toSet())
     }
 
     /** U2-5: the unknown-size source re-state must find a WebDAV-shaped (encoded-name) entry. */

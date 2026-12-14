@@ -20854,9 +20854,7 @@ class AppViewModel @JvmOverloads constructor(
                     // than joined into a path outside the tree on either side.
                     val srcPath = remoteRefSourcePath(ref)
                     val destPath = remoteRefDestPath(ref, destDir, destClient.pathSegmentsAreEncoded)
-                    if (decodedEntryNameEscapesFolder(ref.name) &&
-                        (ref.encodedName == null || !destClient.pathSegmentsAreEncoded)
-                    ) {
+                    if (decodedEntryNameEscapesFolder(ref.name)) {
                         if (firstErr == null) {
                             firstErr = "${ref.name}: name escapes its folder — skipped, nothing was pasted"
                         }
@@ -21419,9 +21417,7 @@ class AppViewModel @JvmOverloads constructor(
             val childSrc = joinPath(srcPath, entry.encodedName ?: entry.name)
             // A decoded name that escapes this folder must not be joined into a destination
             // path; skip and report it like the top-level paste (U2-1).
-            if (decodedEntryNameEscapesFolder(entry.name) &&
-                (entry.encodedName == null || !dest.pathSegmentsAreEncoded)
-            ) {
+            if (decodedEntryNameEscapesFolder(entry.name)) {
                 if (onSkippedLink == null) {
                     throw java.io.IOException(
                         "Entry \"${entry.name}\" escapes its folder — folder copy aborted so nothing is written outside the destination.",
