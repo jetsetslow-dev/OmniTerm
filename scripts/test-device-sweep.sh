@@ -64,6 +64,9 @@ case "$2" in
       echo "Tests run: 1,  Failures: 1"; exit 1; fi ;;
   E2eVpnTunnelTest) echo "java.lang.AssertionError: expected the badge"; echo "Tests run: 2,  Failures: 1"
     echo "== $2: Tests run: 2,  Failures: 1 (0 skipped by their opt-in)"; exit 1 ;;
+  E2eAutoRefreshTest)  # U7-5: not a setup failure any more; would pass on a rerun
+    if [[ "$seen" == 1 ]]; then echo "SSH Error: connection is closed by foreign host"
+      echo "Tests run: 1,  Failures: 1"; exit 1; fi ;;
 esac
 echo "OK (2 tests)"
 echo "== $2: OK (2 tests) (1 skipped by their opt-in)"
@@ -265,6 +268,15 @@ rm -rf "$TREE/scripts/test-hosts/.nebula" "$TREE/scripts/test-hosts/.env"
 ANDROID_SERIAL=emulator-5582 sweep --area tunnels --list | grep -q '^access' || fail "--list"
 rc=0; (unset ANDROID_SERIAL; sweep --prepare >/dev/null 2>&1) || rc=$?
 [[ $rc -eq 2 ]] || fail "--prepare without ANDROID_SERIAL"
+
+# U7-5: a suite failing with JSch's generic "connection is closed by foreign host"
+# stands -- it is not rerun (its PerSourcePenalties cause is fixed in the fixtures,
+# and the string is also what a real app regression reports).
+: >"$LOG"
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite auto-refresh --no-build 2>&1)" || rc=$?
+[[ $rc -eq 1 ]] || fail "a foreign-host failure must stand, not rerun (exit $rc): $out"
+[[ "$(grep -c '^suite E2eAutoRefreshTest' "$LOG")" == 1 ]] || fail "a foreign-host failure was rerun: $(grep '^suite ' "$LOG")"
+grep -q '| auto-refresh | .* | failed (log: ' <<<"$out" || fail "the foreign-host row: $out"
 
 # The E2E harness must report a leaked host, not delete it (U7-4): E2eLabHosts.add
 # used to silently remove any other-named host at the same login (which could be the

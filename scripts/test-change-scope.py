@@ -81,6 +81,11 @@ expect(order, ["host-sort", "app-surfaces", "vpn", "access", "crash-smoke"], "ru
 # The tab-separated line keeps every field, "-" for an empty one.
 expect(scope.suite_line("host-sort", CONFIG).split("\t")[2:5], ["0", "-", ",".join(CONFIG["suite"]["host-sort"]["fixtures"])],
        "suite line")
+# U7-5: JSch's generic "connection is closed by foreign host" is not a setup failure:
+# its fixture cause (PerSourcePenalties on runtime-host) is fixed, and the string is
+# also the app's own error text for real regressions the rerun would mask.
+expect("connection is closed by foreign host" in CONFIG["setup_failures"], False,
+       "the foreign-host setup failure pattern")
 
 catalog = '''[versions]
 agp = "9.5.3"
