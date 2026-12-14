@@ -25,20 +25,22 @@ class TmuxControlIntegrationTest {
     @Test
     fun everyGeneratedCommandIsAcceptedByRealTmuxControlMode() {
         val tmux = requireTmuxOrSkipLocalRun()
-        val unique = "${ProcessHandle.current().pid()}-${System.nanoTime()}"
-        val socket = "omniterm-junit-$unique"
+        // Its own socket in a folder deleted afterwards: never the user's tmux server, and no
+        // socket left behind in the shared tmux folder (-L names one there).
+        val socketDir = Files.createTempDirectory("omniterm-tmux-control")
+        val socket = socketDir.resolve("sock").toString()
         val session = "omniterm-junit"
 
         try {
             assertCommandSucceeded(
                 runCommand(
-                    tmux, "-L", socket, "-f", "/dev/null", "new-session", "-d",
+                    tmux, "-S", socket, "-f", "/dev/null", "new-session", "-d",
                     "-x", "80", "-y", "24", "-s", session, "/bin/sh",
                 ),
                 "start isolated tmux server",
             )
             val paneResult = runCommand(
-                tmux, "-L", socket, "display-message", "-p", "-t", session, "#{pane_id}",
+                tmux, "-S", socket, "display-message", "-p", "-t", session, "#{pane_id}",
             )
             assertCommandSucceeded(paneResult, "resolve tmux pane")
             val pane = paneResult.output.trim()
@@ -59,7 +61,7 @@ class TmuxControlIntegrationTest {
             }
 
             val control = isolatedTmuxProcessBuilder(
-                tmux, "-L", socket, "-C", "attach-session", "-t", session,
+                tmux, "-S", socket, "-C", "attach-session", "-t", session,
             ).start()
             awaitControlClient(tmux, socket, control)
             control.outputStream.bufferedWriter().use { writer ->
@@ -91,7 +93,8 @@ class TmuxControlIntegrationTest {
             assertTrue(events.any { it is TmuxControlEvent.Exit })
             assertFalse(transcript.decodeToString().contains("parse error", ignoreCase = true))
         } finally {
-            runCatching { runCommand(tmux, "-L", socket, "kill-server") }
+            runCatching { runCommand(tmux, "-S", socket, "kill-server") }
+            socketDir.toFile().deleteRecursively()
         }
     }
 
@@ -135,7 +138,7 @@ class TmuxControlIntegrationTest {
             if (!control.isAlive) {
                 fail("tmux control client exited before attach:\n${control.inputStream.readBytes().decodeToString()}")
             }
-            val probe = runCommand(tmux, "-L", socket, "list-clients", "-F", "#{client_name}")
+            val probe = runCommand(tmux, "-S", socket, "list-clients", "-F", "#{client_name}")
             lastProbe = probe.output
             if (probe.exitCode == 0 && probe.output.isNotBlank()) return
             Thread.sleep(CONTROL_READY_POLL_MILLIS)

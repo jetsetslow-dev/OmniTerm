@@ -204,8 +204,9 @@ class RemoteCommandShellSyntaxTest {
     }
 
     /**
-     * Both set-buffer forms executed against a throwaway tmux server (`TMUX_TMPDIR`): the stdin
-     * form the ViewModel uses, and the base64 fallback. Skipped where tmux is not installed.
+     * Both set-buffer forms executed against a throwaway tmux server on a socket in a temporary
+     * folder: the stdin form the ViewModel uses, and the base64 fallback. Skipped where tmux is
+     * not installed. Every tmux call, the closing kill-server included, goes to that socket only.
      */
     @Test
     fun tmuxSetBufferFormsLoadTheBuffer() {
@@ -213,10 +214,10 @@ class RemoteCommandShellSyntaxTest {
         val tmux = TestShell.find("tmux") ?: return assumeTrue("tmux is required", false)
         assumeTrue(tmux.canExecute())
         val dir = Files.createTempDirectory("omniterm-tmux").toFile()
-        val env = mapOf("TMUX_TMPDIR" to dir.absolutePath)
+        val socket = File(dir, "sock")
         try {
             fun run(script: String, stdin: String = ""): TestShell.Result =
-                TestShell.run(script, stdin = stdin, env = env, shell = sh)
+                TestShell.run(script, stdin = stdin, shell = sh, tmuxSocket = socket)
 
             assertEquals(0, run("tmux new-session -d -s clipprobe").exit)
             val text = "héllo tmux\nsecond line"
@@ -235,7 +236,7 @@ class RemoteCommandShellSyntaxTest {
             assertTrue(screen, screen.contains("via base64"))
             assertFalse(run("tmux capture-pane -p -t clipprobe:").output.contains("héllo"))
         } finally {
-            runCatching { TestShell.run("tmux kill-server", env = env, shell = sh) }
+            runCatching { TestShell.run("tmux kill-server", shell = sh, tmuxSocket = socket) }
             dir.deleteRecursively()
         }
     }

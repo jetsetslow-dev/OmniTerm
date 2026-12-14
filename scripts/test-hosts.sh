@@ -28,7 +28,7 @@
 #   ./scripts/test-hosts.sh suite <Suite>[#test] [name | name=value | name=@VARIABLE ...]
 #                                    # run one device suite against these fixtures (see below)
 #
-# `suite` runs com.jetsetslow.omniterm.<Suite> on $ANDROID_SERIAL, or the one device attached,
+# `suite` runs com.jetsetslow.omniterm.<Suite> on $ANDROID_SERIAL (it never picks a device),
 # after reversing the fixture ports to it. Each argument becomes one instrumentation argument: a
 # bare name is filled in from these fixtures (host, port, user, pass, network_host,
 # omniterm_e2e_sftp_home, backup_pass, snmp_community, snmp_pass, wg_client_key, wg_server_pub,
@@ -729,12 +729,9 @@ EOF
     [ $# -ge 2 ] || { echo "usage: $0 suite <Suite>[#test] [name | name=value | name=@VARIABLE ...]" >&2; exit 2; }
     target="$2"
     shift 2
+    # Never pick a device: the only one attached can be another tool's emulator.
     serial="${ANDROID_SERIAL:-}"
-    if [ -z "$serial" ]; then
-      mapfile -t devices < <(adb devices | awk 'NR > 1 && $2 == "device" { print $1 }')
-      [ "${#devices[@]}" -eq 1 ] || { echo "set ANDROID_SERIAL (found ${#devices[@]} devices)" >&2; exit 1; }
-      serial="${devices[0]}"
-    fi
+    [ -n "$serial" ] || { echo "set ANDROID_SERIAL to the device the suite may use; it never picks one" >&2; exit 1; }
     line="am instrument -w -r"
     masked=()
     copied=()
