@@ -33,6 +33,7 @@ case "$*" in
   *"getprop ro.build.version.sdk") echo 35 ;;
   *"getprop ro.product.cpu.abi") echo x86_64 ;;
   *"getprop sys.boot_completed") echo 1 ;;
+  *"dumpsys fingerprint") [[ ${BIOMETRIC_ENROLLED:-} == 1 ]] && echo "Enrolled templates: 1 (fid: 1)" ;;
 esac
 EOF
 cat >"$TREE/scripts/test-hosts.sh" <<'EOF'
@@ -278,6 +279,27 @@ rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite auto-refresh --no-build 
 [[ "$(grep -c '^suite E2eAutoRefreshTest' "$LOG")" == 1 ]] || fail "a foreign-host failure was rerun: $(grep '^suite ' "$LOG")"
 grep -q '| auto-refresh | .* | failed (log: ' <<<"$out" || fail "the foreign-host row: $out"
 
+# U7-6: enrolment is probed outside the app. Without an enrolled biometric the visual
+# leg skips and the suite is "not run: no enrolled biometric", never passed; with one,
+# the sweep passes omniterm_e2e_biometric_enrolled=yes so the leg must run (and fails
+# in the app if canAuthenticate disagrees).
+: >"$LOG"
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite biometric-prompt-visual --no-build 2>&1)" || rc=$?
+[[ $rc -eq 2 ]] || fail "the biometric suite without enrolment must leave the sweep incomplete (exit $rc): $out"
+grep -q '| biometric-prompt-visual | .* | not run: no enrolled biometric' <<<"$out" ||
+  fail "the no-enrolled-biometric row: $out"
+grep -q '^suite E2eBiometricPromptVisualTest ' "$LOG" || fail "the biometric suite did not run at all"
+grep -q '^suite E2eBiometricPromptVisualTest .*omniterm_e2e_biometric_enrolled=yes' "$LOG" &&
+  fail "the enrolled argument was passed without enrolment"
+: >"$LOG"
+export BIOMETRIC_ENROLLED=1
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite biometric-prompt-visual --no-build 2>&1)" || rc=$?
+unset BIOMETRIC_ENROLLED
+[[ $rc -eq 0 ]] || fail "an enrolled biometric suite failed the sweep (exit $rc): $out"
+grep -q '^suite E2eBiometricPromptVisualTest .*omniterm_e2e_biometric_enrolled=yes' "$LOG" ||
+  fail "the enrolled argument was not passed when the probe found enrolment: $(grep '^suite ' "$LOG")"
+grep -q '| biometric-prompt-visual | .* | passed |' <<<"$out" || fail "the enrolled biometric row: $out"
+
 # The E2E harness must report a leaked host, not delete it (U7-4): E2eLabHosts.add
 # used to silently remove any other-named host at the same login (which could be the
 # lab host), and the Ansible/Terraform suites added their control host before their
@@ -296,5 +318,13 @@ for name in ("E2eAnsiblePlaybookTest.kt", "E2eTerraformRunTest.kt"):
     text = (root / f"app/src/androidTest/java/com/jetsetslow/omniterm/{name}").read_text()
     if not (0 <= text.find("try {") < text.find("E2eLabHosts.add(")):
         fail(f"{name}: the control host is added outside the try/finally (U7-4)")
+bio = (root / "app/src/androidTest/java/com/jetsetslow/omniterm/E2eBiometricPromptVisualTest.kt").read_text()
+if "omniterm_e2e_biometric_enrolled" not in bio:
+    fail("the biometric visual leg does not take its enrolment from outside the app (U7-6)")
+leg = bio.split("showsBrandedSystemPromptLongEnoughForVisualInspection", 1)[1]
+auth = leg.find("BiometricCryptoGate.canAuthenticate")
+prefix = leg[:auth] if auth >= 0 else ""
+if auth < 0 or prefix.rfind("assertTrue") < prefix.rfind("assumeTrue"):
+    fail("the biometric visual leg is still gated by assumeTrue on canAuthenticate (U7-6)")
 PY
 echo "test-device-sweep: device sweep checks passed"

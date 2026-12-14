@@ -116,11 +116,20 @@ class E2eBiometricPromptVisualTest {
     @Test
     fun showsBrandedSystemPromptLongEnoughForVisualInspection() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("omniterm_e2e_biometric_visual") == "yes")
-        // The API 35 emulator's virtual fingerprint sensor does not enrol, so this leg cannot run
-        // there: skip it (counted as skipped, never a pass) instead of failing the suite. On a
-        // device with an enrolled strong biometric the prompt below still runs in full.
+        // Enrolment is decided outside the code under test (U7-6): device-sweep.sh probes
+        // the device (`dumpsys fingerprint`) and passes omniterm_e2e_biometric_enrolled=yes
+        // only when a template is enrolled. Without it this leg skips and the sweep reports
+        // the suite not run -- never passed. With it, canAuthenticate is asserted, so a
+        // regression in the gate fails here instead of skipping.
+        val enrolled = InstrumentationRegistry.getArguments()
+            .getString("omniterm_e2e_biometric_enrolled") == "yes"
         assumeTrue(
-            "Opt-in visual fixture requires an enrolled strong biometric",
+            "Opt-in visual fixture requires omniterm_e2e_biometric_enrolled=yes" +
+                " (device-sweep probes enrolment outside the app)",
+            enrolled,
+        )
+        assertTrue(
+            "the sweep reported an enrolled biometric but BiometricCryptoGate.canAuthenticate is false",
             BiometricCryptoGate.canAuthenticate(composeRule.activity),
         )
         val dismissed = CompletableDeferred<Unit>()

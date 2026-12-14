@@ -242,9 +242,21 @@ row() { # name, args, install, executed, skipped, failed, seconds, result
   printf '%s\t%s\n' "$1" "$kind" >>"$WORK/results"
 }
 
+biometric_enrolled() {
+  # Enrolment decided outside the app (U7-6): `dumpsys fingerprint` lists enrolled
+  # templates when the device's sensor holds one. A miss is the safe direction --
+  # the visual leg skips and the suite is reported not run, never passed; a hit
+  # makes the leg assert canAuthenticate, so a gate regression fails instead.
+  dev shell dumpsys fingerprint 2>/dev/null |
+    grep -qiE 'fid:?[[:space:]]*[0-9]+|enrolled[^0-9]{0,24}[1-9]|templates:[[:space:]]*[1-9]'
+}
+
 run_suite() { # name, run, args, install
   local name="$1" run="$2" args="$3" install="$4" out rc start total skipped failures label="" pattern attempt
   local -a argv
+  if [[ "$name" == "biometric-prompt-visual" ]] && biometric_enrolled; then
+    args="$args omniterm_e2e_biometric_enrolled=yes"
+  fi
   read -r -a argv <<<"$args"
   for attempt in 1 2; do
     start=$(date +%s)
@@ -267,7 +279,13 @@ run_suite() { # name, run, args, install
   fi
   skipped="$(sed -nE 's/.*\(([0-9]+) skipped by their opt-in\).*/\1/p' <<<"$out" | tail -1)"
   total="${total:-0}" skipped="${skipped:-0}" failures="${failures:-0}"
-  if [[ $rc -eq 0 ]]; then
+  if [[ $rc -eq 0 && "$name" == "biometric-prompt-visual" && $skipped -gt 0 && "$args" != *"omniterm_e2e_biometric_enrolled=yes"* ]]; then
+    # The visual leg skipped for want of an enrolled biometric (U7-6): the suite
+    # did not exercise the prompt, so it is not run -- never passed.
+    NOT_RUN=$((NOT_RUN + 1))
+    row "$name" "$args" "$install" $((total - skipped)) "$skipped" 0 $(($(date +%s) - start)) \
+      "not run: no enrolled biometric (visual leg skipped)"
+  elif [[ $rc -eq 0 ]]; then
     row "$name" "$args" "$install" $((total - skipped)) "$skipped" 0 $(($(date +%s) - start)) "passed$label"
   else
     [[ "$failures" -gt 0 ]] || failures=1
