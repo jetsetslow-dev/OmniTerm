@@ -97,6 +97,32 @@ class KubeCopyK3sConfigRobolectricTest {
     }
 
     @Test
+    fun aRefusedClusterConnectionIsReportedAsTheCommandsOwnFailure() {
+        val transport = QuietHosts()
+        transport.execHook = { command ->
+            if (".config.omniterm-tmp" in command) {
+                "SSH Error: command failed (1): The connection to the server 127.0.0.1:6443 was refused\n"
+            } else {
+                null
+            }
+        }
+        runModelTest(transport) { model, serverId, main ->
+            withContext(main) {
+                model.kubeCopyK3sConfig(serverId)
+                model.confirmPendingSudoAction()
+            }
+            waitWhileOnMain(main, 10_000) { !model.actionStreamOutput.contains("127.0.0.1:6443") }
+
+            withContext(main) {
+                assertEquals("Copy k3s config", model.actionStreamTitle)
+                assertTrue(model.actionStreamOutput, model.actionStreamOutput.contains("127.0.0.1:6443"))
+                assertFalse(model.actionStreamOutput, model.actionStreamOutput.contains("isn't accepting SSH"))
+                assertFalse(model.actionStreamOutput.contains("Copied k3s's config"))
+            }
+        }
+    }
+
+    @Test
     fun anUnrecognisedFailureIsReportedAsFailureNotCopied() {
         val transport = QuietHosts()
         transport.execHook = { command ->

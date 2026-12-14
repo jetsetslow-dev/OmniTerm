@@ -17481,10 +17481,8 @@ class AppViewModel @JvmOverloads constructor(
                     "a password is required" in lower -> "sudo needs a password on this host. Save one for it in the host editor, or run the command in a terminal."
                     "not in the sudoers" in lower -> "This user is not allowed to use sudo on this host."
                     "incorrect password" in lower -> "sudo refused the saved password for this host."
-                    exit != 0 -> when {
-                        out.startsWith("SSH Error") -> cleanSshError(out)
-                        else -> sshCommandOutput(out).trim().ifBlank { "Copying k3s's config failed." }
-                    }
+                    exit == null -> cleanSshError(out)
+                    exit != 0 -> sshCommandOutput(out).trim().ifBlank { "Copying k3s's config failed." }
                     else -> null
                 }
                 if (failure != null) {
