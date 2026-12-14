@@ -3024,6 +3024,10 @@ red test first. Validation per finding: targeted JVM/Robolectric classes via `oc
   deploys enable no profile by default; only existing-container verbs carry the declared
   profiles. Test `updateAndUpDoNotEnableEveryDeclaredProfile` red-then-green; ContainerHostScope
   32/32, ComposeCommand 30/30, ComposeStackUpdateStreaming 8/8 (OpenSource).
+- U4-7 FIXED: Ansible targets reached through a jump host, proxy or tunnel are refused up
+  front with a per-host reason and left out of the inventory (the control host cannot dial
+  that route), instead of being dialled directly from the control host. Tests red-then-green
+  (jump + tunnel Robolectric, pure helper); AnsibleInventory 2/2, AutomationGen 16/16.
 - U4-6 FIXED: an identity move deletes the host's persisted stack registry rows (and cached
   profiles), so the old machine's stacks no longer resurface as downed on the new one. Test
   red-then-green; ContainerHostScope 35/35.

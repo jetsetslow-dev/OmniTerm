@@ -16267,36 +16267,58 @@ class AppViewModel @JvmOverloads constructor(
                 if (playbook.targetGroup.isBlank() || playbook.targetGroup == "all") "No saved hosts to target."
                 else "No saved hosts in group '${playbook.targetGroup}'."
             }
-            val inventoryHosts = targets.map { srv ->
-                if (srv.id == control.id) {
-                    // The control host targeting itself runs over a local connection: the address
-                    // saved for it may only be reachable from this phone (tunnels, emulator
-                    // port reversals), and no credentials need to leave the run dir for it.
-                    InventoryHost(
-                        name = srv.name,
-                        address = "",
-                        port = 22,
-                        user = "",
-                        becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
-                        local = true,
-                    )
-                } else {
-                    val creds = HostCredentials.build(repository, srv, posixShell = true)
-                    InventoryHost(
-                        name = srv.name,
-                        address = creds.host,
-                        port = creds.port,
-                        user = creds.username,
-                        password = creds.password,
-                        keyPem = creds.privateKeyPem,
-                        certPem = creds.certificate,
-                        // Sent even when it equals the login password (U4-3): Ansible never
-                        // falls back to ansible_password for become, so omitting it here made
-                        // `become: true` fail on every host whose sudo password is its login
-                        // password — the usual Linux setup. Blank means NOPASSWD/none.
-                        becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
-                    )
+            // A target this phone reaches through a jump host, proxy or tunnel cannot be
+            // dialled by Ansible on the control host (U4-7): refuse it up front with its
+            // reason and leave it out, rather than dialling its saved address directly.
+            // The control host itself is exempt: it runs over a local connection.
+            val refusals = mutableListOf<String>()
+            val inventoryHosts = buildList {
+                for (srv in targets) {
+                    if (srv.id == control.id) {
+                        // The control host targeting itself runs over a local connection: the address
+                        // saved for it may only be reachable from this phone (tunnels, emulator
+                        // port reversals), and no credentials need to leave the run dir for it.
+                        add(
+                            InventoryHost(
+                                name = srv.name,
+                                address = "",
+                                port = 22,
+                                user = "",
+                                becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
+                                local = true,
+                            ),
+                        )
+                    } else {
+                        val creds = HostCredentials.build(repository, srv, posixShell = true)
+                        val refusal = ansibleTargetRefusal(
+                            srv.name, creds.proxyType, tunnelActive = creds.tunnelId != null,
+                        )
+                        if (refusal != null) {
+                            refusals += refusal
+                        } else {
+                            add(
+                                InventoryHost(
+                                    name = srv.name,
+                                    address = creds.host,
+                                    port = creds.port,
+                                    user = creds.username,
+                                    password = creds.password,
+                                    keyPem = creds.privateKeyPem,
+                                    certPem = creds.certificate,
+                                    // Sent even when it equals the login password (U4-3): Ansible never
+                                    // falls back to ansible_password for become, so omitting it here made
+                                    // `become: true` fail on every host whose sudo password is its login
+                                    // password — the usual Linux setup. Blank means NOPASSWD/none.
+                                    becomePassword = srv.sudoPassword.takeIf { it.isNotBlank() },
+                                ),
+                            )
+                        }
+                    }
                 }
+            }
+            refusals.forEach { appendAutomationOutput("$it\n") }
+            check(inventoryHosts.isNotEmpty()) {
+                "No target can be reached from ${control.name}. See the skipped hosts above."
             }
             // Host-key verification from the control host uses only keys this phone has
             // already pinned (never StrictHostKeyChecking=no): sync them as a per-run
@@ -16350,6 +16372,9 @@ class AppViewModel @JvmOverloads constructor(
                     "ansible-playbook -i inventory.yml playbook.yml$checkArgs; echo OMNITERM_RC=\$?"
                 val (output, code) = automationExit(execStreamToAutomation(control, command))
                 replaceAutomationOutput(output)
+                // The refusals above were appended before the stream; re-append them so the
+                // finished output still says which targets were left out and why.
+                refusals.forEach { appendAutomationOutput("$it\n") }
                 if (code != null && code != 0) {
                     appendAutomationOutput("\nRun failed (exit $code on ${control.name}).\n")
                 }

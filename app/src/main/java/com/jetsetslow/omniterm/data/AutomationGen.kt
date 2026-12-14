@@ -283,6 +283,30 @@ data class InventoryHost(
     val local: Boolean = false,
 )
 
+/**
+ * Why a target cannot be reached from the control host and must be left out of the
+ * inventory, or null when it can. Ansible runs on the control host itself, so a route this
+ * phone dials for the target — an SSH jump host, an HTTP/SOCKS5 proxy, or a VPN tunnel —
+ * does not exist there: the control host would dial the saved address directly, reaching
+ * the wrong place or nothing, and pinned-key lookup by that address would be wrong too.
+ * Such targets are refused up front with this reason instead of failing obscurely mid-run.
+ */
+fun ansibleTargetRefusal(name: String, proxyType: String, tunnelActive: Boolean): String? = when {
+    proxyType == "ssh" ->
+        "Skipping $name: it is reached through a jump host. Ansible runs from the control " +
+            "host, which has no such jump, so it is left out of this run."
+    proxyType == "http" || proxyType == "socks5" ->
+        "Skipping $name: it is reached through a ${proxyType.uppercase()} proxy. Ansible runs " +
+            "from the control host, which has no such proxy, so it is left out of this run."
+    proxyType.isNotBlank() && proxyType != "none" ->
+        "Skipping $name: it is reached through a $proxyType proxy. Ansible runs from the " +
+            "control host, which has no such proxy, so it is left out of this run."
+    tunnelActive ->
+        "Skipping $name: it is reached through a tunnel. Ansible runs from the control host, " +
+            "which is not on that tunnel route, so it is left out of this run."
+    else -> null
+}
+
 /** The files a run syncs to its control host: [inventoryYaml] plus any key material. */
 data class InventoryFiles(val inventoryYaml: String, val files: Map<String, String>)
 

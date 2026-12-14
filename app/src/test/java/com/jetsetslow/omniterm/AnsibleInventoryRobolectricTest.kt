@@ -98,6 +98,79 @@ class AnsibleInventoryRobolectricTest {
         }
     }
 
+    /**
+     * U4-7: a target reached through a jump host, proxy or tunnel is dialled by this phone
+     * through that route, but Ansible runs on the control host, which has none of it. The run
+     * must refuse that target up front with a per-host reason and leave it out of the
+     * inventory — never dial its saved address directly from the control host.
+     */
+    @Test
+    fun jumpAndTunnelTargetsAreRefusedWithAReasonAndLeftOutOfTheInventory() = runBlocking {
+        val (jumpInventory, jumpOutput) = runAnsibleWith(
+            ServerEntity(
+                name = "Jumped", host = "jumped.invalid", username = "fixture",
+                authType = "password", authPassword = "pw-jumped",
+                proxyType = "ssh", proxyHost = "jump.invalid", proxyPort = 22, proxyUser = "jumpuser",
+            ),
+        )
+        assertTrue("the refusal names the host and its jump route:\n$jumpOutput", "Jumped" in jumpOutput && "jump" in jumpOutput.lowercase())
+        assertTrue("the jumped target is not in the inventory:\n$jumpInventory", "jumped.invalid" !in jumpInventory)
+
+        val (tunnelInventory, tunnelOutput) = runAnsibleWith(
+            ServerEntity(
+                name = "Tunnels", host = "tunneled.invalid", username = "fixture",
+                authType = "password", authPassword = "pw-tunneled",
+                tunnelId = 999, tunnelHost = "100.64.0.9",
+            ),
+        )
+        assertTrue("the refusal names the host and its tunnel:\n$tunnelOutput", "Tunnels" in tunnelOutput && "tunnel" in tunnelOutput.lowercase())
+        assertTrue("the tunnelled target is not in the inventory:\n$tunnelInventory", "tunneled.invalid" !in tunnelInventory && "100.64.0.9" !in tunnelInventory)
+    }
+
+    /** Runs a blank-group playbook from a fresh control host against [target]; returns (inventory, output). */
+    private suspend fun runAnsibleWith(target: ServerEntity): Pair<String, String> {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val transport = CapturingTransport()
+        var controlId = 0
+        var targetId = 0
+        var playbookId = 0
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val repository = AppRepository(AppDatabase.getDatabase(application))
+            controlId = repository.insertServer(
+                ServerEntity(name = "Control", host = "control.invalid", username = "fixture"),
+            ).toInt()
+            targetId = repository.insertServer(target).toInt()
+            playbookId = repository.insertAnsiblePlaybook(
+                AnsiblePlaybookEntity(
+                    name = "Fixture playbook",
+                    controlHostId = controlId,
+                    rawYaml = "- hosts: all\n  tasks: []\n",
+                ),
+            ).toInt()
+            val model = withContext(main) { AppViewModel(application, transport) }
+            store.put("test", model)
+            waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == targetId } }
+            withContext(main) { model.runAnsiblePlaybook(playbookId, checkMode = false) }
+            val inventory = transport.writtenFiles.single { it.first.endsWith("/inventory.yml") }.second
+            val output = withContext(main) { model.automationOutput }
+            return inventory to output
+        } finally {
+            clearViewModelsAndAwaitTerminalJobs(store, main)
+            runBlocking {
+                val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+                if (playbookId != 0) repository.getAnsiblePlaybook(playbookId)?.let { repository.deleteAnsiblePlaybook(it) }
+                listOf(controlId, targetId).filter { it != 0 }.forEach { id ->
+                    repository.getServerById(id)?.let { repository.deleteServer(it) }
+                }
+            }
+            Dispatchers.resetMain()
+            main.close()
+        }
+    }
+
     /** Records every stdin-fed file write by path; the playbook stream answers success. */
     private class CapturingTransport : SshTransport {
         val writtenFiles = CopyOnWriteArrayList<Pair<String, String>>()

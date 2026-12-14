@@ -4,6 +4,7 @@ import com.jetsetslow.omniterm.data.AnsibleTask
 import com.jetsetslow.omniterm.data.InventoryHost
 import com.jetsetslow.omniterm.data.PlaybookForm
 import com.jetsetslow.omniterm.data.TfVariable
+import com.jetsetslow.omniterm.data.ansibleTargetRefusal
 import com.jetsetslow.omniterm.data.buildInventory
 import com.jetsetslow.omniterm.data.generatePlaybookYaml
 import com.jetsetslow.omniterm.data.generateVariablesTf
@@ -85,6 +86,18 @@ class AutomationGenTest {
         assertTrue(files.inventoryYaml.contains("\n  hosts:\n"))
         assertFalse(files.inventoryYaml.contains("children:"))
         assertTrue(files.inventoryYaml.contains("    \"Solo\":"))
+    }
+
+    @Test
+    fun routedTargetsAreRefusedForAnsibleAndDirectOnesAreNot() {
+        // U4-7: a route only this phone dials (jump/proxy/tunnel) does not exist on the
+        // control host, so the target is refused with its reason instead of dialled direct.
+        assertTrue(ansibleTargetRefusal("Jumped", "ssh", tunnelActive = false).orEmpty().contains("Jumped"))
+        assertTrue(ansibleTargetRefusal("Jumped", "ssh", tunnelActive = false).orEmpty().contains("jump host"))
+        assertTrue(ansibleTargetRefusal("Proxied", "socks5", tunnelActive = false).orEmpty().contains("SOCKS5"))
+        assertTrue(ansibleTargetRefusal("Tunnels", "none", tunnelActive = true).orEmpty().contains("tunnel"))
+        assertEquals(null, ansibleTargetRefusal("Direct", "none", tunnelActive = false))
+        assertEquals(null, ansibleTargetRefusal("Direct", "", tunnelActive = false))
     }
 
     @Test
