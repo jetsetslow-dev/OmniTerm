@@ -208,7 +208,7 @@ class JschSftp(
     private suspend fun attrsOrNull(path: String): SftpAttrsInfo? = withChannel { ch ->
         try {
             val attrs = ch.lstat(path)
-            SftpAttrsInfo(attrs.permissions, attrs.getUId(), attrs.isLink, attrs.isDir, attrs.isReg)
+            SftpAttrsInfo(attrs.permissions, attrs.getUId(), attrs.getGId(), attrs.isLink, attrs.isDir, attrs.isReg)
         } catch (e: SftpException) {
             if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) null else throw e
         }
@@ -220,6 +220,10 @@ class JschSftp(
 
     suspend fun chown(path: String, uid: Int) {
         withChannel { ch -> ch.chown(uid, path) }
+    }
+
+    suspend fun chgrp(path: String, gid: Int) {
+        withChannel { ch -> ch.chgrp(gid, path) }
     }
 
     /** The target stored in the symlink at [path], or null on any failure. */
@@ -381,10 +385,11 @@ class JschSftp(
     }
 }
 
-/** The mode, owner and kind bits of one SFTP entry that a save must preserve. */
+/** The mode, owner, group and kind bits of one SFTP entry that a save must preserve. */
 data class SftpAttrsInfo(
     val permissions: Int,
     val uid: Int,
+    val gid: Int,
     val isLink: Boolean,
     val isDir: Boolean,
     val isReg: Boolean,

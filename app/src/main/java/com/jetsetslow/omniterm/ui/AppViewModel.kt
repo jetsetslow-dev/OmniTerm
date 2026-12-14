@@ -117,8 +117,10 @@ import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
+import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.KeyPair
+import com.jcraft.jsch.SftpException
 import com.jetsetslow.omniterm.data.term.MouseButtonSequences
 import com.jetsetslow.omniterm.data.term.MouseWheelSequences
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
@@ -23624,16 +23626,20 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Save an edited file and confirm it persisted. An existing file is overwritten in place
-     * where the login can write it, so its inode, mode, owner and any links to it survive; a
-     * file that cannot be written in place is replaced by a staged commit carrying the original
-     * mode and owner (see [commitStagedRemoteFile]). We then read the destination back and
-     * byte-compare it with what we sent (within the editor limit; the sudo path reads back
-     * base64 as root) — only on an exact match do we report success and close the editor, so a
-     * same-size corruption cannot pass as saved. A mismatch (or transport error) keeps the
-     * editor open with an error so the user never loses their edits to a silently-failed save.
+     * Save an edited file and confirm it persisted. A symlink is resolved first, so its target
+     * is what gets saved. The text goes to a staging sibling that takes the original's mode,
+     * owner and group, and only a complete stage whose attributes read back equal is renamed
+     * over the file (see [commitStagedRemoteFile]); a failed stage leaves the original intact.
+     * The file is written in place only as a last resort (its folder refuses the stage, or the
+     * stage cannot take its owner, group or mode), and never renamed over after that. We then
+     * read the destination back and byte-compare it with what we sent (within the editor
+     * limit; the sudo path reads back base64 as root) — only on an exact match do we report
+     * success and close the editor, so a same-size corruption cannot pass as saved. A mismatch
+     * (or transport error) keeps the editor open with an error so the user never loses their
+     * edits to a silently-failed save.
      */
     fun sftpSaveText(file: SftpFile, content: String, onSaved: () -> Unit = {}) {
+        val app = getApplication<Application>()
         val srv = selectedServer
         if (editingSftpServerId != null && srv?.id != editingSftpServerId) {
             sftpError = "Host changed since ${file.name} was opened — save cancelled so it cannot land on the wrong host."
@@ -23710,90 +23716,111 @@ class AppViewModel @JvmOverloads constructor(
                         if (!installed) discardStagedFile(client, tmp, saveDiscardProvider)
                     }
                 } else {
+                    // Resolve a symlink first, for every save: what gets replaced is the link's
+                    // target, and the link itself is never written or renamed over.
+                    var target = dest
+                    var found = client.lstatAttrs(dest)
+                    var hops = 0
+                    while (found?.isLink == true) {
+                        if (++hops > 40) {
+                            throw java.io.IOException(app.getString(R.string.sftp_save_too_many_links, file.name))
+                        }
+                        val next = client.readLinkTarget(target)
+                            ?: throw java.io.IOException(app.getString(R.string.sftp_save_link_unresolved, file.name))
+                        target = if (next.startsWith("/")) {
+                            next
+                        } else {
+                            joinPath(target.substringBeforeLast('/', "").ifBlank { "/" }, next)
+                        }
+                        found = client.lstatAttrs(target)
+                    }
+                    val original = found
+                    if (original?.isDir == true) {
+                        throw java.io.IOException(
+                            app.getString(if (target == dest) R.string.sftp_save_is_folder else R.string.sftp_save_link_to_folder, file.name),
+                        )
+                    }
+                    if (original != null && !original.isReg) {
+                        throw java.io.IOException(app.getString(R.string.sftp_save_not_regular_file, file.name))
+                    }
+                    val stage = transferStagingPath(target)
+                    var stagePending = true
                     var committed = false
-                    var stagedPath: String? = null
-                    var effectiveDest = dest
                     try {
-                        val destAttrs = client.lstatAttrs(dest)
-                        if (destAttrs?.isDir == true) {
-                            throw java.io.IOException("\"${file.name}\" is a folder here, not a file — nothing was saved.")
-                        }
-                        if (destAttrs != null && !destAttrs.isReg && !destAttrs.isLink) {
-                            throw java.io.IOException("\"${file.name}\" is not a regular file here — nothing was saved.")
-                        }
-                        var inPlaceFailure: Exception? = null
-                        if (destAttrs != null) {
-                            // Overwriting in place keeps the inode: mode, owner, hard links and
-                            // a symlink's target all survive, and it works when the folder
-                            // itself is not writable but the file is.
-                            try {
-                                val writtenSize = client.writeText(dest, content)
-                                if (writtenSize >= 0L && writtenSize != expected) {
-                                    throw java.io.IOException("Save not confirmed: destination shows $writtenSize bytes, expected $expected.")
-                                }
-                                committed = true
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                inPlaceFailure = e
-                            }
-                        }
-                        if (!committed) {
-                            // The file cannot be written in place (or does not exist yet): stage
-                            // beside the path that will stand at the end, still a symlink's
-                            // target path when dest is a link, and give the stage the original
-                            // mode and owner before committing it over that path.
-                            var fallbackAttrs = destAttrs
-                            if (destAttrs?.isLink == true) {
-                                var resolved = dest
-                                var hops = 0
-                                while (fallbackAttrs?.isLink == true) {
-                                    if (++hops > 40) {
-                                        throw java.io.IOException("\"${file.name}\" has too many symbolic links — nothing was saved.")
-                                    }
-                                    val target = client.readLinkTarget(resolved)
-                                    if (target == null) {
-                                        inPlaceFailure?.let { throw it }
-                                        throw java.io.IOException("Could not resolve \"${file.name}\" here.")
-                                    }
-                                    resolved = if (target.startsWith("/")) {
-                                        target
-                                    } else {
-                                        joinPath(resolved.substringBeforeLast('/', "").ifBlank { "/" }, target)
-                                    }
-                                    fallbackAttrs = client.lstatAttrs(resolved)
-                                }
-                                effectiveDest = resolved
-                                if (fallbackAttrs?.isDir == true) {
-                                    throw java.io.IOException("\"${file.name}\" points at a folder here — nothing was saved.")
-                                }
-                            }
-                            val stage = transferStagingPath(effectiveDest)
-                            stagedPath = stage
+                        var writeInPlace = false
+                        try {
                             val stagedSize = client.writeText(stage, content)
                             if (stagedSize >= 0L && stagedSize != expected) {
                                 throw java.io.IOException("Save not confirmed: staged file shows $stagedSize bytes, expected $expected.")
                             }
-                            if (fallbackAttrs != null) {
-                                try {
-                                    client.chown(stage, fallbackAttrs.uid)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    // Best effort: a login that is not already the owner cannot
-                                    // always give the stage the original owner. The mode below
-                                    // is not best-effort, so a private file never widens.
-                                }
-                                client.chmod(stage, fallbackAttrs.permissions and 0xFFF)
+                        } catch (e: SftpException) {
+                            // Only a folder that refuses new files sends an existing file to the
+                            // in-place last resort below. Any other stage failure (a dropped
+                            // connection, a full disk) is thrown with the original untouched.
+                            if (original == null || e.id != ChannelSftp.SSH_FX_PERMISSION_DENIED) throw e
+                            writeInPlace = true
+                        }
+                        if (original == null) {
+                            // A new file: nothing to preserve.
+                            commitStagedRemoteFile(client, stage, target)
+                            committed = true
+                        } else if (!writeInPlace) {
+                            // The stage takes the original's owner and group where the login may
+                            // give them away (best effort) and its mode (required, so a private
+                            // file never widens). It replaces the original only when all three
+                            // read back equal, so a save never changes who owns or may read it.
+                            try {
+                                client.chown(stage, original.uid)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // Checked below.
                             }
-                            commitStagedRemoteFile(client, stage, effectiveDest)
+                            try {
+                                client.chgrp(stage, original.gid)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                // Checked below.
+                            }
+                            client.chmod(stage, original.permissions and 0xFFF)
+                            val staged = client.lstatAttrs(stage)
+                            if (staged != null &&
+                                (staged.permissions and 0xFFF) == (original.permissions and 0xFFF) &&
+                                staged.uid == original.uid && staged.gid == original.gid
+                            ) {
+                                commitStagedRemoteFile(client, stage, target)
+                                committed = true
+                            } else {
+                                writeInPlace = true
+                            }
+                        }
+                        if (writeInPlace) {
+                            // Last resort: discard the stage, then overwrite the target itself
+                            // (never the link: writeText reports lstat's size, which for a link
+                            // is the length of its target path). Nothing is renamed after this.
+                            stagePending = false
+                            discardStagedFile(client, stage, saveDiscardProvider)
+                            try {
+                                val writtenSize = client.writeText(target, content)
+                                if (writtenSize >= 0L && writtenSize != expected) {
+                                    throw java.io.IOException("the file shows $writtenSize bytes, expected $expected")
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                throw java.io.IOException(
+                                    app.getString(R.string.sftp_save_in_place_failed, file.name, e.message ?: e.javaClass.simpleName),
+                                    e,
+                                )
+                            }
                             committed = true
                         }
                         // Re-stat the destination after the save: the uploaded size proves only
                         // what was sent, not what landed at dest. Confirmed means the
                         // destination itself reports the expected size.
-                        val destParent = effectiveDest.substringBeforeLast('/', "").ifBlank { "/" }
-                        val destName = effectiveDest.substringAfterLast('/')
+                        val destParent = target.substringBeforeLast('/', "").ifBlank { "/" }
+                        val destName = target.substringAfterLast('/')
                         val landed = try {
                             client.list(destParent).firstOrNull { it.name == destName || it.encodedName == destName }
                         } catch (e: CancellationException) {
@@ -23805,7 +23832,7 @@ class AppViewModel @JvmOverloads constructor(
                             landed == null ->
                                 throw java.io.IOException("Save could not be confirmed: \"$destName\" was not found at the destination after saving.")
                             landed.isSymbolicLink ->
-                                client.followedSize(effectiveDest) ?: landed.size
+                                client.followedSize(target) ?: landed.size
                             else -> landed.size
                         }
                         reported = landedSize
@@ -23821,7 +23848,7 @@ class AppViewModel @JvmOverloads constructor(
                             landedSize == expected
                         }
                     } finally {
-                        if (!committed) stagedPath?.let { discardStagedFile(client, it, saveDiscardProvider) }
+                        if (!committed && stagePending) discardStagedFile(client, stage, saveDiscardProvider)
                     }
                 }
                 val tag = sudoTag()

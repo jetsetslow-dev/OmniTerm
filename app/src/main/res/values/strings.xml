@@ -2643,4 +2643,10 @@
     <string name="deploy_another_running">"Another deploy is already running. Wait for it to finish before deploying."</string>
     <string name="deploy_same_file_running">"A deploy to %1$s is already running. Wait for it to finish."</string>
     <string name="deploy_host_unavailable">"The Compose file\'s host is no longer available."</string>
+    <string name="sftp_save_is_folder">"\"%1$s\" is a folder here, not a file — nothing was saved."</string>
+    <string name="sftp_save_not_regular_file">"\"%1$s\" is not a regular file here — nothing was saved."</string>
+    <string name="sftp_save_too_many_links">"\"%1$s\" has too many symbolic links — nothing was saved."</string>
+    <string name="sftp_save_link_unresolved">"Could not resolve the symbolic link \"%1$s\" here — nothing was saved."</string>
+    <string name="sftp_save_link_to_folder">"\"%1$s\" points at a folder here — nothing was saved."</string>
+    <string name="sftp_save_in_place_failed">"Writing \"%1$s\" in place failed (%2$s). The copy on the host may be incomplete. Your edits are kept here, so you can save again."</string>
 </resources>
