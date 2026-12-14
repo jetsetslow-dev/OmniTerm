@@ -518,6 +518,10 @@ if "build" in jobs and "deploy" in jobs:
         problems.append("the build job does not upload the docs artifact")
     if "deploy-pages@" in build:
         problems.append("the build job also deploys, in the same job as the upload (U7-3)")
+    if "configure-pages@" in build:
+        problems.append("the build job runs configure-pages without Pages permission")
+    if "configure-pages@" not in deploy:
+        problems.append("the deploy job does not configure Pages")
     if not re.search(r"^    needs: build\s*$", build + "\n" + deploy, re.M) or "needs: build" not in deploy:
         problems.append("the deploy job does not need the build job")
     if "deploy-pages@" not in deploy:
@@ -820,6 +824,15 @@ s = open(sys.argv[1]).read()
 old = '          if-no-files-found: error\n'
 assert s.count(old) == 1, 'the upload step changed; update this test'
 open(sys.argv[2], 'w').write(s.replace(old, old + '          overwrite: true\n'))"
+
+expect_failure --docs configure-pages-in-build "
+import re, sys
+s = open(sys.argv[1]).read()
+step = re.search(r'      - name: Configure Pages\n(?:        .*\n)+', s).group(0)
+s = s.replace(step, '')
+anchor = '      - name: Archive docs artifact\n'
+assert s.count(anchor) == 1, 'the build job changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(anchor, step + '\n' + anchor))"
 
 # CodeQL's migration matrix without the connected-results check (U7-11).
 expect_failure --migration-results migration-results-dropped "

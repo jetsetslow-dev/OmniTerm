@@ -6,6 +6,7 @@ env:
   GIT_CONFIG_VALUE_0: main
 
 # Publishes the /docs site (landing page + app-ads.txt) to GitHub Pages.
+# The deploy job configures and deploys Pages; the build job only uploads the artifact.
 # Runs on pushes to main that touch /docs, and can be triggered manually.
 on:
   push:
@@ -41,11 +42,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Configure Pages
-        # One-time prerequisite: repo Settings → Pages → Source = "GitHub Actions".
-        # (Auto-enablement via the API is blocked by the default GITHUB_TOKEN permissions here.)
-        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       # upload-pages-artifact currently invokes upload-artifact through a mutable major tag,
       # which is rejected by this repository's full-SHA action policy. Preserve its archive
@@ -84,6 +80,11 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Configure Pages
+        # One-time prerequisite: repo Settings → Pages → Source = "GitHub Actions".
+        # (Auto-enablement via the API is blocked by the default GITHUB_TOKEN permissions here.)
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
