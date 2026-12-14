@@ -99,13 +99,13 @@ class AnsibleInventoryRobolectricTest {
     }
 
     /**
-     * U4-7: a target reached through a jump host, proxy or tunnel is dialled by this phone
-     * through that route, but Ansible runs on the control host, which has none of it. The run
-     * must refuse that target up front with a per-host reason and leave it out of the
-     * inventory — never dial its saved address directly from the control host.
+     * U4-7: a target reached through a jump host or proxy is dialled by this phone through
+     * that route, but Ansible runs on the control host, which has none of it. The run must
+     * refuse that target up front with a per-host reason and leave it out of the inventory,
+     * never dial its saved address directly from the control host.
      */
     @Test
-    fun jumpAndTunnelTargetsAreRefusedWithAReasonAndLeftOutOfTheInventory() = runBlocking {
+    fun jumpTargetsAreRefusedWithAReasonAndLeftOutOfTheInventory() = runBlocking {
         val (jumpInventory, jumpOutput) = runAnsibleWith(
             ServerEntity(
                 name = "Jumped", host = "jumped.invalid", username = "fixture",
@@ -115,7 +115,16 @@ class AnsibleInventoryRobolectricTest {
         )
         assertTrue("the refusal names the host and its jump route:\n$jumpOutput", "Jumped" in jumpOutput && "jump" in jumpOutput.lowercase())
         assertTrue("the jumped target is not in the inventory:\n$jumpInventory", "jumped.invalid" !in jumpInventory)
+    }
 
+    /**
+     * U4-7: a tunnel is this phone's way to a host away from home; the control host on the LAN
+     * reaches the saved address itself. Whether the phone uses the tunnel right now depends on
+     * its Wi-Fi, so a tunnelled target must stay in the inventory at its saved address, never
+     * at the tunnel address and never refused.
+     */
+    @Test
+    fun aTunnelledTargetStaysInTheInventoryAtItsSavedAddress() = runBlocking {
         val (tunnelInventory, tunnelOutput) = runAnsibleWith(
             ServerEntity(
                 name = "Tunnels", host = "tunneled.invalid", username = "fixture",
@@ -123,8 +132,9 @@ class AnsibleInventoryRobolectricTest {
                 tunnelId = 999, tunnelHost = "100.64.0.9",
             ),
         )
-        assertTrue("the refusal names the host and its tunnel:\n$tunnelOutput", "Tunnels" in tunnelOutput && "tunnel" in tunnelOutput.lowercase())
-        assertTrue("the tunnelled target is not in the inventory:\n$tunnelInventory", "tunneled.invalid" !in tunnelInventory && "100.64.0.9" !in tunnelInventory)
+        assertTrue("the tunnelled target is in the inventory at its saved address:\n$tunnelInventory", "tunneled.invalid" in tunnelInventory)
+        assertTrue("never at the tunnel address:\n$tunnelInventory", "100.64.0.9" !in tunnelInventory)
+        assertTrue("nothing is skipped:\n$tunnelOutput", "Skipping Tunnels" !in tunnelOutput)
     }
 
     /** Runs a blank-group playbook from a fresh control host against [target]; returns (inventory, output). */

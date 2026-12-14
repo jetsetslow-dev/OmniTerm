@@ -104,14 +104,14 @@ class AutomationGenTest {
 
     @Test
     fun routedTargetsAreRefusedForAnsibleAndDirectOnesAreNot() {
-        // U4-7: a route only this phone dials (jump/proxy/tunnel) does not exist on the
-        // control host, so the target is refused with its reason instead of dialled direct.
-        assertTrue(ansibleTargetRefusal("Jumped", "ssh", tunnelActive = false).orEmpty().contains("Jumped"))
-        assertTrue(ansibleTargetRefusal("Jumped", "ssh", tunnelActive = false).orEmpty().contains("jump host"))
-        assertTrue(ansibleTargetRefusal("Proxied", "socks5", tunnelActive = false).orEmpty().contains("SOCKS5"))
-        assertTrue(ansibleTargetRefusal("Tunnels", "none", tunnelActive = true).orEmpty().contains("tunnel"))
-        assertEquals(null, ansibleTargetRefusal("Direct", "none", tunnelActive = false))
-        assertEquals(null, ansibleTargetRefusal("Direct", "", tunnelActive = false))
+        // U4-7: a route only this phone dials (jump/proxy) does not exist on the control
+        // host, so the target is refused with its reason instead of dialled direct. A tunnel
+        // is no refusal: the control host reaches the saved address itself.
+        assertTrue(ansibleTargetRefusal("Jumped", "ssh").orEmpty().contains("Jumped"))
+        assertTrue(ansibleTargetRefusal("Jumped", "ssh").orEmpty().contains("jump host"))
+        assertTrue(ansibleTargetRefusal("Proxied", "socks5").orEmpty().contains("SOCKS5"))
+        assertEquals(null, ansibleTargetRefusal("Direct", "none"))
+        assertEquals(null, ansibleTargetRefusal("Direct", ""))
     }
 
     @Test

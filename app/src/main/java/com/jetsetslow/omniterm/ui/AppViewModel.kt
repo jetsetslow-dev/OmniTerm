@@ -16270,10 +16270,12 @@ class AppViewModel @JvmOverloads constructor(
                 if (playbook.targetGroup.isBlank() || playbook.targetGroup == "all") "No saved hosts to target."
                 else "No saved hosts in group '${playbook.targetGroup}'."
             }
-            // A target this phone reaches through a jump host, proxy or tunnel cannot be
-            // dialled by Ansible on the control host (U4-7): refuse it up front with its
-            // reason and leave it out, rather than dialling its saved address directly.
-            // The control host itself is exempt: it runs over a local connection.
+            // A target this phone reaches through a jump host or proxy cannot be dialled by
+            // Ansible on the control host (U4-7): refuse it up front with its reason and leave
+            // it out, rather than dialling its saved address directly. A tunnelled target is
+            // kept at its saved address (creds.host): the control host reaches it there, and
+            // the phone's tunnel use depends only on its current Wi-Fi. The control host
+            // itself is exempt: it runs over a local connection.
             val refusals = mutableListOf<String>()
             val inventoryHosts = buildList {
                 for (srv in targets) {
@@ -16293,9 +16295,7 @@ class AppViewModel @JvmOverloads constructor(
                         )
                     } else {
                         val creds = HostCredentials.build(repository, srv, posixShell = true)
-                        val refusal = ansibleTargetRefusal(
-                            srv.name, creds.proxyType, tunnelActive = creds.tunnelId != null,
-                        )
+                        val refusal = ansibleTargetRefusal(srv.name, creds.proxyType)
                         if (refusal != null) {
                             refusals += refusal
                         } else {

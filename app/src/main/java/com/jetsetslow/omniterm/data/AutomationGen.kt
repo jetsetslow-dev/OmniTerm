@@ -292,13 +292,17 @@ data class InventoryHost(
 
 /**
  * Why a target cannot be reached from the control host and must be left out of the
- * inventory, or null when it can. Ansible runs on the control host itself, so a route this
- * phone dials for the target — an SSH jump host, an HTTP/SOCKS5 proxy, or a VPN tunnel —
- * does not exist there: the control host would dial the saved address directly, reaching
- * the wrong place or nothing, and pinned-key lookup by that address would be wrong too.
- * Such targets are refused up front with this reason instead of failing obscurely mid-run.
+ * inventory, or null when it can. Ansible runs on the control host itself, so a jump host
+ * or HTTP/SOCKS5 proxy this phone dials for the target does not exist there: the control
+ * host would dial the saved address directly, reaching the wrong place or nothing. Such
+ * targets are refused up front with this reason instead of failing obscurely mid-run.
+ *
+ * A VPN tunnel is not a refusal: it is this phone's way to the host away from home, and
+ * whether the phone uses it right now depends on its Wi-Fi. The control host (on the LAN)
+ * reaches the saved address itself, and the host key is pinned under that saved address
+ * either way, so a tunnelled target stays in the inventory at its saved address.
  */
-fun ansibleTargetRefusal(name: String, proxyType: String, tunnelActive: Boolean): String? = when {
+fun ansibleTargetRefusal(name: String, proxyType: String): String? = when {
     proxyType == "ssh" ->
         "Skipping $name: it is reached through a jump host. Ansible runs from the control " +
             "host, which has no such jump, so it is left out of this run."
@@ -308,9 +312,6 @@ fun ansibleTargetRefusal(name: String, proxyType: String, tunnelActive: Boolean)
     proxyType.isNotBlank() && proxyType != "none" ->
         "Skipping $name: it is reached through a $proxyType proxy. Ansible runs from the " +
             "control host, which has no such proxy, so it is left out of this run."
-    tunnelActive ->
-        "Skipping $name: it is reached through a tunnel. Ansible runs from the control host, " +
-            "which is not on that tunnel route, so it is left out of this run."
     else -> null
 }
 
