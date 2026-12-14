@@ -25929,12 +25929,121 @@ class AppViewModel @JvmOverloads constructor(
         safeScope.launch { repository.deleteSetting(McpSettings.TOKEN_HASH) }
     }
 
+    /**
+     * A widening assistant-scope save waiting on re-authentication: the hosts ([hosts]), the
+     * any-command flag ([anyCommand]) or the reach host ([tunnelHostId] with [tunnelPort]) it
+     * would move the assistant's scope to, and the stored values it was judged widening
+     * against. Null fields were not part of the change. Staging mirrors
+     * [pendingAutomationGrantScope]: the AI assistants screen's SensitiveActionDialog is what
+     * confirms or cancels it, and nothing is written while a widening waits here.
+     */
+    class PendingMcpScope(
+        val hosts: List<Int>?,
+        val anyCommand: Boolean?,
+        val tunnelHostId: Int?,
+        val tunnelPort: Int?,
+        val storedHosts: List<Int>,
+        val storedAnyCommand: Boolean,
+        val storedTunnelHostId: Int?,
+        val generation: Int,
+    )
+
+    var pendingMcpScope by mutableStateOf<PendingMcpScope?>(null); private set
+    private var mcpScopeGeneration = 0
+
+    /** Why the last widening assistant-scope save did not happen, shown on the AI assistants screen until dismissed. */
+    var mcpScopeNotice by mutableStateOf<String?>(null); private set
+
+    fun dismissMcpScopeNotice() {
+        mcpScopeNotice = null
+    }
+
+    private data class StoredMcpScope(
+        val hosts: List<Int>,
+        val anyCommand: Boolean,
+        val tunnelHostId: Int?,
+    )
+
+    private suspend fun storedMcpScope(): StoredMcpScope = StoredMcpScope(
+        hosts = Automation.parseServerIds(repository.getSetting(McpSettings.HOSTS).orEmpty()),
+        anyCommand = repository.getSetting(McpSettings.ANY_COMMAND) == "true",
+        tunnelHostId = repository.getSetting(McpSettings.TUNNEL_HOST)?.toIntOrNull(),
+    )
+
+    private fun stageMcpScope(pending: PendingMcpScope) {
+        if (pendingMcpScope != null) {
+            mcpScopeNotice = getApplication<Application>().getString(R.string.mcp_widen_already_pending)
+            return
+        }
+        mcpScopeNotice = null
+        pendingMcpScope = pending
+    }
+
+    /** Apply the staged widening (called by the UI after successful re-authentication). */
+    fun confirmPendingMcpScope() {
+        val pending = pendingMcpScope ?: return
+        pendingMcpScope = null
+        safeScope.launch {
+            val stored = storedMcpScope()
+            val unchanged = (pending.hosts == null || stored.hosts.toSet() == pending.storedHosts.toSet()) &&
+                (pending.anyCommand == null || stored.anyCommand == pending.storedAnyCommand) &&
+                (pending.tunnelHostId == null || stored.tunnelHostId == pending.storedTunnelHostId)
+            if (!unchanged) {
+                mcpScopeNotice = getApplication<Application>().getString(R.string.mcp_scope_changed)
+                return@launch
+            }
+            mcpScopeNotice = null
+            pending.hosts?.let { saveSetting(McpSettings.HOSTS, Automation.joinServerIds(it)) }
+            pending.anyCommand?.let { saveSetting(McpSettings.ANY_COMMAND, it.toString()) }
+            if (pending.tunnelHostId != null) {
+                saveSetting(McpSettings.TUNNEL_HOST, pending.tunnelHostId.toString())
+                pending.tunnelPort?.let { saveSetting(McpSettings.TUNNEL_PORT, it.toString()) }
+            }
+        }
+    }
+
+    /** Abandon the staged widening, leaving the stored scope untouched, and say so on the AI assistants screen. */
+    fun cancelPendingMcpScope() {
+        if (pendingMcpScope == null) return
+        pendingMcpScope = null
+        mcpScopeNotice = getApplication<Application>().getString(R.string.mcp_widen_cancelled)
+    }
+
     fun saveMcpHosts(ids: Collection<Int>) {
-        saveSetting(McpSettings.HOSTS, Automation.joinServerIds(ids))
+        val newIds = ids.distinct()
+        safeScope.launch {
+            val stored = storedMcpScope()
+            if (automationGrantScopeWidens(stored.hosts, newIds)) {
+                stageMcpScope(
+                    PendingMcpScope(
+                        hosts = newIds, anyCommand = null, tunnelHostId = null, tunnelPort = null,
+                        storedHosts = stored.hosts, storedAnyCommand = stored.anyCommand,
+                        storedTunnelHostId = stored.tunnelHostId, generation = ++mcpScopeGeneration,
+                    ),
+                )
+            } else {
+                mcpScopeNotice = null
+                saveSetting(McpSettings.HOSTS, Automation.joinServerIds(newIds))
+            }
+        }
     }
 
     fun saveMcpAnyCommand(allowed: Boolean) {
-        saveSetting(McpSettings.ANY_COMMAND, allowed.toString())
+        safeScope.launch {
+            val stored = storedMcpScope()
+            if (allowed && !stored.anyCommand) {
+                stageMcpScope(
+                    PendingMcpScope(
+                        hosts = null, anyCommand = allowed, tunnelHostId = null, tunnelPort = null,
+                        storedHosts = stored.hosts, storedAnyCommand = stored.anyCommand,
+                        storedTunnelHostId = stored.tunnelHostId, generation = ++mcpScopeGeneration,
+                    ),
+                )
+            } else {
+                mcpScopeNotice = null
+                saveSetting(McpSettings.ANY_COMMAND, allowed.toString())
+            }
+        }
     }
 
     fun saveMcpPort(port: Int) {
@@ -25943,8 +26052,22 @@ class AppViewModel @JvmOverloads constructor(
 
     /** The host a computer reaches the server through, and the port on it; null for this phone only. */
     fun saveMcpTunnel(hostId: Int?, port: Int) {
-        saveSetting(McpSettings.TUNNEL_HOST, hostId?.toString().orEmpty())
-        saveSetting(McpSettings.TUNNEL_PORT, port.toString())
+        safeScope.launch {
+            val stored = storedMcpScope()
+            if (hostId != null && hostId != stored.tunnelHostId) {
+                stageMcpScope(
+                    PendingMcpScope(
+                        hosts = null, anyCommand = null, tunnelHostId = hostId, tunnelPort = port,
+                        storedHosts = stored.hosts, storedAnyCommand = stored.anyCommand,
+                        storedTunnelHostId = stored.tunnelHostId, generation = ++mcpScopeGeneration,
+                    ),
+                )
+            } else {
+                mcpScopeNotice = null
+                saveSetting(McpSettings.TUNNEL_HOST, hostId?.toString().orEmpty())
+                saveSetting(McpSettings.TUNNEL_PORT, port.toString())
+            }
+        }
     }
 
     fun clearMcpCalls() {

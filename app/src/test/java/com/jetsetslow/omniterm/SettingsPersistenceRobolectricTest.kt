@@ -91,13 +91,22 @@ class SettingsPersistenceRobolectricTest {
             withTimeout(5_000) { while (repo.getSetting("biometrics_enabled") != "false") delay(20) }
 
             // MCP: every setter persists through saveSetting, and mcpConfig (from the overlaid
-            // settings) shows the new values once the writes land.
+            // settings) shows the new values once the writes land. The three widenings stage
+            // for re-authentication (U3-3), so each is confirmed as the dialog would.
+            withContext(main) { model.saveMcpHosts(listOf(id)) }
+            waitWhileOnMain(main, 10_000) { model.pendingMcpScope == null }
+            withContext(main) { model.confirmPendingMcpScope() }
+            withContext(main) { model.saveMcpAnyCommand(true) }
+            waitWhileOnMain(main, 10_000) { model.pendingMcpScope == null }
+            withContext(main) { model.confirmPendingMcpScope() }
             withContext(main) {
-                model.saveMcpHosts(listOf(id))
-                model.saveMcpAnyCommand(true)
                 model.saveMcpPort(47822)
                 model.saveMcpNotify("always")
-                model.saveMcpTunnel(id, 47823)
+            }
+            withContext(main) { model.saveMcpTunnel(id, 47823) }
+            waitWhileOnMain(main, 10_000) { model.pendingMcpScope == null }
+            withContext(main) {
+                model.confirmPendingMcpScope()
                 model.saveMcpEnabled(false)
             }
             withTimeout(10_000) {
