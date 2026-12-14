@@ -688,7 +688,7 @@ class AppRepository(private val db: AppDatabase) {
 
     // App Settings functions
     val settingsFlow: Flow<List<AppSettingEntity>> =
-        db.appSettingDao().getAllSettingsFlow().map { list -> list.map(::decryptSetting) }
+        db.appSettingDao().getAllSettingsFlow().map { list -> list.map(::decryptSetting) }.flowOn(Dispatchers.Default)
     suspend fun getAllSettings(): List<AppSettingEntity> = db.appSettingDao().getAllSettings().map(::decryptSetting)
     suspend fun getSetting(key: String): String? = db.appSettingDao().getSetting(key)?.let(::decryptSetting)?.value
 
@@ -785,7 +785,7 @@ class AppRepository(private val db: AppDatabase) {
         )
 
     val proxmoxServersFlow: Flow<List<ProxmoxServerEntity>> =
-        db.proxmoxServerDao().getAllFlow().map { list -> list.map(::decryptProxmoxServer) }
+        db.proxmoxServerDao().getAllFlow().map { list -> list.map(::decryptProxmoxServer) }.flowOn(Dispatchers.Default)
     suspend fun getAllProxmoxServers(): List<ProxmoxServerEntity> = db.proxmoxServerDao().getAll().map(::decryptProxmoxServer)
     suspend fun insertProxmoxServer(server: ProxmoxServerEntity): Long = db.proxmoxServerDao().insert(
         server.copy(tokenSecret = requireNotNull(SecretStore.encrypt(server.tokenSecret)) { "The token could not be encrypted on this phone." }),
