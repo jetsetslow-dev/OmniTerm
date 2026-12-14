@@ -11,6 +11,7 @@ import com.jetsetslow.omniterm.data.SftpFile
 import com.jetsetslow.omniterm.data.shares.RemoteFsClient
 import com.jetsetslow.omniterm.data.shares.decodeWebDavSegment
 import com.jetsetslow.omniterm.data.ssh.JschSftp
+import com.jetsetslow.omniterm.data.ssh.SftpAttrsInfo
 import com.jetsetslow.omniterm.ui.AppViewModel
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -445,6 +446,141 @@ class EditorTruncationCommitRecoveryRobolectricTest {
         sudoOpenWithBytes(byteArrayOf(0x61, 0x00, 0x62)) { model ->
             assertThat(model.edittingSftpFile).isNull()
             assertThat(model.sftpError).contains("binary")
+        }
+    }
+
+    /**
+     * Opens [name] in folder /f on a fresh fixture host and returns the editing file. Every
+     * JschSftp call the save path may make is stubbed before the host is selected, so the
+     * selection-triggered listing answers too.
+     */
+    private suspend fun openFixtureEditor(
+        model: AppViewModel,
+        main: kotlinx.coroutines.ExecutorCoroutineDispatcher,
+        repository: AppRepository,
+        name: String,
+    ): SftpFile {
+        val id = repository.insertServer(
+            ServerEntity(name = "Fixture", host = "127.0.0.1", port = 1, username = "fixture"),
+        ).toInt()
+        waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
+        withContext(main) { model.selectedServerId = id }
+        withContext(main) { model.loadSftp("/f") }.join()
+        val opened = withContext(main) {
+            model.openSftpFileForEdit(SftpFile(name, false, 3L, ""))
+        }
+        opened?.join()
+        return checkNotNull(withContext(main) { model.edittingSftpFile })
+    }
+
+    private fun stubSaveTransport(content: String, entries: List<SftpFile>) {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        coEvery { anyConstructed<JschSftp>().home() } returns "/f"
+        coEvery { anyConstructed<JschSftp>().list(any()) } returns entries
+        coEvery { anyConstructed<JschSftp>().rename(any(), any(), any()) } returns Unit
+        coEvery { anyConstructed<JschSftp>().delete(any(), any()) } returns Unit
+        coEvery { anyConstructed<JschSftp>().chmod(any(), any()) } returns Unit
+        coEvery { anyConstructed<JschSftp>().chown(any(), any()) } returns Unit
+        coEvery { anyConstructed<JschSftp>().followedSize(any()) } returns bytes.size.toLong()
+        coEvery { anyConstructed<JschSftp>().downloadTo(any(), any(), any()) } coAnswers {
+            arg<OutputStream>(1).write(bytes)
+            bytes.size.toLong()
+        }
+    }
+
+    @Test
+    fun sftpEditorSaveOverwritesAnExistingWritableFileInPlace() = withModel(mockSftp = true) { model, main, repository ->
+        // 0755 regular file (S_IFREG | 0755): an in-place overwrite keeps its inode, mode and
+        // owner, needs no staging sibling in the folder, and never renames over it.
+        val content = "edited\n"
+        val dest = "/f/deploy.sh"
+        coEvery { anyConstructed<JschSftp>().readText(any(), any()) } returns "old"
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(dest) } returns
+            SftpAttrsInfo(0x8000 or 0b111101101, uid = 1000, isLink = false, isDir = false, isReg = true)
+        coEvery { anyConstructed<JschSftp>().writeText(any(), any()) } returns content.toByteArray().size.toLong()
+        stubSaveTransport(content, listOf(SftpFile("deploy.sh", false, content.length.toLong(), "")))
+        val editingFile = openFixtureEditor(model, main, repository, "deploy.sh")
+        var saved = false
+        withContext(main) { model.sftpSaveText(editingFile, content) { saved = true } }
+        waitWhileOnMain(main, 10_000) { !saved && model.sftpError == null }
+        withContext(main) {
+            assertThat(saved).isTrue()
+            assertThat(model.sftpError).isNull()
+        }
+        coVerify(exactly = 1) { anyConstructed<JschSftp>().writeText(dest, content) }
+        coVerify(exactly = 0) { anyConstructed<JschSftp>().rename(any(), any(), any()) }
+    }
+
+    @Test
+    fun sftpEditorSaveFallsBackToAStagedCommitKeepingTheOriginalModeAndOwner() = withModel(mockSftp = true) { model, main, repository ->
+        // A read-only 0600 file the login cannot write in place, in a folder it can write:
+        // the staged replacement must carry the original mode and owner before it is committed.
+        val content = "edited\n"
+        val dest = "/f/.env"
+        coEvery { anyConstructed<JschSftp>().readText(any(), any()) } returns "old"
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(dest) } returns
+            SftpAttrsInfo(0x8000 or 0b110000000, uid = 1001, isLink = false, isDir = false, isReg = true)
+        coEvery { anyConstructed<JschSftp>().writeText(any(), any()) } coAnswers {
+            if (arg<String>(0) == dest) throw IOException("Permission denied")
+            arg<String>(1).toByteArray(Charsets.UTF_8).size.toLong()
+        }
+        stubSaveTransport(content, listOf(SftpFile(".env", false, content.length.toLong(), "")))
+        val editingFile = openFixtureEditor(model, main, repository, ".env")
+        var saved = false
+        withContext(main) { model.sftpSaveText(editingFile, content) { saved = true } }
+        waitWhileOnMain(main, 10_000) { !saved && model.sftpError == null }
+        withContext(main) {
+            assertThat(saved).isTrue()
+            assertThat(model.sftpError).isNull()
+        }
+        coVerify(exactly = 1) { anyConstructed<JschSftp>().chown(match { it.startsWith("/f/..env.omniterm-part-") }, 1001) }
+        coVerify(exactly = 1) {
+            anyConstructed<JschSftp>().chmod(match { it.startsWith("/f/..env.omniterm-part-") }, 0b110000000)
+        }
+        coVerify(exactly = 1) {
+            anyConstructed<JschSftp>().rename(match { it.startsWith("/f/..env.omniterm-part-") }, dest, false)
+        }
+    }
+
+    @Test
+    fun sftpEditorSaveWritesThroughASymlinkInsteadOfReplacingIt() = withModel(mockSftp = true) { model, main, repository ->
+        // The link itself is never renamed over: an in-place put follows it to its target.
+        val content = "edited\n"
+        val dest = "/f/sites-enabled/x"
+        val target = "/f/sites-available/x"
+        coEvery { anyConstructed<JschSftp>().readText(any(), any()) } returns "old"
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(dest) } returns
+            SftpAttrsInfo(0xA000 or 0b111111111, uid = 1000, isLink = true, isDir = false, isReg = false)
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(target) } returns
+            SftpAttrsInfo(0x8000 or 0b110100100, uid = 1002, isLink = false, isDir = false, isReg = true)
+        coEvery { anyConstructed<JschSftp>().readLinkTarget(dest) } returns target
+        coEvery { anyConstructed<JschSftp>().writeText(any(), any()) } coAnswers {
+            if (arg<String>(0) == dest) throw IOException("Permission denied")
+            arg<String>(1).toByteArray(Charsets.UTF_8).size.toLong()
+        }
+        stubSaveTransport(
+            content,
+            listOf(
+                SftpFile("x", false, target.length.toLong(), "", isSymbolicLink = true),
+                SftpFile("x", false, content.length.toLong(), ""),
+            ),
+        )
+        val editingFile = openFixtureEditor(model, main, repository, "x").copy(name = "x")
+        // openFixtureEditor opened /f/x; pin the paths this scenario is about.
+        withContext(main) { model.edittingSftpFilePath = dest }
+        var saved = false
+        withContext(main) { model.sftpSaveText(editingFile, content) { saved = true } }
+        waitWhileOnMain(main, 10_000) { !saved && model.sftpError == null }
+        withContext(main) {
+            assertThat(saved).isTrue()
+            assertThat(model.sftpError).isNull()
+        }
+        coVerify(exactly = 0) { anyConstructed<JschSftp>().rename(any(), dest, any()) }
+        coVerify(exactly = 1) {
+            anyConstructed<JschSftp>().rename(match { it.startsWith("/f/sites-available/.x.omniterm-part-") }, target, false)
+        }
+        coVerify(exactly = 1) {
+            anyConstructed<JschSftp>().chmod(match { it.startsWith("/f/sites-available/.x.omniterm-part-") }, 0b110100100)
         }
     }
 

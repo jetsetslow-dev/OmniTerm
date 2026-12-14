@@ -23621,14 +23621,14 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Save an edited file and confirm it persisted. The new content goes to a staging sibling
-     * first and is committed over the destination only once complete (see
-     * [commitStagedRemoteFile]), so a failed save leaves the original intact instead of destroying
-     * it mid-write. We then read the destination back and byte-compare it with what we sent
-     * (within the editor limit; the sudo path reads back base64 as root) — only on an exact
-     * match do we report success and close the editor, so a same-size corruption cannot pass as
-     * saved. A mismatch (or transport error) keeps the editor open with an error so the user
-     * never loses their edits to a silently-failed save.
+     * Save an edited file and confirm it persisted. An existing file is overwritten in place
+     * where the login can write it, so its inode, mode, owner and any links to it survive; a
+     * file that cannot be written in place is replaced by a staged commit carrying the original
+     * mode and owner (see [commitStagedRemoteFile]). We then read the destination back and
+     * byte-compare it with what we sent (within the editor limit; the sudo path reads back
+     * base64 as root) — only on an exact match do we report success and close the editor, so a
+     * same-size corruption cannot pass as saved. A mismatch (or transport error) keeps the
+     * editor open with an error so the user never loses their edits to a silently-failed save.
      */
     fun sftpSaveText(file: SftpFile, content: String, onSaved: () -> Unit = {}) {
         val srv = selectedServer
@@ -23703,29 +23703,104 @@ class AppViewModel @JvmOverloads constructor(
                         if (!installed) discardStagedFile(client, tmp, saveDiscardProvider)
                     }
                 } else {
-                    val stagedPath = transferStagingPath(dest)
                     var committed = false
+                    var stagedPath: String? = null
+                    var effectiveDest = dest
                     try {
-                        val stagedSize = client.writeText(stagedPath, content)
-                        if (stagedSize >= 0L && stagedSize != expected) {
-                            throw java.io.IOException("Save not confirmed: staged file shows $stagedSize bytes, expected $expected.")
+                        val destAttrs = client.lstatAttrs(dest)
+                        if (destAttrs?.isDir == true) {
+                            throw java.io.IOException("\"${file.name}\" is a folder here, not a file — nothing was saved.")
                         }
-                        commitStagedRemoteFile(client, stagedPath, dest)
-                        committed = true
-                        // Re-stat the destination after the commit: the staged file's size proves
-                        // only what was uploaded, not what landed at dest. Confirmed means the
+                        if (destAttrs != null && !destAttrs.isReg && !destAttrs.isLink) {
+                            throw java.io.IOException("\"${file.name}\" is not a regular file here — nothing was saved.")
+                        }
+                        var inPlaceFailure: Exception? = null
+                        if (destAttrs != null) {
+                            // Overwriting in place keeps the inode: mode, owner, hard links and
+                            // a symlink's target all survive, and it works when the folder
+                            // itself is not writable but the file is.
+                            try {
+                                val writtenSize = client.writeText(dest, content)
+                                if (writtenSize >= 0L && writtenSize != expected) {
+                                    throw java.io.IOException("Save not confirmed: destination shows $writtenSize bytes, expected $expected.")
+                                }
+                                committed = true
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                inPlaceFailure = e
+                            }
+                        }
+                        if (!committed) {
+                            // The file cannot be written in place (or does not exist yet): stage
+                            // beside the path that will stand at the end, still a symlink's
+                            // target path when dest is a link, and give the stage the original
+                            // mode and owner before committing it over that path.
+                            var fallbackAttrs = destAttrs
+                            if (destAttrs?.isLink == true) {
+                                var resolved = dest
+                                var hops = 0
+                                while (fallbackAttrs?.isLink == true) {
+                                    if (++hops > 40) {
+                                        throw java.io.IOException("\"${file.name}\" has too many symbolic links — nothing was saved.")
+                                    }
+                                    val target = client.readLinkTarget(resolved)
+                                    if (target == null) {
+                                        inPlaceFailure?.let { throw it }
+                                        throw java.io.IOException("Could not resolve \"${file.name}\" here.")
+                                    }
+                                    resolved = if (target.startsWith("/")) {
+                                        target
+                                    } else {
+                                        joinPath(resolved.substringBeforeLast('/', "").ifBlank { "/" }, target)
+                                    }
+                                    fallbackAttrs = client.lstatAttrs(resolved)
+                                }
+                                effectiveDest = resolved
+                                if (fallbackAttrs?.isDir == true) {
+                                    throw java.io.IOException("\"${file.name}\" points at a folder here — nothing was saved.")
+                                }
+                            }
+                            val stage = transferStagingPath(effectiveDest)
+                            stagedPath = stage
+                            val stagedSize = client.writeText(stage, content)
+                            if (stagedSize >= 0L && stagedSize != expected) {
+                                throw java.io.IOException("Save not confirmed: staged file shows $stagedSize bytes, expected $expected.")
+                            }
+                            if (fallbackAttrs != null) {
+                                try {
+                                    client.chown(stage, fallbackAttrs.uid)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    // Best effort: a login that is not already the owner cannot
+                                    // always give the stage the original owner. The mode below
+                                    // is not best-effort, so a private file never widens.
+                                }
+                                client.chmod(stage, fallbackAttrs.permissions and 0xFFF)
+                            }
+                            commitStagedRemoteFile(client, stage, effectiveDest)
+                            committed = true
+                        }
+                        // Re-stat the destination after the save: the uploaded size proves only
+                        // what was sent, not what landed at dest. Confirmed means the
                         // destination itself reports the expected size.
-                        val destParent = dest.substringBeforeLast('/', "").ifBlank { "/" }
-                        val destName = dest.substringAfterLast('/')
+                        val destParent = effectiveDest.substringBeforeLast('/', "").ifBlank { "/" }
+                        val destName = effectiveDest.substringAfterLast('/')
                         val landed = try {
-                            client.list(destParent).firstOrNull { it.name == destName }
+                            client.list(destParent).firstOrNull { it.name == destName || it.encodedName == destName }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
                             throw java.io.IOException("Save could not be confirmed: could not stat \"$destName\" at the destination (${e.message}).", e)
                         }
-                        val landedSize = landed?.size
-                            ?: throw java.io.IOException("Save could not be confirmed: \"$destName\" was not found at the destination after saving.")
+                        val landedSize = when {
+                            landed == null ->
+                                throw java.io.IOException("Save could not be confirmed: \"$destName\" was not found at the destination after saving.")
+                            landed.isSymbolicLink ->
+                                client.followedSize(effectiveDest) ?: landed.size
+                            else -> landed.size
+                        }
                         reported = landedSize
                         // Byte-compare within the editor limit (see verifyRemoteBytesReadBack);
                         // past it, the destination size remains the evidence.
@@ -23739,7 +23814,7 @@ class AppViewModel @JvmOverloads constructor(
                             landedSize == expected
                         }
                     } finally {
-                        if (!committed) discardStagedFile(client, stagedPath, saveDiscardProvider)
+                        if (!committed) stagedPath?.let { discardStagedFile(client, it, saveDiscardProvider) }
                     }
                 }
                 val tag = sudoTag()

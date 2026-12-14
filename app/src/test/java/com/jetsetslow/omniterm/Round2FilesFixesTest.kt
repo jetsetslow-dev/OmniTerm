@@ -17,6 +17,7 @@ import com.jetsetslow.omniterm.ui.remoteRefDestPath
 import com.jetsetslow.omniterm.ui.remoteRefSourcePath
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -403,6 +404,35 @@ class Round2FilesFixesTest {
             val (exit, out) = runSh(script, dir)
             assertEquals("extract failed: $out", 0, exit)
             assertEquals("kept", File(dir, "a/payload.txt").readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sudoInstallThroughASymlinkReplacesTheTargetNotTheLink() {
+        assumeTrue("needs sh", shAvailable())
+        val dir = Files.createTempDirectory("sudoinstall").toFile()
+        try {
+            val real = File(dir, "real.conf")
+            real.writeText("old\n")
+            Files.setPosixFilePermissions(real.toPath(), PosixFilePermissions.fromString("rw-------"))
+            val link = File(dir, "link.conf")
+            Files.createSymbolicLink(link.toPath(), real.toPath())
+            val stage = File(dir, "stage.txt")
+            stage.writeText("new\n")
+
+            val script = RemoteCommands.sudoInstallFile(stage.absolutePath, link.absolutePath, "link.conf")
+            val (exit, out) = runSh(script, dir)
+            assertEquals("install failed: $out", 0, exit)
+            assertTrue("the link itself stays a link", Files.isSymbolicLink(link.toPath()))
+            assertEquals("the target received the new content", "new\n", real.readText())
+            assertEquals(
+                "the target keeps its 0600 mode",
+                "rw-------",
+                PosixFilePermissions.toString(Files.getPosixFilePermissions(real.toPath())),
+            )
+            assertFalse("the uploaded stage is removed either way", stage.exists())
         } finally {
             dir.deleteRecursively()
         }

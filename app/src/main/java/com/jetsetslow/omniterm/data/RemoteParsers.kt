@@ -1162,9 +1162,11 @@ object RemoteCommands {
     /**
      * The script, for [sudoShWrap], that puts a file the login uploaded to [stage] at [dest] as
      * root: a Fleet push to a folder the login may not write to. A [dest] that is a folder gets the
-     * file inside it as [fileName]. The file is completed beside its destination and moved over it
-     * in one step, so a failure never leaves half a file, and it takes the owner and permissions of
-     * the file it replaces. [stage] is removed either way. The beside-destination temp carries the
+     * file inside it as [fileName]. A [dest] that is a symlink is resolved to its target first,
+     * so the target is replaced and the link stays. The file is completed beside its destination
+     * and moved over it in one step, so a failure never leaves half a file, and it takes the
+     * owner and permissions of the file it replaces. [stage] is removed either way. The
+     * beside-destination temp carries the
      * ".omniterm-part-" staging marker, so if the app or host dies mid-install the listing janitor
      * (which sweeps only marked staging files) can reclaim it on a later visit instead of it
      * sitting beside the destination forever.
@@ -1172,6 +1174,7 @@ object RemoteCommands {
     fun sudoInstallFile(stage: String, dest: String, fileName: String): String =
         "s=${shellQuote(stage)}; d=${shellQuote(dest)}; trap 'rm -f -- \"\$s\"' EXIT; " +
             "if [ -d \"\$d\" ]; then d=\"\${d%/}/\"${shellQuote(fileName)}; fi; " +
+            "if [ -L \"\$d\" ]; then r=\$(readlink -f -- \"\$d\" 2>/dev/null); [ -n \"\$r\" ] && d=\"\$r\"; fi; " +
             "p=\$(dirname \"\$d\"); " +
             "[ -d \"\$p\" ] || { echo \"$SUDO_PUSH_NO_FOLDER \$p\"; exit 3; }; " +
             "t=\"\$p/.omniterm-push-\$\$.omniterm-part-\$\$.part\"; " +
