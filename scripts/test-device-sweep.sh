@@ -265,4 +265,24 @@ rm -rf "$TREE/scripts/test-hosts/.nebula" "$TREE/scripts/test-hosts/.env"
 ANDROID_SERIAL=emulator-5582 sweep --area tunnels --list | grep -q '^access' || fail "--list"
 rc=0; (unset ANDROID_SERIAL; sweep --prepare >/dev/null 2>&1) || rc=$?
 [[ $rc -eq 2 ]] || fail "--prepare without ANDROID_SERIAL"
+
+# The E2E harness must report a leaked host, not delete it (U7-4): E2eLabHosts.add
+# used to silently remove any other-named host at the same login (which could be the
+# lab host), and the Ansible/Terraform suites added their control host before their
+# try/finally, so a connectOnce failure leaked the row the deleter then hid.
+python3 -I - "$ROOT" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+def fail(msg):
+    print(f"test-device-sweep: {msg}", file=sys.stderr); sys.exit(1)
+hosts = (root / "app/src/androidTest/java/com/jetsetslow/omniterm/E2eLabHosts.kt").read_text()
+if "collisions.forEach" in hosts or "deleteServer(server)" in hosts:
+    fail("E2eLabHosts.add deletes a colliding host instead of reporting the leak (U7-4)")
+if "collisions.isEmpty()" not in hosts:
+    fail("E2eLabHosts.add does not name the colliding host it refuses (U7-4)")
+for name in ("E2eAnsiblePlaybookTest.kt", "E2eTerraformRunTest.kt"):
+    text = (root / f"app/src/androidTest/java/com/jetsetslow/omniterm/{name}").read_text()
+    if not (0 <= text.find("try {") < text.find("E2eLabHosts.add(")):
+        fail(f"{name}: the control host is added outside the try/finally (U7-4)")
+PY
 echo "test-device-sweep: device sweep checks passed"

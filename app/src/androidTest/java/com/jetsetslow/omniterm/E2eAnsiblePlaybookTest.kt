@@ -32,30 +32,34 @@ class E2eAnsiblePlaybookTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("omniterm_e2e_ansible") == "yes")
         val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
         val repository = AppRepository(AppDatabase.getDatabase(composeRule.activity))
-        val control = E2eLabHosts.add(
-            vm, CONTROL,
-            E2eArgs.require("host"),
-            E2eArgs.require("port").toInt(),
-            E2eArgs.require("user"),
-            E2eArgs.require("pass"),
-        ).also { E2eLabHosts.connectOnce(vm, it) }
-        val playbook = AnsiblePlaybookEntity(
-            name = "E2E Playbook",
-            controlHostId = control.id,
-            targetGroup = "",
-            rawYaml = generatePlaybookYaml(
-                PlaybookForm(
-                    name = "E2E Playbook",
-                    group = "",
-                    tasks = listOf(AnsibleTask.Shell("Say hello", "echo hello-from-playbook")),
-                ),
-            ),
-            createdAt = 1L,
-            updatedAt = 1L,
-        )
-        val id = repository.insertAnsiblePlaybook(playbook).toInt()
+        var id: Int? = null
         try {
-            val output = vm.runAnsiblePlaybook(id, checkMode = false)
+            // The control host is added inside the try (U7-4): connectOnce failing here
+            // must still reach the finally that removes the row, not leak it.
+            val control = E2eLabHosts.add(
+                vm, CONTROL,
+                E2eArgs.require("host"),
+                E2eArgs.require("port").toInt(),
+                E2eArgs.require("user"),
+                E2eArgs.require("pass"),
+            ).also { E2eLabHosts.connectOnce(vm, it) }
+            val playbook = AnsiblePlaybookEntity(
+                name = "E2E Playbook",
+                controlHostId = control.id,
+                targetGroup = "",
+                rawYaml = generatePlaybookYaml(
+                    PlaybookForm(
+                        name = "E2E Playbook",
+                        group = "",
+                        tasks = listOf(AnsibleTask.Shell("Say hello", "echo hello-from-playbook")),
+                    ),
+                ),
+                createdAt = 1L,
+                updatedAt = 1L,
+            )
+            val pid = repository.insertAnsiblePlaybook(playbook).toInt()
+            id = pid
+            val output = vm.runAnsiblePlaybook(pid, checkMode = false)
             // The docker fixture carries real ansible-core; the stub (start.sh) echoes the
             // synced files instead when no real binary is installed. Either way the run must
             // reach ansible-playbook with our playbook and pass its shell task.
@@ -68,7 +72,7 @@ class E2eAnsiblePlaybookTest {
                     output.contains("E2E_Ansible_Control") && output.contains("failed=0"),
             )
         } finally {
-            repository.getAnsiblePlaybook(id)?.let { repository.deleteAnsiblePlaybook(it) }
+            id?.let { pid -> repository.getAnsiblePlaybook(pid)?.let { repository.deleteAnsiblePlaybook(it) } }
             E2eLabHosts.remove(vm, CONTROL)
         }
     }
