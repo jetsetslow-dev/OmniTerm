@@ -2650,4 +2650,5 @@
     <string name="sftp_save_link_to_folder">"\"%1$s\" points at a folder here — nothing was saved."</string>
     <string name="sftp_save_in_place_failed">"Writing \"%1$s\" in place failed (%2$s). The copy on the host may be incomplete. Your edits are kept here, so you can save again."</string>
     <string name="sftp_save_sudo_link_unresolved">"\"%1$s\" is a symbolic link this host could not resolve, so nothing was saved and the link is unchanged."</string>
+    <string name="sftp_save_host_changed">"Host changed since %1$s was opened — save cancelled so it cannot land on the wrong host."</string>
 </resources>

@@ -23642,7 +23642,7 @@ class AppViewModel @JvmOverloads constructor(
         val app = getApplication<Application>()
         val srv = selectedServer
         if (editingSftpServerId != null && srv?.id != editingSftpServerId) {
-            sftpError = "Host changed since ${file.name} was opened — save cancelled so it cannot land on the wrong host."
+            sftpError = app.getString(R.string.sftp_save_host_changed, file.name)
             return
         }
         val sudo = sftpSudo

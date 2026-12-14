@@ -660,7 +660,9 @@ class EditorTruncationCommitRecoveryRobolectricTest {
         waitWhileOnMain(main, 10_000) { !saved && model.sftpError == null }
         withContext(main) {
             assertThat(saved).isFalse()
-            assertThat(model.sftpError).contains("wrong host")
+            assertThat(model.sftpError).isEqualTo(
+                ApplicationProvider.getApplicationContext<Application>().getString(R.string.sftp_save_host_changed, editingFile.name),
+            )
         }
         coVerify(exactly = 0) { anyConstructed<JschSftp>().writeText(dest, content) }
     }
