@@ -11,6 +11,7 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.StringRes
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jetsetslow.omniterm.CrashGuard
@@ -6618,6 +6619,23 @@ class AppViewModel @JvmOverloads constructor(
 
     /** When each host's [HostChecks.PROBE] is next due, by host id. */
     private val hostChecksDueAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+
+    /**
+     * Pairs a poll's (set due time, read rules) with an add's (clear due times, insert rule), so
+     * the two never interleave (U4-10): a poll either reads the new rule, or set its due time
+     * before the add cleared it and the add's own start request probes again at once. Every rule
+     * set is probed exactly once and a new rule is probed at once. Held only around those map
+     * and database steps, never across a probe or [evaluateCachedAlertTargets].
+     */
+    private val hostCheckRulesLock = Mutex()
+
+    /** Test seam: runs inside [hostCheckRulesLock] between an add's clear and its insert. Null in production. */
+    @VisibleForTesting
+    internal var beforeHostCheckRuleInsert: (suspend () -> Unit)? = null
+
+    /** Test seam: a poll found [hostCheckRulesLock] taken and is about to wait for it. Null in production. */
+    @VisibleForTesting
+    internal var onHostCheckLockContended: (() -> Unit)? = null
     private val hostCheckRuns = java.util.concurrent.ConcurrentHashMap<Int, LatestRun>()
 
     /** What each (rule, host) host check last read, for the rule list; value null when unknown. */
@@ -6683,16 +6701,28 @@ class AppViewModel @JvmOverloads constructor(
         // functions): its reading is not applied — no incident, no notification while
         // stopped — and its due time is rewound here so resume rechecks at once.
         if (telemetryProbingStopped.value) return
-        // Due again before the rules are read: a rule added meanwhile clears this, so the run
-        // queued behind this one checks it now rather than a minute later.
-        val dueAt = System.currentTimeMillis() + hostCheckIntervalMs()
-        hostChecksDueAt[srv.id] = dueAt
-        val rules = (repository.getRulesForServer(srv.id) + repository.getRulesForServer(0))
-            .filter { it.enabled && HostChecks.runsOnHost(it.metricName) }
-        if (rules.isEmpty()) {
-            // Nothing to check: look again next poll, as before.
-            hostChecksDueAt.remove(srv.id, dueAt)
-            return
+        // Set the due time and read the rules under hostCheckRulesLock, as one step against a
+        // host-check add's clear + insert: a poll either reads the new rule, or set its due
+        // time before the add cleared it, and the add's own start request then probes again
+        // at once. Never a due time set from rules read before an insert. The lock is released
+        // before the probe and the checks.
+        if (!hostCheckRulesLock.tryLock()) {
+            onHostCheckLockContended?.invoke()
+            hostCheckRulesLock.lock()
+        }
+        val rules = try {
+            val dueAt = System.currentTimeMillis() + hostCheckIntervalMs()
+            hostChecksDueAt[srv.id] = dueAt
+            val read = (repository.getRulesForServer(srv.id) + repository.getRulesForServer(0))
+                .filter { it.enabled && HostChecks.runsOnHost(it.metricName) }
+            if (read.isEmpty()) {
+                // Nothing to check: look again next poll, as before.
+                hostChecksDueAt.remove(srv.id, dueAt)
+                return
+            }
+            read
+        } finally {
+            hostCheckRulesLock.unlock()
         }
         val (probed, own) = rules.partition { HostChecks.needsProbe(it.metricName) }
         if (probed.isNotEmpty()) runHostProbe(srv, probed, disks)
@@ -9702,14 +9732,21 @@ class AppViewModel @JvmOverloads constructor(
                 runbookAuto = runbookAuto && runbookScriptId != null,
                 runbookNotify = RunNotify.of(runbookNotify),
             )
-            // Host checks share one due time per host: clear it BEFORE inserting (lean-gate
-            // probe-count race). Clearing after the insert let a poll that slipped between
-            // the insert committing and this clear set its due time and then have it wiped,
-            // probing twice inside one interval. Clearing first is harmless if the insert
-            // then fails (the next poll re-probes, finds no new rule, and the rules-empty
-            // branch restores the due time).
-            if (HostChecks.isHostCheck(metricName)) hostChecksDueAt.clear()
-            repository.insertRule(rule)
+            // Host checks share one due time per host. The clear and the insert run as one
+            // step under hostCheckRulesLock, against a poll's due time + rules read (U4-10):
+            // a poll can no longer set its due time between them from the rules read before
+            // the insert (the new rule then waited a whole interval), nor between the insert
+            // and the clear (probing twice inside one interval). The lock is released before
+            // evaluateCachedAlertTargets below starts the probe.
+            if (HostChecks.isHostCheck(metricName)) {
+                hostCheckRulesLock.withLock {
+                    hostChecksDueAt.clear()
+                    beforeHostCheckRuleInsert?.invoke()
+                    repository.insertRule(rule)
+                }
+            } else {
+                repository.insertRule(rule)
+            }
             if (EndpointChecks.isEndpointMetric(metricName)) {
                 // Check it now rather than at the next poll, so the rule list shows a result.
                 startEndpointChecks()
