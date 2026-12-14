@@ -3803,7 +3803,8 @@ class AppViewModel @JvmOverloads constructor(
     suspend fun loadMetricHistory(serverId: Int, days: Int): MetricHistoryWindow = withContext(Dispatchers.IO) {
         val end = System.currentTimeMillis()
         val start = end - days * DAY_MS
-        val rows = repository.hourlyMetricsSince(serverId, start).map { h ->
+        val hourly = repository.hourlyMetricsSince(serverId, start)
+        val rows = hourly.map { h ->
             MetricHistoryEntity(
                 serverId = serverId,
                 timestamp = h.bucketStart,
@@ -3816,7 +3817,7 @@ class AppViewModel @JvmOverloads constructor(
                 cpuTemperatureC = h.avgTemp,
             )
         }
-        MetricHistoryWindow(start, end, rows)
+        MetricHistoryWindow(start, end, rows, hourly.sumOf { it.samples })
     }
 
     var sftpPath by mutableStateOf(""); private set

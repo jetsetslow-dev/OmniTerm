@@ -61,6 +61,7 @@ data class HourlyMetricRow(
     val avgCpu: Float,
     val avgRam: Float,
     val avgTemp: Float?,
+    val samples: Int,
 )
 
 @Dao
@@ -91,7 +92,8 @@ interface MetricHistoryDao {
     @Query(
         """
         SELECT ((ts + off) - ((ts + off) % 3600) - off) * 1000 AS bucketStart,
-        AVG(cpuUsage) AS avgCpu, AVG(ramUsage) AS avgRam, AVG(cpuTemperatureC) AS avgTemp
+        AVG(cpuUsage) AS avgCpu, AVG(ramUsage) AS avgRam, AVG(cpuTemperatureC) AS avgTemp,
+        COUNT(*) AS samples
         FROM (
             SELECT timestamp / 1000 AS ts, cpuUsage, ramUsage, cpuTemperatureC,
             CAST(strftime('%s', datetime(timestamp / 1000, 'unixepoch', 'localtime')) AS INTEGER)

@@ -158,7 +158,7 @@ private fun HistoryCharts(window: MetricHistoryWindow, accent: Color, measuremen
         stringResource(
             R.string.history_footer,
             hours(series.cpu.size),
-            pluralStringResource(R.plurals.history_samples, window.rows.size, window.rows.size),
+            pluralStringResource(R.plurals.history_samples, window.sampleCount, window.sampleCount),
         ),
         fontSize = 10.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
