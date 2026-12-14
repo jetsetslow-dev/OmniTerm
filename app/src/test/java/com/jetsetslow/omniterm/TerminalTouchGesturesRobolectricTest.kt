@@ -26,6 +26,7 @@ import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ShellScreen
 import com.jetsetslow.omniterm.ui.ShellSession
+import com.jetsetslow.omniterm.ui.TermKey
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
 import com.jetsetslow.omniterm.ui.theme.OmniSpace
@@ -231,27 +232,49 @@ class TerminalTouchGesturesRobolectricTest {
 
     /**
      * tmux with `mouse on` (the owner's setup): a drag's wheel-up ticks put the pane in copy-mode,
-     * where typed letters are copy-mode commands, so the next typed text never reached the shell.
-     * Typing first sends as many wheel-down ticks, which scroll tmux's `copy-mode -e` back to the
-     * bottom and out of it; with no OmniTerm drag outstanding, typing sends just the text.
+     * where typed letters are copy-mode commands, so the next typed input never reached the shell.
+     * Every input path (IME text, IME composition and hardware text, hardware/extra-key keys, a
+     * confirmed paste) first sends as many wheel-down ticks, which scroll tmux's `copy-mode -e`
+     * back to the bottom and out of it. PageUp keeps paging; with nothing outstanding, input
+     * goes alone.
      */
     @Test
-    fun typingAfterADragInTmuxLeavesTheDragsCopyModeFirst() = withTerminal(mouseApp = true) { main, shell, session, _ ->
+    fun everyInputPathLeavesADragsTmuxCopyModeFirst() = withTerminal(mouseApp = true) { main, shell, session, _ ->
         withContext(main) { session.persistent = true }
-        compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { swipeDown() }
-        compose.waitForIdle()
-        val ups = settled { Regex("\u001B\\[<64;").findAll(shell.writtenText()).count() }
-        assertTrue("the drag wheeled up", ups > 0)
-        shell.writes.clear()
-        withContext(main) { model.typeText("ls") }
-        val sent = settled { shell.writtenText() }
-        assertTrue(
-            "$ups wheel-down ticks, then the text: ${visible(sent)}",
-            Regex("(\u001B\\[<65;\\d+;\\d+M){$ups}ls").matches(sent),
+        val paths: List<Triple<String, String, suspend () -> Unit>> = listOf(
+            Triple("IME text", "ls", { withContext(main) { model.typeText("ls") } }),
+            Triple("IME composition / hardware text", "pwd", { withContext(main) { model.pasteText("pwd") } }),
+            Triple("hardware Enter", "\r", { withContext(main) { model.sendKey(TermKey.ENTER) } }),
+            Triple("extra key ↑", "\u001B[A", { compose.onNodeWithText("↑").performTouchInput { click(center) } }),
+            Triple("confirmed clipboard paste", "a\rb", {
+                withContext(main) { model.pasteText("a\nb", model.captureTerminalPasteTarget(session), confirmed = true) }
+            }),
         )
+        for ((path, expected, input) in paths) {
+            shell.writes.clear()
+            compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { swipeDown() }
+            compose.waitForIdle()
+            val drag = settled { shell.writtenText() }
+            val net = Regex("\u001B\\[<64;").findAll(drag).count() - Regex("\u001B\\[<65;").findAll(drag).count()
+            assertTrue("$path: the drag wheeled up", net > 0)
+            shell.writes.clear()
+            input()
+            compose.waitForIdle()
+            val sent = settled { shell.writtenText() }
+            assertTrue(
+                "$path: $net wheel-down ticks, then the input: ${visible(sent)}",
+                Regex("(\u001B\\[<65;\\d+;\\d+M){$net}" + Regex.escape(expected)).matches(sent),
+            )
+        }
         shell.writes.clear()
         withContext(main) { model.typeText("x") }
         assertEquals("nothing outstanding: just the text", "x", settled { shell.writtenText() })
+        compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        settled { shell.writtenText() }
+        shell.writes.clear()
+        withContext(main) { model.sendKey(TermKey.PAGE_UP) }
+        assertEquals("PageUp keeps paging the scrolled-back pane", "\u001B[5~", settled { shell.writtenText() })
     }
 
     /**

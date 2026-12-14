@@ -14257,6 +14257,9 @@ class AppViewModel @JvmOverloads constructor(
         target: TerminalPasteTarget? = null,
         characters: Int = 0,
         navigationOnly: Boolean = false,
+        // PageUp/PageDown keep paging a pane OmniTerm's drag scrolled back; all other input
+        // leaves that copy-mode first (leaveDragCopyModeBeforeInput).
+        paging: Boolean = false,
     ) {
         if (isAppLocked) return
         val focused = focusedTerminalSession ?: return
@@ -14274,6 +14277,9 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
         receivers.forEach { receiver ->
+            // Every typed path ends here (IME text and composition, hardware keys, extra keys,
+            // paste, voice), so this is the one place that leaves a drag's tmux copy-mode.
+            if (!paging) leaveDragCopyModeBeforeInput(receiver)
             val payload = if (paste) {
                 val bracketed = synchronized(receiver.emulator) { receiver.emulator.bracketedPasteMode }
                 bracketedPastePayload(bytes.decodeToString(), bracketed).toByteArray()
@@ -14378,10 +14384,9 @@ class AppViewModel @JvmOverloads constructor(
         // sendBytes drops bytes while App Locked, so return before the chord below can spend
         // armed modifiers on input that never leaves the device.
         if (isAppLocked) return
-        // A pane OmniTerm's drag put in tmux copy-mode leaves it first, so the text reaches the
-        // shell and the pane is back at the live tail — drop the jump-to-bottom flag to match.
-        // (Wheel scrolling re-arms it in terminalMouseWheel.)
-        leaveDragCopyModeBeforeInput(session)
+        // sendBytes first leaves a copy-mode OmniTerm's drag put the pane in, so the text reaches
+        // the shell and the pane is back at the live tail — drop the jump-to-bottom flag to
+        // match. (Wheel scrolling re-arms it in terminalMouseWheel.)
         if (session.tmuxScrolledBack) session.tmuxScrolledBack = false
         // Typing at the prompt re-attaches the live tail (remote output alone never does).
         reattachTailForUserInput(session)
@@ -14797,9 +14802,6 @@ class AppViewModel @JvmOverloads constructor(
         // Regular tmux shells page locally (see tryLocalPageForTmuxShell); consumed keys never
         // reach the PTY, hardware keyboard included (it routes through here).
         if (tryLocalPageForTmuxShell(session, key)) return
-        // Paging keys keep paging a scrolled-back pane; every other key leaves OmniTerm's
-        // drag copy-mode first, as typed text does.
-        if (key != TermKey.PAGE_UP && key != TermKey.PAGE_DOWN) leaveDragCopyModeBeforeInput(session)
         sendEncodedKey(session, key)
     }
 
@@ -14813,7 +14815,7 @@ class AppViewModel @JvmOverloads constructor(
             alt = isAltPressed,
             ctrl = isCtrlPressed,
         )
-        sendBytes(seq, navigationOnly = terminalReadOnly)
+        sendBytes(seq, navigationOnly = terminalReadOnly, paging = key == TermKey.PAGE_UP || key == TermKey.PAGE_DOWN)
         // The chord is spent: armed modifiers clear, latched ones stay on until tapped off.
         session.keyModifiers = session.keyModifiers.consumeChord()
         // A sent key is user input at the prompt: re-attach the tail unless a TUI owns the pane.
