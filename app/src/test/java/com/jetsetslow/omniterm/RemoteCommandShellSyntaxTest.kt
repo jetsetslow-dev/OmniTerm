@@ -300,6 +300,48 @@ class RemoteCommandShellSyntaxTest {
                 run("tmux display-message -p -t probefail: '#{pane_dead} #{pane_dead_status}'").output.trim() == "1 3"
             }
             assertTrue("probefail", "probefail" in sessionNames())
+            assertEquals(
+                "its only pane is dead: the session ended with 3",
+                3,
+                RemoteParsers.parseTmuxPaneDead(run(RemoteCommands.tmuxPaneDeadQuery("probefail")).output),
+            )
+        } finally {
+            runCatching { TestShell.run("tmux kill-server", shell = sh, tmuxSocket = socket) }
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * U1-1 against a real tmux on a throwaway socket: in a session the user split, the pane
+     * that ends with `exit 3` is dead but the other still runs, so the session is not ended.
+     * The query must read every pane, not only the active one (the dead new pane stays active).
+     */
+    @Test
+    fun tmuxPaneDeadQueryIgnoresOneDeadPaneNextToALiveOne() {
+        val sh = TestShell.sh ?: return assumeTrue("POSIX sh is required", false)
+        val tmux = TestShell.find("tmux") ?: return assumeTrue("tmux is required", false)
+        assumeTrue(tmux.canExecute())
+        val dir = Files.createTempDirectory("omniterm-tmux-split").toFile()
+        val socket = File(dir, "sock")
+        try {
+            fun run(script: String): TestShell.Result =
+                TestShell.run(script, shell = sh, tmuxSocket = socket)
+
+            assumeTmuxAcceptsFailed(run("tmux -V").output)
+            val created = run(RemoteCommands.tmuxCreateSessionCommand("probesplit", 5_000))
+            assertEquals(created.output, 0, created.exit)
+            assertTrue(created.output, created.output.contains(RemoteCommands.TMUX_SESSION_CREATED_MARKER))
+            val split = run("tmux split-window -t probesplit: -P -F '#{pane_id}'")
+            assertEquals(split.output, 0, split.exit)
+            val pane = split.output.trim()
+            assertTrue("new pane id: $pane", pane.matches(Regex("%\\d+")))
+            assertEquals(0, run("tmux send-keys -t '$pane' 'exit 3' Enter").exit)
+            awaitTmux("the split pane $pane dies with status 3") {
+                run("tmux display-message -p -t '$pane' '#{pane_dead} #{pane_dead_status}'").output.trim() == "1 3"
+            }
+
+            val reply = run(RemoteCommands.tmuxPaneDeadQuery("probesplit")).output
+            assertEquals("one dead pane next to a live one: $reply", null, RemoteParsers.parseTmuxPaneDead(reply))
         } finally {
             runCatching { TestShell.run("tmux kill-server", shell = sh, tmuxSocket = socket) }
             dir.deleteRecursively()

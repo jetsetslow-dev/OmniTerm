@@ -516,13 +516,15 @@ object RemoteCommands {
         TMUX_PATH + "tmux display-message -p -t ${tmuxPane(tmuxSafeName(name))} '#{alternate_on} #{pane_current_command}' 2>/dev/null || true"
 
     /**
-     * `#{pane_dead} #{pane_dead_status}` for [name]'s active pane, e.g. `1 3` when the pane's
-     * process crashed (kept visible by `remain-on-exit failed`) or `0 ` while it lives; see
-     * [RemoteParsers.parseTmuxPaneDead]. The exact `=name` target keeps a same-prefix session
-     * out of the answer, and the raw name is quoted, never sanitised.
+     * `#{pane_dead} #{pane_dead_status}` for every pane of session [name], one line each, e.g.
+     * `1 3` for a pane whose shell exited non-zero (kept visible by `remain-on-exit failed`) and
+     * `0 ` for one that lives; see [RemoteParsers.parseTmuxPaneDead]. All panes (`-s`, every
+     * window), not only the active one: a split or second window may still run. The exact
+     * `=name` target keeps a same-prefix session out of the answer, and the raw name is quoted,
+     * never sanitised.
      */
     fun tmuxPaneDeadQuery(name: String): String =
-        TMUX_PATH + "tmux display-message -p -t ${tmuxExactTarget(name)}: '#{pane_dead} #{pane_dead_status}' 2>/dev/null || true"
+        TMUX_PATH + "tmux list-panes -s -t ${tmuxExactTarget(name)} -F '#{pane_dead} #{pane_dead_status}' 2>/dev/null || true"
 
     /** Cursor position for an exact pane id, avoiding an active-pane change between side queries. */
     fun tmuxPaneCursorQuery(paneId: String): String {
@@ -3242,15 +3244,19 @@ object RemoteParsers {
     }
 
     /**
-     * The exit status a dead pane died with, from [RemoteCommands.tmuxPaneDeadQuery]'s reply
-     * (`1 3`), or null when the pane lives (`0 `) or the reply is unreadable (empty, an SSH
-     * error, a tmux too old for the format). A dead pane whose status does not parse reports
-     * the generic failure status 1 rather than pretending it exited cleanly.
+     * The exit status a session ended with, from [RemoteCommands.tmuxPaneDeadQuery]'s reply (one
+     * `1 3` / `0 ` line per pane): the first pane's status, only when there is at least one pane
+     * and every pane is dead. Null while any pane lives, or when the reply is unreadable (empty,
+     * an SSH error, a tmux too old for the format). A dead pane whose status does not parse
+     * reports the generic failure status 1 rather than pretending it exited cleanly.
      */
     fun parseTmuxPaneDead(output: String): Int? {
-        val tokens = output.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (tokens.firstOrNull() != "1") return null
-        return tokens.getOrNull(1)?.toIntOrNull() ?: 1
+        val panes = output.lineSequence()
+            .map { line -> line.trim().split(Regex("\\s+")).filter { it.isNotEmpty() } }
+            .filter { it.isNotEmpty() }
+            .toList()
+        if (panes.isEmpty() || panes.any { it.first() != "1" }) return null
+        return panes.first().getOrNull(1)?.toIntOrNull() ?: 1
     }
 
     private fun parseTmuxSessionLines(output: String, includeKeepalive: Boolean): List<RemoteTmuxSession> =

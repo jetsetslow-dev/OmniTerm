@@ -565,14 +565,23 @@ class RemoteParsersTest {
         }
     }
 
-    /** U1-1: the dead-pane query and its parser, including unreadable replies reading as alive. */
+    /**
+     * U1-1: the dead-pane query reads every pane of the session, and the session counts as
+     * dead only when all of them are: one dead pane next to a live split or window is not
+     * the end of the session. Unreadable replies read as alive.
+     */
     @Test
     fun tmuxPaneDeadQueryAndParser() {
         val c = com.jetsetslow.omniterm.data.RemoteCommands
         assertEquals(
-            c.TMUX_PATH + "tmux display-message -p -t ='main': '#{pane_dead} #{pane_dead_status}' 2>/dev/null || true",
+            c.TMUX_PATH + "tmux list-panes -s -t ='main' -F '#{pane_dead} #{pane_dead_status}' 2>/dev/null || true",
             c.tmuxPaneDeadQuery("main"),
         )
+        assertNull("one live pane keeps the session", RemoteParsers.parseTmuxPaneDead("1 3\n0 \n"))
+        assertNull(RemoteParsers.parseTmuxPaneDead("0 \n1 3\n"))
+        assertEquals("all dead: the first pane's status", 3, RemoteParsers.parseTmuxPaneDead("1 3\n1 0\n"))
+        assertEquals(1, RemoteParsers.parseTmuxPaneDead("1 \n"))
+        assertEquals(2, RemoteParsers.parseTmuxPaneDead("1 2\r\n1 5\r\n"))
         assertEquals(3, RemoteParsers.parseTmuxPaneDead("1 3"))
         assertEquals(1, RemoteParsers.parseTmuxPaneDead("1 "))
         assertEquals(137, RemoteParsers.parseTmuxPaneDead("1 137\n"))
