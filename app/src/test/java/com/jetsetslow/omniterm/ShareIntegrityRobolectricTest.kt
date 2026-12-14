@@ -309,6 +309,26 @@ class ShareIntegrityRobolectricTest {
         assertEquals(0, copied)
     }
 
+    /**
+     * U2-5: the destination folder listed under a different spelling of its segment
+     * (`50% off` against the operation's `50%25 off`) is still found when MKCOL refuses the
+     * existing collection, so the copy merges instead of failing "Could not create
+     * destination folder".
+     */
+    @Test
+    fun folderCopyMergesIntoAnExistingWebDavFolderListedInADifferentSpelling() = withModel { model, _, _ ->
+        val src = FakeFsClient(dirs = mutableSetOf("/", "/src"))
+        val dest = FakeFsClient(dirs = mutableSetOf("/"))
+        dest.phantomEntries["/"] = listOf(
+            SftpFile(name = "50% off", isDirectory = true, size = 0L, modDate = "", encodedName = "50%25%20off"),
+        )
+        // MKCOL on an existing collection is refused (405-style), as real WebDAV servers do.
+        dest.failMkdirPaths = setOf("/50%25 off")
+
+        val copied = model.copyTreeBetween(src, "/src", dest, "/50%25 off", "src", "50% off", isMove = false)
+        assertEquals(0, copied)
+    }
+
     @Test
     fun deleteTreeReportsTheEntriesItCouldNotDelete() = withModel { model, _, _ ->
         val src = FakeFsClient(

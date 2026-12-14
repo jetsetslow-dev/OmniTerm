@@ -177,12 +177,16 @@ internal fun copyWithProgress(
 }
 
 /**
- * Whether this entry is the one an operation path's last segment [segment] names: a
- * listing's decoded [SftpFile.name] or its encoded segment form ([SftpFile.encodedName],
- * WebDAV), whichever spelling the operation path carries.
+ * Whether this entry is the one an operation path's last segment [segment] names. The
+ * comparison is DECODED with decoded: when the listing carries an encoded form
+ * ([SftpFile.encodedName], WebDAV), [segment] is percent-decoded the same way the listing's
+ * [SftpFile.name] was (see decodeWebDavSegment) before comparing — the two sides spell the
+ * same segment differently (hex case, `%25` for a literal `%`, a different encoding charset),
+ * and raw spellings also match the wrong entry when a name contains a literal `%`. Without
+ * an encoded form the plain [SftpFile.name] is compared as is.
  */
 internal fun SftpFile.matchesSegment(segment: String): Boolean =
-    name == segment || encodedName == segment
+    if (encodedName != null) name == decodeWebDavSegment(segment) else name == segment
 
 /** The waits between tries of [removeStagedFile]: under four seconds in all. */
 internal val STAGED_FILE_RETRY_MS = listOf(250L, 500L, 1_000L, 2_000L)

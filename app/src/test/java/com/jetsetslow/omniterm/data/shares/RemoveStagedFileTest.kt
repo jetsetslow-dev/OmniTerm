@@ -247,6 +247,25 @@ class RemoveStagedFileTest {
         )
     }
 
+    /**
+     * U2-5: an operation segment matches an entry by its DECODED name, in whatever spelling
+     * the listing used — another percent case or a %25 for a literal % must still match (the
+     * merge into the existing folder failed without it), and a literal % must never match a
+     * segment that decodes to a different name.
+     */
+    @Test
+    fun `a segment matches a webdav entry compared decoded with decoded`() {
+        fun entry(name: String, encodedName: String?) = SftpFile(name, false, 1, "", encodedName = encodedName)
+        // SFTP->WebDAV: the dest segment escapes the plain % as %25, the listing spells %25%20.
+        assertEquals(true, entry("50% off.txt", "50%25%20off.txt").matchesSegment("50%25 off.txt"))
+        // The same name hex-escaped in different case by the other server.
+        assertEquals(true, entry("Ü.md", "%c3%9c.md").matchesSegment("%C3%9C.md"))
+        // The literal file a%20b (encoded a%2520b) is not the segment a%20b, which means "a b".
+        assertEquals(false, entry("a%20b", "a%2520b").matchesSegment("a%20b"))
+        // No encoded form recorded: the plain name is compared as before.
+        assertEquals(true, entry("a%20b", null).matchesSegment("a%20b"))
+    }
+
     // ── Orphaned commit backups whose destination stands ──
 
     @Test
