@@ -18571,13 +18571,15 @@ class AppViewModel @JvmOverloads constructor(
                     }
                     val exitCode = try {
                         // Bounded: a process that closed its output before exiting must not hang
-                        // the trace here now that its watchdog is about to be stood down.
-                        if (process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                            process.exitValue()
-                        } else {
-                            process.destroy()
-                            null
-                        }
+                        // the trace here now that its watchdog is about to be stood down. Not
+                        // Process.waitFor(timeout, unit): Android has it only from API 26, and the
+                        // app runs from 24. A stop cancels this wait; the launch's finally then
+                        // destroys the process.
+                        withTimeoutOrNull(5_000) { runInterruptible { process.waitFor() } }
+                            ?: run {
+                                process.destroy()
+                                null
+                            }
                     } catch (_: InterruptedException) {
                         null
                     } finally {
