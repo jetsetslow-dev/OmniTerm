@@ -163,30 +163,51 @@ internal class SshSessionPool(
      * but throttled to at most once per [SESSION_POOL_SWEEP_MIN_INTERVAL_MS]: the telemetry
      * poller acquires constantly, and a full scan (sessions plus a filtering pass over the
      * lock map) on every one was quadratic-feeling churn for a sweep whose contents change
-     * on a five-minute TTL. Eviction itself claims a lease first (increment, then re-check):
-     * a caller incrementing between a bare `leases == 0` check and the removal could
-     * otherwise be handed a session this sweep just disconnected. Expired needs-user marks
-     * are swept here too, so those maps cannot grow one entry per painful host forever.
-     * [nowMs] is a parameter so tests drive expiry deterministically.
+     * on a five-minute TTL. Eviction try-locks the entry's per-key mutex (the same one
+     * acquires hold across selection and lease hand-out) and claims a lease inside it
+     * (increment, then re-check), so it cannot interleave an acquire's hand-out. A busy
+     * key is skipped for this sweep, not waited on: an acquire also holds that mutex
+     * across a connect, and this sweep must not stall behind it. Expired needs-user
+     * marks are swept here too, so those maps cannot grow one entry per painful host
+     * forever. [nowMs] is a parameter so tests drive expiry deterministically.
      */
     internal fun sweepIdle(nowMs: Long = System.currentTimeMillis()) {
         val last = lastSweepMs.get()
         if (nowMs - last < SESSION_POOL_SWEEP_MIN_INTERVAL_MS) return
         if (!lastSweepMs.compareAndSet(last, nowMs)) return
         sessions.entries.forEach { (key, entry) ->
-            entry.leases.incrementAndGet()
+            val lockEntry = synchronized(locks) {
+                locks.getOrPut(key) { LockEntry() }.also { it.refs.incrementAndGet() }
+            }
             try {
-                if (entry.leases.get() == 1 && !entry.retired.get() &&
-                    sessionPoolIdleExpired(entry.lastUsedMs, nowMs, idleTtlMs) &&
-                    sessions.remove(key, entry)
-                ) {
-                    retire(entry)
+                if (lockEntry.mutex.tryLock()) {
+                    try {
+                        if (sessions[key] === entry) {
+                            entry.leases.incrementAndGet()
+                            try {
+                                if (entry.leases.get() == 1 && !entry.retired.get() &&
+                                    sessionPoolIdleExpired(entry.lastUsedMs, nowMs, idleTtlMs) &&
+                                    sessions.remove(key, entry)
+                                ) {
+                                    retire(entry)
+                                }
+                            } finally {
+                                // The sweep's claim is not use: restamping lastUsedMs here would restart the
+                                // idle clock on every sweep, so a session polled by constant acquires (each of
+                                // which throttled-sweeps) would never reach the TTL. Only real leases touch.
+                                release(entry, touch = false)
+                            }
+                        }
+                    } finally {
+                        lockEntry.mutex.unlock()
+                    }
                 }
             } finally {
-                // The sweep's claim is not use: restamping lastUsedMs here would restart the
-                // idle clock on every sweep, so a session polled by constant acquires (each of
-                // which throttled-sweeps) would never reach the TTL. Only real leases touch.
-                release(entry, touch = false)
+                synchronized(locks) {
+                    if (lockEntry.refs.decrementAndGet() == 0 && !sessions.containsKey(key)) {
+                        locks.remove(key, lockEntry)
+                    }
+                }
             }
         }
         synchronized(locks) {

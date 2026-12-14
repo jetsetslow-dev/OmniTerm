@@ -4,9 +4,17 @@ import com.jcraft.jsch.Session
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The pool's idle sweep and expiry rule: sessions nobody leases any more are evicted (and
@@ -75,6 +83,60 @@ class SshSessionPoolTest {
         // Past expiry and past the sweep throttle: evicted, because the first sweep did not touch it.
         pool.sweepIdle(nowMs = aged + SESSION_POOL_IDLE_TTL_MS + 10_000)
         verify(exactly = 1) { session.disconnect() }
+    }
+
+    /**
+     * An acquire paused after selecting the pooled entry (before its lease
+     * increment) must not be handed a session the idle sweep then evicts:
+     * the sweep must leave the entry pooled and connected.
+     */
+    @Test
+    fun sweepCannotRetireASessionAnAcquireIsHandingOut() = runBlocking {
+        val pool = SshSessionPool(connectTimeoutMs = 1_000)
+        val creds = creds("race.example")
+        val session = connectedSession()
+        val adopted = pool.adopt(creds, session)
+        check(adopted != null)
+        adopted.close()
+
+        val realNow = System.currentTimeMillis()
+        @Suppress("UNCHECKED_CAST")
+        val entry = (SshSessionPool::class.java.getDeclaredField("sessions").apply { isAccessible = true }
+            .get(pool) as Map<String, Any>).values.single()
+        entry.javaClass.getDeclaredField("lastUsedMs").apply { isAccessible = true }
+            .setLong(entry, realNow - SESSION_POOL_IDLE_TTL_MS - 120_000)
+        // Keep the acquire's own sweep throttled out; the manual sweep below sets its own time.
+        (SshSessionPool::class.java.getDeclaredField("lastSweepMs").apply { isAccessible = true }
+            .get(pool) as AtomicLong).set(realNow)
+
+        val acquirePaused = CompletableDeferred<Unit>()
+        val releaseAcquire = CompletableDeferred<Unit>()
+        val connectedCalls = AtomicInteger(0)
+        every { session.isConnected } answers {
+            if (connectedCalls.incrementAndGet() == 1) {
+                acquirePaused.complete(Unit)
+                runBlocking { releaseAcquire.await() }
+            }
+            true
+        }
+        val acquire = async(Dispatchers.IO) { pool.acquire(creds) }
+        withTimeout(10_000) { acquirePaused.await() }
+
+        val farFuture = realNow + SESSION_POOL_IDLE_TTL_MS + 60_000
+        val sweep = async(Dispatchers.IO) { pool.sweepIdle(nowMs = farFuture) }
+        // The sweep runs to completion while the acquire is still paused.
+        withTimeout(10_000) { sweep.await() }
+        releaseAcquire.complete(Unit)
+
+        val lease = withTimeout(10_000) { acquire.await() }
+        assertSame("the acquire was handed the pooled session", session, lease.session)
+        withTimeout(10_000) { sweep.await() }
+        verify(exactly = 0) { session.disconnect() }
+
+        val again = pool.acquire(creds)
+        assertSame("the entry is still the pooled one", session, again.session)
+        again.close()
+        lease.close()
     }
 
     @Test
