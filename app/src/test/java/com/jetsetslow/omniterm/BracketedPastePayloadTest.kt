@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.ui.bracketedPastePayload
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -64,6 +65,22 @@ class BracketedPastePayloadTest {
             "$esc[200~xy$esc[201~\r",
             bracketedPastePayload("x${esc}[201~y\r", bracketed = true),
         )
+    }
+
+    /**
+     * Removing a marker once can splice its neighbours into a fresh one ("ESC[20" + "1~"), which
+     * would still close the bracket early. Stripping repeats until no marker is left.
+     */
+    @Test
+    fun nestedMarkersCannotReassembleAMarker() {
+        for (inner in listOf("201~", "200~")) {
+            // "ESC[20" + "ESC[201~" + "1~": one pass leaves "ESC[201~" (likewise for 200~).
+            val outer = "$esc[20$esc[$inner${inner.substring(2)}"
+            val payload = bracketedPastePayload("x${outer}rm y", bracketed = true)
+            assertEquals(payload, 1, payload.split("$esc[201~").size - 1)
+            assertEquals(payload, 1, payload.split("$esc[200~").size - 1)
+            assertTrue(payload, payload.startsWith("$esc[200~") && payload.endsWith("$esc[201~"))
+        }
     }
 
     @Test

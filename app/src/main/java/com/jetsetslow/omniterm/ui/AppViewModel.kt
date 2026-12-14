@@ -1769,8 +1769,16 @@ internal const val PIN_LOCKOUT_MS = 30_000L
  * An embedded [ESC][201~ would close a bracketed paste early (and the rest would be read as typed
  * keys), so bracket markers inside a body are stripped before wrapping, as xterm does.
  */
-internal fun stripEmbeddedBracketedPasteMarkers(text: String): String =
-    text.replace("\u001B[200~", "").replace("\u001B[201~", "")
+internal fun stripEmbeddedBracketedPasteMarkers(text: String): String {
+    // Repeat until nothing changes: one pass can splice a marker's neighbours into a fresh one
+    // ("ESC[20" + "ESC[201~" + "1~" leaves "ESC[201~"). Each pass shortens the text, so it ends.
+    var stripped = text
+    while (true) {
+        val next = stripped.replace("\u001B[200~", "").replace("\u001B[201~", "")
+        if (next == stripped) return stripped
+        stripped = next
+    }
+}
 
 /**
  * Build the wire payload for a paste. When the remote enabled bracketed paste (DECSET 2004),
