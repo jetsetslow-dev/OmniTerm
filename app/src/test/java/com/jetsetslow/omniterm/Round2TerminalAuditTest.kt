@@ -55,6 +55,22 @@ class Round2TerminalAuditTest {
     }
 
     @Test
+    fun fullCaptureKeepsGenuinelyRepeatedLinesAcrossTheScrollbackBoundary() {
+        val emulator = TerminalEmulator(20, 3)
+        emulator.feed("same line\r\n".repeat(30).toByteArray())
+        val expected = emulator.snapshot().rows.count { it.spans.joinToString("") { span -> span.text }.trimEnd() == "same line" }
+        val capture = captureFullTerminalBuffer(
+            scrollbackRowsAtStart = emulator.scrollbackRowCount(),
+            maxBytes = 1_000_000,
+            chunkRows = 4,
+        ) { start, count -> emulator.snapshotRange(start, count) }
+
+        assertFalse(capture.truncated)
+        assertEquals(emulator.rowCount(), capture.capturedRows)
+        assertEquals(expected, capture.text.lines().count { it == "same line" })
+    }
+
+    @Test
     fun fullCaptureStopsAtTheByteCapAndSaysItTruncated() {
         val emulator = captureFixture()
         val capture = captureFullTerminalBuffer(
