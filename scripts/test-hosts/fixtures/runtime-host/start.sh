@@ -62,11 +62,14 @@ if [ "$OMNITERM_TEST_RUNTIME" = podman ]; then
   rm -rf /run/containers/storage /run/libpod
 fi
 
-# The image ships real ansible-core and a pinned Terraform (Dockerfile). If either is
-# missing the image is stale or its install failed: fail loudly instead of installing an
-# echo stub the suites could pass on (U7-13).
-command -v ansible-playbook >/dev/null 2>&1 || { echo "fixture has no ansible-playbook" >&2; exit 1; }
-command -v terraform >/dev/null 2>&1 || { echo "fixture has no terraform" >&2; exit 1; }
+# Only the docker-host image ships real ansible-core and a pinned Terraform (Dockerfile), and
+# only runtime-docker runs the Ansible and Terraform suites. If either is missing there the
+# image is stale or its install failed: fail loudly instead of installing an echo stub the
+# suites could pass on (U7-13).
+if [ "$OMNITERM_TEST_RUNTIME" = docker ]; then
+  command -v ansible-playbook >/dev/null 2>&1 || { echo "fixture has no ansible-playbook" >&2; exit 1; }
+  command -v terraform >/dev/null 2>&1 || { echo "fixture has no terraform" >&2; exit 1; }
+fi
 
 # PerSourcePenalties is off, as in the ssh-ca fixture: every emulator connection shares one
 # source address, so a burst of preauth failures (stale host keys after this fixture is

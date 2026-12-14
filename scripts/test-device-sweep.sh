@@ -378,6 +378,16 @@ if "E2E-STUB" in start:
     fail("the runtime fixture still installs E2E-STUB ansible/terraform stubs (U7-13)")
 if "fixture has no ansible-playbook" not in start or "fixture has no terraform" not in start:
     fail("the runtime fixture does not fail loudly when ansible-playbook/terraform is missing (U7-13)")
+lines = start.splitlines()
+at = next(i for i, l in enumerate(lines) if "fixture has no ansible-playbook" in l)
+guard = max((i for i, l in enumerate(lines) if 'OMNITERM_TEST_RUNTIME" = docker' in l), default=-1)
+if guard < 0 or guard > at or "fi" in lines[guard:at]:
+    fail("the podman fixture would exit: ansible/terraform check is not docker-only (U7-13)")
+dockerfile = (root / "scripts/test-hosts/fixtures/runtime-host/Dockerfile").read_text()
+podman = next((s for s in dockerfile.split("\nFROM ")
+               if s.splitlines()[0].rstrip().endswith("AS podman-host")), "")
+if "ansible-core" in podman:
+    fail("the podman-host stage ships ansible-core; the tool check would not need to be docker-only (U7-13)")
 for name in ("E2eAnsiblePlaybookTest.kt", "E2eTerraformRunTest.kt"):
     text = (root / f"app/src/androidTest/java/com/jetsetslow/omniterm/{name}").read_text()
     if "E2E-STUB" in text or "stubbed" in text:
