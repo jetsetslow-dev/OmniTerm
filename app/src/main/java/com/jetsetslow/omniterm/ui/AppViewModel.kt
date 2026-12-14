@@ -2078,6 +2078,11 @@ class AppViewModel @JvmOverloads constructor(
     private var pendingTerminalNavigationSessionIds by mutableStateOf<List<String>>(emptyList())
     var pendingTerminalNavigationIncludesConnectAttempt by mutableStateOf(false)
         private set
+    // The pending leave came from Back, not from picking another screen. Keeping the sessions
+    // (background, or tmux left resumable) then stays on Term, which lists them (owner,
+    // 2026-12-14: "if i background a terminal session it should return to the terminal tab
+    // right but it didn't, it goes to the hosts screen"). Disconnect still goes back.
+    private var pendingTerminalNavigationFromBack = false
     var isLeavingTerminalSessions by mutableStateOf(false)
         private set
     var terminalLeaveError by mutableStateOf<String?>(null)
@@ -7780,7 +7785,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Returns true when navigation was intercepted for one terminal decision dialog. */
-    private fun beginTerminalNavigation(target: Screen): Boolean {
+    private fun beginTerminalNavigation(target: Screen, fromBack: Boolean = false): Boolean {
         if (isLeavingTerminalSessions) return true
         val sessionIds = foregroundTerminalIdsNeedingDecision()
         val includesConnectAttempt = isTerminalConnecting
@@ -7789,6 +7794,7 @@ class AppViewModel @JvmOverloads constructor(
         pendingTerminalNavigationSessionIds = sessionIds
         pendingTerminalNavigationIncludesConnectAttempt = includesConnectAttempt
         pendingNavigationScreen = target
+        pendingTerminalNavigationFromBack = fromBack
         showDisconnectTerminalDialog = true
         return true
     }
@@ -7804,6 +7810,7 @@ class AppViewModel @JvmOverloads constructor(
         pendingNavigationScreen = null
         pendingTerminalNavigationSessionIds = emptyList()
         pendingTerminalNavigationIncludesConnectAttempt = false
+        pendingTerminalNavigationFromBack = false
     }
 
     /**
@@ -7818,10 +7825,11 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         val sessionIds = pendingTerminalNavigationSessionIds
+        val stayOnTerm = pendingTerminalNavigationFromBack && !disconnect
         if (!disconnect && pendingTerminalNavigationSessions.any { it.persistent }) {
             persistAndLeaveSessions(sessionIds) {
                 cancelTerminalNavigation()
-                commitNavigation(target)
+                if (!stayOnTerm) commitNavigation(target)
             }
             return
         }
@@ -7837,7 +7845,7 @@ class AppViewModel @JvmOverloads constructor(
                 TerminalLeaveAction.SEND_TO_BACKGROUND -> sendSessionToBackground(sessionId)
             }
         }
-        commitNavigation(target)
+        if (!stayOnTerm) commitNavigation(target)
     }
 
     // ── Swipe-to-switch tabs ──────────────────────────────────────────────────────
@@ -7952,7 +7960,7 @@ class AppViewModel @JvmOverloads constructor(
         if (screenHistory.size > 1) {
             // Check terminal safety if on Shell currently
             if (currentScreen == Screen.Shell &&
-                beginTerminalNavigation(screenHistory[screenHistory.size - 2])
+                beginTerminalNavigation(screenHistory[screenHistory.size - 2], fromBack = true)
             ) {
                 return true
             }
