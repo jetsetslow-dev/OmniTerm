@@ -27680,7 +27680,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         if (isAppLockEnabled && hasUsablePin && !sensitiveActionAuthenticated) {
-            onResult(false, "Authenticate with App Lock before exporting a backup.")
+            onResult(false, getApplication<Application>().getString(R.string.backup_export_needs_app_lock))
             return
         }
         // Fail fast, through the callback: returning silently here stranded the caller's
@@ -29239,8 +29239,7 @@ class AppViewModel @JvmOverloads constructor(
                         val restoredPin = txnState.restoredLock["app_pin"]
                         if (restoredPin != null && (hasUsablePin || pinStorageUnreadable) && !sensitiveActionAuthenticated && restoredPin != savedPin) {
                             throw IllegalStateException(
-                                "This backup would replace your App Lock PIN. " +
-                                    "Authenticate with App Lock, then restore again.",
+                                getApplication<Application>().getString(R.string.backup_restore_replaces_pin),
                             )
                         }
                         restored

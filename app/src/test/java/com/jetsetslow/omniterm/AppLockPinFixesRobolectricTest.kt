@@ -400,6 +400,7 @@ class AppLockPinFixesRobolectricTest {
         }
         val (refusedOk, refusedMessage) = withTimeout(20_000) { refused.await() }
         waitWhileOnMain(main) { vm.backupRestoreRunning }
+        assertEquals(appString(R.string.backup_restore_replaces_pin), refusedMessage)
         assertFalse("a restore replacing the local PIN without App Lock must be refused: $refusedMessage", refusedOk)
         assertTrue("the local PIN still verifies", vm.verifyPin("1111"))
         assertFalse("the backup's PIN was not installed", vm.verifyPin("2222"))
@@ -482,6 +483,7 @@ class AppLockPinFixesRobolectricTest {
         }
         val (refusedOk, refusedMessage) = withTimeout(20_000) { refused.await() }
         waitWhileOnMain(main) { vm.backupExportRunning }
+        assertEquals(appString(R.string.backup_export_needs_app_lock), refusedMessage)
         assertFalse("an unauthenticated export while App Lock is on must be refused: $refusedMessage", refusedOk)
         assertEquals("nothing was written", 0, bytes.size())
 
@@ -671,6 +673,9 @@ class AppLockPinFixesRobolectricTest {
             assertFalse("the old PIN no longer verifies", vm.verifyPin("4826"))
         }
     }
+
+    private fun appString(resId: Int): String =
+        ApplicationProvider.getApplicationContext<Application>().getString(resId)
 
     private suspend fun corruptStoredPin() {
         val db = AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>())
