@@ -1,16 +1,20 @@
 package com.jetsetslow.omniterm
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.ui.CodeEditor
 import com.jetsetslow.omniterm.ui.CodeFindWorker
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
@@ -92,6 +96,10 @@ class CodeEditorReplaceAllRobolectricTest {
             }
             composeRule.waitForIdle()
             assertEquals("foo edited foo", value)
+            // The 2 s replace-all timeout is real: a run that ended in it also leaves the edit
+            // standing, on the old guard too. Fail on a timeout instead of passing vacuously.
+            val timedOut = ApplicationProvider.getApplicationContext<Context>().getString(R.string.code_find_timed_out)
+            composeRule.onAllNodesWithText(timedOut).assertCountEquals(0)
         } finally {
             release.countDown()
         }
