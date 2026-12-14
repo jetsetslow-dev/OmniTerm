@@ -3,6 +3,8 @@ package com.jetsetslow.omniterm.data.ssh
 import com.jcraft.jsch.Session
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +15,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -137,6 +141,48 @@ class SshSessionPoolTest {
         assertSame("the entry is still the pooled one", session, again.session)
         again.close()
         lease.close()
+    }
+
+    /**
+     * leaseSignedIn takes no per-key mutex. A lease it takes after the sweep's lease check but
+     * before the removal must keep the entry pooled, not leave the caller on a session the pool
+     * has dropped and will disconnect under it when the lease closes.
+     */
+    @Test
+    fun aSignedInLeaseTakenMidSweepKeepsTheSessionPooled() = runBlocking {
+        val pool = SshSessionPool(connectTimeoutMs = 1_000)
+        val creds = creds("signed.example")
+        val session = connectedSession()
+        checkNotNull(pool.adopt(creds, session)).close()
+
+        val poolFile = "com.jetsetslow.omniterm.data.ssh.SshSessionPoolKt"
+        val sweepPaused = CompletableDeferred<Unit>()
+        val resumeSweep = CountDownLatch(1)
+        mockkStatic(poolFile)
+        try {
+            // The sweep has claimed its lease and passed `leases == 1`; pause it at the expiry test.
+            every { sessionPoolIdleExpired(any(), any(), any()) } answers {
+                sweepPaused.complete(Unit)
+                resumeSweep.await(10, TimeUnit.SECONDS)
+                true
+            }
+            val farFuture = System.currentTimeMillis() + SESSION_POOL_IDLE_TTL_MS + 60_000
+            val sweep = async(Dispatchers.IO) { pool.sweepIdle(nowMs = farFuture) }
+            withTimeout(10_000) { sweepPaused.await() }
+
+            val lease = checkNotNull(pool.leaseSignedIn(creds))
+            resumeSweep.countDown()
+            withTimeout(10_000) { sweep.await() }
+
+            val again = pool.leaseSignedIn(creds)
+            assertSame("the leased session is still the pooled one", session, again?.session)
+            again?.close()
+            lease.close()
+            verify(exactly = 0) { session.disconnect() }
+        } finally {
+            resumeSweep.countDown()
+            unmockkStatic(poolFile)
+        }
     }
 
     @Test
