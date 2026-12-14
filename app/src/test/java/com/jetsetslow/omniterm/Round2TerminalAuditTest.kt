@@ -238,6 +238,20 @@ class Round2TerminalAuditTest {
     }
 
     @Test
+    fun findDeltaFallsBackToFullRescanAfterAFullReset() {
+        val live = TerminalEmulator(10, 3)
+        live.feed("ERROR 1\r\nERROR 2\r\nERROR 3\r\nERROR 4\r\n".toByteArray())
+        val before = live.snapshot()
+        // ESC c (RIS) wipes scrollback and screen; refilling past the old height leaves trims
+        // and the total unshrunk, so only the generation tells the delta path the rows moved.
+        live.feed("\u001Bcalpha\r\nbeta\r\ngamma\r\ndelta\r\nomega\r\n".toByteArray())
+        val after = live.snapshot()
+        assertEquals(before.trimmedRows, after.trimmedRows)
+        assertTrue("${after.totalRows} >= ${before.totalRows}", after.totalRows >= before.totalRows)
+        assertTrue("a full reset forces a full rescan", findDeltaNeedsFullRescan(before, after))
+    }
+
+    @Test
     fun findDeltaMergeDeduplicatesOverlapAndSorts() {
         val a = TerminalMatch(2, 0, 2, 3)
         val b = TerminalMatch(5, 1, 6, 2)

@@ -179,6 +179,8 @@ class TerminalEmulator(
     fun reset() {
         screen = Array(rows) { blankRow() }
         scrollback.clear()
+        // RIS empties the scrollback outside the trim counter, like clearScrollback.
+        generation++
         scrollbackSpanCache.clear()
         softWrapped.clear()
         savedScreen = null
