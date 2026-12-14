@@ -17700,7 +17700,17 @@ class AppViewModel @JvmOverloads constructor(
         // The registry row knows its host: probe and bring up there, never on whichever host
         // happens to be selected when the probe returns (the guard in dockerStackAction then
         // refuses if the selection moved on meanwhile).
-        val srv = servers.value.find { it.id == stack.serverId } ?: selectedServer ?: return
+        val srv = servers.value.find { it.id == stack.serverId }
+        if (srv == null) {
+            // The stack's host is gone: refuse here rather than probe whichever host is
+            // selected (U4-12) — even the read-only presence check must not run there.
+            showActionMessage(
+                stack.project,
+                "The host this stack was recorded on is no longer available, so it cannot be brought up from here.",
+                cancelRunningStream = false,
+            )
+            return
+        }
         safeScope.launch {
             val probe = runCatching {
                 executeSshCommand(srv, RemoteCommands.composeConfigPresent(stack.workingDir, stack.configFiles))

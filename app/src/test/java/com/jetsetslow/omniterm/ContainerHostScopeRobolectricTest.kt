@@ -912,6 +912,30 @@ class ContainerHostScopeRobolectricTest {
         )
     }
 
+    /**
+     * U4-12: bringing up a downed stack whose host is gone must not fall back to the selected
+     * host. The presence probe running on the selected host reached the wrong machine (the
+     * mutating up was refused later, but the read-only probe had already run there).
+     */
+    @Test
+    fun bringingUpAStackWhoseHostIsGoneRunsNothingOnTheSelectedHost() = withHosts { model, transport, _, _ ->
+        withContext(main) { model.closeActionStream() }
+        withContext(main) {
+            model.bringUpDownedStack(
+                StackRegistryEntity(serverId = 999_999, runtime = "docker", project = "web", workingDir = "/srv/web", configFiles = "docker-compose.yml", lastSeenAt = 1L),
+            )
+        }
+        waitWhileOnMain(main, 10_000) { model.actionStreamOutput.isBlank() }
+        assertTrue(
+            "the refusal is shown: ${model.actionStreamOutput}",
+            withContext(main) { "no longer" in model.actionStreamOutput },
+        )
+        assertTrue(
+            "no presence probe reached any host: ${transport.execs + transport.streamed.map { it.second }}",
+            transport.execs.none { "OMNITERM_COMPOSE_OK" in it } && transport.streamed.none { "OMNITERM_COMPOSE_OK" in it.second },
+        )
+    }
+
     /** N3: an external compose edit is picked up after a container reload re-resolves profiles. */
     @Test
     fun profilesReResolveAfterAReloadWhenTheHostFileChanges() = withHosts { model, transport, a, _ ->
