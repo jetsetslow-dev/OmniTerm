@@ -4250,7 +4250,7 @@ fun BackupToolView(viewModel: AppViewModel) {
 }
 
 /** A restore confirmed on screen but not yet started, waiting on its App Lock check (U3-1). */
-private data class PendingAuthenticatedRestore(
+private class PendingAuthenticatedRestore(
     val content: String,
     val password: String,
     val selection: BackupSelection,
