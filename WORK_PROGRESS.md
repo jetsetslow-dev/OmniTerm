@@ -3013,35 +3013,3 @@ Validation so far: debug + androidTest compile green; full JVM unit suite green 
 
 Remaining (not run at this commit): device suites for touched areas (`app-surfaces`, terminal family incl. lifecycle/options/typing/paste suites for the menu move, fleet, monitor, files/shares, host-sort/ux/alert-pause/auto-refresh/ping), theme tour at font scales 1.0/1.3/2.0 (`E2eThemeTourTest`), crash smoke, Roborazzi verify (`-Proborazzi.test.verify=true`), docs screenshot retakes (`E2eDocsScreenshotsTest` + manual pull/resize/rename into `docs/assets`, alt-text updates in docs HTML), `UI_DIRECTION.md` as-built notes for phases 2–4, lean gate, push, PR (Lane: app), rebase over automation branch (InfraScreen/AppViewModel overlaps expected), maintainer merges. Remove this file before merge per root AGENTS.md (consolidate into secrets handover first).
 Remaining (not run at this commit): device suites for touched areas (`app-surfaces`, terminal family incl. lifecycle/options/typing/paste suites for the menu move, fleet, monitor, files/shares, host-sort/ux/alert-pause/auto-refresh/ping), theme tour at font scales 1.0/1.3/2.0 (`E2eThemeTourTest`), crash smoke, Roborazzi verify (`-Proborazzi.test.verify=true`), docs screenshot retakes (`E2eDocsScreenshotsTest` + manual pull/resize/rename into `docs/assets`, alt-text updates in docs HTML), `UI_DIRECTION.md` as-built notes for phases 2–4, lean gate, push as jetsetslow-dev (dedicated SSH key), PR (Lane: app), rebase over automation branch (InfraScreen/AppViewModel overlaps expected), owner merges. Remove this file before merge per root AGENTS.md (consolidate into secrets handover first).
-
-## rf-fleet-a — review fixes for draft PR #205 follow-up (2026-12-14)
-
-Branch `rf-fleet-a` (base `315f920b`). Findings U4-1, U4-2, U4-3, U4-6–U4-13, one commit each,
-red test first. Validation per finding: targeted JVM/Robolectric classes via `oc-gradle.sh`
-(no device, no full suite). This file is removed before merge per AGENTS.md.
-
-- U4-1 FIXED: start verbs (up/update/pull/build/force-recreate/scale/remove-orphans) and Builder
-  deploys enable no profile by default; only existing-container verbs carry the declared
-  profiles. Test `updateAndUpDoNotEnableEveryDeclaredProfile` red-then-green; ContainerHostScope
-  32/32, ComposeCommand 30/30, ComposeStackUpdateStreaming 8/8 (OpenSource).
-- U4-9 FIXED: kube Delete pod / Restart / Cordon confirms now bind host+cluster key at open
-  like Scale; a source switch meanwhile refuses instead of acting on the new cluster. Test
-  compile-red then green; ContainerHostScope 36/36.
-- U4-8 FIXED: inventory passwords are written with YAML `!unsafe`, so Jinja syntax in a
-  password stays literal instead of breaking the run. Test red-then-green; AutomationGen 17/17.
-- U4-7 FIXED: Ansible targets reached through a jump host, proxy or tunnel are refused up
-  front with a per-host reason and left out of the inventory (the control host cannot dial
-  that route), instead of being dialled directly from the control host. Tests red-then-green
-  (jump + tunnel Robolectric, pure helper); AnsibleInventory 2/2, AutomationGen 16/16.
-- U4-6 FIXED: an identity move deletes the host's persisted stack registry rows (and cached
-  profiles), so the old machine's stacks no longer resurface as downed on the new one. Test
-  red-then-green; ContainerHostScope 35/35.
-- U4-3 FIXED: Ansible inventory now sends `ansible_become_password` even when it equals the
-  login password (Ansible never falls back to `ansible_password` for become). New
-  AnsibleInventoryRobolectricTest captures the synced inventory; red-then-green, AutomationGen
-  15/15 and BusyRace 1/1 green too.
-- U4-2 FIXED (owner decision): the Terraform stale-dir sweep and the remote `rm -rf` on delete
-  are gone; plain delete issues nothing remote (state stays on the control host), the dialog
-  warns resources keep running and offers Destroy first / Keep state on host; host deletion no
-  longer removes state either. Tests red-then-green (keep-state, no-sweep, destroy-first
-  success/failure); ContainerHostScope 34/34, AutomationSweep 2/2, ShellSyntax 5/5.
