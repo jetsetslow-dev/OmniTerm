@@ -188,7 +188,9 @@ fixture_value() {
     pve_token) echo "${OMNITERM_TEST_PVE_TOKEN:-}" ;;
     pve_audit_token) echo "${OMNITERM_TEST_PVE_AUDIT_TOKEN:-}" ;;
     # The Proxmox fake's certificate, as `openssl x509 -fingerprint -sha256` prints it.
-    pve_fingerprint) openssl s_client -connect 127.0.0.1:8006 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 ;;
+    pve_fingerprint)
+      [ "$(docker inspect -f '{{.State.Running}}' omniterm-test-proxmox-api 2>/dev/null)" = true ] || return 1
+      openssl s_client -connect 127.0.0.1:8006 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 ;;
     pve_behind) docker inspect omniterm-test-proxmox-api --format '{{(index .NetworkSettings.Networks "omniterm-test-internal").IPAddress}}' 2>/dev/null ;;
     # The shares fixture on the internal network, which only the tunnels reach (E2eShareTunnelTest).
     shares_behind) docker inspect omniterm-test-shares --format '{{(index .NetworkSettings.Networks "omniterm-test-internal").IPAddress}}' 2>/dev/null ;;

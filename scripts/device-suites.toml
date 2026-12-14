@@ -537,7 +537,7 @@ seconds = 60
 [suite.network-tools]
 run = "E2eNetworkToolsTest"
 args = ["omniterm_e2e_network=yes", "host", "network_host", "user", "pass"]
-fixtures = ["omniterm-test-runtime-docker"]
+fixtures = ["omniterm-test-runtime-docker", "omniterm-test-proxy", "omniterm-test-shares", "omniterm-test-direct"]
 lab_host = true
 seconds = 60
 
@@ -637,7 +637,7 @@ seconds = 60
 [suite.terminal-network-recovery-stress]
 run = "E2eTerminalNetworkRecoveryStressTest"
 args = ["omniterm_e2e_terminal_network=yes", "network_host", "port", "user", "pass"]
-fixtures = ["omniterm-test-shares", "omniterm-test-runtime-docker"]
+fixtures = ["omniterm-test-runtime-docker", "omniterm-test-proxy", "omniterm-test-bastion", "omniterm-test-internal-a"]
 lab_host = false
 seconds = 120
 

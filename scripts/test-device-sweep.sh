@@ -138,6 +138,21 @@ grep -q '| vpn | .* | not run: fixture down: omniterm-test-wireguard omniterm-te
   fail "the fixture-down row: $out"
 grep -q '^suite E2eVpnTunnelTest' "$LOG" && fail "ran a suite whose fixture is down"
 
+# OC-U7-ci-tests-1: network-tools scans shares/direct/proxy ports and the terminal-network
+# suite drives the proxies and bastion, so neither may run while only runtime-docker is up.
+: >"$LOG"
+rc=0; out="$(UP="omniterm-test-runtime-docker" ANDROID_SERIAL=emulator-5582 sweep --suite network-tools --no-build 2>&1)" || rc=$?
+[[ $rc -eq 2 ]] || fail "network-tools ran while its fixtures were down (exit $rc): $out"
+grep -q '| network-tools | .* | not run: fixture down:.*omniterm-test-proxy.*omniterm-test-shares.*omniterm-test-direct.*|' <<<"$out" ||
+  fail "the network-tools fixture-down row: $out"
+grep -q '^suite E2eNetworkToolsTest' "$LOG" && fail "ran network-tools against a real host service"
+: >"$LOG"
+rc=0; out="$(UP="omniterm-test-runtime-docker" ANDROID_SERIAL=emulator-5582 sweep --suite terminal-network-recovery-stress --no-build 2>&1)" || rc=$?
+[[ $rc -eq 2 ]] || fail "terminal-network-recovery-stress ran while its fixtures were down (exit $rc): $out"
+grep -q '| terminal-network-recovery-stress | .* | not run: fixture down:.*omniterm-test-proxy.*omniterm-test-bastion.*omniterm-test-internal-a.*|' <<<"$out" ||
+  fail "the terminal-network-recovery-stress fixture-down row: $out"
+grep -q '^suite E2eTerminalNetworkRecoveryStressTest' "$LOG" && fail "ran terminal-network-recovery-stress against a real host service"
+
 # The Access fixture library: built for the device's ABI, its own install and lab host, last; then
 # the normal app is built again and checked for the seam.
 : >"$LOG"
