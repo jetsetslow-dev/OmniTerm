@@ -34,6 +34,9 @@ DEBIAN_BUILD="20261026-2643"
 DEBIAN_URL="https://cloud.debian.org/images/cloud/trixie/$DEBIAN_BUILD/debian-13-genericcloud-amd64-$DEBIAN_BUILD.qcow2"
 DEBIAN_SHA512="3ace18e33bdd036edb49d1f79342bd01d2ab980e35194edb0b410435cd543538d286a0bd13bbb0835f7862306e3d385ce2f6a70d8ecf0bd961111166adbc1b8e"
 K3S_VERSION="v1.36.5+k3s1"
+# The get.k3s.io installer script at pin time, fetched and verified on the host (up_k3s),
+# then embedded in the VM's cloud-init: the VM never pipes a network script into sh.
+K3S_INSTALLER_SHA256="c2a2643dd7c259121a876d16538844c60928de3d38ae98f22f7b95a7ffcfab9d"
 K3S_API_PORT=16443
 
 die() { echo "os-lab: $*" >&2; exit 1; }
@@ -312,6 +315,7 @@ EOF
 
 up_k3s() {
   fetch "$DEBIAN_URL" "debian-13-genericcloud-amd64-$DEBIAN_BUILD.qcow2" sha512 "$DEBIAN_SHA512"
+  fetch "https://get.k3s.io" "k3s-installer.sh" sha256 "$K3S_INSTALLER_SHA256"
   if [ ! -f "$LAB/k3s.qcow2" ]; then
     forget_host k3s
     "$QEMU_IMG" create -q -f qcow2 -b "$LAB/debian-13-genericcloud-amd64-$DEBIAN_BUILD.qcow2" -F qcow2 "$LAB/k3s.qcow2" 20G
@@ -335,9 +339,25 @@ write_files:
     content: |
       tls-san:
         - 10.0.2.2
+  - path: /usr/local/bin/k3s-install.sh
+    permissions: "0755"
+    encoding: base64
+    content: |
+      __OMNITERM_K3S_INSTALLER__
 runcmd:
-  - [sh, -c, "curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION='$K3S_VERSION' sh - > /var/log/k3s-install.log 2>&1; echo K3S_RC=\$? >> /var/log/k3s-install.log"]
+  - [sh, -c, "INSTALL_K3S_VERSION='$K3S_VERSION' sh /usr/local/bin/k3s-install.sh > /var/log/k3s-install.log 2>&1; echo K3S_RC=\$? >> /var/log/k3s-install.log"]
 EOF
+  python3 -I - "$LAB/k3s-seed/user-data" "$LAB/k3s-installer.sh" <<'PYEOF'
+import base64, pathlib, sys, textwrap
+user_data = pathlib.Path(sys.argv[1])
+encoded = base64.b64encode(pathlib.Path(sys.argv[2]).read_bytes()).decode()
+indented = "\n".join("      " + line for line in textwrap.wrap(encoded, 76))
+text = user_data.read_text()
+marker = "      __OMNITERM_K3S_INSTALLER__"
+if marker not in text:
+    raise SystemExit("k3s installer placeholder missing from user-data")
+user_data.write_text(text.replace(marker, indented))
+PYEOF
   boot k3s -drive "file=$LAB/k3s.qcow2,if=virtio,format=qcow2" \
     -drive "$(seed_drive "$LAB/k3s-seed" virtio CIDATA)" -device virtio-net-pci,netdev=n0
   wait_for_ssh k3s 900

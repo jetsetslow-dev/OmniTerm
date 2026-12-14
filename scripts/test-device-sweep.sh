@@ -361,6 +361,15 @@ bash "$WORK/oslab-test.sh" || fail "os-lab secret_file extraction failed"
 [[ $(stat -c %a "$WORK/oslab/lab/testpw.txt") == 600 ]] ||
   fail "a pre-existing loose os-lab secret was not tightened to 0600"
 
+# OC-U7-ci-tests-27: the k3s installer is fetched and checksum-verified on the host, never
+# piped from the network into sh inside the VM.
+grep -q 'K3S_INSTALLER_SHA256=' "$ROOT/scripts/os-lab/os-lab.sh" ||
+  fail "os-lab does not pin the k3s installer checksum"
+grep -q 'fetch "https://get.k3s.io"' "$ROOT/scripts/os-lab/os-lab.sh" ||
+  fail "os-lab does not fetch the k3s installer on the host"
+grep -q 'curl -sfL https://get.k3s.io |' "$ROOT/scripts/os-lab/os-lab.sh" &&
+  fail "os-lab pipes a network installer into sh inside the VM"
+
 # --list and --prepare need no table; --prepare still refuses an unpinned run.
 ANDROID_SERIAL=emulator-5582 sweep --area tunnels --list | grep -q '^access' || fail "--list"
 rc=0; (unset ANDROID_SERIAL; sweep --prepare >/dev/null 2>&1) || rc=$?
