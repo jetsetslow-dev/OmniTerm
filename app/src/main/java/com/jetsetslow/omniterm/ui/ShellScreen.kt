@@ -1231,10 +1231,12 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
     val blankProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.Blank)
     val dashProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.LeadingDash)
     val charsProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.InvalidCharacter)
+    val reservedProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.Reserved)
     fun problemText(problem: RemoteCommands.TmuxSessionNameProblem): String = when (problem) {
         RemoteCommands.TmuxSessionNameProblem.Blank -> blankProblemText
         RemoteCommands.TmuxSessionNameProblem.LeadingDash -> dashProblemText
         RemoteCommands.TmuxSessionNameProblem.InvalidCharacter -> charsProblemText
+        RemoteCommands.TmuxSessionNameProblem.Reserved -> reservedProblemText
     }
     val notPersistentText = stringResource(R.string.tmux_name_host_not_persistent)
     AlertDialog(

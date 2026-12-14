@@ -12177,6 +12177,8 @@ class AppViewModel @JvmOverloads constructor(
             var openedSession: TerminalSession? = null
             var registeredSession: ShellSession? = null
             var setupComplete = false
+            var customSessionPreCreated = false
+            var preCreatedSessionCreds: SshCredentials? = null
             try {
                 val creds = buildCredentials(srv)
                 // A host that asks a one-time code is asked once, here: the checks below and the shell
@@ -12221,7 +12223,6 @@ class AppViewModel @JvmOverloads constructor(
                 // there (no created-marker) and is refused by name — instead of failing inside the
                 // create-attach compound written to the shell, which registered a dead login shell
                 // as the persistent session.
-                var customSessionPreCreated = false
                 if (customTmuxName != null) {
                     val takenMessage =
                         "A tmux session called \"$customTmuxName\" already exists on ${srv.name}. " +
@@ -12255,6 +12256,7 @@ class AppViewModel @JvmOverloads constructor(
                             else -> null
                         }
                         customSessionPreCreated = refusal == null
+                        if (customSessionPreCreated) preCreatedSessionCreds = creds
                     }
                     if (refusal != null) {
                         val failure = SshConnectionFailure.Unknown(refusal)
@@ -12357,6 +12359,19 @@ class AppViewModel @JvmOverloads constructor(
                 if (!setupComplete) {
                     registeredSession?.let { cleanupSession(it) }
                     openedSession?.close()
+                    // A session pre-created by side exec has no local row to clean up:
+                    // kill it host-side or it orphans and blocks the name on retry.
+                    if (customSessionPreCreated) {
+                        val name = customTmuxName
+                        val killCreds = preCreatedSessionCreds
+                        if (name != null && killCreds != null) {
+                            withContext(NonCancellable) {
+                                runCatching {
+                                    sshTransport.exec(killCreds, RemoteCommands.tmuxKillCommand(name))
+                                }
+                            }
+                        }
+                    }
                 }
                 if (attemptGeneration == terminalConnectGeneration) {
                     isTerminalConnecting = false

@@ -492,6 +492,19 @@ class RemoteParsersTest {
     }
 
     @Test
+    fun reservedKeepaliveNameIsRefusedForTypedNames() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        // parseTmuxSessions drops this name from every listing, so a user session
+        // created or renamed under it would vanish from the pickers for good.
+        assertTrue(
+            c.validateTmuxSessionName(c.TMUX_KEEPALIVE_SESSION) is TmuxSessionNameValidation.Invalid,
+        )
+        assertTrue(
+            c.validateTmuxSessionName("  ${c.TMUX_KEEPALIVE_SESSION}  ") is TmuxSessionNameValidation.Invalid,
+        )
+    }
+
+    @Test
     fun tmuxRenameCommandTargetsExactlyTheOldSession() {
         val c = com.jetsetslow.omniterm.data.RemoteCommands
         assertEquals(
@@ -627,8 +640,9 @@ class RemoteParsersTest {
         val c = com.jetsetslow.omniterm.data.RemoteCommands
         assertEquals("omniterm-keepalive", c.TMUX_KEEPALIVE_SESSION)
         assertTrue(c.isAttachableTmuxName(c.TMUX_KEEPALIVE_SESSION))
+        // ...but a typed name may not take it: listings drop that name centrally.
         assertEquals(
-            TmuxSessionNameValidation.Valid(c.TMUX_KEEPALIVE_SESSION),
+            TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.Reserved),
             c.validateTmuxSessionName(c.TMUX_KEEPALIVE_SESSION),
         )
     }

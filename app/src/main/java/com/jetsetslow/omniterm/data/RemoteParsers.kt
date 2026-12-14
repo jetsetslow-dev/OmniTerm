@@ -315,7 +315,7 @@ object RemoteCommands {
         name.isNotEmpty() && name.first() != '-' && name.all { it.isTmuxNameChar() }
 
     /** Why a typed tmux session name was refused; see [validateTmuxSessionName]. */
-    enum class TmuxSessionNameProblem { Blank, LeadingDash, InvalidCharacter }
+    enum class TmuxSessionNameProblem { Blank, LeadingDash, InvalidCharacter, Reserved }
 
     /** The outcome of [validateTmuxSessionName]: the trimmed name, or why it was refused. */
     sealed interface TmuxSessionNameValidation {
@@ -327,7 +327,8 @@ object RemoteCommands {
      * Validates a name the user TYPED for a new or renamed session. Unlike [tmuxSafeName], which
      * silently rewrites the names the app itself generates, a typed name is never sanitised: it is
      * valid only when, trimmed, it is non-blank, does not start with `-` (tmux would read it as an
-     * option), and consists solely of characters [tmuxSafeName] passes through unchanged — letters,
+     * option), is not the reserved keepalive name, and consists solely of characters
+     * [tmuxSafeName] passes through unchanged — letters,
      * digits, `-` and `_`. That refuses every tmux target separator and shell hazard (`.`, `:`,
      * `/`, `\`, whitespace, control characters) besides, since a name carrying `.` or `:` breaks
      * session:window.pane addressing and any other character would be altered by [tmuxSafeName].
@@ -337,6 +338,9 @@ object RemoteCommands {
         return when {
             name.isEmpty() -> TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.Blank)
             name.first() == '-' -> TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.LeadingDash)
+            // parseTmuxSessions drops the keepalive from every listing, so a user
+            // session under this name would disappear from the pickers for good.
+            name == TMUX_KEEPALIVE_SESSION -> TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.Reserved)
             name.any { !it.isTmuxNameChar() } ->
                 TmuxSessionNameValidation.Invalid(TmuxSessionNameProblem.InvalidCharacter)
             else -> TmuxSessionNameValidation.Valid(name)

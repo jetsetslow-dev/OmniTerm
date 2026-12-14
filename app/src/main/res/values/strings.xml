@@ -1251,6 +1251,7 @@
     <string name="tmux_name_blank">"A name is required."</string>
     <string name="tmux_name_leading_dash">"The name must not start with -."</string>
     <string name="tmux_name_invalid_chars">"Use letters, digits, - and _ only: no spaces, dots, colons or slashes."</string>
+    <string name="tmux_name_reserved">"That name is reserved for OmniTerm\'s tmux keepalive session. Choose another name."</string>
     <string name="tmux_name_taken">"A tmux session called \"%1$s\" already exists on %2$s."</string>
     <string name="tmux_name_checking">"Checking the name on %1$s…"</string>
     <string name="tmux_name_host_not_persistent">"That host doesn't keep resumable tmux sessions, so a session name can't be given."</string>
