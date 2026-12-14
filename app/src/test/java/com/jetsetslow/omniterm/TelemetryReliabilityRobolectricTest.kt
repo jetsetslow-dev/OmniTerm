@@ -14,6 +14,7 @@ import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -194,6 +195,28 @@ class TelemetryReliabilityRobolectricTest {
         }
     }
 
+    /** The running harness's store and Main dispatcher, set by [checkTelemetry]. */
+    private lateinit var harnessStore: ViewModelStore
+    private lateinit var harnessMain: CoroutineDispatcher
+
+    @Test
+    fun clearingTheViewModelFlushesBufferedSamples() = checkTelemetry(
+        initialReply = validMetrics,
+        telemetryIntervalSeconds = 5,
+    ) { model, repo, id, _ ->
+        try {
+            withTimeout(10_000) { while (model.hostMetricsById[id] == null) delay(20) }
+            assertTrue("coalesced: the sample is buffered, not yet stored", repo.getMetricsForServer(id).isEmpty())
+
+            withContext(harnessMain) { harnessStore.clear() }
+
+            withTimeout(10_000) { while (repo.getMetricsForServer(id).isEmpty()) delay(20) }
+        } finally {
+            model.setTelemetryProbingStopped(true)
+            repo.deleteServerAndDependents(id)
+        }
+    }
+
     private fun checkTelemetry(
         initialReply: String,
         telemetryIntervalSeconds: Int? = null,
@@ -204,6 +227,8 @@ class TelemetryReliabilityRobolectricTest {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val store = ViewModelStore()
+        harnessStore = store
+        harnessMain = main
         try {
             TerminalSessionManager.clearAll()
             val application = ApplicationProvider.getApplicationContext<Application>()
