@@ -6010,6 +6010,7 @@ class AppViewModel @JvmOverloads constructor(
 
     private suspend fun invalidateCurrentHealth(serverId: Int, reason: String) {
         withContext(Dispatchers.Main) {
+            metricsExpiryJobs.remove(serverId)?.cancel()
             hostMetricsById.remove(serverId)
             metricsErrorsById[serverId] = reason
             if (serverId == selectedServerId) hostMetrics = HostMetrics.EMPTY
@@ -6042,6 +6043,7 @@ class AppViewModel @JvmOverloads constructor(
                 delay((telemetryIntervalMs * 3).coerceAtLeast(30_000))
                 telemetryProbeMutexes.computeIfAbsent(srv.id) { Mutex() }.withLock {
                     if (sparklineTimestampCache[srv.id]?.lastOrNull() == timestamp) {
+                        metricsExpiryJobs.remove(srv.id)
                         invalidateCurrentHealth(srv.id, "Metrics are stale. Refresh to obtain current health.")
                     }
                 }
@@ -9319,6 +9321,7 @@ class AppViewModel @JvmOverloads constructor(
         systemSpecsJobs.remove(serverId)?.cancel()
         systemSpecs.remove(serverId)
         probedServerIds.remove(serverId)
+        metricsExpiryJobs.remove(serverId)?.cancel()
         telemetryProbeMutexes.remove(serverId)
         activeProbes.remove(serverId)?.cancel()
         // A deleted host, or one now pointing at another machine, keeps nothing picked.

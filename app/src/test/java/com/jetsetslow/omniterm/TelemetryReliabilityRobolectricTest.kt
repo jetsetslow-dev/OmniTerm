@@ -22,6 +22,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -161,6 +162,35 @@ class TelemetryReliabilityRobolectricTest {
             model.setTelemetryProbingStopped(true)
             repo.deleteServerAndDependents(id)
             otherId?.let { repo.deleteServerAndDependents(it) }
+        }
+    }
+
+    /**
+     * A successful sample schedules a metrics-expiry job (max(3x interval, 30s) out). A
+     * failing probe in between invalidates health with the real reason; the pending job
+     * must not later overwrite it with "Metrics are stale". Probing is then stopped, so
+     * nothing but that job could change the message during the wait.
+     */
+    @Test
+    fun aFailureReasonIsNotOverwrittenByTheMetricsExpiryJob() = checkTelemetry(
+        initialReply = validMetrics,
+        telemetryIntervalSeconds = 5,
+    ) { model, repo, id, ssh ->
+        try {
+            withTimeout(15_000) { while (model.hostMetricsById[id] == null) delay(20) }
+            ssh.reply = "SSH Error: command timed out"
+            withContext(Dispatchers.Main) { model.refreshServer(id) }
+            withTimeout(10_000) { ssh.failedMetrics.await() }
+            withTimeout(10_000) { while (model.metricsErrorsById[id] == null) delay(20) }
+            val original = checkNotNull(model.metricsErrorsById[id])
+            model.setTelemetryProbingStopped(true)
+
+            delay(34_000)
+
+            assertEquals(original, model.metricsErrorsById[id])
+        } finally {
+            model.setTelemetryProbingStopped(true)
+            repo.deleteServerAndDependents(id)
         }
     }
 
