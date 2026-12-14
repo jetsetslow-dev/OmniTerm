@@ -14832,12 +14832,31 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Host-side `paste-buffer` into [session]'s active pane; failures name the host's answer. */
-    private suspend fun execTmuxPasteBuffer(creds: SshCredentials, session: ShellSession) {
+    /**
+     * Host-side paste of the fetched [text] into [session]'s active pane, through a private
+     * named buffer: [text] is loaded on stdin, then `paste-buffer -d` pastes from that buffer
+     * (and deletes it) — so the pane receives exactly what was checked or previewed, not
+     * whatever the server-global default buffer holds at exec time. Failures name the host's
+     * answer.
+     */
+    private suspend fun execTmuxPasteBuffer(creds: SshCredentials, session: ShellSession, text: String) {
         // Re-checked at the exec: the lock may have engaged while another action ran.
         if (session.inputLocked) throw RemoteClipboardFailure("Disable read-only mode before pasting.")
+        val buffer = "omniterm-paste-" + UUID.randomUUID().toString().replace("-", "").take(16)
+        val loadOut = withContext(Dispatchers.IO) {
+            sshTransport.exec(
+                creds,
+                RemoteCommands.tmuxLoadNamedBufferCommand(session.tmuxName, buffer),
+                stdin = stripEmbeddedBracketedPasteMarkers(text),
+            )
+        }
+        val loadExit = sshCommandExit(loadOut)
+        if (loadExit != 0) throw RemoteClipboardFailure(
+            "Could not paste the tmux buffer: " +
+                sshCommandOutput(loadOut).trim().ifBlank { "tmux load-buffer exited $loadExit" },
+        )
         val out = withContext(Dispatchers.IO) {
-            sshTransport.exec(creds, RemoteCommands.tmuxPasteBufferCommand(session.tmuxName))
+            sshTransport.exec(creds, RemoteCommands.tmuxPasteNamedBufferCommand(session.tmuxName, buffer))
         }
         val exit = sshCommandExit(out)
         if (exit != 0) throw RemoteClipboardFailure(
@@ -14884,7 +14903,7 @@ class AppViewModel @JvmOverloads constructor(
                         tmuxBufferPaste = true,
                     )
                 } else {
-                    execTmuxPasteBuffer(creds, session)
+                    execTmuxPasteBuffer(creds, session, text)
                 }
                 onDone()
             } else {
@@ -14901,10 +14920,11 @@ class AppViewModel @JvmOverloads constructor(
 
     /**
      * The paste confirmation dialog's answer, for either pending kind. A wire paste sends its
-     * text as before; a tmux-buffer paste instead execs `paste-buffer` host-side — the previewed
-     * text is never typed, and the pane/connection rejections a wire paste would hit apply first,
-     * reported through the same paste feedback. The buffer is server-global, so it may have
-     * changed since the previewed fetch; the user confirmed pasting the tmux buffer as it stands.
+     * text as before; a tmux-buffer paste instead loads the previewed text into a private named
+     * buffer and execs `paste-buffer` from it host-side — the previewed text is never typed,
+     * and a default buffer changed since the fetch cannot alter what is pasted. The
+     * pane/connection rejections a wire paste would hit apply first, reported through the
+     * same paste feedback.
      */
     internal fun confirmPendingTerminalPaste(pending: PendingTerminalPaste) {
         if (!pending.tmuxBufferPaste) {
@@ -14927,7 +14947,7 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         launchRemoteClipboardAction(session, "Could not paste the tmux buffer") {
-            execTmuxPasteBuffer(creds, session)
+            execTmuxPasteBuffer(creds, session, pending.text)
         }
     }
 

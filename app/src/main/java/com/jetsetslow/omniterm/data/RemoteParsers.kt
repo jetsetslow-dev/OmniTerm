@@ -723,13 +723,24 @@ object RemoteCommands {
     }
 
     /**
-     * Paste the default tmux buffer into [name]'s active pane. Linefeeds become carriage returns
-     * (tmux's default separator) and `-p` brackets the paste when the pane application asked for
-     * bracketed paste, mirroring the phone-clipboard paste path. Deliberately not `|| true` and
-     * stderr is kept: this is a user action, so "no buffer" must reach the caller as a failure.
+     * Load stdin into the private named buffer [buffer]. The caller loads the exact text it
+     * checked or previewed, so what is later pasted cannot be swapped by another client
+     * setting the server-global default buffer in between. [tmuxPasteNamedBufferCommand]
+     * pastes from it with `-d`, deleting it after use. Both are exact-session gated like
+     * [tmuxKillCommand], and `-p` brackets the paste when the pane application asked for
+     * bracketed paste, mirroring the phone-clipboard paste path. Deliberately not `|| true`
+     * and stderr is kept: these are user actions, so a failure must reach the caller.
      */
-    fun tmuxPasteBufferCommand(name: String): String =
-        TMUX_PATH + "tmux paste-buffer -p -t ${tmuxPane(tmuxSafeName(name))}"
+    fun tmuxLoadNamedBufferCommand(name: String, buffer: String): String {
+        val safe = tmuxSafeName(name)
+        return TMUX_PATH + tmuxExactSession(safe) + " && tmux load-buffer -b ${tmuxSafeName(buffer)} -"
+    }
+
+    fun tmuxPasteNamedBufferCommand(name: String, buffer: String): String {
+        val safe = tmuxSafeName(name)
+        return TMUX_PATH + tmuxExactSession(safe) +
+            " && tmux paste-buffer -d -p -b ${tmuxSafeName(buffer)} -t '=$safe:'"
+    }
 
     /**
      * Set the default tmux buffer from stdin: the caller passes the text as the exec channel's

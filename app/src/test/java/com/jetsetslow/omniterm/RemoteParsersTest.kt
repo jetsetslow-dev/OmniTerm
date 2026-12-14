@@ -984,9 +984,15 @@ class RemoteParsersTest {
         val fallback = c.tmuxSetBufferFromBase64Command(b64, "omniterm-1")
         assertTrue(fallback, fallback.contains("printf %s '$b64' | base64 -d | tmux load-buffer -"))
         assertFalse(fallback, fallback.contains("héllo"))
-        // Paste targets the session's active pane; no error swallowing (a user action).
-        val paste = c.tmuxPasteBufferCommand("omniterm-1")
-        assertTrue(paste, paste.contains("tmux paste-buffer -p -t omniterm-1:"))
+        // The named-buffer load and paste are exact-session gated; the paste deletes
+        // its buffer, targets the session's active pane exactly, and neither swallows
+        // errors (user actions).
+        val load = c.tmuxLoadNamedBufferCommand("omniterm-1", "omniterm-paste-x")
+        assertTrue(load, load.contains("grep -qxF -- omniterm-1"))
+        assertTrue(load, load.contains("tmux load-buffer -b omniterm-paste-x -"))
+        val paste = c.tmuxPasteNamedBufferCommand("omniterm-1", "omniterm-paste-x")
+        assertTrue(paste, paste.contains("grep -qxF -- omniterm-1"))
+        assertTrue(paste, paste.contains("tmux paste-buffer -d -p -b omniterm-paste-x -t '=omniterm-1:'"))
         assertFalse(paste, paste.contains("|| true"))
     }
 

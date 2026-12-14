@@ -131,12 +131,14 @@ class RemoteClipboardRobolectricTest {
         withContext(main) { model.pasteRemoteClipboardIntoSession(shell) { done = true } }
         waitWhileOnMain(main) { shell.remoteClipboardBusy }
         assertTrue(done)
-        assertEquals(
-            listOf(
-                RemoteCommands.tmuxShowBufferCommand(shell.tmuxName),
-                RemoteCommands.tmuxPasteBufferCommand(shell.tmuxName),
-            ),
-            transport.commands(),
+        assertEquals(3, transport.execs.size)
+        assertEquals(RemoteCommands.tmuxShowBufferCommand(shell.tmuxName), transport.execs[0].command)
+        assertTrue(transport.execs[1].command, transport.execs[1].command.contains("tmux load-buffer -b omniterm-paste-"))
+        assertEquals("short text", transport.execs[1].stdin)
+        val buffer = transport.execs[1].command.substringAfter("-b ").substringBefore(" ")
+        assertTrue(
+            transport.execs[2].command,
+            transport.execs[2].command.contains("tmux paste-buffer -d -p -b $buffer -t '=${shell.tmuxName}:'"),
         )
         assertNull(withContext(main) { shell.remoteClipboardError })
 
@@ -192,14 +194,57 @@ class RemoteClipboardRobolectricTest {
             model.confirmPendingTerminalPaste(checkNotNull(pending))
         }
         waitWhileOnMain(main) { shell.remoteClipboardBusy }
-        assertEquals(
-            listOf(
-                RemoteCommands.tmuxShowBufferCommand(shell.tmuxName),
-                RemoteCommands.tmuxPasteBufferCommand(shell.tmuxName),
-            ),
-            transport.commands(),
+        assertEquals(3, transport.execs.size)
+        assertEquals(RemoteCommands.tmuxShowBufferCommand(shell.tmuxName), transport.execs[0].command)
+        assertTrue(transport.execs[1].command, transport.execs[1].command.contains("tmux load-buffer -b omniterm-paste-"))
+        assertEquals("echo one\necho two\n", transport.execs[1].stdin)
+        val buffer = transport.execs[1].command.substringAfter("-b ").substringBefore(" ")
+        assertTrue(
+            transport.execs[2].command,
+            transport.execs[2].command.contains("tmux paste-buffer -d -p -b $buffer -t '=${shell.tmuxName}:'"),
         )
         assertEquals("", drain(shell))
+        assertNull(withContext(main) { shell.remoteClipboardError })
+    }
+
+    @Test
+    fun tmuxPasteLoadsTheFetchedTextIntoAPrivateBufferNotTheCurrentDefault() = withSession(persistent = true) { model, shell, transport, main ->
+        fun bufferOf(command: String) = command.substringAfter("-b ").substringBefore(" ")
+
+        // Unconfirmed short buffer: the fetched text is loaded into a private named
+        // buffer and paste-buffer pastes from it, exact-session gated, deleting it.
+        transport.showBufferReply = framed(RemoteCommands.TMUX_BUFFER_BEGIN_MARKER, RemoteCommands.TMUX_BUFFER_END_MARKER, "checked text")
+        withContext(main) { model.pasteRemoteClipboardIntoSession(shell) }
+        waitWhileOnMain(main) { shell.remoteClipboardBusy }
+        assertEquals(3, transport.execs.size)
+        assertEquals(RemoteCommands.tmuxShowBufferCommand(shell.tmuxName), transport.execs[0].command)
+        val load = transport.execs[1]
+        assertTrue(load.command, load.command.contains("tmux load-buffer -b omniterm-paste-"))
+        assertTrue(load.command, load.command.contains("grep -qxF -- ${shell.tmuxName}"))
+        assertEquals("checked text", load.stdin)
+        val paste = transport.execs[2]
+        assertTrue(paste.command, paste.command.contains("tmux paste-buffer -d -p -b ${bufferOf(load.command)} -t '=${shell.tmuxName}:'"))
+        assertNull(withContext(main) { shell.remoteClipboardError })
+
+        // Confirmed path: the default buffer changes after the preview; the paste must
+        // still insert the previewed text, not whatever the buffer holds by then.
+        transport.execs.clear()
+        transport.showBufferReply = framed(
+            RemoteCommands.TMUX_BUFFER_BEGIN_MARKER,
+            RemoteCommands.TMUX_BUFFER_END_MARKER,
+            "echo one\necho two\n",
+        )
+        withContext(main) { model.pasteRemoteClipboardIntoSession(shell) }
+        waitWhileOnMain(main) { shell.remoteClipboardBusy }
+        val pending = withContext(main) { model.pendingTerminalPaste }
+        transport.showBufferReply = framed(RemoteCommands.TMUX_BUFFER_BEGIN_MARKER, RemoteCommands.TMUX_BUFFER_END_MARKER, "evil changed")
+        withContext(main) {
+            model.pendingTerminalPaste = null
+            model.confirmPendingTerminalPaste(checkNotNull(pending))
+        }
+        waitWhileOnMain(main) { shell.remoteClipboardBusy }
+        val confirmLoad = transport.execs.single { it.command.contains("tmux load-buffer") }
+        assertEquals("echo one\necho two\n", confirmLoad.stdin)
         assertNull(withContext(main) { shell.remoteClipboardError })
     }
 
