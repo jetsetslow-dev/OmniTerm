@@ -5,9 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -20,6 +20,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DeviceCredentialGateRobolectricTest {
+    @get:Rule val mainActivity = MainActivityRule()
+
 
     @Before
     fun skipOnAarch64() {
@@ -32,7 +34,7 @@ class DeviceCredentialGateRobolectricTest {
 
     @Test
     fun authenticateReportsUnavailableWhenTheBoundCipherCannotBeMade() {
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = mainActivity.start()
         var authenticated = false
         var unavailable = false
         var errored = false
@@ -65,7 +67,7 @@ class DeviceCredentialGateRobolectricTest {
 
     @Test
     fun authenticateOnAFinishingActivityReportsUnavailableAndClaimsNothing() {
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = mainActivity.start()
         activity.finish()
         var unavailable = false
         DeviceCredentialGate.authenticate(

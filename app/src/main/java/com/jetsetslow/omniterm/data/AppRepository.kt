@@ -1,10 +1,14 @@
 package com.jetsetslow.omniterm.data
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlin.coroutines.CoroutineContext
 
 /** What a grant restore added, and the labels of the tokens this phone already had (kept as they were). */
 data class AutomationGrantRestoreResult(val added: Int, val dedupedLabels: List<String>)
@@ -120,16 +124,35 @@ class AppRepository(private val db: AppDatabase) {
         db.serverDao().insertServer(encryptServer(server, if (server.id > 0) db.serverDao().getServerById(server.id) else null))
     suspend fun updateServer(server: ServerEntity) =
         db.serverDao().updateServer(encryptServer(server, db.serverDao().getServerById(server.id)))
+
+    /** The launch reset [startConnectionStateReset] started, or null when it started none. */
+    @Volatile private var connectionStateReset: Job? = null
+
+    /**
+     * Starts the launch reset: every host offline, its health and sign-in unknown, until this
+     * process checks it again. Each connection-state, health and sign-in write through this
+     * repository waits for the reset first, so a probe or terminal that reports before the reset
+     * has run can never have its result wiped by it. A reset that fails or is cancelled releases
+     * the writes as well.
+     */
+    fun startConnectionStateReset(scope: CoroutineScope, context: CoroutineContext = Dispatchers.IO): Job =
+        scope.launch(context) { db.serverDao().resetAllConnectionStates() }.also { connectionStateReset = it }
+
+    private suspend inline fun <T> afterConnectionStateReset(write: () -> T): T {
+        connectionStateReset?.join()
+        return write()
+    }
+
     suspend fun updateConnectionState(id: Int, status: String, health: Int, latency: Int) =
-        db.serverDao().updateConnectionState(id, status, health, latency)
-    suspend fun resetAllConnectionStates() = db.serverDao().resetAllConnectionStates()
+        afterConnectionStateReset { db.serverDao().updateConnectionState(id, status, health, latency) }
     suspend fun updateReachability(id: Int, status: String, latency: Int) =
-        db.serverDao().updateReachability(id, status, latency)
-    suspend fun updateHealthScore(id: Int, health: Int) = db.serverDao().updateHealthScore(id, health)
+        afterConnectionStateReset { db.serverDao().updateReachability(id, status, latency) }
+    suspend fun updateHealthScore(id: Int, health: Int) =
+        afterConnectionStateReset { db.serverDao().updateHealthScore(id, health) }
     suspend fun updateTmuxControlMode(id: Int, controlMode: Boolean?) = db.serverDao().updateTmuxControlMode(id, controlMode)
     suspend fun updateAutoRefresh(id: Int, on: Boolean) = db.serverDao().updateAutoRefresh(id, on)
     suspend fun updateAuthState(id: Int, authStatus: String, authError: String?) =
-        db.serverDao().updateAuthState(id, authStatus, authError)
+        afterConnectionStateReset { db.serverDao().updateAuthState(id, authStatus, authError) }
     suspend fun deleteServer(server: ServerEntity) = db.serverDao().deleteServer(server)
     suspend fun deleteServerAndDependents(serverId: Int) = db.withTransaction {
         db.metricHistoryDao().deleteForServer(serverId)

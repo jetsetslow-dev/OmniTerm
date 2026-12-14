@@ -2042,6 +2042,16 @@ class AppViewModel @JvmOverloads constructor(
      */
     private val safeScope = viewModelScope + CrashGuard.handler("AppViewModel", tellUser = true)
 
+    // Before anything below can start work: see LiveAppViewModels.
+    init {
+        LiveAppViewModels.add(this)
+    }
+
+    /** Set when [startBackgroundWork] runs; declared above every init block so nothing resets it. */
+    @androidx.annotation.VisibleForTesting
+    internal var backgroundWorkStarted = false
+        private set
+
     /** Stable identities so onCleared only unregisters this instance's notification handlers. */
     private val notificationDisconnectHandler: (String) -> Unit = { sessionId -> disconnectSession(sessionId) }
     private val notificationDisconnectAllHandler: () -> Unit = { closeAllSessions() }
@@ -5103,12 +5113,6 @@ class AppViewModel @JvmOverloads constructor(
 
     init {
         resumeMcpServer()
-        // Deferred to a queued Main task (pre-push repeat flake): this ViewModel is always
-        // constructed on Main, so the task runs only after the constructor — and every
-        // property initializer below this block, forwardDeliveryMutex included — has
-        // completed. Launching the IO resume directly here let it race construction and
-        // reach deliverForwarding before the delivery mutex existed.
-        safeScope.launch { resumeForwardPending() }
         loadPingCounts()
         TunnelManager.attach(repository)
         TunnelManager.follow(application)
@@ -5156,25 +5160,14 @@ class AppViewModel @JvmOverloads constructor(
         }
         // Reset all servers to offline on startup to avoid stale 'online' status.
         // Doing this once in init (at process/viewmodel start) avoids periodic performance hits.
-        safeScope.launch(Dispatchers.IO) {
-            repository.resetAllConnectionStates()
-        }
-        // Force-stopping the app drops its jobs: each schedule that is on gets its job back.
-        safeScope.launch(Dispatchers.IO) {
-            try {
-                FleetSchedules.reconcile(application, repository)
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                android.util.Log.w("OmniTermSchedule", "Restoring the schedules' jobs failed", e)
-            }
-        }
+        // Every status, health and sign-in write waits for it (the repository orders them), so a
+        // probe or terminal that reports first is never wiped by a reset landing after it.
+        repository.startConnectionStateReset(safeScope)
         // Load settings, security configs, generate examples
         loadSecuritySettings()
         // Telemetry probing pauses while the app is backgrounded (see telemetryProbingStopped);
         // unregistered again in onCleared.
         getApplication<Application>().registerActivityLifecycleCallbacks(telemetryLifecycleCallbacks)
-        startTelemetryPolling()
-        startNetworkShareAvailabilityProbe()
 
         safeScope.launch {
             restorablePersistentSessions = withContext(Dispatchers.IO) {
@@ -5193,18 +5186,6 @@ class AppViewModel @JvmOverloads constructor(
         // A Fleet run of a previous process was cut off with it: end its still-running hosts
         // in the history (report only; remote tmux sessions are never killed from here).
         safeScope.launch { reconcileInterruptedFleetRuns() }
-        // Automation uses a dead process left RUNNING (their finish never landed): end the
-        // stale ones as stopped, conditional on the row still saying running, beside the
-        // fleet reconcile above. A live run's row is far younger than the bound.
-        safeScope.launch(Dispatchers.IO) {
-            runCatching {
-                repository.finishStaleRunningAutomationUses(
-                    System.currentTimeMillis() - (Automation.RUN_TIMEOUT_MS + 2 * 60_000L),
-                    UseOutcome.FAILED,
-                    getApplication<Application>().getString(R.string.automation_stopped),
-                )
-            }.onFailure { android.util.Log.w("OmniTermAutomation", "Ending stale running token uses failed", it) }
-        }
         // A compose deploy a dead process left mid-flight: read it back and say it unconfirmed.
         safeScope.launch { checkPersistedDeployIntent() }
         safeScope.launch {
@@ -5227,6 +5208,44 @@ class AppViewModel @JvmOverloads constructor(
                 selectedServerId = list.first().id
             }
         }
+        // Last: the work that runs off the main thread starts once construction is over.
+        safeScope.launch(Dispatchers.Main) { startBackgroundWork() }
+    }
+
+    /**
+     * The work a new ViewModel runs off the main thread, started in one step after construction.
+     * A launch from the constructor is not deferred: viewModelScope is Main.immediate, so on the
+     * main thread it runs inline, and work it hands to another thread then races the property
+     * initialisers still to come. The forwarding resume reached its delivery lock, and the poll
+     * loop its check rounds, before they existed (PR #205 review). This runs from a
+     * non-immediate Main dispatch, which queues it behind the constructor.
+     */
+    private fun startBackgroundWork() {
+        backgroundWorkStarted = true
+        resumeForwardPending()
+        // Force-stopping the app drops its jobs: each schedule that is on gets its job back.
+        safeScope.launch(Dispatchers.IO) {
+            try {
+                FleetSchedules.reconcile(getApplication(), repository)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                android.util.Log.w("OmniTermSchedule", "Restoring the schedules' jobs failed", e)
+            }
+        }
+        startTelemetryPolling()
+        startNetworkShareAvailabilityProbe()
+        // Automation uses a dead process left RUNNING (their finish never landed): end the
+        // stale ones as stopped, conditional on the row still saying running, beside the
+        // fleet reconcile above. A live run's row is far younger than the bound.
+        safeScope.launch(Dispatchers.IO) {
+            runCatching {
+                repository.finishStaleRunningAutomationUses(
+                    System.currentTimeMillis() - (Automation.RUN_TIMEOUT_MS + 2 * 60_000L),
+                    UseOutcome.FAILED,
+                    getApplication<Application>().getString(R.string.automation_stopped),
+                )
+            }.onFailure { android.util.Log.w("OmniTermAutomation", "Ending stale running token uses failed", it) }
+        }
     }
 
     override fun onCleared() {
@@ -5234,6 +5253,7 @@ class AppViewModel @JvmOverloads constructor(
         // copied by a racing JSch thread observes the flag and rejects instead of retaining this VM.
         acceptsHostKeyApprovals = false
         viewModelCleared = true
+        LiveAppViewModels.remove(this)
         if (TerminalSessionManager.notificationDisconnectHandler === notificationDisconnectHandler) {
             TerminalSessionManager.notificationDisconnectHandler = null
             TerminalSessionManager.notificationDisconnectAllHandler = null

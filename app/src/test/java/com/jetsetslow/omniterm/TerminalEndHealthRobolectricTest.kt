@@ -103,23 +103,15 @@ class TerminalEndHealthRobolectricTest {
             val model = withContext(main) { AppViewModel(application, transport) }
             store.put("test", model)
             waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
-            // Every host starts unknown on launch; drain that reset before connecting.
+            // Every host starts unknown on launch; score this one only once that has happened.
             awaitHealth(repo, id, HEALTH_SCORE_UNKNOWN)
+            repo.updateHealthScore(id, 87)
             withContext(main) {
                 model.selectedServerId = id
                 model.connectTerminal()
             }
             withTimeout(10_000) { transport.shell.reading.await() }
             val session = checkNotNull(withContext(main) { model.currentSession })
-            // Score the host only now that it is connected (PR #205 CI flake): scoring before
-            // connect left the whole connect+teardown window exposed to the launch reset (or
-            // a reset queued behind it under load) landing after the score and overwriting it
-            // with UNKNOWN before the assertions below — while closing a terminal itself
-            // writes no health at all (metricsErrorsById stays null, as asserted below).
-            // Awaiting the write landing keeps the contract under test exact: the score is
-            // in place before the close/exit/drop being exercised.
-            repo.updateHealthScore(id, 87)
-            awaitHealth(repo, id, 87)
 
             when (end) {
                 End.Drop -> transport.shell.drop()
@@ -127,14 +119,6 @@ class TerminalEndHealthRobolectricTest {
                 End.RemoteExit -> {
                     transport.shell.print("$LAST_WORDS\r\n")
                     waitWhileOnMain(main, 10_000) { !model.terminalBufferTextFor(session, full = true).contains(LAST_WORDS) }
-                    // Re-score immediately before the exit (PR #205 sibling flake): the
-                    // print-wait above is a long, load-dependent window during which a late
-                    // launch reset queued behind the full suite's IO backlog can overwrite
-                    // the post-connect 87 with UNKNOWN (bare -1, no metrics error — the CI
-                    // signature). The clean-exit teardown itself writes no health, so
-                    // scoring here keeps the contract exact for the exit being exercised.
-                    repo.updateHealthScore(id, 87)
-                    awaitHealth(repo, id, 87)
                     transport.shell.exitOnServer(status = 3)
                 }
             }
@@ -148,16 +132,6 @@ class TerminalEndHealthRobolectricTest {
                 waitWhileOnMain(main, 10_000) {
                     if (end == End.UserClose) model.activeSessions.contains(session) else session.endedExitStatus == null
                 }
-                // Re-baseline after teardown (last pre-push flake, leg2): the teardown wait
-                // above is load-dependent, and a launch reset queued behind the full suite's
-                // IO backlog can land any time before it — bare -1, no metrics error (the CI
-                // signature, again). The exit/close path's own health behaviour is asserted
-                // FIRST (metrics-error null: invalidation would set it), then the score is
-                // re-written and awaited so the stability loop below measures only the
-                // post-teardown steady state — the same ~600ms window as the sibling tests.
-                assertNull(withContext(main) { model.metricsErrorsById[id] })
-                repo.updateHealthScore(id, 87)
-                awaitHealth(repo, id, 87)
                 // A reset could follow the teardown asynchronously, so health must also stay put.
                 repeat(25) {
                     assertNull(withContext(main) { model.metricsErrorsById[id] })

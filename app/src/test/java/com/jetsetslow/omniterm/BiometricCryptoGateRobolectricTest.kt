@@ -9,9 +9,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import javax.crypto.Cipher
@@ -26,6 +26,8 @@ import javax.crypto.Cipher
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class BiometricCryptoGateRobolectricTest {
+    @get:Rule val mainActivity = MainActivityRule()
+
 
     @Before
     fun skipOnAarch64() {
@@ -49,7 +51,7 @@ class BiometricCryptoGateRobolectricTest {
     fun aThrowingPromptFactoryReportsUnavailableAndReleasesTheClaim() {
         reachingPromptFactory()
         BiometricCryptoGate.promptFactoryOverride = { _, _, _, _ -> throw IllegalStateException("no prompt here") }
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = mainActivity.start()
 
         var authenticated = false
         var unavailable = false
@@ -87,7 +89,7 @@ class BiometricCryptoGateRobolectricTest {
         val prompt = mockk<BiometricPrompt>(relaxed = true)
         BiometricCryptoGate.promptFactoryOverride = { _, _, _, _ -> prompt }
         BiometricCryptoGate.promptInfoOverride = { _, _ -> throw IllegalStateException("bad info") }
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = mainActivity.start()
 
         var unavailable = false
         BiometricCryptoGate.authenticate(
@@ -104,7 +106,7 @@ class BiometricCryptoGateRobolectricTest {
     @Test
     fun aThrowingAvailabilityCheckReportsUnavailableAndClaimsNothing() {
         BiometricCryptoGate.canAuthenticateOverride = { throw IllegalStateException("no manager") }
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = mainActivity.start()
 
         var unavailable = false
         BiometricCryptoGate.authenticate(

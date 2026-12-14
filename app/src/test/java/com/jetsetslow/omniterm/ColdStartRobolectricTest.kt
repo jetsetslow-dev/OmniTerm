@@ -2,15 +2,18 @@ package com.jetsetslow.omniterm
 
 import android.app.Application
 import android.content.Context
+import android.os.Looper
+import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.ui.AppViewModel
 import org.junit.Assert.assertNull
 import org.junit.Assume.assumeFalse
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -25,6 +28,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ColdStartRobolectricTest {
+    @get:Rule val mainActivity = MainActivityRule()
+
 
     @Before
     fun skipOnAarch64() {
@@ -40,12 +45,19 @@ class ColdStartRobolectricTest {
         // Construction runs the init block on the main thread exactly like a real cold start:
         // viewModelScope is Main.immediate, so launched blocks execute undispatched up to their
         // first suspension, inside the constructor. Any init-order bug throws right here.
-        AppViewModel(ApplicationProvider.getApplicationContext<Application>())
+        val store = ViewModelStore()
+        try {
+            store.put("cold start", AppViewModel(ApplicationProvider.getApplicationContext<Application>()))
+        } finally {
+            // Cleared, or its poll loop goes on probing the hosts of the tests after this one.
+            store.clear()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 
     @Test
     fun mainActivity_cold_start_shows_app_not_crash_screen() {
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = mainActivity.start()
         // MainActivity.onCreate catches startup throwables, records them in the crash prefs and
         // shows the crash-report screen instead of dying — so "setup() didn't throw" is not
         // enough; an empty crash record is the actual success signal.
