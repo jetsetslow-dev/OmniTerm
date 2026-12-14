@@ -72,6 +72,7 @@ secret_file() {
       *) python3 -I -c 'import secrets,string; a=string.ascii_letters+string.digits; print("".join(secrets.choice(a) for _ in range(20)))' ;;
     esac >"$file"
   fi
+  chmod 600 "$file"
   echo "$file"
 }
 

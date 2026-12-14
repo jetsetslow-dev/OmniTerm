@@ -332,6 +332,35 @@ trap 'rm -rf "$WORK"' EXIT
 grep -q 'sshpass is required' "$ROOT/scripts/test-hosts.sh" ||
   fail "wait_for_auth passes without sshpass instead of failing"
 
+# OC-U7-ci-tests-24: a pre-existing loose .env (hand-made or copied loosely) is tightened to
+# 0600 when test-hosts.sh reads it, not only when it creates the file.
+cat >"$TH/scripts/test-hosts/.env" <<'EOF'
+OMNITERM_TEST_USER=omniterm
+OMNITERM_TEST_PASSWORD=test-value
+OMNITERM_TEST_KEY_PASSPHRASE=test-value
+OMNITERM_TEST_WG_CLIENT_KEY=test-value
+OMNITERM_TEST_BACKUP_PASSWORD=test-value
+OMNITERM_TEST_SNMP_COMMUNITY=test-value
+OMNITERM_TEST_SNMP_PASSWORD=test-value
+OMNITERM_TEST_PVE_TOKEN=test-value
+OMNITERM_TEST_PVE_AUDIT_TOKEN=test-value
+OMNITERM_TEST_ACCESS_ID=test-value
+OMNITERM_TEST_ACCESS_SECRET=test-value
+EOF
+chmod 644 "$TH/scripts/test-hosts/.env"
+(cd "$TH" && PATH="$WORK/stubbin:$PATH" ./scripts/test-hosts.sh status >/dev/null 2>&1) ||
+  fail "status with a complete loose .env failed"
+[[ $(stat -c %a "$TH/scripts/test-hosts/.env") == 600 ]] ||
+  fail "a pre-existing loose .env was not tightened to 0600 (mode $(stat -c %a "$TH/scripts/test-hosts/.env"))"
+# The same for os-lab's secret files: the extracted secret_file must tighten a loose file.
+mkdir -p "$WORK/oslab/lab"
+printf 'x\n' >"$WORK/oslab/lab/testpw.txt"
+chmod 644 "$WORK/oslab/lab/testpw.txt"
+{ echo "LAB=\"$WORK/oslab/lab\""; sed -n '/^secret_file() {/,/^}/p' "$ROOT/scripts/os-lab/os-lab.sh"; echo 'secret_file testpw >/dev/null'; } >"$WORK/oslab-test.sh"
+bash "$WORK/oslab-test.sh" || fail "os-lab secret_file extraction failed"
+[[ $(stat -c %a "$WORK/oslab/lab/testpw.txt") == 600 ]] ||
+  fail "a pre-existing loose os-lab secret was not tightened to 0600"
+
 # --list and --prepare need no table; --prepare still refuses an unpinned run.
 ANDROID_SERIAL=emulator-5582 sweep --area tunnels --list | grep -q '^access' || fail "--list"
 rc=0; (unset ANDROID_SERIAL; sweep --prepare >/dev/null 2>&1) || rc=$?

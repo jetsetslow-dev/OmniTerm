@@ -104,6 +104,9 @@ ensure_env() {
       echo "added $name to $ENV_FILE"
     fi
   done
+  # A .env created by hand or copied loosely between worktrees stays world-readable under
+  # the creation umask alone; tighten it whenever this reads it.
+  chmod 600 "$ENV_FILE"
   # shellcheck disable=SC1090
   set -a; . "$ENV_FILE"; set +a
 }
@@ -411,10 +414,15 @@ wait_for_lab_http() {
 # Refuse a fixture port a non-fixture service already owns, before compose tries to bind it
 # (and fails unchecked) or a bare TCP wait then succeeds against that service.
 check_port_free() {
-  if (echo >"/dev/tcp/127.0.0.1/$1") 2>/dev/null &&
-     ! docker ps --format '{{.Ports}}' | grep -q ":$1->"; then
-    echo "port $1 is already in use by something that is not a test host" >&2
-    exit 1
+  # Captured first: under pipefail, a grep -q match closing the pipe would SIGPIPE docker
+  # and fail the pipeline despite the match.
+  local ports
+  if (echo >"/dev/tcp/127.0.0.1/$1") 2>/dev/null; then
+    ports=$(docker ps --format '{{.Ports}}')
+    if ! grep -q ":$1->" <<<"$ports"; then
+      echo "port $1 is already in use by something that is not a test host" >&2
+      exit 1
+    fi
   fi
 }
 
