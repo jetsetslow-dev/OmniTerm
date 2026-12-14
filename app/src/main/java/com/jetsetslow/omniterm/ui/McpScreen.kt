@@ -244,7 +244,7 @@ fun McpToolView(viewModel: AppViewModel) {
                 add(
                     stringResource(
                         R.string.mcp_widen_question_hosts,
-                        servers.filter { it.id in hosts }.joinToString(", ") { it.name },
+                        servers.filter { it.id in hosts && it.id !in pending.storedHosts }.joinToString(", ") { it.name },
                     ),
                 )
             }

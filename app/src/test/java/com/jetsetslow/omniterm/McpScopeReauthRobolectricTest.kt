@@ -99,13 +99,12 @@ class McpScopeReauthRobolectricTest {
     fun addingAHostDoesNotWriteUntilReauthenticated() = withFixture { f ->
         f.repository.insertSetting(McpSettings.HOSTS, Automation.joinServerIds(listOf(f.a)))
         onMain { f.model.saveMcpHosts(listOf(f.a, f.b)) }
-        delay(800)
+        awaitPending(f)
         assertEquals(
             "a widening must not be stored before re-authentication",
             Automation.joinServerIds(listOf(f.a)),
             f.repository.getSetting(McpSettings.HOSTS),
         )
-        awaitPending(f)
         assertNotNull("a widening must stage the re-authentication check", f.model.pendingMcpScope)
     }
 
