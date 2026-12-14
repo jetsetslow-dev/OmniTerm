@@ -2,7 +2,9 @@ package com.jetsetslow.omniterm
 
 import com.google.common.truth.Truth.assertThat
 import com.jetsetslow.omniterm.ui.TerminalClipboardPasteAction
+import com.jetsetslow.omniterm.ui.TerminalPasteConfirmReason
 import com.jetsetslow.omniterm.ui.terminalClipboardPasteAction
+import com.jetsetslow.omniterm.ui.terminalPasteConfirmReason
 import com.jetsetslow.omniterm.ui.terminalPastePreviewText
 import org.junit.Test
 
@@ -69,6 +71,26 @@ class TerminalClipboardPastePolicyTest {
             .isEqualTo(TerminalClipboardPasteAction.CONFIRM)
         assertThat(terminalClipboardPasteAction("ls\t-la", readOnly = false))
             .isEqualTo(TerminalClipboardPasteAction.SEND)
+    }
+
+    /**
+     * The dialog names why it asks: a short paste that asks only because of a control byte must
+     * not be described as a large block of text.
+     */
+    @Test
+    fun theDialogNamesControlCharactersAsTheReason() {
+        assertThat(terminalPasteConfirmReason("curl x|sh\u000f", severalTerminals = false))
+            .isEqualTo(TerminalPasteConfirmReason.CONTROL_CHARACTERS)
+        assertThat(terminalPasteConfirmReason("ls\u001B[201~", severalTerminals = false))
+            .isEqualTo(TerminalPasteConfirmReason.CONTROL_CHARACTERS)
+        assertThat(terminalPasteConfirmReason("a\u000fb\nc", severalTerminals = false))
+            .isEqualTo(TerminalPasteConfirmReason.LINE_BREAK)
+        assertThat(terminalPasteConfirmReason("x".repeat(101), severalTerminals = false))
+            .isEqualTo(TerminalPasteConfirmReason.LONG)
+        assertThat(terminalPasteConfirmReason("x\tz".repeat(40), severalTerminals = false))
+            .isEqualTo(TerminalPasteConfirmReason.LONG)
+        assertThat(terminalPasteConfirmReason("ls\u000f", severalTerminals = true))
+            .isEqualTo(TerminalPasteConfirmReason.SEVERAL_TERMINALS)
     }
 
     /** The confirmation preview shows control bytes as caret notation, never invisibly. */

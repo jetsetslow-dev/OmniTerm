@@ -1270,12 +1270,11 @@ internal fun terminalPasteNeedsConfirmation(
     text: String,
     confirmThreshold: Int = TERMINAL_PASTE_CONFIRM_CHARACTERS,
 ): Boolean = text.codePointCount(0, text.length) > confirmThreshold ||
-    (!isSingleTerminalEnter(text) && text.any {
-        it == '\n' || it == '\r' ||
-            (it.code < 0x20 && it != '\t') ||
-            it.code == 0x7F ||
-            it.code in 0x80..0x9F
-    })
+    (!isSingleTerminalEnter(text) && text.any { it == '\n' || it == '\r' || isPasteControlCharacter(it) })
+
+/** A control character a shell may act on, other than a line break or TAB: C0, DEL or C1. */
+internal fun isPasteControlCharacter(c: Char): Boolean =
+    (c.code < 0x20 && c != '\t' && c != '\n' && c != '\r') || c.code == 0x7F || c.code in 0x80..0x9F
 
 /**
  * [text] as the confirmation dialog shows it: control characters in caret notation (^O, ^[), so
@@ -1291,6 +1290,21 @@ internal fun terminalPastePreviewText(text: String): String = buildString {
             else -> append(c)
         }
     }
+}
+
+/** Why the paste dialog asks, so its message names the real hazard. */
+internal enum class TerminalPasteConfirmReason { SEVERAL_TERMINALS, LINE_BREAK, CONTROL_CHARACTERS, LONG }
+
+/**
+ * The reason the paste dialog shows for [text]. A line break outranks a control character (both
+ * can run something; the preview shows the control characters either way), and a paste that
+ * asks for neither asks for its length.
+ */
+internal fun terminalPasteConfirmReason(text: String, severalTerminals: Boolean): TerminalPasteConfirmReason = when {
+    severalTerminals -> TerminalPasteConfirmReason.SEVERAL_TERMINALS
+    text.any { it == '\n' || it == '\r' } -> TerminalPasteConfirmReason.LINE_BREAK
+    text.any(::isPasteControlCharacter) -> TerminalPasteConfirmReason.CONTROL_CHARACTERS
+    else -> TerminalPasteConfirmReason.LONG
 }
 
 /** Policy shared by the explicit terminal paste button and its unit tests. */

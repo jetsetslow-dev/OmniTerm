@@ -3833,11 +3833,14 @@ private fun PaneTerminalContent(
                 title = { Text(pluralStringResource(R.plurals.paste_characters, characters, characters)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(when {
-                            !pending.tmuxBufferPaste && (pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled) ->
+                        val severalTerminals = !pending.tmuxBufferPaste &&
+                            (pending.target.receivers.orEmpty().size > 1 || viewModel.terminalTyping.enabled)
+                        Text(when (terminalPasteConfirmReason(pending.text, severalTerminals)) {
+                            TerminalPasteConfirmReason.SEVERAL_TERMINALS ->
                                 pending.target.receivers.orEmpty().size.let { pluralStringResource(R.plurals.typing_paste_confirmation, it, it) }
-                            pending.text.any { it == '\n' || it == '\r' } -> stringResource(R.string.paste_has_line_breaks)
-                            else -> stringResource(R.string.you_re_about_to_paste_a)
+                            TerminalPasteConfirmReason.LINE_BREAK -> stringResource(R.string.paste_has_line_breaks)
+                            TerminalPasteConfirmReason.CONTROL_CHARACTERS -> stringResource(R.string.paste_has_control_characters)
+                            TerminalPasteConfirmReason.LONG -> stringResource(R.string.you_re_about_to_paste_a)
                         })
                         Text(stringResource(R.string.paste_preview_label), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Box(
