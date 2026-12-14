@@ -285,7 +285,10 @@ object TerminalSessionManager {
             val first = if (view.followTail) maxFirst else view.firstRow.coerceIn(0, maxFirst)
             // Only if the screen has not moved the viewport since: its own publish follows.
             if (first != view.firstRow) session.viewport.compareAndSet(view, view.copy(firstRow = first))
-            generation to session.emulator.snapshotRange(first, count)
+            // One row past the visible window (first stays anchored on it): during a
+            // fractional drag the canvas translates rows, and the exposed edge then
+            // draws this adjacent row instead of a background strip.
+            generation to session.emulator.snapshotRange(first, count + 1)
         }
         // Mutation of SnapshotState must happen on Main thread.
         scope.launch(Dispatchers.Main.immediate) {
