@@ -131,6 +131,20 @@ class AutomationGenTest {
     }
 
     @Test
+    fun theHostsScalarIsReadInItsCommonSpellings() {
+        val cases = listOf(
+            "  hosts: webservers" to "webservers",
+            "  hosts: 'webservers'" to "webservers",
+            "  hosts: \"web\" # prod" to "web",
+            "- hosts: web" to "web",
+        )
+        for ((line, expected) in cases) {
+            val yaml = "$line\n  tasks:\n    - name: t\n      shell: \"true\"\n"
+            assertEquals(line, expected, parsePlaybookYaml(yaml).form.group)
+        }
+    }
+
+    @Test
     fun secondPlayMarksTheParseIncompleteInsteadOfMerging() {
         val yaml = generatePlaybookYaml(form) + generatePlaybookYaml(form.copy(name = "Second", group = "db"))
         val parsed = parsePlaybookYaml(yaml)

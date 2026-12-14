@@ -108,6 +108,23 @@ internal fun unquoted(value: String): String {
     return out.toString()
 }
 
+// A play's hosts line: under the play at two spaces, or inline on its own "- hosts:" line.
+private val HOSTS_LINE = Regex("""^(?: {2}|-\s*)hosts:\s*(.*)$""")
+
+// A YAML scalar as written: an optional pair of quotes around the value and a trailing comment.
+private val YAML_SCALAR = Regex("""^(['"]?)(.*?)\1(?:\s+#.*)?$""")
+
+/** [raw] as a YAML scalar: quotes (single or double) removed and a trailing comment dropped. */
+private fun yamlScalar(raw: String): String {
+    val match = YAML_SCALAR.matchEntire(raw.trim()) ?: return raw.trim()
+    val (quote, value) = match.destructured
+    return when (quote) {
+        "'" -> value.replace("''", "'")
+        "\"" -> unquoted("\"$value\"")
+        else -> value
+    }
+}
+
 /** Render [form] as the playbook YAML the visual form and the parser both understand. */
 fun generatePlaybookYaml(form: PlaybookForm): String = buildString {
     append("---\n")
@@ -185,10 +202,6 @@ fun parsePlaybookYaml(yaml: String): ParsedPlaybook {
             }
             line.isBlank() || line == "---" -> Unit
             line.trimStart().startsWith("#") -> complete = false
-            line.startsWith("  hosts:") -> {
-                if (badStyle(line.removePrefix("  hosts:"))) complete = false
-                group = unquoted(line.removePrefix("  hosts:"))
-            }
             line.startsWith("  become_user:") -> {
                 if (badStyle(line.removePrefix("  become_user:"))) complete = false
                 becomeUser = unquoted(line.removePrefix("  become_user:"))
@@ -257,8 +270,16 @@ fun parsePlaybookYaml(yaml: String): ParsedPlaybook {
                     else -> complete = false
                 }
             }
-            // Any other play-level key (vars:, gather_facts:, …) is outside the subset.
-            else -> complete = false
+            // Any other play-level key (vars:, gather_facts:, …) is outside the subset, but the
+            // hosts line is read whatever its spelling: Ansible's usual inline "- hosts: web",
+            // quoted names, and a trailing comment.
+            else -> {
+                val hosts = HOSTS_LINE.matchEntire(line)?.groupValues?.get(1)
+                if (hosts == null) complete = false else {
+                    if (badStyle(hosts)) complete = false
+                    group = yamlScalar(hosts)
+                }
+            }
         }
     }
     // Generated shell commands ride on the module line ("shell: \"...\""); recover them.
