@@ -178,8 +178,10 @@ class HostDeleteCascadeRobolectricTest {
     fun aMetricsBatchStoredAfterItsHostIsDeletedKeepsOnlyLiveHosts() = withHosts { _, repository, kept, doomed ->
         // A flush can snapshot its batch before the delete and store it after it commits.
         repository.deleteServerAndDependents(doomed)
+        // Current, so the view model's own first-cycle prune cannot remove the live host's row.
+        val now = System.currentTimeMillis()
         fun sample(serverId: Int) = MetricHistoryEntity(
-            serverId = serverId, timestamp = 1_000, cpuUsage = 1f, ramUsage = 1f, diskUsage = 1f,
+            serverId = serverId, timestamp = now, cpuUsage = 1f, ramUsage = 1f, diskUsage = 1f,
             latency = 1, networkIn = 0f, networkOut = 0f,
         )
         repository.insertMetrics(listOf(sample(doomed), sample(kept)))
