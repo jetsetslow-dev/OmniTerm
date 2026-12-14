@@ -328,7 +328,7 @@ class RemoteParsersTest {
     @Test
     fun tmuxReconnectRequiresExistingSessionAndNeverCreatesReplacement() {
         val cmd = com.jetsetslow.omniterm.data.RemoteCommands.tmuxAttachCommand("omniterm-test-name", 12_000)
-        assertTrue(cmd.contains("grep -qxF -- omniterm-test-name"))
+        assertTrue(cmd.contains("grep -qxF -- 'omniterm-test-name'"))
         // The resumed session itself is never created here — only the keepalive may be.
         assertFalse("reconnect must not recreate its own session: $cmd", cmd.contains("new-session -d -s omniterm-test-name"))
         assertTrue(
@@ -431,8 +431,8 @@ class RemoteParsersTest {
     @Test
     fun tmuxCommandsTargetExactlyTheNamedSession() {
         val c = com.jetsetslow.omniterm.data.RemoteCommands
-        assertEquals(c.TMUX_PATH + "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- 0 && echo yes || echo no", c.tmuxHasSessionCommand("0"))
-        assertTrue(c.tmuxKillCommand("0").contains("grep -qxF -- 0 && tmux kill-session -t 0 "))
+        assertEquals(c.TMUX_PATH + "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- '0' && echo yes || echo no", c.tmuxHasSessionCommand("0"))
+        assertTrue(c.tmuxKillCommand("0").contains("grep -qxF -- '0' && tmux kill-session -t ='0' "))
         for (cmd in listOf(c.tmuxCaptureScreenCommand("0"), c.tmuxCursorQuery("0"), c.tmuxExitCopyModeCommand("0"), c.tmuxCaptureHistoryCommand("0", 5_000))) {
             assertTrue("bare pane target in: $cmd", cmd.contains("-t 0: ") || cmd.contains("-t 0:'"))
             assertFalse("bare pane target in: $cmd", Regex("-t 0( |$)").containsMatchIn(cmd))
@@ -449,7 +449,7 @@ class RemoteParsersTest {
             assertTrue(
                 cmd,
                 cmd.contains(
-                    "grep -qxF -- main && (tmux has-session -t omniterm-keepalive 2>/dev/null || " +
+                    "grep -qxF -- 'main' && (tmux has-session -t omniterm-keepalive 2>/dev/null || " +
                         "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && exec tmux",
                 ),
             )
@@ -495,11 +495,11 @@ class RemoteParsersTest {
     fun tmuxRenameCommandTargetsExactlyTheOldSession() {
         val c = com.jetsetslow.omniterm.data.RemoteCommands
         assertEquals(
-            c.TMUX_PATH + "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- main && tmux rename-session -t main job1",
+            c.TMUX_PATH + "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- 'main' && tmux rename-session -t ='main' 'job1'",
             c.tmuxRenameSessionCommand("main", "job1"),
         )
-        // Both names go through the same sanitiser as every other tmux command.
-        assertTrue(c.tmuxRenameSessionCommand("a;b", "c d").contains("grep -qxF -- ab && tmux rename-session -t ab cd"))
+        // Hostile-looking raw names are quoted exactly, never sanitised into a different name.
+        assertTrue(c.tmuxRenameSessionCommand("a;b", "c d").contains("grep -qxF -- 'a;b' && tmux rename-session -t ='a;b' 'c d'"))
     }
 
     @Test
@@ -583,6 +583,37 @@ class RemoteParsersTest {
         assertNull(RemoteParsers.parseTmuxPaneDead("SSH Error: boom"))
     }
 
+    /**
+     * U1-3: a host's existing name is targeted raw and exactly — shell-quoted, never put
+     * through tmuxSafeName, which would turn `my session` into the different session
+     * `mysession` and rename or kill that one instead.
+     */
+    @Test
+    fun existingTmuxNamesAreTargetedRawAndExactly() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        assertEquals(
+            c.TMUX_PATH + "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- 'foo.bar' && echo yes || echo no",
+            c.tmuxHasSessionCommand("foo.bar"),
+        )
+        assertTrue(c.tmuxHasSessionCommand("my session").contains("grep -qxF -- 'my session'"))
+        assertFalse(c.tmuxHasSessionCommand("my session").contains("mysession"))
+
+        val rename = c.tmuxRenameSessionCommand("my session", "work")
+        assertTrue(
+            rename,
+            rename.contains("grep -qxF -- 'my session' && tmux rename-session -t ='my session' 'work'"),
+        )
+        assertFalse("the sanitised name must never be targeted: $rename", rename.contains("mysession"))
+        assertTrue(c.tmuxRenameSessionCommand("foo.bar", "work").contains("-t ='foo.bar' 'work'"))
+        assertTrue(c.tmuxRenameSessionCommand("it's", "work").contains("-t ='it'\\''s' 'work'"))
+
+        val kill = c.tmuxKillCommand("my session")
+        assertTrue(
+            kill,
+            kill.contains("grep -qxF -- 'my session' && tmux kill-session -t ='my session'"),
+        )
+    }
+
     /** The keepalive name is plain letters and a dash, so the sanitiser passes it through unchanged. */
     @Test
     fun tmuxKeepaliveNamePassesTheSanitiserUnchanged() {
@@ -602,7 +633,7 @@ class RemoteParsersTest {
         val keepalive = "(tmux has-session -t omniterm-keepalive 2>/dev/null || " +
             "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true)"
         val prefix = c.TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " +
-            "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- work && $keepalive && "
+            "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- 'work' && $keepalive && "
         assertEquals(
             prefix + "(tmux set-option -t work history-limit 5000 >/dev/null 2>&1 || true) && " +
                 "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +

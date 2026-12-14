@@ -302,6 +302,41 @@ class RemoteCommandShellSyntaxTest {
     }
 
     /**
+     * U1-3 against a real tmux on a throwaway socket: renaming `my session` while a different
+     * session `mysession` exists must rename `my session` only. (A dot name cannot be used
+     * here: tmux itself turns `.`/`:` into `_` when a session is created.)
+     */
+    @Test
+    fun tmuxRenameCommandRenamesExactlyTheRawHostName() {
+        val sh = TestShell.sh ?: return assumeTrue("POSIX sh is required", false)
+        val tmux = TestShell.find("tmux") ?: return assumeTrue("tmux is required", false)
+        assumeTrue(tmux.canExecute())
+        val dir = Files.createTempDirectory("omniterm-tmux-rename").toFile()
+        val socket = File(dir, "sock")
+        try {
+            fun run(script: String): TestShell.Result =
+                TestShell.run(script, shell = sh, tmuxSocket = socket)
+
+            assertEquals(0, run("tmux new-session -d -s 'my session'").exit)
+            assertEquals(0, run("tmux new-session -d -s mysession").exit)
+            assertTrue(
+                run("tmux list-sessions -F '#{session_name}'").output,
+                run("tmux list-sessions -F '#{session_name}'").output.lines().map { it.trim() }
+                    .containsAll(listOf("my session", "mysession")),
+            )
+
+            val renamed = run(RemoteCommands.tmuxRenameSessionCommand("my session", "renamedjob"))
+            assertEquals(renamed.output, 0, renamed.exit)
+            val names = run("tmux list-sessions -F '#{session_name}'").output.lines()
+                .map { it.trim() }.filter { it.isNotEmpty() }
+            assertEquals("sessions after renaming 'my session': $names", setOf("mysession", "renamedjob"), names.toSet())
+        } finally {
+            runCatching { TestShell.run("tmux kill-server", shell = sh, tmuxSocket = socket) }
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
      * U1-1 older-tmux branch: a stub `tmux` reporting version 3.1 to `tmux -V` (and delegating
      * everything else to the real tmux on the test socket) must leave `remain-on-exit off`, so
      * even a failed exit ends the session instead of stranding a dead pane.

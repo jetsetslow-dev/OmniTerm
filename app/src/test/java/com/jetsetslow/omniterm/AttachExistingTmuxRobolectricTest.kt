@@ -75,7 +75,7 @@ class AttachExistingTmuxRobolectricTest {
         assertTrue(
             attach,
             attach.contains(
-                "grep -qxF -- main && (tmux has-session -t omniterm-keepalive 2>/dev/null || " +
+                "grep -qxF -- 'main' && (tmux has-session -t omniterm-keepalive 2>/dev/null || " +
                     "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && exec tmux attach-session -t main",
             ),
         )

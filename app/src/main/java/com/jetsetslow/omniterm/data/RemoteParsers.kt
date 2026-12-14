@@ -344,12 +344,18 @@ object RemoteCommands {
     }
 
     /**
-     * Succeeds only when a session is called exactly [safe]. `-t name` also accepts a session whose
+     * Succeeds only when a session is called exactly [name]. `-t name` also accepts a session whose
      * name merely starts with it, so once a session called "0" has ended, `has-session -t 0` finds
-     * "01", and an attach or kill would act on a session the user never picked.
+     * "01", and an attach or kill would act on a session the user never picked. The name is the
+     * raw host name, shell-quoted: never sanitised first, or `my session` would be looked up as
+     * the different session `mysession` (U1-3). Generated names pass through [shellQuote]
+     * unchanged in meaning.
      */
-    private fun tmuxExactSession(safe: String) =
-        "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- $safe"
+    private fun tmuxExactSession(name: String) =
+        "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- ${shellQuote(name)}"
+
+    /** tmux's exact-match session target (`=name`) for a host's existing session [name], quoted raw. */
+    private fun tmuxExactTarget(name: String) = "=${shellQuote(name)}"
 
     /**
      * The active pane of session [safe]. A bare name is tried as a pane and then a window before a
@@ -518,7 +524,7 @@ object RemoteCommands {
      * out of the answer, and the raw name is quoted, never sanitised.
      */
     fun tmuxPaneDeadQuery(name: String): String =
-        TMUX_PATH + "tmux display-message -p -t =${shellQuote(name)}: '#{pane_dead} #{pane_dead_status}' 2>/dev/null || true"
+        TMUX_PATH + "tmux display-message -p -t ${tmuxExactTarget(name)}: '#{pane_dead} #{pane_dead_status}' 2>/dev/null || true"
 
     /** Cursor position for an exact pane id, avoiding an active-pane change between side queries. */
     fun tmuxPaneCursorQuery(paneId: String): String {
@@ -558,24 +564,23 @@ object RemoteCommands {
     }
 
     fun tmuxHasSessionCommand(name: String): String =
-        TMUX_PATH + tmuxExactSession(tmuxSafeName(name)) + " && echo yes || echo no"
+        TMUX_PATH + tmuxExactSession(name) + " && echo yes || echo no"
 
-    fun tmuxKillCommand(name: String): String {
-        val safe = tmuxSafeName(name)
-        return TMUX_PATH + tmuxExactSession(safe) + " && tmux kill-session -t $safe 2>/dev/null"
-    }
+    fun tmuxKillCommand(name: String): String =
+        TMUX_PATH + tmuxExactSession(name) + " && tmux kill-session -t ${tmuxExactTarget(name)} 2>/dev/null"
 
     /**
      * Renames the session called exactly [oldName] to [newName]. The exact-name guard comes first,
      * as in [tmuxKillCommand], so a session that merely starts with [oldName] is never renamed by
      * mistake; when it is absent (killed elsewhere) the chain stops and nothing is renamed.
-     * Callers confirm the rename landed by asking for [newName] afterwards ([tmuxHasSessionCommand]).
+     * Both names are the raw host names, shell-quoted and targeted as `=<oldName>`: never put
+     * through [tmuxSafeName], which stripped `my session` to the different session `mysession`
+     * and renamed that one instead (U1-3). Callers confirm the rename landed by asking for
+     * [newName] afterwards ([tmuxHasSessionCommand]).
      */
-    fun tmuxRenameSessionCommand(oldName: String, newName: String): String {
-        val oldSafe = tmuxSafeName(oldName)
-        val newSafe = tmuxSafeName(newName)
-        return TMUX_PATH + tmuxExactSession(oldSafe) + " && tmux rename-session -t $oldSafe $newSafe"
-    }
+    fun tmuxRenameSessionCommand(oldName: String, newName: String): String =
+        TMUX_PATH + tmuxExactSession(oldName) +
+            " && tmux rename-session -t ${tmuxExactTarget(oldName)} ${shellQuote(newName)}"
 
     /** Printed by [broadcastTmuxStart] when the host has no tmux. */
     const val BROADCAST_NO_TMUX = "__OMNITERM_NO_TMUX__"
