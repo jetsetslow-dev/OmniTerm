@@ -17472,15 +17472,19 @@ class AppViewModel @JvmOverloads constructor(
             safeScope.launch(Dispatchers.IO) {
                 val out = executeSshCommand(
                     srv,
-                    RemoteCommands.sudoShWrap(Kube.K3S_COPY_CONFIG, srv.sudoPassword),
+                    Kube.k3sCopyConfigCommand(srv.sudoPassword),
                     stdin = RemoteCommands.sudoStdin(srv.sudoPassword),
                 )
+                val exit = sshCommandExit(out)
                 val lower = out.lowercase()
                 val failure = when {
-                    out.startsWith("SSH Error") -> cleanSshError(out)
                     "a password is required" in lower -> "sudo needs a password on this host. Save one for it in the host editor, or run the command in a terminal."
                     "not in the sudoers" in lower -> "This user is not allowed to use sudo on this host."
                     "incorrect password" in lower -> "sudo refused the saved password for this host."
+                    exit != 0 -> when {
+                        out.startsWith("SSH Error") -> cleanSshError(out)
+                        else -> sshCommandOutput(out).trim().ifBlank { "Copying k3s's config failed." }
+                    }
                     else -> null
                 }
                 if (failure != null) {

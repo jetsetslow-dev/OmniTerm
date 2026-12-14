@@ -13,6 +13,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 
 class KubeTest {
     @get:Rule val temp = TemporaryFolder()
@@ -181,6 +183,79 @@ class KubeTest {
             "env KUBECONFIG='/home/u/.kube/config' k3s kubectl --namespace='shop' exec -it 'web-1' --container='sidecar' -- " +
                 RemoteCommands.CONTAINER_SHELL,
         )
+    }
+
+    @Test
+    fun k3sCopyCommandElevatesOnlyTheRead() {
+        // Only the read of k3s's root-only config runs under sudo; mkdir, the redirect, chmod
+        // and mv run as the login user, so the config lands in the user's ~/.kube, not root's.
+        val withPassword = Kube.k3sCopyConfigCommand("test-value")
+        assertThat(withPassword).isEqualTo(
+            "mkdir -p ~/.kube && sudo -S -p '' k3s kubectl config view --raw 2>&1 > ~/.kube/.config.omniterm-tmp && " +
+                "chmod 600 ~/.kube/.config.omniterm-tmp && mv ~/.kube/.config.omniterm-tmp ~/.kube/config",
+        )
+        assertThat(withPassword).doesNotContain("test-value")
+        assertThat(withPassword).doesNotContain("sh -c")
+        assertThat(Kube.k3sCopyConfigCommand("")).contains("sudo -n k3s kubectl config view --raw 2>&1 > ~/.kube/.config.omniterm-tmp")
+        // The command shown to run by hand still reads with a plain interactive sudo, as the user.
+        assertThat(Kube.K3S_COPY_CONFIG).startsWith("mkdir -p ~/.kube && sudo k3s kubectl config view --raw > ~/.kube/.config.omniterm-tmp")
+    }
+
+    /** A bin dir whose `sudo` drops its flags and execs the rest, and whose `k3s` runs [k3sBody]. */
+    private fun fakeSudoBin(k3sBody: String): File {
+        val bin = temp.newFolder()
+        File(bin, "sudo").apply {
+            writeText(
+                "#!/bin/sh\n" +
+                    "while [ \$# -gt 0 ]; do case \"\$1\" in -n|-S) shift ;; -p) shift 2 ;; *) break ;; esac; done\n" +
+                    "exec \"\$@\"\n",
+            )
+            setExecutable(true)
+        }
+        File(bin, "k3s").apply {
+            writeText("#!/bin/sh\n$k3sBody")
+            setExecutable(true)
+        }
+        return bin
+    }
+
+    private fun runK3sCopy(bin: File, home: File) = TestShell.run(
+        Kube.k3sCopyConfigCommand("test-value"),
+        stdin = "test-value\n",
+        env = mapOf("PATH" to "${bin.absolutePath}:/usr/bin:/bin", "HOME" to home.absolutePath),
+        clean = true,
+    )
+
+    @Test
+    fun k3sCopyCommandWritesTheUsersConfigWithMode600() {
+        assumeTrue("POSIX sh is required to run the generated commands", TestShell.sh != null)
+        val home = temp.newFolder()
+        File(home, ".kube").mkdirs()
+        File(home, ".kube/config").writeText("old config\n")
+        val bin = fakeSudoBin("printf 'a warning on stderr\\n' >&2; printf 'apiVersion: v1\\nkind: Config\\n'\n")
+
+        val run = runK3sCopy(bin, home)
+
+        check(run.exit == 0) { run.output }
+        val config = File(home, ".kube/config")
+        // Only k3s's stdout lands in the config; its stderr stays in the command's output.
+        assertThat(config.readText()).isEqualTo("apiVersion: v1\nkind: Config\n")
+        assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(config.toPath()))).isEqualTo("rw-------")
+        assertThat(File(home, ".kube/.config.omniterm-tmp").exists()).isFalse()
+    }
+
+    @Test
+    fun k3sCopyCommandFailureLeavesTheExistingConfigAlone() {
+        assumeTrue("POSIX sh is required to run the generated commands", TestShell.sh != null)
+        val home = temp.newFolder()
+        File(home, ".kube").mkdirs()
+        File(home, ".kube/config").writeText("old config\n")
+        val bin = fakeSudoBin("printf 'k3s is not available\\n' >&2; exit 1\n")
+
+        val run = runK3sCopy(bin, home)
+
+        assertThat(run.exit).isNotEqualTo(0)
+        assertThat(File(home, ".kube/config").readText()).isEqualTo("old config\n")
     }
 
     /** Runs [script] in sh with a kubectl that prints each argument it gets, and KUBECONFIG, a line each. */
