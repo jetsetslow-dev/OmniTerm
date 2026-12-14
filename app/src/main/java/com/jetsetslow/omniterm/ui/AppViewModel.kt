@@ -5768,11 +5768,13 @@ class AppViewModel @JvmOverloads constructor(
                 startEndpointChecks()
                 startDeviceChecks()
 
-                val retentionDays = repository.getSetting("metrics_retention")?.toIntOrNull()?.coerceIn(1, 30) ?: 7
-                val cutoff = System.currentTimeMillis() - (retentionDays * 24L * 60 * 60 * 1000)
                 val todayBucket = System.currentTimeMillis() / 86_400_000L
                 if (todayBucket != lastMetricsPruneDay) {
                     lastMetricsPruneDay = todayBucket
+                    // Read fresh, once a day: the startup default applies until the settings
+                    // collector runs, which can be after the first cycle.
+                    val retentionDays = repository.getSetting("metrics_retention")?.toIntOrNull()?.coerceIn(1, 30) ?: 7
+                    val cutoff = System.currentTimeMillis() - (retentionDays * 24L * 60 * 60 * 1000)
                     repository.pruneMetrics(cutoff)
                 }
 

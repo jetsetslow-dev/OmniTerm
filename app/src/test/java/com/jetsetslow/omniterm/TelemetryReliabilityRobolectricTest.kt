@@ -70,29 +70,33 @@ class TelemetryReliabilityRobolectricTest {
     @Test
     fun theFirstPruneUsesTheStoredRetentionNotTheStartupDefault(): Unit {
         val oldTimestamp = System.currentTimeMillis() - 10 * 24 * 60 * 60 * 1000L
+        val expiredTimestamp = System.currentTimeMillis() - 40 * 24 * 60 * 60 * 1000L
         checkTelemetry(
             initialReply = validMetrics,
             telemetryIntervalSeconds = 5,
             seed = { repo, id ->
                 repo.insertSetting("metrics_retention", "30")
-                repo.insertMetric(
-                    MetricHistoryEntity(
-                        serverId = id,
-                        timestamp = oldTimestamp,
-                        cpuUsage = 10f,
-                        ramUsage = 20f,
-                        diskUsage = 30f,
-                        latency = 5,
-                        networkIn = 0f,
-                        networkOut = 0f,
-                    ),
-                )
+                for (timestamp in listOf(oldTimestamp, expiredTimestamp)) {
+                    repo.insertMetric(
+                        MetricHistoryEntity(
+                            serverId = id,
+                            timestamp = timestamp,
+                            cpuUsage = 10f,
+                            ramUsage = 20f,
+                            diskUsage = 30f,
+                            latency = 5,
+                            networkIn = 0f,
+                            networkOut = 0f,
+                        ),
+                    )
+                }
             },
         ) { model, repo, id, _ ->
             try {
-                // The first sampled (in-memory) probe means the first cycle, prune included, has run.
-                withTimeout(10_000) { while (model.hostMetricsById[id] == null) delay(20) }
-                delay(500)
+                // The 40-day row is past any retention, so its removal proves the first prune ran.
+                withTimeout(10_000) {
+                    while (repo.getMetricsForServer(id).any { it.timestamp == expiredTimestamp }) delay(20)
+                }
                 assertTrue(
                     "10-day-old history survives a 30-day retention",
                     repo.getMetricsForServer(id).any { it.timestamp == oldTimestamp },
