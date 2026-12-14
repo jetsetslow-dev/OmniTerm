@@ -265,12 +265,13 @@ row() { # name, args, install, executed, skipped, failed, seconds, result
 }
 
 biometric_enrolled() {
-  # Enrolment decided outside the app (U7-6): `dumpsys fingerprint` lists enrolled
-  # templates when the device's sensor holds one. A miss is the safe direction --
-  # the visual leg skips and the suite is reported not run, never passed; a hit
-  # makes the leg assert canAuthenticate, so a gate regression fails instead.
+  # Enrolment decided outside the app (U7-6): on API 31+, `dumpsys fingerprint` prints JSON like
+  # {"service":"Fingerprint Manager",...,"prints":[{"id":0,"count":1,...}]}, where "count" is
+  # the enrolled templates per user. A miss is the safe direction -- the visual leg skips and
+  # the suite is reported not run, never passed; a hit makes the leg assert canAuthenticate, so
+  # a gate regression fails instead.
   dev shell dumpsys fingerprint 2>/dev/null |
-    grep -qiE 'fid:?[[:space:]]*[0-9]+|enrolled[^0-9]{0,24}[1-9]|templates:[[:space:]]*[1-9]'
+    grep -qE '"count":[1-9]'
 }
 
 run_suite() { # name, run, args, install

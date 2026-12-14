@@ -38,7 +38,7 @@ case "$*" in
   *"cmd wifi status") [[ ${WIFI_CONNECTED:-1} == 1 || -f "$(dirname "$CALLS")/wifi-joined" ]] && echo "Wifi is connected" ;;
   *"connect-network"*) touch "$(dirname "$CALLS")/wifi-joined" ;;
   *"id -u") echo 0 ;;
-  *"dumpsys fingerprint") [[ ${BIOMETRIC_ENROLLED:-} == 1 ]] && echo "Enrolled templates: 1 (fid: 1)" ;;
+  *"dumpsys fingerprint") echo '{"service":"Fingerprint Manager","isUdfps":false,"prints":[{"id":0,"count":'"${BIOMETRIC_ENROLLED:-0}"',"accept":0,"reject":0}]}' ;;
 esac
 EOF
 cat >"$TREE/scripts/test-hosts.sh" <<'EOF'
