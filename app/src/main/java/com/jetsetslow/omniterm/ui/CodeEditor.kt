@@ -1201,6 +1201,20 @@ internal object CodeFindWorker {
             }
         }
 
+        // The permit goes back before the result is published. Released only in run()'s
+        // finally, it came back after get() had returned: a caller that read one result and
+        // submitted the next computation at once could find the lane still taken and be
+        // skipped (seen on a 1-CPU repeat). run()'s finally stays the backstop.
+        override fun set(v: T) {
+            releaseOnce()
+            super.set(v)
+        }
+
+        override fun setException(t: Throwable) {
+            releaseOnce()
+            super.setException(t)
+        }
+
         override fun done() {
             // Cancelled before run(): the callable (and its finally) will never execute.
             if (!started.get()) releaseOnce()
