@@ -16491,10 +16491,25 @@ class AppViewModel @JvmOverloads constructor(
                     TerraformVerb.PLAN -> "plan -input=false -no-color -out=${RemoteCommands.shellQuote(planFile)}"
                     TerraformVerb.DESTROY -> "destroy -auto-approve -input=false -no-color"
                 }
+                // The plan file holds sensitive variable values in plain text (U4-13): Plan
+                // writes it private from the start, and first removes the plans of earlier
+                // config versions instead of letting them pile up.
+                val prepare = if (verb == TerraformVerb.PLAN) "umask 077 && rm -f omniterm-*.tfplan && " else ""
                 val command = "cd ${RemoteCommands.shellQuote(base)} && " +
-                    "terraform $args; echo OMNITERM_RC=\$?"
+                    "${prepare}terraform $args; echo OMNITERM_RC=\$?"
                 val (output, code) = automationExit(execStreamToAutomation(control, command))
                 replaceAutomationOutput(output)
+                if (verb == TerraformVerb.APPLY && code == 0) {
+                    // Applied: the plan is spent (Terraform refuses a stale one anyway) and still
+                    // holds those values, so it goes. Best-effort: the next Plan removes it too.
+                    try {
+                        executeSshCommand(control, "rm -f ${RemoteCommands.shellQuote("$base/$planFile")}")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Left for the next Plan's cleanup.
+                    }
+                }
                 if (code != null && code != 0) {
                     appendAutomationOutput(
                         "\n${verb.label.replaceFirstChar { it.uppercase() }} failed (exit $code on ${control.name}).\n",

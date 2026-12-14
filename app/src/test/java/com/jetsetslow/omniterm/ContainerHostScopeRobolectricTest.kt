@@ -455,13 +455,24 @@ class ContainerHostScopeRobolectricTest {
         runUntilDone { model.runTerraformPlanNow(configId) }
         val planCmd = transport.streamed.map { it.second }.single { "terraform plan" in it }
         assertTrue("plan saves its output to a plan file: $planCmd", "-out=" in planCmd && ".tfplan" in planCmd)
+        // The plan file holds sensitive values in plain text: written private, and old ones
+        // (from before an edit) removed first instead of piling up.
+        val planAt = planCmd.indexOf("terraform plan")
+        assertTrue("plan is written under umask 077: $planCmd", planCmd.indexOf("umask 077").let { it in 0 until planAt })
+        assertTrue("old plans are removed before planning: $planCmd", planCmd.indexOf("rm -f omniterm-*.tfplan").let { it in 0 until planAt })
+        val planFile = checkNotNull(Regex("omniterm-[0-9a-f]+\\.tfplan").find(planCmd.substring(planAt))).value
 
         transport.planFilePresent = true
+        transport.applyOutput = "Apply complete!\nOMNITERM_RC=0\n"
         runUntilDone { model.applyTerraformNow(configId) }
         val applyCmds = transport.streamed.map { it.second }.filter { "terraform apply" in it }
         assertTrue(
             "apply applies the saved plan file, not a re-plan: $applyCmds",
             applyCmds.any { ".tfplan" in it && "-auto-approve" !in it },
+        )
+        assertTrue(
+            "a successful apply removes the applied plan file: ${transport.execs}",
+            transport.execs.any { it.startsWith("rm -f ") && planFile in it },
         )
 
         transport.planFilePresent = false
@@ -1272,6 +1283,8 @@ class ContainerHostScopeRobolectricTest {
         @Volatile var pwdHome = ""
         /** What a `terraform destroy` answers (the delete dialog's Destroy first). */
         @Volatile var destroyOutput = ""
+        /** What a streamed `terraform apply` answers. */
+        @Volatile var applyOutput = ""
         /** Whether the saved-plan probe (`OMNITERM_PLAN_OK`) finds a plan file on the host. */
         @Volatile var planFilePresent = false
         /** What `DOCKER_PS` answers, for the deploy read-back. */
@@ -1348,6 +1361,10 @@ class ContainerHostScopeRobolectricTest {
             if ("terraform destroy" in command) {
                 onChunk(destroyOutput)
                 return destroyOutput
+            }
+            if ("terraform apply" in command) {
+                onChunk(applyOutput)
+                return applyOutput
             }
             if (command.startsWith("cat ")) {
                 composeReadStarted.complete(Unit)
