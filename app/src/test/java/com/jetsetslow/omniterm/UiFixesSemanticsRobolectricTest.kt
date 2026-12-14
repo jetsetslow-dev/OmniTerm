@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -284,6 +285,11 @@ class UiFixesSemanticsRobolectricTest {
         compose.onNodeWithText("Clear").assertHeightIsAtLeast(48.dp)
     }
 
+    /**
+     * OPEN keeps a 48 dp touch target without a 48 dp layout floor: the floor made the terminal
+     * header's quick row a third taller (owner, 2026-12-14: "the top bar sizing in terminal for
+     * quick shortcuts is too big"). TerminalTouchGesturesRobolectricTest pins the drawn height.
+     */
     @Test
     fun shellSessionOpenMeetsThe48dpFloor() = withModel { model, _, _ ->
         compose.setContent {
@@ -294,7 +300,7 @@ class UiFixesSemanticsRobolectricTest {
             }
         }
         compose.onNodeWithContentDescription("Open or switch terminal session")
-            .assertHeightIsAtLeast(48.dp)
+            .assertTouchHeightIsEqualTo(48.dp)
     }
 
     @Test
