@@ -192,14 +192,17 @@ class ShareIntegrityRobolectricTest {
         )
         val dest = FakeFsClient(dirs = mutableSetOf("/"))
         val skipped = mutableListOf<String>()
+        val skippedUnsafe = mutableListOf<String>()
 
         val copied = model.copyTreeBetween(
             src, "/src", dest, "/dest", "src", "dest", isMove = false,
             onSkippedLink = { skipped += it },
+            onSkippedUnsafeName = { skippedUnsafe += it },
         )
         assertEquals(1, copied)
         assertEquals(setOf("/dest/ok.txt"), dest.files.keys)
-        assertTrue("escaping entries reported: $skipped", skipped.containsAll(listOf("/src/../evil.txt", "/src/../evilDir")))
+        assertEquals(setOf("/src/../evil.txt", "/src/../evilDir"), skippedUnsafe.toSet())
+        assertTrue("nothing arrives on the link reporter: $skipped", skipped.isEmpty())
         assertFalse("escaping folder never created", dest.dirs.contains("/dest/../evilDir"))
     }
 
@@ -244,14 +247,17 @@ class ShareIntegrityRobolectricTest {
         dest.encodedSegments = true
         dest.webDavEncodedListings = true
         val skipped = mutableListOf<String>()
+        val skippedUnsafe = mutableListOf<String>()
 
         val copied = model.copyTreeBetween(
             src, "/src", dest, "/dest", "src", "dest", isMove = false,
             onSkippedLink = { skipped += it },
+            onSkippedUnsafeName = { skippedUnsafe += it },
         )
         assertEquals(1, copied)
         assertEquals(setOf("/dest/ok.txt"), dest.files.keys)
-        assertEquals(setOf("/src/%2E%2E", "/src/.%2e", "/src/..%2Fevil"), skipped.toSet())
+        assertEquals(setOf("/src/%2E%2E", "/src/.%2e", "/src/..%2Fevil"), skippedUnsafe.toSet())
+        assertTrue("nothing arrives on the link reporter: $skipped", skipped.isEmpty())
     }
 
     /** U2-5: the unknown-size source re-state must find a WebDAV-shaped (encoded-name) entry. */

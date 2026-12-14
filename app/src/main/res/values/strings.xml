@@ -691,6 +691,8 @@
     <string name="new_name">"New name"</string>
     <string name="paste_here">"Paste here"</string>
     <string name="include_folders_copy_their_contents_recursively">"Include folders (copy their contents recursively)"</string>
+    <string name="cross_paste_skipped_unsafe_names">"Skipped name(s) that escape their folder: %1$s"</string>
+    <string name="cross_paste_unsafe_names_skipped">"%1$d item(s) skipped (name escapes its folder)"</string>
     <string name="custom_name">"Custom name"</string>
     <string name="protocol">"Protocol"</string>
     <string name="address">"Address"</string>

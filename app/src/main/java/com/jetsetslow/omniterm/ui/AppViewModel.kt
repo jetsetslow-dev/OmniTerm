@@ -20820,6 +20820,7 @@ class AppViewModel @JvmOverloads constructor(
             var ok = 0
             var skippedDirs = 0
             val skippedLinkPaths = mutableListOf<String>()
+            val skippedUnsafeNames = mutableListOf<String>()
             var firstErr: String? = null
             val batchId = beginTransferBatch(refs.size)
             try {
@@ -20904,6 +20905,7 @@ class AppViewModel @JvmOverloads constructor(
                                 src, srcPath, destClient, destPath, ref.name, destLabel, isMove,
                                 batchId = batchId,
                                 onSkippedLink = { skippedLinkPaths += it },
+                                onSkippedUnsafeName = { skippedUnsafeNames += it },
                             )
                             // The tree is copied; removing the source tree is a separate step
                             // with its own honest verdict: a move whose source survives reports
@@ -20992,6 +20994,12 @@ class AppViewModel @JvmOverloads constructor(
                         advanceTransferBatch(batchId)
                     }
                 }
+                if (skippedUnsafeNames.isNotEmpty() && firstErr == null) {
+                    firstErr = getApplication<Application>().getString(
+                        R.string.cross_paste_skipped_unsafe_names,
+                        skippedUnsafeNames.joinToString(", "),
+                    )
+                }
                 if (skippedLinkPaths.isNotEmpty() && firstErr == null) {
                     firstErr = "Skipped symbolic link(s) to folders: ${skippedLinkPaths.joinToString(", ")}"
                 }
@@ -21000,6 +21008,13 @@ class AppViewModel @JvmOverloads constructor(
                     append(" $ok of ${refs.size} item(s) to $destLabel")
                     if (recurse && copiedFiles > 0) append(" ($copiedFiles file(s) total)")
                     if (skippedDirs > 0) append(" — $skippedDirs folder(s) skipped (enable \"Include folders\" to copy them)")
+                    if (skippedUnsafeNames.isNotEmpty()) {
+                        append(
+                            " — " + getApplication<Application>().getString(
+                                R.string.cross_paste_unsafe_names_skipped, skippedUnsafeNames.size,
+                            ),
+                        )
+                    }
                     if (skippedLinkPaths.isNotEmpty()) append(" — ${skippedLinkPaths.size} symbolic link(s) to folders skipped")
                 }
                 if (destShare != null) {
@@ -21402,6 +21417,7 @@ class AppViewModel @JvmOverloads constructor(
         maxDepth: Int = 40,
         batchId: Long? = null,
         onSkippedLink: ((String) -> Unit)? = null,
+        onSkippedUnsafeName: ((String) -> Unit)? = null,
     ): Int {
         if (depth > maxDepth) throw java.io.IOException("Folder nesting too deep (>$maxDepth) — aborting to avoid a symlink loop.")
         ensureDestinationDirectory(dest, destPath)
@@ -21418,12 +21434,12 @@ class AppViewModel @JvmOverloads constructor(
             // A decoded name that escapes this folder must not be joined into a destination
             // path; skip and report it like the top-level paste (U2-1).
             if (decodedEntryNameEscapesFolder(entry.name)) {
-                if (onSkippedLink == null) {
+                if (onSkippedUnsafeName == null) {
                     throw java.io.IOException(
                         "Entry \"${entry.name}\" escapes its folder — folder copy aborted so nothing is written outside the destination.",
                     )
                 }
-                onSkippedLink(childSrc)
+                onSkippedUnsafeName(childSrc)
                 continue
             }
             val childDest = joinPath(
@@ -21458,7 +21474,7 @@ class AppViewModel @JvmOverloads constructor(
             if (entry.isDirectory && !entry.isSymbolicLink) {
                 files += copyTreeBetween(
                     src, childSrc, dest, childDest, "$rootName/${entry.name}", destLabel, isMove,
-                    depth + 1, maxDepth, batchId, onSkippedLink,
+                    depth + 1, maxDepth, batchId, onSkippedLink, onSkippedUnsafeName,
                 )
             } else {
                 crossPasteProgress = "$rootName/${entry.name}"
