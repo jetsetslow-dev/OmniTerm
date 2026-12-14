@@ -2599,6 +2599,7 @@
     <string name="action_skipped_host_or_container_changed">"Action skipped: the host or container changed. Refresh and retry."</string>
     <string name="action_skipped_selected_host_changed">"Action skipped: the selected host changed. Refresh and retry."</string>
     <string name="action_skipped_no_host_selected">"No host is selected. Select a host and retry."</string>
+    <string name="stack_bring_up_host_gone">"The host this stack was recorded on is no longer available, so it cannot be brought up from here."</string>
     <string name="stack_no_working_dir_labels">"This stack does not expose compose working directory labels, so OmniTerm cannot run compose actions for it."</string>
     <string name="service_no_current_containers">"Action skipped: no current containers for this service. Refresh and retry."</string>
     <string name="service_no_compose_metadata">"This service does not expose enough compose metadata for service-level actions."</string>

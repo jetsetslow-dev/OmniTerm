@@ -17741,7 +17741,7 @@ class AppViewModel @JvmOverloads constructor(
             // selected (U4-12) — even the read-only presence check must not run there.
             showActionMessage(
                 stack.project,
-                "The host this stack was recorded on is no longer available, so it cannot be brought up from here.",
+                getApplication<Application>().getString(R.string.stack_bring_up_host_gone),
                 cancelRunningStream = false,
             )
             return
