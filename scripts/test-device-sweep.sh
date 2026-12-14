@@ -390,6 +390,60 @@ rc=0; out="$(cd "$TH" && PATH="$WORK/stubbin:$PATH" CALLS="$LOG" OMNITERM_MACHIN
   fail "down under the caller's own lock did not proceed (exit $rc): $out"
 grep -q '^compose .* down ' "$LOG" || fail "down under the caller's own lock did not run compose down"
 
+# OC-U7-ci-tests-26: a reused PID or stale socket file is not a live VM/forward, and destroy
+# needs more than the marker this script plants in any folder it is pointed at.
+OSLAB="$WORK/oslab2"
+mkdir -p "$OSLAB/lab"
+sleeper="" qemu_pid="" sock_pid=""
+trap 'kill ${sleeper:+"$sleeper"} ${qemu_pid:+"$qemu_pid"} ${sock_pid:+"$sock_pid"} 2>/dev/null || true; rm -rf "$WORK"' EXIT
+sleep 60 & sleeper=$!
+printf '%s\n' "$sleeper" >"$OSLAB/lab/k3s.pid"
+{ echo "LAB=\"$OSLAB/lab\""; sed -n '/^running() {/,/^}/p' "$ROOT/scripts/os-lab/os-lab.sh"; echo 'running k3s'; } >"$WORK/oslab-running.sh"
+bash "$WORK/oslab-running.sh" && fail "running trusted a reused PID that never had this pidfile"
+python3 -I -c 'import time; time.sleep(60)' -pidfile "$OSLAB/lab/k3s.pid" & qemu_pid=$!
+printf '%s\n' "$qemu_pid" >"$OSLAB/lab/k3s.pid"
+for i in $(seq 1 50); do
+  tr '\0' ' ' <"/proc/$qemu_pid/cmdline" 2>/dev/null | grep -qF -- "-pidfile $OSLAB/lab/k3s.pid" && break
+  sleep 0.1
+done
+bash "$WORK/oslab-running.sh" || fail "running rejected a process started with this pidfile"
+kill "$qemu_pid" "$sleeper" 2>/dev/null || true
+qemu_pid="" sleeper=""
+mkdir -p "$WORK/stubbin2"
+cat >"$WORK/stubbin2/ssh" <<'EOF'
+#!/usr/bin/env bash
+echo "ssh $*" >>"$CALLS"
+case "$*" in *"-O check"*) exit 1 ;; esac
+exit 0
+EOF
+chmod +x "$WORK/stubbin2/ssh"
+python3 -I -c 'import socket,time,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); time.sleep(60)' "$OSLAB/lab/k3s-forward.sock" &
+sock_pid=$!
+for i in $(seq 1 50); do [ -S "$OSLAB/lab/k3s-forward.sock" ] && break; sleep 0.1; done
+{ echo "LAB=\"$OSLAB/lab\""; echo "KEY=\"$OSLAB/lab/lab_ed25519\""; echo "KNOWN_HOSTS=\"$OSLAB/lab/known_hosts\"";
+  echo "K3S_API_PORT=16443"; echo 'port_of() { echo 2225; }';
+  sed -n '/^forward_k3s() {/,/^}/p' "$ROOT/scripts/os-lab/os-lab.sh"; echo 'forward_k3s'; } >"$WORK/oslab-forward.sh"
+: >"$LOG"
+PATH="$WORK/stubbin2:$PATH" CALLS="$LOG" bash "$WORK/oslab-forward.sh" || fail "forward_k3s failed with a stub ssh"
+grep -q -- '-O check' "$LOG" || fail "forward_k3s trusted a stale socket file without probing it"
+grep -q -- '-M' "$LOG" || fail "forward_k3s did not start a fresh master behind a stale socket"
+kill "$sock_pid" 2>/dev/null || true
+sock_pid=""
+cp "$ROOT/scripts/os-lab/os-lab.sh" "$OSLAB/os-lab.sh"
+mkdir -p "$OSLAB/innocent/Documents" "$OSLAB/home"
+touch "$OSLAB/innocent/.omniterm-os-lab" "$OSLAB/innocent/lab_ed25519" "$OSLAB/innocent/Documents/report.txt"
+rc=0; out="$(OMNITERM_OS_LAB="$OSLAB/innocent" HOME="$OSLAB/home" bash "$OSLAB/os-lab.sh" destroy --yes 2>&1)" || rc=$?
+[[ $rc -eq 1 && "$out" == *"refusing to destroy"* && -f "$OSLAB/innocent/Documents/report.txt" ]] ||
+  fail "destroy deleted (or tried to delete) a folder containing unrelated files (exit $rc): $out"
+touch "$OSLAB/home/.omniterm-os-lab" "$OSLAB/home/lab_ed25519"
+rc=0; out="$(OMNITERM_OS_LAB="$OSLAB/home" HOME="$OSLAB/home" bash "$OSLAB/os-lab.sh" destroy --yes 2>&1)" || rc=$?
+[[ $rc -eq 1 && -d "$OSLAB/home" ]] || fail "destroy would delete \$HOME itself (exit $rc): $out"
+mkdir -p "$OSLAB/proper"
+touch "$OSLAB/proper/.omniterm-os-lab" "$OSLAB/proper/lab_ed25519" "$OSLAB/proper/lab_ed25519.pub" "$OSLAB/proper/freebsd.qcow2"
+rc=0; out="$(OMNITERM_OS_LAB="$OSLAB/proper" HOME="$OSLAB/home" bash "$OSLAB/os-lab.sh" destroy --yes 2>&1)" || rc=$?
+[[ $rc -eq 0 && ! -e "$OSLAB/proper" ]] || fail "destroy refused a lab this script built (exit $rc): $out"
+trap 'rm -rf "$WORK"' EXIT
+
 # --list and --prepare need no table; --prepare still refuses an unpinned run.
 ANDROID_SERIAL=emulator-5582 sweep --area tunnels --list | grep -q '^access' || fail "--list"
 rc=0; (unset ANDROID_SERIAL; sweep --prepare >/dev/null 2>&1) || rc=$?

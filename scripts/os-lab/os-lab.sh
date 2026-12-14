@@ -90,7 +90,14 @@ fetch() {
   mv "$file.part" "$file"
 }
 
-running() { [ -f "$LAB/$1.pid" ] && kill -0 "$(cat "$LAB/$1.pid")" 2>/dev/null; }
+running() {
+  local pidfile="$LAB/$1.pid" pid
+  [ -f "$pidfile" ] || return 1
+  pid="$(cat "$pidfile")"
+  kill -0 "$pid" 2>/dev/null || return 1
+  # A reused PID is not this VM: QEMU was started with -pidfile naming this very file.
+  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "-pidfile $pidfile"
+}
 
 monitor() {
   python3 -I -c 'import socket,sys,time
@@ -406,9 +413,15 @@ EOF
 }
 
 forward_k3s() {
-  [ -S "$LAB/k3s-forward.sock" ] && return 0
+  local sock="$LAB/k3s-forward.sock"
+  # A socket file alone proves nothing (a killed master leaves it): probe it, and only a
+  # live master's answer counts as forwarded.
+  if [ -S "$sock" ] && ssh -S "$sock" -O check omnik8s@127.0.0.1 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$sock"
   ssh -i "$KEY" -o UserKnownHostsFile="$KNOWN_HOSTS" -o BatchMode=yes -o ExitOnForwardFailure=yes \
-    -f -N -M -S "$LAB/k3s-forward.sock" -L "127.0.0.1:$K3S_API_PORT:127.0.0.1:6443" -p "$(port_of k3s)" omnik8s@127.0.0.1
+    -f -N -M -S "$sock" -L "127.0.0.1:$K3S_API_PORT:127.0.0.1:6443" -p "$(port_of k3s)" omnik8s@127.0.0.1
   echo "k3s API on 127.0.0.1:$K3S_API_PORT (https://10.0.2.2:$K3S_API_PORT from the emulator)"
 }
 
@@ -476,7 +489,20 @@ EOF
     ;;
   destroy)
     [ "${2:-}" = --yes ] || die "destroy deletes $LAB entirely; run it with --yes"
+    if [ "$LAB" = "$HOME" ] || [ "$LAB" = "/" ]; then
+      die "refusing to destroy $LAB itself"
+    fi
     [ -f "$LAB/$MARKER" ] || die "$LAB is not an OS lab folder; not deleting it"
+    [ -f "$KEY" ] || die "$LAB has no lab key (lab_ed25519); not deleting it — destroy only removes a lab this script built"
+    unknown_entries=()
+    while IFS= read -r entry; do unknown_entries+=("$entry"); done < <(find "$LAB" -mindepth 1 -maxdepth 1 \
+      ! -name ".omniterm-os-lab" ! -name "lab_ed25519*" ! -name "known_hosts" ! -name "*.pid" \
+      ! -name "*-monitor.sock" ! -name "*-serial.log" ! -name "*.qcow2*" ! -name "*.part" \
+      ! -name "*.iso" ! -name "*-seed" ! -name "*.provisioned" ! -name "*.installed" \
+      ! -name "*.txt" ! -name "k3s-forward.sock" ! -name "k3s-installer.sh" \
+      ! -name "k3s-kubeconfig.yaml" -print)
+    [ "${#unknown_entries[@]}" -eq 0 ] ||
+      die "refusing to destroy $LAB: it contains files this script did not make (${unknown_entries[*]}); move them out, or delete the folder by hand"
     for vm in freebsd windows k3s; do down_vm "$vm"; done
     rm -rf -- "$LAB"
     echo "deleted $LAB"
