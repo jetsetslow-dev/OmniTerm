@@ -25911,8 +25911,12 @@ class AppViewModel @JvmOverloads constructor(
     /** Turns the server on or off. The screen asks for the lock, and makes a token, before turning it on. */
     fun saveMcpEnabled(enabled: Boolean) {
         val app = getApplication<Application>()
-        saveSetting(McpSettings.ENABLED, enabled.toString())
-        safeScope.launch { if (enabled) McpService.start(app) else McpService.stop(app) }
+        // Awaited before the service starts: its first settings emission reads this row,
+        // and starting first could let it see the old value and stop itself at once (U3-6).
+        safeScope.launch {
+            persistSettingNow(McpSettings.ENABLED, enabled.toString())
+            if (enabled) McpService.start(app) else McpService.stop(app)
+        }
     }
 
     /** Makes the server's token and hands it to [onCreated], the only time it is shown: only its hash is kept. */
