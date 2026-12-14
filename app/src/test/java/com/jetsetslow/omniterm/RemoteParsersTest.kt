@@ -458,7 +458,7 @@ class RemoteParsersTest {
         val own = c.tmuxAttachCommand("omniterm-own")
         assertTrue(own.contains("mouse off"))
         assertTrue(
-            "an OmniTerm-owned resume gains the version-gated remain-on-exit: $own",
+            "an OmniTerm-owned resume gains remain-on-exit failed (off on older tmux): $own",
             own.contains(remainOnExitSegment("omniterm-own")),
         )
     }
@@ -514,7 +514,7 @@ class RemoteParsersTest {
                 "echo ${c.TMUX_SESSION_CREATED_MARKER}",
             c.tmuxCreateSessionCommand("work", 5_000),
         )
-        // The create-attach compound shares the same core: mouse off, the version-gated
+        // The create-attach compound shares the same core: mouse off, failed-else-off
         // remain-on-exit on the new session only (never on the keepalive pane), keepalive
         // ensured, then exec.
         assertTrue(
@@ -535,21 +535,19 @@ class RemoteParsersTest {
         )
     }
 
-    /** The exact U1-1 version-gated segment [RemoteCommands] must emit for a safe session name. */
+    /** The exact U1-1 segment [RemoteCommands] must emit for a safe session name: try `failed`, else `off`. */
     private fun remainOnExitSegment(safe: String): String =
-        "(v=\$(tmux -V 2>/dev/null | sed -n 's/.*tmux [^0-9]*\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\).*/\\1 \\2/p'); " +
-            "set -- \$v; " +
-            "if [ \"\${1:-0}\" -gt 3 ] || { [ \"\${1:-0}\" = 3 ] && [ \"\${2:-0}\" -ge 2 ]; }; then " +
-            "tmux set-window-option -t $safe remain-on-exit failed >/dev/null 2>&1; " +
-            "else tmux set-window-option -t $safe remain-on-exit off >/dev/null 2>&1; fi || true) && "
+        "(tmux set-window-option -t $safe remain-on-exit failed >/dev/null 2>&1 || " +
+            "tmux set-window-option -t $safe remain-on-exit off >/dev/null 2>&1 || true) && "
 
     /**
      * U1-1: `remain-on-exit on` meant a clean `exit` never ended an app session. The bootstrap
-     * must instead check the host's tmux version in the same command and use
-     * `remain-on-exit failed` only on tmux >= 3.2, leaving it off on older tmux.
+     * must instead try `remain-on-exit failed` and fall back to `off` where tmux rejects that
+     * value (before 3.2), in the same command. No version parsing: `set -- $v` does not split
+     * words in zsh (macOS's default shell), so every zsh host took the `off` branch.
      */
     @Test
-    fun remainOnExitIsFailedOnlyOnTmux32AndOffOnOlder() {
+    fun remainOnExitTriesFailedThenFallsBackToOff() {
         val c = com.jetsetslow.omniterm.data.RemoteCommands
         val owned = listOf(
             c.tmuxAttachCommand("work", 5_000),
@@ -559,9 +557,9 @@ class RemoteParsersTest {
             c.tmuxControlCreateAttachCommand("work", 5_000),
         )
         for (cmd in owned) {
-            assertTrue("version checked in the same command: $cmd", cmd.contains("tmux -V"))
-            assertTrue("tmux >= 3.2 keeps only failed panes: $cmd", cmd.contains("remain-on-exit failed"))
-            assertTrue("older tmux leaves it off: $cmd", cmd.contains("remain-on-exit off"))
+            assertTrue("failed first, off as the fallback: $cmd", cmd.contains(remainOnExitSegment("work")))
+            assertFalse("no version parsing: $cmd", cmd.contains("tmux -V"))
+            assertFalse("no word splitting: $cmd", cmd.contains("set --"))
             assertFalse("a clean exit must end the session: $cmd", cmd.contains("remain-on-exit on"))
             assertFalse("never global: $cmd", cmd.contains("set-window-option -g"))
         }

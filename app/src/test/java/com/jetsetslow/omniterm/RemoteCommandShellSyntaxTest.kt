@@ -251,6 +251,15 @@ class RemoteCommandShellSyntaxTest {
         fail("timed out waiting for: $description")
     }
 
+    /** Skips unless the test socket's real tmux is >= 3.2, the first with `remain-on-exit failed`. */
+    private fun assumeTmuxAcceptsFailed(versionOutput: String) {
+        val version = versionOutput.trim()
+        val parts = Regex("""(\d+)\.(\d+)""").find(version)
+        assumeTrue("tmux >= 3.2 required, was $version", parts != null &&
+            (parts.groupValues[1].toInt() > 3 ||
+                (parts.groupValues[1].toInt() == 3 && parts.groupValues[2].toInt() >= 2)))
+    }
+
     /**
      * U1-1 against a real tmux on a throwaway socket: the generated create command must set
      * `remain-on-exit failed` (tmux >= 3.2), so a clean `exit` ends the session while a
@@ -267,11 +276,7 @@ class RemoteCommandShellSyntaxTest {
             fun run(script: String): TestShell.Result =
                 TestShell.run(script, shell = sh, tmuxSocket = socket)
 
-            val version = run("tmux -V").output.trim()
-            val parts = Regex("""(\d+)\.(\d+)""").find(version)
-            assumeTrue("tmux >= 3.2 required, was $version", parts != null &&
-                (parts.groupValues[1].toInt() > 3 ||
-                    (parts.groupValues[1].toInt() == 3 && parts.groupValues[2].toInt() >= 2)))
+            assumeTmuxAcceptsFailed(run("tmux -V").output)
 
             fun sessionNames(): List<String> =
                 run("tmux list-sessions -F '#{session_name}' 2>/dev/null").output.lines().map { it.trim() }
@@ -337,12 +342,13 @@ class RemoteCommandShellSyntaxTest {
     }
 
     /**
-     * U1-1 older-tmux branch: a stub `tmux` reporting version 3.1 to `tmux -V` (and delegating
-     * everything else to the real tmux on the test socket) must leave `remain-on-exit off`, so
-     * even a failed exit ends the session instead of stranding a dead pane.
+     * U1-1 older-tmux fallback: a stub `tmux` that rejects `remain-on-exit failed` as tmux 3.1
+     * does ("bad value", exit 1) and delegates everything else to the real tmux on the test
+     * socket must leave `remain-on-exit off`, so even a failed exit ends the session instead of
+     * stranding a dead pane. Like TestShell's guard, the stub refuses without a test socket.
      */
     @Test
-    fun tmuxRemainOnExitStaysOffWhenVersionReportsOlderThan32() {
+    fun tmuxRemainOnExitFallsBackToOffWhenTmuxRejectsFailed() {
         val sh = TestShell.sh ?: return assumeTrue("POSIX sh is required", false)
         val tmux = TestShell.find("tmux") ?: return assumeTrue("tmux is required", false)
         assumeTrue(tmux.canExecute())
@@ -354,7 +360,8 @@ class RemoteCommandShellSyntaxTest {
             File(stubDir, "tmux").apply {
                 writeText(
                     "#!/bin/sh\n" +
-                        "if [ \"\$1\" = \"-V\" ]; then echo 'tmux 3.1a'; exit 0; fi\n" +
+                        "if [ -z \"\${OMNITERM_TEST_TMUX_SOCKET:-}\" ]; then echo '${TestShell.TMUX_REFUSED}' >&2; exit 97; fi\n" +
+                        "case \" \$* \" in *' remain-on-exit failed '*) echo 'bad value: failed' >&2; exit 1 ;; esac\n" +
                         "exec '${tmux.absolutePath}' -S \"\$OMNITERM_TEST_TMUX_SOCKET\" \"\$@\"\n",
                 )
                 setExecutable(true)
@@ -372,12 +379,44 @@ class RemoteCommandShellSyntaxTest {
                 run("tmux show-window-options -t probeold remain-on-exit").output.trim(),
             )
             assertEquals(0, run("tmux send-keys -t probeold: 'exit 3' Enter").exit)
-            awaitTmux("exit 3 ends probeold on the older-tmux branch") {
+            awaitTmux("exit 3 ends probeold on the older-tmux fallback") {
                 "probeold" !in run("tmux list-sessions -F '#{session_name}' 2>/dev/null").output.lines()
                     .map { it.trim() }
             }
         } finally {
             runCatching { TestShell.run("tmux kill-server", shell = sh, tmuxSocket = socket) }
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * U1-1 under zsh, macOS's default login shell, which gets the bootstrap typed in as written:
+     * zsh does not split an unquoted `$v` into words, so a version check built on `set -- $v`
+     * fell to `off` on every zsh host. The create command run through zsh on a test socket must
+     * set `remain-on-exit failed`. Skipped where zsh is not installed.
+     */
+    @Test
+    fun tmuxRemainOnExitIsFailedUnderZsh() {
+        val zsh = TestShell.find("zsh") ?: return assumeTrue("zsh is required", false)
+        val tmux = TestShell.find("tmux") ?: return assumeTrue("tmux is required", false)
+        assumeTrue(tmux.canExecute())
+        val dir = Files.createTempDirectory("omniterm-tmux-remain-zsh").toFile()
+        val socket = File(dir, "sock")
+        try {
+            fun run(script: String): TestShell.Result =
+                TestShell.run(script, shell = zsh, tmuxSocket = socket)
+
+            assumeTmuxAcceptsFailed(run("tmux -V").output)
+            val created = run(RemoteCommands.tmuxCreateSessionCommand("probezsh", 5_000))
+            assertEquals(created.output, 0, created.exit)
+            assertTrue(created.output, created.output.contains(RemoteCommands.TMUX_SESSION_CREATED_MARKER))
+            assertEquals(
+                "remain-on-exit value under zsh",
+                "remain-on-exit failed",
+                run("tmux show-window-options -t probezsh remain-on-exit").output.trim(),
+            )
+        } finally {
+            runCatching { TestShell.run("tmux kill-server", shell = zsh, tmuxSocket = socket) }
             dir.deleteRecursively()
         }
     }

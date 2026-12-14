@@ -384,20 +384,18 @@ object RemoteCommands {
             "tmux new-session -d -s $TMUX_KEEPALIVE_SESSION >/dev/null 2>&1 || true)"
 
     /**
-     * Per-session `remain-on-exit`, version-gated in this same command (no extra round trip):
-     * tmux >= 3.2 gets `failed`, so a clean `exit` (status 0) ends the pane and its session
-     * exactly as before, and only a crashed process (non-zero) leaves a dead pane visible;
-     * older tmux gets `off` explicitly, since `failed` does not exist there and a session this
-     * bootstrap previously configured with `on` must not keep it. The version is read from
-     * `tmux -V` (`tmux 3.3a`, `tmux next-3.7`, …): a missing/unparseable version falls to the
-     * `off` branch. Always succeeds (`|| true`), like every other configure segment.
+     * Per-session `remain-on-exit`, never -g, in this same command (no extra round trip): try
+     * `failed` (tmux >= 3.2), so a clean `exit` (status 0) ends the pane and its session exactly
+     * as before and only a non-zero exit leaves a dead pane visible; where tmux rejects that value
+     * ("bad value" before 3.2), fall back to an explicit `off`, so a session an older bootstrap set
+     * to `on` does not keep it. No version parsing: this is typed into the login shell as written,
+     * and zsh (macOS's default) does not split an unquoted variable into words, which made a
+     * `set -- $v` check take the `off` branch on every zsh host. Plain `||` works the same in sh,
+     * bash and zsh. Always succeeds (`|| true`), like every other configure segment.
      */
     private fun tmuxRemainOnExitSegment(safe: String): String =
-        "(v=\$(tmux -V 2>/dev/null | sed -n 's/.*tmux [^0-9]*\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\).*/\\1 \\2/p'); " +
-            "set -- \$v; " +
-            "if [ \"\${1:-0}\" -gt 3 ] || { [ \"\${1:-0}\" = 3 ] && [ \"\${2:-0}\" -ge 2 ]; }; then " +
-            "tmux set-window-option -t $safe remain-on-exit failed >/dev/null 2>&1; " +
-            "else tmux set-window-option -t $safe remain-on-exit off >/dev/null 2>&1; fi || true) && "
+        "(tmux set-window-option -t $safe remain-on-exit failed >/dev/null 2>&1 || " +
+            "tmux set-window-option -t $safe remain-on-exit off >/dev/null 2>&1 || true) && "
 
     /**
      * Configure an existing session before the regular/control client attaches to it. A session
@@ -424,7 +422,7 @@ object RemoteCommands {
 
     /**
      * Creates a brand-new detached session named [safe] (history-limit applied to its first pane,
-     * mouse off, remain-on-exit failed on tmux >= 3.2 else off, keepalive ensured), stopping at the creation: an existing
+     * mouse off, remain-on-exit failed where tmux accepts it else off, keepalive ensured), stopping at the creation: an existing
      * same-name session is an error, never an attach. One tmux invocation starts the server, sets
      * the global default, and creates the session; `new-session` fails rather than attaching if
      * another client already owns the name.
@@ -439,7 +437,7 @@ object RemoteCommands {
             // rather than attaching if another client somehow already owns this high-entropy name.
             "tmux start-server \\; set-option -g history-limit $limit \\; new-session -d -s $safe && " +
             "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && " +
-            // Per-session remain-on-exit (never -g), version-gated: only a crashed pane stays
+            // Per-session remain-on-exit (never -g), failed else off: only a failed pane stays
             // visible (see tmuxRemainOnExitSegment). The keepalive pane deliberately gets no
             // such option — its shell exiting should end it, and the next bootstrap recreates it.
             tmuxRemainOnExitSegment(safe) +
