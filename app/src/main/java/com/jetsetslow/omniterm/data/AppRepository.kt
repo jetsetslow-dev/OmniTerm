@@ -207,7 +207,15 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun getMetricsSince(serverId: Int, since: Long): List<MetricHistoryEntity> = db.metricHistoryDao().getMetricsSince(serverId, since)
     suspend fun latestMetric(serverId: Int): MetricHistoryEntity? = db.metricHistoryDao().latestForServer(serverId)
     suspend fun insertMetric(metric: MetricHistoryEntity) = db.metricHistoryDao().insertMetric(metric)
-    suspend fun insertMetrics(metrics: List<MetricHistoryEntity>) = db.metricHistoryDao().insertMetrics(metrics)
+    /**
+     * Stores [metrics] for hosts that still exist. The existence check shares the insert's
+     * transaction, so a batch taken before a host's delete and stored after it commits never
+     * lands as orphan rows for that host.
+     */
+    suspend fun insertMetrics(metrics: List<MetricHistoryEntity>) = db.withTransaction {
+        val live = metrics.map { it.serverId }.distinct().filter { db.serverDao().getServerById(it) != null }.toSet()
+        db.metricHistoryDao().insertMetrics(metrics.filter { it.serverId in live })
+    }
     suspend fun hourlyMetricsSince(serverId: Int, since: Long): List<HourlyMetricRow> = db.metricHistoryDao().hourlySince(serverId, since)
     suspend fun pruneMetrics(cutoff: Long) = db.metricHistoryDao().pruneMetrics(cutoff)
 

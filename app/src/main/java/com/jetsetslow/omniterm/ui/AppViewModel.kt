@@ -5023,7 +5023,8 @@ class AppViewModel @JvmOverloads constructor(
      * persists within one interval). Stopping probing and clearing the ViewModel flush what
      * is pending, so the last interval survives either. History is append-only chart data;
      * alert evaluation runs on the in-memory metrics and never waits for this flush. The
-     * history-changed revision bumps at flush time, when rows actually land.
+     * history-changed revision bumps at flush time, when rows actually land. A deleted host's
+     * pending rows stay here and are skipped by [AppRepository.insertMetrics].
      */
     private val pendingMetricInserts = mutableListOf<MetricHistoryEntity>()
 
@@ -9312,7 +9313,6 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Drops every per-host cache keyed by [serverId]. See the call in [deleteServer]. */
     private fun forgetTelemetryFor(serverId: Int) {
-        synchronized(pendingMetricInserts) { pendingMetricInserts.removeAll { it.serverId == serverId } }
         hostMetricsById.remove(serverId)
         lastSeenAt.remove(serverId)
         cpuSparklineCache.remove(serverId)
