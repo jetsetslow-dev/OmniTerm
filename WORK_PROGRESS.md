@@ -3024,3 +3024,8 @@ red test first. Validation per finding: targeted JVM/Robolectric classes via `oc
   deploys enable no profile by default; only existing-container verbs carry the declared
   profiles. Test `updateAndUpDoNotEnableEveryDeclaredProfile` red-then-green; ContainerHostScope
   32/32, ComposeCommand 30/30, ComposeStackUpdateStreaming 8/8 (OpenSource).
+- U4-2 FIXED (owner decision): the Terraform stale-dir sweep and the remote `rm -rf` on delete
+  are gone; plain delete issues nothing remote (state stays on the control host), the dialog
+  warns resources keep running and offers Destroy first / Keep state on host; host deletion no
+  longer removes state either. Tests red-then-green (keep-state, no-sweep, destroy-first
+  success/failure); ContainerHostScope 34/34, AutomationSweep 2/2, ShellSyntax 5/5.

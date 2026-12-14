@@ -2525,7 +2525,6 @@ class AppViewModel @JvmOverloads constructor(
             val keep = all.find { it.id == serverId } ?: all.firstOrNull() ?: return@launch
             val remove = all.filter { it.id != keep.id }
             var unconfirmedTmuxEnds = 0
-            var terraformStateFailed = 0
             remove.forEach { removed ->
                 val removedSessions = activeSessions.filter { it.serverId == removed.id }.toList()
                 val tmuxToEnd = if (endTmuxSessions) tmuxSessionsOnHosts(setOf(removed.id)) else emptyList()
@@ -2535,8 +2534,8 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 val creds = runCatching { buildCredentials(removed) }.getOrNull()
                 unconfirmedTmuxEnds += endRemoteTmuxSessions(creds, tmuxToEnd)
-                // As in removeServer: its Terraform state dirs go while the host is still here.
-                terraformStateFailed += removeRemoteTerraformState(removed.id, removed.name)
+                // Terraform state dirs are never auto-deleted (U4-2): keepOnlyServers below
+                // takes the config rows; their state stays on the removed hosts.
                 if (creds != null) {
                     sshTransport.forgetCredentials(creds)
                     JschSftp.forgetCredentials(creds)
@@ -2549,7 +2548,6 @@ class AppViewModel @JvmOverloads constructor(
             }
             val failures = listOfNotNull(
                 "at least one remote tmux session could not be confirmed stopped".takeIf { unconfirmedTmuxEnds > 0 },
-                "Terraform state for $terraformStateFailed config(s) could not be removed from the removed hosts".takeIf { terraformStateFailed > 0 },
             )
             if (failures.isNotEmpty()) {
                 setConnectError(null, "Hosts removed locally, but " + failures.joinToString("; ") + ".")
@@ -9183,31 +9181,10 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Best-effort removal of the remote Terraform state of every config on control host
-     * [controlHostId], before the cascade takes their rows: [deleteTerraformConfig] removes the
-     * state dir (and, on success, the row), and a failure there is counted and swallowed — it
-     * must never keep the host itself from being deleted. Returns how many could not be removed.
-     */
-    private suspend fun removeRemoteTerraformState(controlHostId: Int, hostName: String): Int {
-        var failed = 0
-        repository.getAllTerraformConfigs().filter { it.controlHostId == controlHostId }.forEach { config ->
-            try {
-                deleteTerraformConfig(config)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failed++
-                android.util.Log.w("OmniTermHost", "Removing Terraform state for '${config.name}' from $hostName failed while its host was being deleted", e)
-            }
-        }
-        return failed
-    }
-
-    /**
      * The work behind [deleteServer]. [remaining] are the hosts kept afterwards, which decide
      * whether [server]'s trusted keys go. Returns what could not be cleaned up remotely (a tmux
-     * session it was asked to end, Terraform state dirs), for the caller to report after the
-     * local deletion that always happens regardless.
+     * session it was asked to end), for the caller to report after the local deletion that
+     * always happens regardless. Terraform state dirs are never touched here (U4-2).
      */
     private suspend fun removeServer(server: ServerEntity, endTmuxSessions: Boolean, remaining: List<ServerEntity>): List<String> {
         // An automation run syncing/running on this control host stops with it: cancel its
@@ -9233,9 +9210,8 @@ class AppViewModel @JvmOverloads constructor(
         repository.getAllPortForwards().filter { it.serverId == server.id }.forEach { tunnel ->
             stopTunnel(tunnel.id)
         }
-        // Its Terraform configs' state dirs go too, while the host row (and its credentials) are
-        // still here to reach them; the cascade below takes the config rows either way.
-        val terraformStateFailed = removeRemoteTerraformState(server.id, server.name)
+        // Its Terraform configs' state dirs are never auto-deleted (U4-2): the cascade below
+        // takes their rows, and their state stays on the host it managed.
         sessions.forEach(::cleanupSession)
         creds?.let {
             sshTransport.forgetCredentials(it)
@@ -9266,7 +9242,6 @@ class AppViewModel @JvmOverloads constructor(
         }
         return listOfNotNull(
             "at least one remote tmux session could not be confirmed stopped".takeIf { remoteTmuxKillFailed },
-            "Terraform state for $terraformStateFailed config(s) could not be removed from ${server.name}".takeIf { terraformStateFailed > 0 },
         )
     }
 
@@ -15967,11 +15942,17 @@ class AppViewModel @JvmOverloads constructor(
         terraformDeleteError = null
     }
 
-    fun confirmTerraformDelete() {
+    /** "Keep state on host": delete only the local config; its state dir stays untouched. */
+    fun confirmTerraformDelete() = confirmTerraformDeleteChoice(destroyFirst = false)
+
+    /** "Destroy first": `terraform destroy` on the control host, then delete the config. */
+    fun confirmTerraformDestroy() = confirmTerraformDeleteChoice(destroyFirst = true)
+
+    private fun confirmTerraformDeleteChoice(destroyFirst: Boolean) {
         val config = pendingTerraformDelete ?: return
         safeScope.launch {
             try {
-                deleteTerraformConfig(config)
+                deleteTerraformConfig(config, destroyFirst = destroyFirst)
                 if (pendingTerraformDelete?.id == config.id) {
                     pendingTerraformDelete = null
                     terraformDeleteError = null
@@ -16065,32 +16046,43 @@ class AppViewModel @JvmOverloads constructor(
             .lastOrNull { it.startsWith("/") }
             .orEmpty()
 
-    suspend fun deleteTerraformConfig(config: TerraformConfigEntity) {
-        // The remote dir holds Terraform state (which can carry secrets): deleting the config
-        // deletes it too, while the control host is still known. Refuse while this config's own
-        // run is in flight (its state dir is in use), and fail loudly — keeping the row so the
-        // delete can be retried — when the remote cleanup cannot be done: swallowing that
-        // failure and deleting the row would orphan the state dir on the control host forever.
-        // Callers surface the thrown message (the editor's runCatching / CrashGuard tellUser).
+    /**
+     * Deletes [config]'s local row. Its remote state is never auto-deleted (owner decision):
+     * the plain delete ([destroyFirst] false) issues nothing remote at all, so the state dir
+     * stays on the control host and the real resources keep running, untracked — the delete
+     * dialog says exactly that. [destroyFirst] instead runs `terraform destroy` in the state
+     * dir first (init, then destroy) and deletes the row only when that succeeds; the state
+     * dir itself still stays. Refuses while this config's own run is in flight (its state dir
+     * is in use); a destroy that cannot run fails loudly and keeps the row, so the user can
+     * retry or choose Keep state. Callers surface the thrown message.
+     */
+    suspend fun deleteTerraformConfig(config: TerraformConfigEntity, destroyFirst: Boolean = false) {
         check(runningTerraformConfigId != config.id) {
             "'${config.name}' is running. Wait for the run to finish, then delete it."
         }
-        servers.value.find { it.id == config.controlHostId }?.let { control ->
+        if (destroyFirst) {
+            val control = servers.value.find { it.id == config.controlHostId }
+            check(control != null) {
+                "Its control host no longer exists, so '${config.name}' cannot be destroyed " +
+                    "from here. The config was kept — use Keep state on host to delete it without destroying."
+            }
             val home = remoteHomeDir(control)
             check(home.startsWith("/")) {
-                "Could not tell ${control.name}'s home directory, so the Terraform state for " +
-                    "'${config.name}' was not removed. The config was kept — try deleting it again."
+                "Could not tell ${control.name}'s home directory, so '${config.name}' was not " +
+                    "destroyed. The config was kept — try again, or use Keep state on host."
             }
-            val removed = executeSshCommand(
+            val dir = "$home/${remoteTfDir(config.id)}"
+            val out = executeSshCommand(
                 control,
-                "rm -rf ${RemoteCommands.shellQuote("$home/${remoteTfDir(config.id)}")}",
+                "cd ${RemoteCommands.shellQuote(dir)} && " +
+                    "terraform init -input=false -no-color && " +
+                    "terraform destroy -auto-approve -input=false -no-color; echo OMNITERM_RC=\$?",
             )
-            // A successful `rm -rf` prints nothing: any reply at all (SSH Error, or rm's own
-            // stderr, which the exec channel merges in) is a removal that did not happen —
-            // deleting the row anyway would orphan the state dir forever.
-            check(removed.isBlank()) {
-                "Removing the Terraform state for '${config.name}' on ${control.name} failed " +
-                    "(${removed.trim().take(160)}). The config was kept — try deleting it again."
+            val (output, code) = automationExit(out)
+            check(code == 0) {
+                "Destroying '${config.name}' on ${control.name} failed " +
+                    "(${output.trim().take(160).ifBlank { "exit $code" }}). The config was kept — " +
+                    "try again, or use Keep state on host to delete it without destroying."
             }
         }
         repository.deleteTerraformConfig(config)
@@ -16173,23 +16165,6 @@ class AppViewModel @JvmOverloads constructor(
      */
     private suspend fun sweepStaleAnsibleRunDirs(control: ServerEntity) =
         sweepBestEffort(control) { home -> RemoteCommands.staleAnsibleRunDirs("$home/.omniterm-ansible") }
-
-    /**
-     * Best-effort deletion, on [control] only, of orphaned Terraform config dirs older than
-     * an hour ([RemoteCommands.staleTerraformDirs] carries the exact bounds): changing a
-     * config's control host in the editor, or deleting its row while the app was dead,
-     * abandons its state dir — secrets included — on the old host. Dirs of configs still
-     * saved against [control] are excluded by exact name, [runningConfigId] always (the
-     * collected configs flow can lag a just-saved row), so live state is never swept however
-     * old it is. Every failure is swallowed, as for Ansible above.
-     */
-    private suspend fun sweepStaleTerraformDirs(control: ServerEntity, runningConfigId: Int) =
-        sweepBestEffort(control) { home ->
-            val liveIds = terraformConfigs.value
-                .filter { it.controlHostId == control.id }
-                .map { it.id } + runningConfigId
-            RemoteCommands.staleTerraformDirs("$home/.omniterm-tf", liveIds)
-        }
 
     /** Run [commandForHome] on [control] under its home, swallowing every failure but cancellation. */
     private suspend fun sweepBestEffort(control: ServerEntity, commandForHome: (String) -> String) {
@@ -16421,10 +16396,9 @@ class AppViewModel @JvmOverloads constructor(
             automationRunTitle = "Terraform ${if (apply) "apply" else "plan"}: ${config.name}"
             val control = servers.value.find { it.id == config.controlHostId }
                 ?: error("Its control host no longer exists. Pick another in the editor.")
-            // Before syncing this config: clear orphaned state dirs on this control host
-            // (best-effort, never fatal — see sweepStaleTerraformDirs). This config's own
-            // dir is among the live exclusions, so its state is never swept.
-            sweepStaleTerraformDirs(control, configId)
+            // No sweep of other configs' dirs, ever (U4-2): Terraform state is never
+            // auto-deleted, so a dir abandoned by a control-host move stays on its host
+            // until the user destroys from there or cleans it up by hand.
             var base: String? = null
             try {
                 val files = buildMap {

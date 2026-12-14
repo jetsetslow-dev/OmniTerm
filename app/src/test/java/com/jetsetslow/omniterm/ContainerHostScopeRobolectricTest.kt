@@ -301,31 +301,85 @@ class ContainerHostScopeRobolectricTest {
     }
 
     /**
-     * Deleting a Terraform config removes its state dir on the control host first: when that
-     * cleanup cannot run, the delete is refused with a message and the row stays, so a retry
-     * once the host answers can still remove the state instead of orphaning it. With the host
-     * answering, both the dir (via `rm -rf`) and the row go.
+     * U4-2 (owner decision): deleting a Terraform config never auto-deletes its remote state.
+     * The plain delete keeps the state dir on the control host untouched — no `rm`, no destroy,
+     * not even a `pwd` to find it — and only the local row goes. The real resources keep
+     * running either way; the dialog says so and offers Destroy first as the explicit choice.
      */
     @Test
-    fun terraformDeleteKeepsItsRowWhenTheRemoteCleanupFails() = withHosts { model, transport, a, _ ->
+    fun terraformDeleteKeepsStateOnHostAndIssuesNoRemoteDelete() = withHosts { model, transport, a, _ ->
         val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
         val id = repository.insertTerraformConfig(
             TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
         ).toInt()
         val config = checkNotNull(repository.getTerraformConfig(id))
-        // The fake answers `pwd` with "" by default: no home, so the cleanup cannot run.
+        // The fake answers `pwd` with "" by default; the keep-state delete must not care.
+        model.deleteTerraformConfig(config)
+        assertTrue("the row goes", repository.getTerraformConfig(id) == null)
+        assertTrue(
+            "no remote side effect at all: ${transport.execs}",
+            transport.execs.none { "rm -rf" in it || "terraform destroy" in it || "pwd" == it },
+        )
+    }
+
+    /**
+     * U4-2: Destroy first runs `terraform destroy` in the config's state dir and deletes the
+     * row only after it succeeds; the state dir itself is still never `rm`-ed. A failed
+     * destroy keeps the row, so the user can retry or fall back to Keep state on host.
+     */
+    @Test
+    fun terraformDestroyFirstRunsDestroyAndOnlyThenDeletesTheRow() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val id = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        val config = checkNotNull(repository.getTerraformConfig(id))
+        transport.pwdHome = "/home/fixture"
+        transport.destroyOutput = "Destroy complete!\nOMNITERM_RC=0\n"
+        model.deleteTerraformConfig(config, destroyFirst = true)
+        assertTrue("the row goes after a successful destroy", repository.getTerraformConfig(id) == null)
+        assertTrue("destroy ran: ${transport.execs}", transport.execs.any { "terraform destroy -auto-approve" in it })
+        assertTrue("the state dir was never rm-ed: ${transport.execs}", transport.execs.none { "rm -rf" in it })
+
+        val secondId = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t2", controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        val second = checkNotNull(repository.getTerraformConfig(secondId))
+        transport.destroyOutput = "Error: destroy failed\nOMNITERM_RC=1\n"
         var refused = false
         try {
-            model.deleteTerraformConfig(config)
+            model.deleteTerraformConfig(second, destroyFirst = true)
         } catch (e: IllegalStateException) {
             refused = true
         }
-        assertTrue("the delete was refused where the UI can surface it", refused)
-        assertTrue("the row survives for a retry", repository.getTerraformConfig(id) != null)
+        assertTrue("a failed destroy refuses loudly", refused)
+        assertTrue("the row survives for a retry or Keep state", repository.getTerraformConfig(secondId) != null)
+    }
 
+    /**
+     * U4-2: a Terraform run never sweeps another config's state dir on its control host.
+     * Moving a config to a new control host used to leave its old dir to be `rm -rf`-ed by the
+     * next run on the old host, although the editor said the old state stays. Now no run on
+     * the control host issues the stale-dir sweep at all.
+     */
+    @Test
+    fun aTerraformRunNeverSweepsAnotherConfigsStateDir() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val configId = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "terraform {}\n", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
         transport.pwdHome = "/home/fixture"
-        model.deleteTerraformConfig(config)
-        assertTrue("the row goes once the state dir was removed", repository.getTerraformConfig(id) == null)
+        transport.terraformInitGate = CompletableDeferred()
+
+        withContext(main) { model.applyTerraformNow(configId) }
+        withTimeout(10_000) { transport.terraformInitStarted.await() }
+        transport.terraformInitGate?.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.automationBusy }
+
+        assertTrue(
+            "no stale-dir sweep was issued: ${transport.execs}",
+            transport.execs.none { "find" in it && ".omniterm-tf" in it },
+        )
     }
 
     /**
@@ -1005,6 +1059,8 @@ class ContainerHostScopeRobolectricTest {
         @Volatile var imageUsers = ""
         /** What `pwd` answers (the control host's home); blank when the host cannot be told apart. */
         @Volatile var pwdHome = ""
+        /** What a `terraform destroy` answers (the delete dialog's Destroy first). */
+        @Volatile var destroyOutput = ""
         /** What `DOCKER_PS` answers, for the deploy read-back. */
         @Volatile var psOutput = ""
         /** What the deploy script answers (its command carries the success sentinel's name). */
@@ -1046,6 +1102,7 @@ class ContainerHostScopeRobolectricTest {
                 return psOutput
             }
             if (command == "pwd") return pwdHome
+            if ("terraform destroy" in command) return destroyOutput
             if ("config --profiles" in command) {
                 profileExecs.incrementAndGet()
                 profilesStarted.complete(Unit)

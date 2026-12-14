@@ -184,6 +184,9 @@
     <string name="automation_creds_warning">"Run copies sign-in credentials for %1$d target host(s) to %2$s in a temporary folder (0600) and deletes it afterwards."</string>
     <string name="automation_apply_warning">"Apply changes real infrastructure on %1$s. Continue?"</string>
     <string name="automation_delete_confirm">"Delete %1$s?"</string>
+    <string name="automation_tf_delete_warning">"Deleting this config does not destroy the infrastructure it created: the real resources keep running, and the Terraform state stays on the control host. Destroy first to tear the resources down, or keep the state on the host and delete only this config."</string>
+    <string name="automation_tf_destroy_first">"Destroy first"</string>
+    <string name="automation_tf_keep_state">"Keep state on host"</string>
     <string name="automation_name">"Name"</string>
     <string name="automation_main_tf">"main.tf"</string>
     <string name="automation_variables">"Variables"</string>

@@ -2121,36 +2121,6 @@ object RemoteCommands {
     }
 
     /**
-     * Best-effort sweep of orphaned Terraform config dirs directly under [parentDir]
-     * (`<home>/.omniterm-tf`): a config whose control host changed in the editor, or whose
-     * row was deleted while the app was dead, leaves its state dir (which can carry secrets)
-     * behind forever. Unlike Ansible run dirs these are persistent state, so the bounds are
-     * stricter — all required at once: directly under [parentDir], a real directory (not a
-     * symlink) named exactly `config-<digits>` (the runner's own naming; the digits-only
-     * suffix is re-checked in the loop, `find`'s glob alone would also match `config-1x`),
-     * permission exactly 700 (what the runner creates), owned by the user the command runs
-     * as, untouched for over an hour — and **not** the dir of any id in [liveConfigIds],
-     * excluded by exact name (`! -name 'config-<id>'`), so a live config's state is never
-     * swept however old it is. With no live configs on this host every stale `config-*` dir
-     * goes: no row points at them. Each candidate is re-checked against [parentDir] before
-     * removal, the command always ends in `true`, and a missing [parentDir] is silent.
-     */
-    fun staleTerraformDirs(parentDir: String, liveConfigIds: Collection<Int>): String {
-        val parent = shellQuote(parentDir)
-        val exclusions = liveConfigIds.distinct().filter { it >= 0 }
-            .joinToString(" ") { "! -name ${shellQuote("config-$it")}" }
-        val excluded = if (exclusions.isEmpty()) "" else " $exclusions"
-        return "find $parent -maxdepth 1 -type d -name 'config-[0-9]*'$excluded -mmin +60 -perm 700 " +
-            "-user \"\$(id -un)\" 2>/dev/null | " +
-            "while IFS= read -r ot_d; do " +
-            "case \"\$ot_d\" in $parent/config-[0-9]*) " +
-            "ot_n=\${ot_d##*/}; ot_n=\${ot_n#config-}; " +
-            "case \"\$ot_n\" in *[!0-9]*|\"\") : ;; *) " +
-            "[ -d \"\$ot_d\" ] && [ ! -L \"\$ot_d\" ] && rm -rf -- \"\$ot_d\" ;; esac; " +
-            "esac; done; true"
-    }
-
-    /**
      * Where a path typed into the SFTP address box should navigate to, or null when there is
      * nothing to go to.
      *
