@@ -20,7 +20,7 @@ fail() { echo "test-device-sweep: $*" >&2; exit 1; }
 TREE="$WORK/tree"
 mkdir -p "$TREE/scripts" "$TREE/app/build/outputs/apk/openSource/debug" \
   "$TREE/app/build/outputs/apk/androidTest/openSource/debug" "$WORK/bin"
-cp "$ROOT/scripts/device-sweep.sh" "$ROOT/scripts/change-scope.py" "$ROOT/scripts/device-suites.toml" "$TREE/scripts/"
+cp "$ROOT/scripts/device-sweep.sh" "$ROOT/scripts/adb-root.sh" "$ROOT/scripts/change-scope.py" "$ROOT/scripts/device-suites.toml" "$TREE/scripts/"
 touch "$TREE/app/build/outputs/apk/openSource/debug/app-openSource-debug.apk" \
   "$TREE/app/build/outputs/apk/androidTest/openSource/debug/app-openSource-debug-androidTest.apk"
 LOG="$WORK/calls.log"
@@ -37,6 +37,7 @@ case "$*" in
   *"getprop ro.boot.qemu") echo "${QEMU_BOOT:-0}" ;;
   *"cmd wifi status") [[ ${WIFI_CONNECTED:-1} == 1 || -f "$(dirname "$CALLS")/wifi-joined" ]] && echo "Wifi is connected" ;;
   *"connect-network"*) touch "$(dirname "$CALLS")/wifi-joined" ;;
+  *"id -u") echo 0 ;;
   *"dumpsys fingerprint") [[ ${BIOMETRIC_ENROLLED:-} == 1 ]] && echo "Enrolled templates: 1 (fid: 1)" ;;
 esac
 EOF
@@ -321,6 +322,16 @@ unset WIFI_CONNECTED
 [[ $rc -eq 0 ]] || fail "prepare on an emulator failed (exit $rc): $out"
 grep -q 'connect-network AndroidWifi' "$LOG" || fail "prepare did not join AndroidWifi on an emulator: $(cat "$LOG")"
 
+# U7-9: `adb root` runs once per sweep through the shared be_root (which waits for adbd to
+# come back as root), not in every prepare. The host-sort sweep prepares twice (the clean
+# install and the setup-failure rerun), so a per-prepare root would appear twice.
+: >"$LOG"
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite host-sort --no-build 2>&1)" || rc=$?
+[[ $rc -eq 0 ]] || fail "the host-sort sweep failed (exit $rc): $out"
+[[ "$(grep -c ' root$' "$LOG")" == 1 ]] || fail "adb root ran $(grep -c ' root$' "$LOG") times in one sweep: $(grep ' root$' "$LOG")"
+grep -q 'adb -s emulator-5582 wait-for-device$' "$LOG" || fail "be_root did not wait for the device after adb root"
+grep -q 'adb -s emulator-5582 shell id -u$' "$LOG" || fail "be_root did not wait until adbd answers as root"
+
 # The E2E harness must report a leaked host, not delete it (U7-4): E2eLabHosts.add
 # used to silently remove any other-named host at the same login (which could be the
 # lab host), and the Ansible/Terraform suites added their control host before their
@@ -347,5 +358,19 @@ auth = leg.find("BiometricCryptoGate.canAuthenticate")
 prefix = leg[:auth] if auth >= 0 else ""
 if auth < 0 or prefix.rfind("assertTrue") < prefix.rfind("assumeTrue"):
     fail("the biometric visual leg is still gated by assumeTrue on canAuthenticate (U7-6)")
+# U7-9: be_root lives in the shared helper both scripts source; neither keeps its own copy,
+# and the sweep no longer does `dev root` + `sleep 1` in prepare.
+helper = (root / "scripts/adb-root.sh")
+if not helper.exists():
+    fail("scripts/adb-root.sh (the shared be_root) is missing (U7-9)")
+for script in ("device-sweep.sh", "crash-smoke.sh"):
+    text = (root / f"scripts/{script}").read_text()
+    if 'source "$ROOT/scripts/adb-root.sh"' not in text:
+        fail(f"{script} does not source the shared adb-root helper (U7-9)")
+    if "\nbe_root() {" in text:
+        fail(f"{script} keeps its own be_root copy instead of the shared helper (U7-9)")
+sweep = (root / "scripts/device-sweep.sh").read_text()
+if "dev root" in sweep or "ensure_root" not in sweep:
+    fail("device-sweep still roots adbd itself in prepare instead of once through be_root (U7-9)")
 PY
 echo "test-device-sweep: device sweep checks passed"

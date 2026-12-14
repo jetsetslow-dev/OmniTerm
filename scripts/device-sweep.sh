@@ -114,6 +114,16 @@ if ! "$ADB" devices | awk -v s="$SERIAL" 'NR > 1 && $1 == s && $2 == "device" { 
 fi
 export ANDROID_SERIAL="$SERIAL" PATH="$(dirname "$ADB"):$PATH"
 dev() { "$ADB" -s "$SERIAL" "$@"; }
+source "$ROOT/scripts/adb-root.sh"  # be_root (U7-9)
+ROOT_TRIED=false
+ensure_root() {
+  # `adb root` once per sweep, not in every prepare() (U7-9): adbd stays root until it
+  # restarts, and this sweep never restarts the device. Best effort, as before: on a
+  # physical device it is a harmless no-op failure.
+  [[ "$ROOT_TRIED" == true ]] && return 0
+  ROOT_TRIED=true
+  be_root || true
+}
 API="$(dev shell getprop ro.build.version.sdk | tr -d '\r')"
 ABI="$(dev shell getprop ro.product.cpu.abi | tr -d '\r')"
 echo "device-sweep: $SERIAL, API $API, $ABI"
@@ -155,8 +165,7 @@ prepare() {
   # earlier manual runs on a long-lived emulator. Ports below 1024 (FTP 21, SMB 445) need
   # adbd running as root to bind on the guest; on physical devices `adb root` is a harmless
   # no-op failure and those reverses simply stay unset.
-  dev root >/dev/null 2>&1 || true
-  sleep 1
+  ensure_root
   "$TEST_HOSTS" android "$SERIAL" >/dev/null 2>&1 || true
   # A "System UI isn't responding" or similar dialog keeps window focus from the app's activity.
   dev shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1
