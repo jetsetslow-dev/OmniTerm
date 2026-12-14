@@ -187,6 +187,52 @@ class ComposeCommandTest {
     }
 
     /**
+     * A docker host: `docker compose` is available and every call is recorded. Containers are
+     * not modelled: the test only needs what the app asked docker to do.
+     */
+    private class DockerComposeHost : AutoCloseable {
+        val dir: File = java.nio.file.Files.createTempDirectory("omniterm-docker-compose").toFile()
+        private val bin = File(dir, "bin").apply { mkdirs() }
+        private val callsFile = File(dir, "calls")
+
+        init {
+            File(bin, "docker").apply {
+                writeText(
+                    "#!/bin/sh\n" +
+                        "echo \"docker ${'$'}*\" >> ${RemoteCommands.shellQuote(callsFile.absolutePath)}\n" +
+                        "exit 0\n",
+                )
+                setExecutable(true)
+            }
+        }
+
+        fun calls(): String = callsFile.takeIf { it.exists() }?.readText().orEmpty()
+
+        /** Runs [action] for project `p`, service `w` (or none), as the host's sh would. */
+        fun run(action: String, service: String? = null, replicas: Int? = null): Pair<String, Int> {
+            val command = RemoteCommands.dockerComposeAction("p", dir.absolutePath, "compose.yml", action, service, replicas, runtime = "docker")
+            return TestShell.run(command, env = mapOf("PATH" to "${bin.absolutePath}:/usr/bin:/bin")).let { it.output to it.exit }
+        }
+
+        override fun close() { dir.deleteRecursively() }
+    }
+
+    /**
+     * Scaling one service of a Docker stack names it: `up -d --scale web=3` alone starts or
+     * recreates every service of the project, so a stopped sibling came back up. The docker
+     * side is the one executed, on a fake docker host.
+     */
+    @Test
+    fun docker_compose_scale_names_the_service_it_scales() {
+        org.junit.Assume.assumeTrue(File("/bin/sh").canExecute())
+        DockerComposeHost().use { host ->
+            val (output, code) = host.run("scale", "web", 3)
+            assertEquals(output, 0, code)
+            assertTrue(host.calls(), host.calls().contains("up -d --scale web=3 web"))
+        }
+    }
+
+    /**
      * A podman-compose host: `up` creates every container of the stack each time, reports those
      * that already exist as "already in use", starts them anyway and exits 125, as 1.4 does. With
      * [scales] false it ignores `--scale`, as every release before 1.4 does. Containers live in a

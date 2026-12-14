@@ -1703,6 +1703,8 @@ object RemoteCommands {
         }
 
         val svc = shellQuote(service.orEmpty())
+        // The service as a positional argument, for the verbs that name one: nothing for a stack.
+        val svcArg = if (service.isNullOrBlank()) "" else " $svc"
         val count = replicas?.coerceAtLeast(0) ?: 1
         // podman-compose knows only what the compose file declares: `up --scale` (1.4 and later)
         // never removes a replica, `up` ignores --remove-orphans, `down` leaves extra replicas
@@ -1740,7 +1742,7 @@ object RemoteCommands {
             "serviceRestart" -> "$c restart $svc"
             "serviceStop" -> "$c stop $svc"
             "serviceRemove" -> "$c rm -sf $svc"
-            "scale" -> "$c up -d --scale $svc=$count"
+            "scale" -> "$c up -d --scale $svc=$count$svcArg"
             "removeOrphans" -> "$c up -d --remove-orphans"
             else -> "$c ps"
         }
