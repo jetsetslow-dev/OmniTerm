@@ -368,6 +368,13 @@ class FleetRunHistoryRobolectricTest {
         val kept = repository.fleetRunsFlow.first()
         assertEquals(listOf("live"), kept.map { it.run.runKey })
         assertEquals(listOf(BroadcastStatus.Running.name), repository.fleetRunHosts(kept.single().run.id).map { it.status })
+
+        // Put the shared database back: Clear kept this run on purpose above.
+        AppDatabase.getDatabase(application).fleetRunDao().apply {
+            clearHostsExcept(emptyList())
+            clearRunsExcept(emptyList())
+        }
+        Unit
     }
 
     private var nasId = 0
@@ -391,7 +398,11 @@ class FleetRunHistoryRobolectricTest {
         try {
             val application = ApplicationProvider.getApplicationContext<Application>()
             repository = AppRepository(AppDatabase.getDatabase(application))
-            repository.clearFleetRuns()
+            // The history's Clear keeps live runs on purpose; these tests mean a clean history.
+            AppDatabase.getDatabase(application).fleetRunDao().apply {
+                clearHostsExcept(emptyList())
+                clearRunsExcept(emptyList())
+            }
             nasId = repository.insertServer(ServerEntity(name = "nas", host = NAS, username = "fixture", status = "online")).toInt()
             piId = repository.insertServer(ServerEntity(name = "pi", host = PI, username = "fixture", status = "online")).toInt()
             val model = withContext(executor) { AppViewModel(application, transport) }

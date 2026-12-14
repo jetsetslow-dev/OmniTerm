@@ -376,7 +376,11 @@ class AutomationRunnerRobolectricTest {
 
     private fun withLab(block: suspend CoroutineScope.(FakeHosts) -> Unit) = runBlocking {
         repository = AppRepository(AppDatabase.getDatabase(application))
-        repository.clearFleetRuns()
+        // The history's Clear keeps live runs on purpose; these tests mean a clean history.
+        AppDatabase.getDatabase(application).fleetRunDao().apply {
+            clearHostsExcept(emptyList())
+            clearRunsExcept(emptyList())
+        }
         repository.getAllScripts().filter { it.name == SCRIPT_NAME }.forEach { repository.deleteScript(it) }
         repository.insertSetting(Automation.SETTING_ENABLED, "true")
         nasId = repository.insertServer(ServerEntity(name = "nas", host = NAS, username = "fixture")).toInt()
