@@ -12,8 +12,11 @@ package com.jetsetslow.omniterm.ui
  * Which world we're in ("TUI or shell?") can require an asynchronous answer (a side-channel tmux
  * `#{alternate_on}` query for regular-attach sessions), so the router buffers the first deltas of
  * a gesture until [resolve] is called, then either replays them into the local scroll or converts
- * them into pages. Pure and synchronous by design — the caller owns timers and I/O — so the
- * regression-prone gesture math stays unit-testable (same rationale as [TerminalViewportState]).
+ * them into pages. If the answer is slow the caller may [replayBufferedLocally] optimistically
+ * after a short slop timeout and then [resolve] late mid-gesture: a late TUI answer switches the
+ * remaining deltas to pages instead of freezing the gesture on the buffered pixels. Pure and
+ * synchronous by design — the caller owns timers and I/O — so the regression-prone gesture math
+ * stays unit-testable (same rationale as [TerminalViewportState]).
  *
  * Sign convention matches [TerminalViewportState.consumeScroll]: deltaPx > 0 = content pulled
  * down = revealing older content = PageUp.
@@ -36,6 +39,10 @@ class TuiScrollRouter {
     private var route = Route.IDLE
     private var bufferedPx = 0f
     private var pageRemainderPx = 0f
+    /** True while the LOCAL route came from an optimistic timeout replay, not a real answer. */
+    private var optimisticLocal = false
+    /** True once this gesture has emitted at least one page (later pages use the full pagePx). */
+    private var firstPageEmitted = false
 
     /** True while a gesture is being buffered waiting on [resolve]. */
     val awaitingResolution: Boolean get() = route == Route.PENDING
@@ -48,15 +55,20 @@ class TuiScrollRouter {
 
     /**
      * Feed one scroll delta. Call only for gestures the caller deems eligible (session connected,
-     * gesture began at the live tail). [pagePx] is how many pixels of drag equal one page press.
-     * The first delta of an idle router starts a PENDING gesture; the caller must then arrange
-     * for [resolve] to be called (or [reset] on timeout/failure).
+     * gesture began at the live tail). [pagePx] is how many pixels of drag equal one page press;
+     * [firstPagePx] is the smaller drag that earns the *first* page of a gesture (a couple of
+     * rows, so a TUI answers a short swipe immediately instead of after most of a screen), after
+     * which [pagePx] applies. The first delta of an idle router starts a PENDING gesture; the
+     * caller must then arrange for [resolve] to be called (or [replayBufferedLocally] on a short
+     * timeout, or [reset] on failure/session switch).
      */
-    fun onDelta(deltaPx: Float, pagePx: Float): Action = when (route) {
+    fun onDelta(deltaPx: Float, pagePx: Float, firstPagePx: Float = pagePx): Action = when (route) {
         Route.IDLE -> {
             route = Route.PENDING
             bufferedPx = deltaPx
             pageRemainderPx = 0f
+            optimisticLocal = false
+            firstPageEmitted = false
             Action.Buffered
         }
         Route.PENDING -> {
@@ -64,45 +76,105 @@ class TuiScrollRouter {
             Action.Buffered
         }
         Route.LOCAL -> Action.Local(deltaPx)
-        Route.TUI -> emitPages(deltaPx, pagePx)
+        Route.TUI -> emitPages(deltaPx, pagePx, firstPagePx)
     }
 
     /**
      * Deliver the routing answer for the pending gesture. Returns the action for the buffered
-     * deltas: replay into the local viewport, or an initial batch of page presses. No-op action
-     * when nothing was pending (gesture already reset).
+     * deltas: replay into the local viewport, or an initial batch of page presses. Also accepts
+     * a *late* answer after [replayBufferedLocally]: a TUI answer switches the rest of the
+     * gesture to pages (the optimistically replayed pixels already scrolled locally, which on
+     * an alternate screen moves nothing), a shell answer just confirms the local route. No-op
+     * action when nothing was pending (gesture already finished/reset).
      */
-    fun resolve(tuiActive: Boolean, pagePx: Float): Action {
+    fun resolve(tuiActive: Boolean, pagePx: Float, firstPagePx: Float = pagePx): Action {
+        if (route == Route.LOCAL && optimisticLocal) {
+            optimisticLocal = false
+            if (tuiActive) route = Route.TUI
+            return Action.Pages(up = true, count = 0)
+        }
         if (route != Route.PENDING) return Action.Pages(up = true, count = 0)
         val pending = bufferedPx
         bufferedPx = 0f
         return if (tuiActive) {
             route = Route.TUI
-            emitPages(pending, pagePx)
+            emitPages(pending, pagePx, firstPagePx)
         } else {
             route = Route.LOCAL
             Action.Local(pending)
         }
     }
 
-    /** End of gesture (idle timeout), resolution failure, or session switch: back to square one. */
+    /**
+     * Optimistic timeout: the routing answer has not arrived within the caller's slop window, so
+     * replay the buffered deltas into the local scroll now instead of freezing the gesture. The
+     * route becomes LOCAL but stays open to a late [resolve] (see there).
+     */
+    fun replayBufferedLocally(): Action {
+        if (route != Route.PENDING) return Action.Pages(up = true, count = 0)
+        val pending = bufferedPx
+        bufferedPx = 0f
+        route = Route.LOCAL
+        optimisticLocal = true
+        return Action.Local(pending)
+    }
+
+    /**
+     * Gesture finished (the caller calls this after a quiet gap, never mid-fling): flush any
+     * accumulated sub-page remainder as one page press in its direction instead of dropping it,
+     * then return to idle. A still-pending gesture replays its buffered pixels locally; a local
+     * gesture just resets. Capped burst carry-over above a whole page flushes through the normal
+     * [emitPages] path first.
+     */
+    fun finish(pagePx: Float, firstPagePx: Float = pagePx): Action {
+        val action = when (route) {
+            Route.IDLE -> Action.Pages(up = true, count = 0)
+            Route.PENDING -> Action.Local(bufferedPx)
+            Route.LOCAL -> Action.Pages(up = true, count = 0)
+            Route.TUI -> {
+                val emitted = emitPages(0f, pagePx, firstPagePx)
+                if (emitted is Action.Pages && emitted.count > 0) {
+                    emitted
+                } else if (kotlin.math.abs(pageRemainderPx) >= firstPagePx.coerceAtLeast(1f)) {
+                    Action.Pages(up = pageRemainderPx > 0f, count = 1)
+                } else {
+                    Action.Pages(up = true, count = 0)
+                }
+            }
+        }
+        reset()
+        return action
+    }
+
+    /** Resolution failure or session switch: back to square one, buffered state dropped. */
     fun reset() {
         route = Route.IDLE
         bufferedPx = 0f
         pageRemainderPx = 0f
+        optimisticLocal = false
+        firstPageEmitted = false
     }
 
-    private fun emitPages(deltaPx: Float, pagePx: Float): Action {
+    private fun emitPages(deltaPx: Float, pagePx: Float, firstPagePx: Float = pagePx): Action {
         val effectivePagePx = pagePx.coerceAtLeast(1f)
+        val effectiveFirstPagePx = firstPagePx.coerceIn(1f, effectivePagePx)
         pageRemainderPx += deltaPx
         var pages = 0
-        while (pageRemainderPx >= effectivePagePx) {
-            pageRemainderPx -= effectivePagePx
-            pages++
-        }
-        while (pageRemainderPx <= -effectivePagePx) {
-            pageRemainderPx += effectivePagePx
-            pages--
+        while (true) {
+            val threshold = if (firstPageEmitted) effectivePagePx else effectiveFirstPagePx
+            when {
+                pageRemainderPx >= threshold -> {
+                    pageRemainderPx -= threshold
+                    pages++
+                    firstPageEmitted = true
+                }
+                pageRemainderPx <= -threshold -> {
+                    pageRemainderPx += threshold
+                    pages--
+                    firstPageEmitted = true
+                }
+                else -> break
+            }
         }
         // Cap only this event's emission; un-emitted pages stay in the remainder and are
         // carried into subsequent deltas instead of being dropped (a hard fling that should

@@ -1,11 +1,17 @@
 package com.jetsetslow.omniterm.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.util.Log
+import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.jetsetslow.omniterm.CrashGuard
+import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.SessionService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -21,6 +27,77 @@ object TerminalSessionManager {
 
     fun init(application: Application) {
         app = application
+    }
+
+    // ── OSC 52 host clipboard writes (process-scoped, never composition-scoped) ──
+    /**
+     * The one writer a host-initiated OSC 52 set lands through. It runs in this manager's
+     * process [scope] against the application context, so a background session's set
+     * still writes to the phone clipboard while the Shell screen (and its composition
+     * scope) is gone — the previous responder captured the composition-scoped copy
+     * helper, whose scope died with the screen and silently swallowed the write.
+     * Tests substitute a fake writer (internal seam) and restore this default.
+     */
+    @Volatile
+    internal var hostClipboardWriter: (String) -> Boolean = { text ->
+        writeHostClipboardWithApplication(text)
+    }
+
+    /**
+     * The emulator responder for OSC 52 sets under the user's clipboard-sync gate: null
+     * when the gate is off (sets are dropped whole by the emulator), else a responder
+     * that launches the process-scoped [hostClipboardWriter]. The lambda holds only this
+     * manager, so installing it on an emulator outlives any composition that installed it.
+     */
+    fun osc52Responder(enabled: Boolean): ((String) -> Unit)? =
+        if (!enabled) {
+            null
+        } else {
+            { text -> scope.launch { hostClipboardWriter(text) } }
+        }
+
+    /** Applies the clipboard-sync gate to every live session's emulator at once. */
+    fun applyClipboardSyncGate(enabled: Boolean) {
+        val responder = osc52Responder(enabled)
+        activeSessions.forEach { it.emulator.clipboardSetResponder = responder }
+    }
+
+    /**
+     * Writes [text] with the application-context ClipboardManager and toasts only after
+     * the write lands. Platform restriction, stated plainly: since Android 10 clipboard
+     * access is restricted to the foreground app (and the default IME), so a set arriving
+     * while OmniTerm is backgrounded may be refused by the clipboard service — or, on
+     * some builds, dropped without an exception. A refusal is logged here, never
+     * swallowed silently; the attempt itself never depends on a composition being alive.
+     * The application-context toast may likewise be suppressed without a foreground
+     * activity; that failure is logged separately and does not undo a landed write.
+     */
+    private fun writeHostClipboardWithApplication(text: String): Boolean {
+        val context = app ?: run {
+            Log.w("TerminalSessions", "OSC 52 clipboard write dropped: no application context")
+            return false
+        }
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (clipboard == null) {
+            Log.w("TerminalSessions", "OSC 52 clipboard write dropped: no ClipboardManager")
+            return false
+        }
+        try {
+            clipboard.setPrimaryClip(ClipData.newPlainText("OmniTerm", text))
+        } catch (e: Exception) {
+            Log.w(
+                "TerminalSessions",
+                "OSC 52 clipboard write failed (background clipboard restrictions may apply)",
+                e,
+            )
+            return false
+        }
+        try {
+            Toast.makeText(context, context.getString(R.string.copied_to_clipboard), Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Log.w("TerminalSessions", "OSC 52 clipboard toast unavailable; the write landed", e)
+        }
+        return true
     }
 
     /** The list of all active, background-capable SSH terminal sessions. */
@@ -93,6 +170,13 @@ object TerminalSessionManager {
         s.controlInitJob?.cancel()
         s.controlPaneRefreshJob?.cancel()
         s.historyHydrationJob?.cancel()
+        s.copyCaptureJob?.cancel()
+        s.copyCaptureJob = null
+        // An in-flight tmux-buffer / host-clipboard action must not exec (paste-buffer,
+        // load-buffer) against its snapshot creds after this session is gone.
+        s.remoteClipboardJob?.cancel()
+        s.remoteClipboardJob = null
+        s.resetMouseState()
         s.controlReplySignal.close()
         // close() is idempotent; doing it here guarantees the transport reader thread and the
         // SSH connection die with the session even if a caller forgot to close first. Run it off any
@@ -112,12 +196,63 @@ object TerminalSessionManager {
         else startKeepAliveService() // Update remaining notifications
     }
 
+    /**
+     * The terminate path a notification Disconnect must take, registered by the ViewModel while
+     * it lives: the manager's own [cleanupSession] only closes the local socket, which for a
+     * persistent (tmux) session leaves the remote session running and resumable — the opposite
+     * of what the button promises. The ViewModel's disconnect kills the remote tmux session and
+     * forgets the recovery entry. Null (no ViewModel, e.g. after process death) falls back to
+     * the local cleanup, the only thing left that can be done honestly.
+     */
+    @Volatile
+    var notificationDisconnectHandler: ((String) -> Unit)? = null
+
+    /** Same contract as [notificationDisconnectHandler], for Disconnect-all. */
+    @Volatile
+    var notificationDisconnectAllHandler: (() -> Unit)? = null
+
+    // ── Remote tmux kills that outlive a ViewModel (round-2 N3) ──
+    /**
+     * Disconnect's remote tmux kills, keyed by the session they would end, launched in this
+     * process [scope] with a credentials snapshot — never in a ViewModel scope, whose clearing
+     * used to cancel a kill mid-flight and lose it silently (the local copy was already gone,
+     * the remote session kept running, and the recovery entry stayed with no explanation).
+     * The registry lives here too, so a resume in a *recreated* ViewModel still joins the kill
+     * its predecessor started instead of racing it. A kill that cannot confirm the session gone
+     * records a [pendingKillNotice]; the next ViewModel consumes it into its connect-error path
+     * (see AppViewModel init), so an unconfirmed kill is never silent across recreation.
+     */
+    internal val inFlightTmuxKills = mutableMapOf<HostTmuxSession, kotlinx.coroutines.Job>()
+
+    internal data class PendingTmuxKillNotice(val serverId: Int, val message: String)
+
+    @Volatile
+    private var pendingKillNotice: PendingTmuxKillNotice? = null
+
+    internal fun recordPendingTmuxKillNotice(serverId: Int, message: String) {
+        pendingKillNotice = PendingTmuxKillNotice(serverId, message)
+    }
+
+    /** Takes (and clears) the pending unconfirmed-kill notice, if one was recorded. */
+    internal fun consumePendingTmuxKillNotice(): PendingTmuxKillNotice? =
+        synchronized(this) { pendingKillNotice.also { pendingKillNotice = null } }
+
     fun disconnectFromNotification(sessionId: String) {
         val session = activeSessions.find { it.id == sessionId } ?: return
-        cleanupSession(session)
+        val handler = notificationDisconnectHandler
+        if (handler != null) {
+            handler(sessionId)
+        } else {
+            cleanupSession(session)
+        }
     }
 
     fun disconnectAllFromNotification() {
+        val handler = notificationDisconnectAllHandler
+        if (handler != null) {
+            handler()
+            return
+        }
         clearAll()
         updateKeepaliveCount()
         stopKeepAliveService()
@@ -199,6 +334,11 @@ object TerminalSessionManager {
             it.controlInitJob?.cancel()
             it.controlPaneRefreshJob?.cancel()
             it.historyHydrationJob?.cancel()
+            it.copyCaptureJob?.cancel()
+            it.copyCaptureJob = null
+            it.remoteClipboardJob?.cancel()
+            it.remoteClipboardJob = null
+            it.resetMouseState()
             it.controlReplySignal.close()
             // Close off-thread: a synchronous JSch disconnect can block on network I/O and freeze
             // whatever thread (often Main) called clearAll().

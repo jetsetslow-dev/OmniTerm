@@ -9,12 +9,15 @@ import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.connection.Connection
 import com.hierynomus.smbj.session.Session
+import com.hierynomus.smbj.share.DiskEntry
 import com.hierynomus.smbj.share.DiskShare
 import com.jetsetslow.omniterm.data.SftpFile
+import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.EnumSet
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -54,10 +57,25 @@ class SmbFsClient(
     ).build()
 
     private val lock = Mutex()
-    private var client: SMBClient? = null
-    private var connection: Connection? = null
-    private var session: Session? = null
-    private var share: DiskShare? = null
+
+    // Volatile: close()/cancelActiveTransfers() run off the Mutex (on a cancel thread) while an
+    // operation holds it, and must see — and not race — the cached transport.
+    @Volatile private var client: SMBClient? = null
+    @Volatile private var connection: Connection? = null
+    @Volatile private var session: Session? = null
+    @Volatile private var share: DiskShare? = null
+
+    /** Streams/files of transfers in flight, so a cancel can close just those (see below). */
+    private val activeTransferStreams = ConcurrentHashMap.newKeySet<Closeable>()
+    private val activeTransferFiles = ConcurrentHashMap.newKeySet<DiskEntry>()
+
+    /**
+     * Transfer files whose graceful close failed (transport died mid-close, e.g. a network loss
+     * aborted the upload): the server handle is still open and every later delete of that path
+     * defers behind it. [delete] retries the close first — by discard time the network is
+     * usually back and the session may still accept the CLOSE.
+     */
+    private val failedCloseHandles = ConcurrentHashMap<String, DiskEntry>()
 
     private fun auth(): AuthenticationContext =
         if (anonymous || (username.isBlank() && password.isBlank())) AuthenticationContext.guest()
@@ -78,7 +96,12 @@ class SmbFsClient(
     private fun teardownLocked() {
         runCatching { share?.close() }
         runCatching { session?.close() }
-        runCatching { connection?.close() }
+        // Forced transport disconnect last: smbj's close(false) early-returns without touching
+        // the socket when the connection was already released/failed, which left the session
+        // (and any open upload handle on it) alive server-side indefinitely — Samba held the
+        // aborted upload's staging file open forever, immune to every later delete. close(true)
+        // always disconnects the transport, so the server sees the drop and cleans the session.
+        runCatching { connection?.close(true) }
         runCatching { client?.close() }
         share = null; session = null; connection = null; client = null
     }
@@ -86,7 +109,11 @@ class SmbFsClient(
     /**
      * [retryOnDeadTransport] must be false for streaming transfers: their caller-owned streams are
      * already partially written/consumed when the transport dies, so re-running [block] would
-     * silently duplicate downloaded bytes or upload only the leftover tail.
+     * silently duplicate downloaded bytes or upload only the leftover tail. It is likewise false
+     * for mkdir/rename/delete: an ambiguous failure (the server acted, then the transport died
+     * before the reply) must surface as-is instead of being retried into a misleading
+     * already-exists / not-found error. Only idempotent reads (list) retry once, on a dead
+     * transport only.
      */
     private suspend fun <T> withShare(retryOnDeadTransport: Boolean = true, block: (DiskShare) -> T): T = withContext(Dispatchers.IO) {
         lock.withLock {
@@ -98,11 +125,12 @@ class SmbFsClient(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    // Only a dead transport warrants rebuild+retry; SMB status errors (access
-                    // denied, not found) must surface as-is without burning the warm session.
-                    val transportDead = !s.isConnected || e is IOException
+                    // Only a dead transport warrants teardown (and, where allowed, rebuild+retry);
+                    // SMB status errors (access denied, not found) must surface as-is without
+                    // burning the warm session — tearing down here used to do exactly that.
+                    if (!isSmbTransportDead(e, s.isConnected)) throw e
                     teardownLocked()
-                    if (retryOnDeadTransport && transportDead && attempt++ < 1) continue
+                    if (retryOnDeadTransport && attempt++ < 1) continue
                     throw e
                 }
             }
@@ -127,14 +155,22 @@ class SmbFsClient(
                     size = if (isDir) 0L else info.endOfFile,
                     modDate = formatFsDate(modMillis),
                     modTimeSeconds = modMillis / 1000,
+                    // Any reparse point (symlink, junction, mount point) is treated as a link:
+                    // tree walks never descend into it and deletes remove the reparse point
+                    // itself, never the target's contents.
+                    isSymbolicLink = info.fileAttributes and FileAttributes.FILE_ATTRIBUTE_REPARSE_POINT.value != 0L,
                 )
             }
     }
 
-    override suspend fun mkdir(path: String) { withShare { it.mkdir(smbPath(path)) } }
+    // No retry: a mkdir whose reply was lost to a dead transport may already have happened
+    // server-side; retrying would report a misleading already-exists error. Surface it instead.
+    override suspend fun mkdir(path: String) { withShare(retryOnDeadTransport = false) { it.mkdir(smbPath(path)) } }
 
     override suspend fun rename(oldPath: String, newPath: String, isDirectory: Boolean) {
-        withShare { s ->
+        // No retry: a rename that landed server-side before the transport died would fail a
+        // second attempt with a misleading not-found. Surface the ambiguous failure instead.
+        withShare(retryOnDeadTransport = false) { s ->
             val old = smbPath(oldPath)
             val access = EnumSet.of(AccessMask.DELETE, AccessMask.GENERIC_READ)
             val entry = if (isDirectory) {
@@ -146,35 +182,157 @@ class SmbFsClient(
         }
     }
 
+    /**
+     * Delete a file or a reparse point itself. Opening with FILE_OPEN_REPARSE_POINT makes the
+     * handle refer to the link, not its target, so marking it delete-on-close removes the link
+     * and can never delete through it; for an ordinary file the option changes nothing.
+     */
+    private fun deleteFileOrLink(s: DiskShare, smbPath: String) {
+        s.open(
+            smbPath, EnumSet.of(AccessMask.DELETE), null,
+            SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN,
+            EnumSet.of(com.hierynomus.mssmb2.SMB2CreateOptions.FILE_OPEN_REPARSE_POINT),
+        ).use { it.deleteOnClose() }
+    }
+
     override suspend fun delete(path: String, isDirectory: Boolean) {
-        withShare { s -> if (isDirectory) s.rmdir(smbPath(path), false) else s.rm(smbPath(path)) }
+        // No retry: if the delete landed before the transport died, a retry would surface a
+        // misleading not-found. Surface the ambiguous failure instead.
+        withShare(retryOnDeadTransport = false) { s ->
+            if (!isDirectory) {
+                // A transfer handle whose graceful close failed earlier (dead transport at
+                // abort time) still blocks this unlink server-side: retry its CLOSE first —
+                // by discard time the network is usually back and the session may accept it.
+                failedCloseHandles.remove(smbPath(path))?.let { leaked ->
+                    val retryClose = runCatching { leaked.close() }
+                    if (retryClose.isFailure) failedCloseHandles[smbPath(path)] = leaked
+                }
+                deleteFileOrLink(s, smbPath(path))
+                return@withShare
+            }
+            // Recursive folder delete: SMB's rmdir refuses a non-empty directory, so walk the
+            // tree depth-first (files and links first, then the folders themselves). A reparse
+            // point child is deleted as a link only — its target's contents stay untouched.
+            fun deleteTree(smbPath: String, depth: Int) {
+                if (depth > 40) throw IOException("Folder nesting too deep (>$40) — aborting delete of \"$path\".")
+                for (info in s.list(smbPath)) {
+                    if (info.fileName == "." || info.fileName == "..") continue
+                    val child = if (smbPath.isEmpty()) info.fileName else "$smbPath\\${info.fileName}"
+                    val attrs = info.fileAttributes
+                    when {
+                        attrs and FileAttributes.FILE_ATTRIBUTE_REPARSE_POINT.value != 0L -> deleteFileOrLink(s, child)
+                        attrs and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L -> deleteTree(child, depth + 1)
+                        else -> s.rm(child)
+                    }
+                }
+                s.rmdir(smbPath, false)
+            }
+            deleteTree(smbPath(path), 0)
+        }
+    }
+
+    /** The followed stat's size: getFileInformation opens through reparse points by default. */
+    override suspend fun followedSize(path: String): Long? = withShare { s ->
+        runCatching { s.getFileInformation(smbPath(path)).standardInformation.endOfFile }.getOrNull()
+    }
+
+    /** Whether the followed stat carries the directory attribute; null on any failure. */
+    override suspend fun followedIsDirectory(path: String): Boolean? = withShare { s ->
+        runCatching {
+            s.getFileInformation(smbPath(path)).basicInformation.fileAttributes and
+                FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L
+        }.getOrNull()
+    }
+
+    /** Graceful transfer-file close; a failure (dead transport) retains the handle for [delete] to retry. */
+    private fun closeTransferFile(file: DiskEntry, smbPath: String) {
+        try {
+            file.close()
+        } catch (e: Exception) {
+            failedCloseHandles[smbPath] = file
+        }
     }
 
     override suspend fun downloadTo(path: String, output: OutputStream, onProgress: ((Long, Long) -> Unit)?): Long =
         withShare(retryOnDeadTransport = false) { s ->
             val p = smbPath(path)
             val total = runCatching { s.getFileInformation(p).standardInformation.endOfFile }.getOrDefault(0L)
-            s.openFile(
+            val file = s.openFile(
                 p, EnumSet.of(AccessMask.GENERIC_READ), null,
                 SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null,
-            ).use { file ->
-                file.inputStream.use { input -> copyWithProgress(input, output, total, onProgress) }
+            )
+            activeTransferFiles += file
+            try {
+                file.inputStream.use { input ->
+                    activeTransferStreams += input
+                    try {
+                        copyWithProgress(input, output, total, onProgress)
+                    } finally {
+                        activeTransferStreams -= input
+                    }
+                }
+            } finally {
+                activeTransferFiles -= file
+                closeTransferFile(file, p)
             }
         }
 
     override suspend fun uploadStream(path: String, input: InputStream, totalBytes: Long, onProgress: ((Long, Long) -> Unit)?) {
         withShare(retryOnDeadTransport = false) { s ->
-            s.openFile(
-                smbPath(path), EnumSet.of(AccessMask.GENERIC_WRITE), null,
+            val p = smbPath(path)
+            val file = s.openFile(
+                p, EnumSet.of(AccessMask.GENERIC_WRITE), null,
                 SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OVERWRITE_IF, null,
-            ).use { file ->
-                file.outputStream.use { out -> copyWithProgress(input, out, totalBytes, onProgress) }
+            )
+            activeTransferFiles += file
+            try {
+                file.outputStream.use { out ->
+                    activeTransferStreams += out
+                    try {
+                        copyWithProgress(input, out, totalBytes, onProgress)
+                    } finally {
+                        activeTransferStreams -= out
+                    }
+                }
+            } finally {
+                activeTransferFiles -= file
+                closeTransferFile(file, p)
             }
         }
     }
 
+    /**
+     * Unblock a transfer without tearing the client down under its IO thread (the old default:
+     * [close] raced the [Mutex]-holding copy, and its blocking SMB closes could stall for the
+     * request timeout). Closing the active stream makes the blocked read/write fail or end at
+     * once; the owning upload/download then closes its file gracefully in `.use`. The warm
+     * connection/tree-connect stay usable for the next operation, which rebuilds only if the
+     * transport itself died. Runs on whatever thread the caller dispatches it to (the ViewModel
+     * launches it on IO); the sets are concurrent and the streams' own close is idempotent, so
+     * racing the copy thread is safe here.
+     */
+    override fun cancelActiveTransfers() {
+        // Streams only (files are closed gracefully by the owning upload/download — see the
+        // doc above; a no-wait file close issued into a dead network is lost forever).
+        activeTransferStreams.toList().forEach { stream -> runCatching { stream.close() } }
+    }
+
     override fun close() {
-        // Best-effort teardown without suspending; safe because close is called after the last op.
+        // Genuine shutdown (not a transfer cancel — see cancelActiveTransfers): unblock any
+        // in-flight copy first, then tear the transport down. Best-effort, without suspending.
+        activeTransferStreams.toList().forEach { stream -> runCatching { stream.close() } }
         teardownLocked()
     }
 }
+
+/**
+ * Whether [error] means the transport itself died (so the warm session must be rebuilt), as
+ * opposed to an SMB status answer (access denied, not found) that leaves it healthy. Status
+ * errors arrive as [com.hierynomus.smbj.common.SMBRuntimeException]s with no IO cause;
+ * transport failures surface as [IOException]s — bare, or wrapped as the cause of the smbj
+ * runtime exception a dead socket produces (so the chain is unwrapped: after a network loss
+ * the share can still report "connected" while every request fails on the dead transport, and
+ * treating that as a status answer kept spinning on the zombie session instead of redialling).
+ */
+internal fun isSmbTransportDead(error: Throwable, shareConnected: Boolean): Boolean =
+    !shareConnected || generateSequence(error) { it.cause }.any { it is IOException }

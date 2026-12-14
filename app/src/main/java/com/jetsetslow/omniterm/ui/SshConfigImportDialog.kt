@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -128,7 +129,7 @@ private fun SshConfigHostRow(host: SshConfigHost, checked: Boolean, alreadySaved
             .testTag("sshConfigImport.host.${host.alias}"),
         verticalAlignment = Alignment.Top,
     ) {
-        Checkbox(checked = checked, onCheckedChange = null)
+        Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text(host.alias, fontWeight = FontWeight.Bold)

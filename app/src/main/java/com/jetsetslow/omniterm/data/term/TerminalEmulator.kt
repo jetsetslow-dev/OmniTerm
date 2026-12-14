@@ -1,5 +1,7 @@
 package com.jetsetslow.omniterm.data.term
 
+import com.jetsetslow.omniterm.data.shares.decodeBase64Strict
+
 /**
  * A compact VT100 / xterm-subset terminal emulator.
  *
@@ -91,6 +93,20 @@ class TerminalEmulator(
     private var cursorVisible = true
     var applicationCursorKeys = false; private set
     var bracketedPasteMode = false; private set
+    /** DECSET ?1000: normal mouse tracking (press/release reporting). */
+    var mouseNormalTracking = false; private set
+    /** DECSET ?1002: button-event tracking (press/release + drag motion while pressed). */
+    var mouseButtonEventTracking = false; private set
+    /** DECSET ?1003: any-event tracking (all motion reporting). */
+    var mouseAnyEventTracking = false; private set
+    /** DECSET ?1006: SGR mouse encoding (ESC[<b;x;yM); without it reporting falls back to X10. */
+    var mouseSgrEncoding = false; private set
+    /** DECSET ?1007: alternate scroll (wheel events become cursor up/down keys). */
+    var alternateScrollMode = false; private set
+
+    /** True when any mouse-reporting mode (?1000/?1002/?1003) is on: wheel gestures belong to the app. */
+    val mouseReportingActive: Boolean
+        get() = mouseNormalTracking || mouseButtonEventTracking || mouseAnyEventTracking
 
     // modes
     /** DECAWM: text reaching the right edge continues on the next row. */
@@ -129,12 +145,32 @@ class TerminalEmulator(
     private val csiParams = StringBuilder()
     private val intermediates = StringBuilder()
     private var oscEscSeen = false
+    private val oscPayload = StringBuilder()
+    private var oscMalformed = false
     private var discardEscSeen = false
 
     private val utf8Decoder = Utf8StreamDecoder()
 
     // Answers to the remote's terminal queries, waiting for [takeReplies].
     private val replies = StringBuilder()
+
+    /**
+     * Answers OSC 10 (foreground) / OSC 11 (background) colour queries (`OSC 11 ; ?`): called
+     * with true for the background, false for the foreground, and returns packed ARGB. Null (the
+     * default) leaves such queries unanswered, as before; the UI layer sets this from the
+     * active terminal palette. Set/reset OSC colour operations are never answered this way.
+     */
+    @Volatile var colorQueryResponder: ((background: Boolean) -> Int)? = null
+
+    /**
+     * Receives OSC 52 clipboard *set* operations (`OSC 52 ; <selection> ; <base64>`) decoded
+     * to text. Set operations only: an OSC 52 query (`...;?`) is never answered through this
+     * (or at all — the remote must not read the phone clipboard back) and an empty set is
+     * ignored rather than clearing the phone clipboard. Null (the default) drops sets
+     * silently. The UI layer performs the actual clipboard write and toasts only after it
+     * lands; this emulator only hands over the text.
+     */
+    @Volatile var clipboardSetResponder: ((String) -> Unit)? = null
 
     // ─────────────────────────────────────────────────────────────────────────
     // Public API
@@ -151,6 +187,8 @@ class TerminalEmulator(
         curRow = 0; curCol = 0; wrapPending = false
         resetPen()
         cursorVisible = true; applicationCursorKeys = false; bracketedPasteMode = false
+        mouseNormalTracking = false; mouseButtonEventTracking = false; mouseAnyEventTracking = false
+        mouseSgrEncoding = false; alternateScrollMode = false
         autoWrap = true; insertMode = false; originMode = false
         charsets.fill(Charset.ASCII); shiftedSet = 0
         lastGraphic = -1
@@ -160,6 +198,7 @@ class TerminalEmulator(
         state = State.GROUND
         csiParams.setLength(0)
         intermediates.setLength(0)
+        oscPayload.setLength(0); oscEscSeen = false; oscMalformed = false
         utf8Decoder.reset()
         replies.setLength(0)
     }
@@ -430,6 +469,17 @@ class TerminalEmulator(
     /** Number of captured scrollback rows (the rows above the live screen in a full snapshot). */
     fun scrollbackRowCount(): Int = scrollback.size
 
+    /**
+     * Whether absolute row [index] is flagged soft-wrapped (its text continues on the next row),
+     * without building the row's spans. Callers hold the emulator lock, like [snapshotRange]:
+     * the find delta scan uses it to back its window up to a logical line's first row (N9).
+     */
+    fun rowSoftWrap(index: Int): Boolean {
+        if (index < 0 || index >= rowCount()) return false
+        val row = if (index < scrollback.size) scrollback[index] else screen[index - scrollback.size]
+        return softWrapped.containsKey(row)
+    }
+
     fun setScrollbackLimit(limit: Int) {
         scrollbackLimit = limit.coerceAtLeast(0)
         trimScrollbackToLimit()
@@ -557,7 +607,7 @@ class TerminalEmulator(
     private fun escDispatch(c: Char) {
         when (c) {
             '[' -> { csiParams.setLength(0); intermediates.setLength(0); state = State.CSI }
-            ']' -> { oscEscSeen = false; state = State.OSC }
+            ']' -> { oscEscSeen = false; oscPayload.setLength(0); oscMalformed = false; state = State.OSC }
             'P', '_', '^', 'X' -> { discardEscSeen = false; state = State.DISCARD_STRING }
             'M' -> reverseIndex()
             'D' -> lineFeed()
@@ -595,12 +645,134 @@ class TerminalEmulator(
     }
 
     private fun osc(c: Char) {
-        // OSC string terminated by BEL or ST (ESC \). We ignore the payload (titles, etc.).
+        // OSC string terminated by BEL or ST (ESC \). The payload is buffered only so a colour
+        // query or an OSC 52 clipboard set can be recognised (see [dispatchOsc]); titles and
+        // every other OSC payload are consumed and ignored, exactly as before. CAN/SUB cancel
+        // with no dispatch.
         when {
-            c.code == 0x07 -> state = State.GROUND          // BEL
-            oscEscSeen && c == '\\' -> state = State.GROUND // ST
-            c.code == 0x18 || c.code == 0x1A -> state = State.GROUND
-            else -> oscEscSeen = (c.code == 0x1B)           // ESC seen → maybe ST next
+            c.code == 0x07 -> { dispatchOsc(); state = State.GROUND }          // BEL
+            oscEscSeen && c == '\\' -> { dispatchOsc(); state = State.GROUND } // ST
+            c.code == 0x18 || c.code == 0x1A -> {
+                oscPayload.setLength(0); oscMalformed = false; state = State.GROUND
+            }
+            else -> {
+                if (oscEscSeen) {
+                    // ESC not followed by '\' is not ST: the byte is still consumed as OSC
+                    // text (as before), but the payload can no longer be a clean query/set.
+                    oscMalformed = true
+                } else if (c.code in 0x20..0x7E) {
+                    if (c == ' ' && osc52InProgress()) {
+                        // Whitespace inside an OSC 52 base64 blob (a sender wrapping its
+                        // lines) is tolerated by dropping it, so the encoded cap below
+                        // counts only base64 chars.
+                    } else if (oscPayload.length >= oscPayloadLimit()) {
+                        oscMalformed = true // past the cap: consumed-and-discarded from here
+                    } else {
+                        oscPayload.append(c)
+                    }
+                } else if (c.code == 0x09 || c.code == 0x0A || c.code == 0x0D) {
+                    // TAB/LF/CR: base64 line wrapping, tolerated (dropped) only once the
+                    // payload is recognisably OSC 52; anywhere else it is stray C0 as before.
+                    if (!osc52InProgress()) oscMalformed = true
+                } else if (c.code != 0x1B) {
+                    oscMalformed = true // stray C0/DEL inside the string: consumed, not a query
+                }
+                oscEscSeen = (c.code == 0x1B) // ESC seen → maybe ST next
+            }
+        }
+    }
+
+    /**
+     * True while the buffered OSC payload is still, or already, an OSC 52 prefix: empty is
+     * false (a leading blank stays malformed as before), then "5", "52" and finally anything
+     * starting "52;". O(1) — it runs for every buffered char.
+     */
+    private fun osc52InProgress(): Boolean {
+        if (oscPayload.isEmpty() || oscPayload[0] != '5') return false
+        if (oscPayload.length == 1) return true
+        if (oscPayload[1] != '2') return false
+        return oscPayload.length == 2 || oscPayload[2] == ';'
+    }
+
+    /**
+     * How many chars this OSC may buffer before it is malformed. Only a recognisable OSC 52
+     * payload may pass [MAX_CONTROL_SEQUENCE_CHARS] (up to [MAX_OSC52_PAYLOAD_CHARS]); every
+     * other OSC — colour queries included — still malforms at the small cap, unchanged.
+     */
+    private fun oscPayloadLimit(): Int =
+        if (osc52InProgress()) MAX_OSC52_PAYLOAD_CHARS else MAX_CONTROL_SEQUENCE_CHARS
+
+    /** Terminator reached: hand the buffered payload to the colour and clipboard dispatchers. */
+    private fun dispatchOsc() {
+        val payload = oscPayload.toString()
+        val malformed = oscMalformed
+        oscPayload.setLength(0); oscMalformed = false; oscEscSeen = false
+        if (malformed) return
+        dispatchOscColourQuery(payload)
+        dispatchOscClipboardSet(payload)
+    }
+
+    /**
+     * OSC 10/11 colour queries (`11;?`, `11?`): ask [colorQueryResponder] and reply
+     * `ESC ] 11 ; rgb:RR/GG/BB BEL` (10 for the foreground) through the same bounded
+     * [reply] queue as the DA/CPR answers. A null responder, a set operation, any other OSC
+     * code and any malformed payload stay unanswered.
+     */
+    private fun dispatchOscColourQuery(payload: String) {
+        val background = when (payload) {
+            "10?", "10;?" -> false
+            "11?", "11;?" -> true
+            else -> return
+        }
+        val responder = colorQueryResponder ?: return
+        val argb = responder(background)
+        fun hex(channel: Int) = channel.toString(16).padStart(2, '0')
+        val code = if (background) 11 else 10
+        reply(
+            "\u001B]$code;rgb:${hex((argb shr 16) and 0xFF)}/${hex((argb shr 8) and 0xFF)}/${hex(argb and 0xFF)}\u0007"
+        )
+    }
+
+    /**
+     * OSC 52 clipboard *set* (`52;<selection>;<base64>`, also the two-part `52;<base64>`):
+     * decode the base64 to UTF-8 text and hand it to [clipboardSetResponder]. A query
+     * (`...;?`) is ignored completely — never answered, so the remote cannot read the phone
+     * clipboard — and an empty set is ignored rather than clearing it. Accepted selections
+     * are empty, `c`, `p`, `s`, `q` and `0`..`7` (single char); anything else, invalid
+     * base64, and payloads past the encoded/decoded caps are ignored whole, never truncated
+     * into a partial invoke. Transport-agnostic: any session feeding this emulator (tmux or
+     * a plain shell) gets exactly this behaviour.
+     */
+    private fun dispatchOscClipboardSet(payload: String) {
+        if (!payload.startsWith("52;")) return
+        val rest = payload.substring(3)
+        val separator = rest.indexOf(';')
+        val selection = if (separator < 0) "" else rest.substring(0, separator)
+        val data = if (separator < 0) rest else rest.substring(separator + 1)
+        val selectionOk = selection.isEmpty() ||
+            (selection.length == 1 && (selection[0] in "cpsq" || selection[0] in '0'..'7'))
+        if (!selectionOk) return
+        if (data.isEmpty() || data == "?") return // query: never reply; empty: never clear
+        val responder = clipboardSetResponder ?: return
+        // Whitespace was dropped while buffering; strip defensively so the encoded cap below
+        // counts base64 chars only, exactly as specified.
+        val cleaned = data.filterNot { it == ' ' || it == '\t' || it == '\n' || it == '\r' }
+        if (cleaned.length > MAX_OSC52_ENCODED_CHARS) return
+        // Tolerate unpadded producers by restoring canonical padding for the strict decoder
+        // (a leftover length of 1 mod 4 stays invalid there and is ignored).
+        val remainder = cleaned.length % 4
+        val normalized = if (remainder == 0) cleaned else cleaned + "=".repeat(4 - remainder)
+        val decoded = decodeBase64Strict(normalized) ?: return
+        if (decoded.size > MAX_OSC52_DECODED_BYTES) return
+        // UTF-8 with replacement on malformed sequences: acceptable for clipboard text, and
+        // the size caps above already bound the allocation.
+        val text = String(decoded, Charsets.UTF_8)
+        try {
+            responder(text)
+        } catch (e: Exception) {
+            // Swallowed on purpose: the responder (a UI clipboard write) must never break
+            // the parse loop that shares this feed — a throw here would kill the session's
+            // output reader. The UI layer reports its own write failures to the user.
         }
     }
 
@@ -674,6 +846,11 @@ class TerminalEmulator(
                 'l' -> setDecModes(params, false)
                 'J' -> eraseInDisplay(p(0)) // DECSED: nothing here is protected, so as ED
                 'K' -> eraseInLine(p(0))    // DECSEL: as EL
+                // Kitty keyboard query (`CSI ? flags u`): answer with our current flags. None are
+                // ever pushed, so the flags are 0 — the answer still matters, because clients
+                // (Claude Code, Codex) wait on it before deciding how to send keys, and an
+                // unanswered query reads as a terminal that never replies.
+                'u' -> reply("\u001B[?0u")
             }
             return
         }
@@ -755,6 +932,13 @@ class TerminalEmulator(
                 6 -> { originMode = enable; moveCursorAddressed(0, 0) }
                 7 -> autoWrap = enable
                 2004 -> bracketedPasteMode = enable
+                // Mouse reporting modes are tracked (not acted on here): the UI layer reads them
+                // to decide whether wheel/drag gestures forward mouse sequences to the app.
+                1000 -> mouseNormalTracking = enable
+                1002 -> mouseButtonEventTracking = enable
+                1003 -> mouseAnyEventTracking = enable
+                1006 -> mouseSgrEncoding = enable
+                1007 -> alternateScrollMode = enable
                 // 47/1047 switch buffers only — they must NOT restore the cursor (that is 1048's
                 // job, and 1049's as a combined op). xterm also requires clearing the alternate
                 // buffer before 1047 switches back, so its content can't leak into a later entry.
@@ -851,6 +1035,9 @@ class TerminalEmulator(
         cursorVisible = true
         autoWrap = true; insertMode = false; originMode = false
         applicationCursorKeys = false
+        bracketedPasteMode = false
+        mouseNormalTracking = false; mouseButtonEventTracking = false; mouseAnyEventTracking = false
+        mouseSgrEncoding = false; alternateScrollMode = false
         scrollTop = 0; scrollBottom = rows - 1
         resetPen()
         charsets.fill(Charset.ASCII); shiftedSet = 0
@@ -1431,6 +1618,25 @@ class TerminalEmulator(
             (ASCII_FIRST + index).toChar().toString()
         }
         private const val MAX_CONTROL_SEQUENCE_CHARS = 1024
+
+        /**
+         * OSC 52 caps for a remote-initiated clipboard set: 256,000 decoded bytes is ample
+         * for a host-side copy (a filename, a snippet, a password-manager entry) while
+         * bounding what an untrusted pane can push at the phone clipboard — past the cap
+         * the set is ignored whole, never truncated-invoked. This is deliberately below
+         * the UI layer's 900,000-byte cap for a *user's own* copy
+         * (`TERMINAL_FULL_CAPTURE_MAX_BYTES` in ui/TerminalBufferText.kt, kept for Binder
+         * headroom, unchanged): the stricter number governs only what the remote asks for,
+         * and is restated here because this data-layer emulator must not import ui. The
+         * encoded cap is that many bytes in base64: ceil(256_000 / 3) * 4 = 341,336. The
+         * payload buffer may hold the encoded cap plus the longest accepted prefix
+         * ("52;" + one selection char + ";"); dispatch enforces the exact encoded cap on
+         * the data alone, and past the payload cap the sequence is malformed and
+         * consume-and-discarded, so memory stays bounded either way.
+         */
+        private const val MAX_OSC52_DECODED_BYTES = 256_000
+        private const val MAX_OSC52_ENCODED_CHARS = 341_336
+        private const val MAX_OSC52_PAYLOAD_CHARS = MAX_OSC52_ENCODED_CHARS + 5
         private const val MAX_INTERMEDIATES = 4
         private const val MAX_PARAMETER = 65_535
 
@@ -1445,8 +1651,12 @@ class TerminalEmulator(
         /** Tab stops kept for the columns that remain; new columns get the default every 8. */
         private fun resizedTabStops(old: BooleanArray, columns: Int) =
             BooleanArray(columns) { if (it < old.size) old[it] else it > 0 && it % 8 == 0 }
-        const val DEFAULT_FG: Int = 0xFFC8D4E8.toInt() // Nexus.textPrimary
-        const val DEFAULT_BG: Int = 0xFF000000.toInt() // Nexus.bg0 (AMOLED black)
+        // Sentinels for "no colour set" (SGR 39/49, reset): alpha 0x00, RGB of the old opaque
+        // defaults (Nexus.textPrimary / AMOLED black). No SGR path can emit alpha 0x00 — the
+        // palette and truecolour are always 0xFF — so explicit ANSI black (PALETTE_256[0],
+        // 0xFF000000) and a truecolour fg of 0xFFC8D4E8 stay distinct from the defaults.
+        const val DEFAULT_FG: Int = 0x00C8D4E8
+        const val DEFAULT_BG: Int = 0x00000000
 
         /** Standard xterm 256-colour palette (16 base + 6×6×6 cube + 24 greys). */
         val PALETTE_256: IntArray = buildPalette()
@@ -1528,4 +1738,95 @@ data class TerminalSnapshot(
     companion object {
         val EMPTY = TerminalSnapshot(emptyList(), 0, 0, true, 80, 0, 0)
     }
+}
+
+/**
+ * Encodes wheel gestures as the byte sequences a remote app (or tmux) expects, from the mouse
+ * modes tracked by [TerminalEmulator]. Pure protocol encoding only — the caller decides when a
+ * gesture forwards here instead of scrolling locally, computes the 1-based cell coordinates of
+ * the gesture, and caps [ticks] per call.
+ */
+object MouseWheelSequences {
+
+    /**
+     * Mouse-reporting wheel presses: button 64 = wheel up, 65 = wheel down, one press per tick.
+     * SGR encoding (?1006): `ESC[<b;col;rowM` (press only; wheel has no release). X10 fallback:
+     * `ESC[M` followed by button/col/row bytes offset by 32, so coordinates clamp to 223.
+     */
+    fun encode(wheelUp: Boolean, ticks: Int, col: Int, row: Int, sgrEncoding: Boolean): ByteArray {
+        val count = ticks.coerceAtLeast(0)
+        if (count == 0) return ByteArray(0)
+        val button = if (wheelUp) 64 else 65
+        val out = ArrayList<Byte>(count * 8)
+        if (sgrEncoding) {
+            val seq = "\u001B[<$button;${col.coerceAtLeast(1)};${row.coerceAtLeast(1)}M"
+                .toByteArray(Charsets.US_ASCII)
+            repeat(count) { seq.forEach { out.add(it) } }
+        } else {
+            val cx = col.coerceIn(1, 223) + 32
+            val cy = row.coerceIn(1, 223) + 32
+            val cb = button + 32
+            repeat(count) {
+                out.add(0x1B); out.add('['.code.toByte()); out.add('M'.code.toByte())
+                out.add(cb.toByte()); out.add(cx.toByte()); out.add(cy.toByte())
+            }
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * Alternate scroll (?1007): each wheel tick is one cursor key — Up for wheel-up, Down for
+     * wheel-down — in application-cursor form (SS3) when DECCKM (?1) is on, CSI form otherwise.
+     */
+    fun encodeAlternateScroll(wheelUp: Boolean, ticks: Int, applicationCursorKeys: Boolean): ByteArray {
+        val count = ticks.coerceAtLeast(0)
+        if (count == 0) return ByteArray(0)
+        val letter = if (wheelUp) 'A' else 'B'
+        val seq = (if (applicationCursorKeys) "\u001BO$letter" else "\u001B[$letter")
+            .toByteArray(Charsets.US_ASCII)
+        val out = ArrayList<Byte>(count * seq.size)
+        repeat(count) { seq.forEach { out.add(it) } }
+        return out.toByteArray()
+    }
+}
+
+/**
+ * Encodes mouse button press/release and drag-motion events as a remote app expects them, from
+ * the tracking modes [TerminalEmulator] tracks (?1000/?1002/?1003) and the ?1006 encoding flag.
+ * Pure protocol encoding only — the caller decides which gestures become mouse events.
+ *
+ * Button codes: left = 0. SGR (?1006): press `ESC[<0;col;rowM`, release the same with a final
+ * `m`, motion `ESC[<32;col;rowM` (the 32 motion bit over the held button). X10 fallback:
+ * `ESC[M` + button/col/row bytes offset by 32; release is button 3, motion is 32.
+ */
+object MouseButtonSequences {
+
+    /** [button] is the SGR/X10 button code (0 = left). [motion] sets the motion bit (32). */
+    fun encode(button: Int, pressed: Boolean, motion: Boolean, col: Int, row: Int, sgrEncoding: Boolean): ByteArray {
+        val x = col.coerceAtLeast(1)
+        val y = row.coerceAtLeast(1)
+        return if (sgrEncoding) {
+            val code = when {
+                motion -> button + 32
+                pressed -> button
+                else -> button // release: same code, final 'm' below
+            }
+            "\u001B[<$code;$x;${y}${if (!pressed && !motion) "m" else "M"}".toByteArray(Charsets.US_ASCII)
+        } else {
+            val cb = when {
+                motion -> button + 32
+                pressed -> button
+                else -> 3 // X10 release is button 3 regardless of which button went up
+            }
+            byteArrayOf(
+                0x1B, '['.code.toByte(), 'M'.code.toByte(),
+                (cb + 32).toByte(), (x.coerceAtMost(223) + 32).toByte(), (y.coerceAtMost(223) + 32).toByte(),
+            )
+        }
+    }
+
+    /** A tap as a press immediately followed by its release (a click). */
+    fun encodeClick(button: Int, col: Int, row: Int, sgrEncoding: Boolean): ByteArray =
+        encode(button, pressed = true, motion = false, col, row, sgrEncoding) +
+            encode(button, pressed = false, motion = false, col, row, sgrEncoding)
 }

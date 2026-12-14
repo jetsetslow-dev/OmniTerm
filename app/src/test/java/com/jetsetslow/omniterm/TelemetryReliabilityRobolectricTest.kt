@@ -44,6 +44,14 @@ class TelemetryReliabilityRobolectricTest {
     @Test
     fun failedMetricsInvalidateThePreviousGreenScore() = checkTelemetry(initialReply = validMetrics) { model, repo, id, ssh ->
         assertTrue(checkNotNull(repo.getServerById(id)).healthScore >= 0)
+        // Telemetry writes coalesce (flush at 32 samples or one interval old): drive
+        // refreshes until the first samples actually persist, as production would.
+        withTimeout(10_000) {
+            while (repo.getMetricsForServer(id).isEmpty()) {
+                withContext(Dispatchers.Main) { model.refreshServer(id) }
+                delay(20)
+            }
+        }
         ssh.reply = "SSH Error: command timed out"
         withContext(Dispatchers.Main) { model.refreshServer(id) }
         withTimeout(5_000) { ssh.failedMetrics.await() }
@@ -58,6 +66,7 @@ class TelemetryReliabilityRobolectricTest {
 
     private fun checkTelemetry(
         initialReply: String,
+        telemetryIntervalSeconds: Int? = null,
         check: suspend (AppViewModel, AppRepository, Int, MetricsTransport) -> Unit,
     ) = runBlocking {
         // Production database and probes use IO; keep these integration checks in bounded real time.
@@ -71,12 +80,19 @@ class TelemetryReliabilityRobolectricTest {
             val id = repository.insertServer(ServerEntity(
                 name = "Telemetry reliability fixture", host = "telemetry-fixture.invalid", username = "fixture",
                 // The fake SSH route is authoritative; this test must not open a real TCP socket.
-                proxyType = "http", proxyHost = "fixture-proxy.invalid",
+                // A complete proxy (host and port), so credential building accepts the fixture.
+                proxyType = "http", proxyHost = "fixture-proxy.invalid", proxyPort = 8080,
             )).toInt()
+            if (telemetryIntervalSeconds != null) {
+                repository.insertSetting("telemetry_interval", telemetryIntervalSeconds.toString())
+            }
             val transport = MetricsTransport(initialReply)
             val model = withContext(main) { AppViewModel(application, transport) }
             store.put("test", model)
             waitWhileOnMain(main, 10_000) { !model.probedServerIds.containsKey(id) }
+            if (telemetryIntervalSeconds != null) {
+                waitWhileOnMain(main, 10_000) { model.telemetryIntervalMs != telemetryIntervalSeconds * 1_000L }
+            }
             check(model, repository, id, transport)
         } finally {
             try {
@@ -88,10 +104,133 @@ class TelemetryReliabilityRobolectricTest {
         }
     }
 
+    @Test
+    fun stoppedActivityPausesProbingAndStartResumesIt() = checkTelemetry(
+        initialReply = validMetrics,
+        telemetryIntervalSeconds = 5,
+    ) { model, _, id, ssh ->
+        // A second automatic probe proves the loop is cycling at the short interval.
+        withTimeout(20_000) { while (ssh.metricsExecs.get() < 2) delay(10) }
+
+        // Backgrounded: no automatic probe runs across a whole interval.
+        model.setTelemetryProbingStopped(true)
+        delay(500)
+        val stoppedAt = ssh.metricsExecs.get()
+        delay(6_000)
+        assertTrue(
+            "Stopped must launch no probes; metrics execs went $stoppedAt -> ${ssh.metricsExecs.get()}",
+            ssh.metricsExecs.get() == stoppedAt,
+        )
+
+        // Manual refresh is user work, not the automatic loop: it still probes while stopped.
+        withContext(Dispatchers.Main) { model.refreshServer(id) }
+        withTimeout(10_000) { while (ssh.metricsExecs.get() <= stoppedAt) delay(10) }
+
+        // Started again: the stopped loop wakes on the flip instead of waiting out its
+        // interval, so a probe lands at once. (How many execs a cycle makes depends on how
+        // many fixture servers earlier tests left in the shared database, so cadence counts
+        // are not asserted; the single polling job is what keeps this to one loop.)
+        val resumedFrom = ssh.metricsExecs.get()
+        val flipAt = System.nanoTime()
+        model.setTelemetryProbingStopped(false)
+        withTimeout(10_000) { while (ssh.metricsExecs.get() <= resumedFrom) delay(10) }
+        val resumeMs = (System.nanoTime() - flipAt) / 1_000_000
+        assertTrue("Resume must probe promptly after the flip; took ${resumeMs}ms", resumeMs < 3_000)
+    }
+
+    @Test
+    fun turningAutoRefreshOffAtRuntimeStopsSamplesUntilTheUserRefreshes() = checkTelemetry(
+        initialReply = validMetrics,
+        telemetryIntervalSeconds = 5,
+    ) { model, repo, id, ssh ->
+        // This host has been sampled by the poll loop (the harness waited for its first probe).
+        val host = "telemetry-fixture.invalid"
+        withTimeout(20_000) { while (ssh.metricsExecsFor(host) < 1) delay(20) }
+
+        withContext(Dispatchers.Main) { model.setAutoRefresh(id, false) }
+        withTimeout(10_000) { while (repo.getServerById(id)?.autoRefresh != false) delay(20) }
+        val turnedOffAt = System.currentTimeMillis()
+        // Let any probe already in flight land where it may, then pin the counters: from here
+        // the automatic loop must not reach this host again, across several cycles. A sample
+        // taken before the turn-off may still flush from the coalescing buffer after it, but
+        // its timestamp is its sampling time, so nothing newer than the turn-off may appear.
+        delay(1_000)
+        val execsAtOff = ssh.metricsExecsFor(host)
+        delay(11_000)
+        assertTrue(
+            "an auto-refresh-off host is not probed by itself; metrics execs went $execsAtOff -> ${ssh.metricsExecsFor(host)}",
+            ssh.metricsExecsFor(host) == execsAtOff,
+        )
+        assertTrue(
+            "and stores no sample taken after the turn-off (latest is ${repo.latestMetric(id)?.timestamp}, turned off at $turnedOffAt)",
+            (repo.latestMetric(id)?.timestamp ?: 0L) <= turnedOffAt,
+        )
+
+        // The user's own refresh still reaches it and records a sample (alerts stay gated there).
+        withContext(Dispatchers.Main) { model.refreshServer(id) }
+        withTimeout(10_000) { while (ssh.metricsExecsFor(host) <= execsAtOff) delay(20) }
+    }
+
+    @Test
+    fun aProbeInFlightWhenAutoRefreshTurnsOffStoresNoSample() = checkTelemetry(
+        initialReply = validMetrics,
+        telemetryIntervalSeconds = 5,
+    ) { model, repo, id, ssh ->
+        // Hold this host's next OS probe on a latch (a blocking exec, as JSch's is): the toggle
+        // cannot interrupt the thread, so the probe completes after the host was turned off.
+        val host = "telemetry-fixture.invalid"
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val entered = java.util.concurrent.CountDownLatch(1)
+        ssh.osProbeGate = gate
+        ssh.osProbeEntered = entered
+        try {
+            // The poll loop's next cycle reaches the gate (the first probe already completed
+            // before the gate was set).
+            withTimeout(20_000) { while (entered.count > 0) delay(20) }
+            withContext(Dispatchers.Main) { model.setAutoRefresh(id, false) }
+            withTimeout(10_000) { while (repo.getServerById(id)?.autoRefresh != false) delay(20) }
+            val turnedOffAt = System.currentTimeMillis()
+            val execsAtOff = ssh.metricsExecsFor(host)
+            gate.countDown()
+            delay(3_000)
+            assertTrue(
+                "the in-flight automatic probe sent no metrics command after the turn-off",
+                ssh.metricsExecsFor(host) == execsAtOff,
+            )
+            assertTrue(
+                "and stored no sample taken after the turn-off (latest is ${repo.latestMetric(id)?.timestamp})",
+                (repo.latestMetric(id)?.timestamp ?: 0L) <= turnedOffAt,
+            )
+        } finally {
+            gate.countDown()
+            ssh.osProbeGate = null
+            ssh.osProbeEntered = null
+        }
+    }
+
     private class MetricsTransport(@Volatile var reply: String) : SshTransport {
         val failedMetrics = CompletableDeferred<Unit>()
+        /** Metrics execs only (the OS probe is not a telemetry sample): one per completed probe route. */
+        val metricsExecs = java.util.concurrent.atomic.AtomicInteger(0)
+        private val metricsExecsByHost = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+        /** When set, this host's OS probe blocks on it (signalling [osProbeEntered] first). */
+        @Volatile var osProbeGate: java.util.concurrent.CountDownLatch? = null
+        @Volatile var osProbeEntered: java.util.concurrent.CountDownLatch? = null
+
+        fun metricsExecsFor(host: String): Int = metricsExecsByHost[host]?.get() ?: 0
+
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
-            if (command == RemoteCommands.OS_PROBE) return "Linux"
+            if (command == RemoteCommands.OS_PROBE) {
+                // Awaited on this thread, not cooperatively: cancellation of the calling job
+                // cannot stop the wait, exactly as a blocking socket read behaves.
+                if (creds.host == "telemetry-fixture.invalid") {
+                    osProbeEntered?.countDown()
+                    osProbeGate?.await(30, java.util.concurrent.TimeUnit.SECONDS)
+                }
+                return "Linux"
+            }
+            metricsExecs.incrementAndGet()
+            metricsExecsByHost.computeIfAbsent(creds.host) { java.util.concurrent.atomic.AtomicInteger(0) }.incrementAndGet()
             val result = reply
             if (result.startsWith("SSH Error")) failedMetrics.complete(Unit)
             return result

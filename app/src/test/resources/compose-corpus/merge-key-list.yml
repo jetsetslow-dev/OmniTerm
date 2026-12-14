@@ -1,0 +1,20 @@
+# A merge key may pull in several anchors at once (`<<: [*a, *b]`). Both are real references: the
+# service inherits its image from one of them, so neither may be reported as missing.
+name: merged
+
+x-base: &base
+  image: busybox:1.36
+  restart: unless-stopped
+
+x-extra: &extra
+  command: echo extra
+
+services:
+  app:
+    <<: [*base, *extra]
+    ports:
+      - "8080:80"
+
+  only-base:
+    <<: *base
+    image: myorg/only:1.0

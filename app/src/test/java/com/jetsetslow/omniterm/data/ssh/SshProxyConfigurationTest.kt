@@ -5,6 +5,7 @@ import com.jcraft.jsch.JSch
 import com.jcraft.jsch.ProxyHTTP
 import com.jcraft.jsch.ProxySOCKS5
 import com.jcraft.jsch.Session
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class SshProxyConfigurationTest {
@@ -33,10 +34,25 @@ class SshProxyConfigurationTest {
     }
 
     @Test
-    fun invalidOrDirectProxySettingsNeverInstallAProxy() {
+    fun directProxySettingsNeverInstallAProxy() {
         assertThat(proxyOf(sessionWithProxy(credentials("none")))).isNull()
-        assertThat(proxyOf(sessionWithProxy(credentials("http").copy(proxyHost = "")))).isNull()
-        assertThat(proxyOf(sessionWithProxy(credentials("socks5").copy(proxyPort = 0)))).isNull()
+        // An ssh jump host carries no http/socks proxy here: the jump session owns that hop.
+        assertThat(proxyOf(sessionWithProxy(credentials("ssh")))).isNull()
+    }
+
+    @Test
+    fun incompleteHttpOrSocksProxyFailsLoudlyInsteadOfDiallingDirectly() {
+        val blankHost = assertThrows(IllegalStateException::class.java) {
+            sessionWithProxy(credentials("http").copy(proxyHost = ""))
+        }
+        assertThat(blankHost.message).contains("Proxy is incomplete")
+        val zeroPort = assertThrows(IllegalStateException::class.java) {
+            sessionWithProxy(credentials("socks5").copy(proxyPort = 0))
+        }
+        assertThat(zeroPort.message).contains("Proxy is incomplete")
+        assertThrows(IllegalStateException::class.java) {
+            sessionWithProxy(credentials("http").copy(proxyPort = 70000))
+        }
     }
 
     private fun credentials(type: String) = SshCredentials(

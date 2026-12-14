@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.jetsetslow.omniterm.R
+import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.AutomationUseEntity
 import com.jetsetslow.omniterm.data.UseOutcome
@@ -35,11 +36,21 @@ private fun BroadcastReceiver.checkThenRun(
                 return@launch
             }
             // A known token always gets its answer from the job, even "automation is off", so
-            // Tasker hears why on its completion intent like any other result.
-            val req = request(grant.id, grant.tokenHash)
-            started = AutomationJobs.schedule(app, req)
+            // Tasker hears why on its completion intent like any other result. With no completion
+            // intent to hear it on, an off switch is answered here instead: scheduling anyway
+            // would make the synchronous result say the run started (RESULT_OK) when the job
+            // then refuses it, so [scheduleAutomationRequest] does not schedule in that case.
+            // The scope snapshot is taken here, at enqueue, from the grant as it stands now:
+            // the job runs it intersected with the grant at execution, so a widening after
+            // this request is queued cannot widen the queued run.
+            val req = request(grant.id, grant.tokenHash).copy(
+                snapshotScriptId = grant.scriptId,
+                snapshotServerIds = Automation.parseServerIds(grant.serverIds).joinToString(","),
+            )
+            val (scheduled, refusal) = scheduleAutomationRequest(app, repository, req)
+            started = scheduled
             if (started != true) {
-                val reason = app.getString(R.string.automation_not_started)
+                val reason = refusal ?: app.getString(R.string.automation_not_started)
                 AutomationReplies.replyIntent(req, Automation.RunResult(emptyList(), reason))
                     ?.let { runCatching { app.sendBroadcast(it) } }
                 // The token's history shows it was used, and why nothing ran.
@@ -55,6 +66,23 @@ private fun BroadcastReceiver.checkThenRun(
             pending.finish()
         }
     }
+}
+
+/**
+ * Schedules [request]'s run, or does not: automation off and no completion intent is answered
+ * synchronously (false to the off message), never scheduled, so a Tasker fire without one gets
+ * RESULT_FAILED at once instead of RESULT_OK for a job that then refuses. With a completion
+ * intent the job still runs and refuses there, so Tasker hears why as a failed completion.
+ * A refusal by Android itself is (false, null) and the caller names it "not started".
+ */
+internal suspend fun scheduleAutomationRequest(
+    context: Context,
+    repository: AppRepository,
+    request: AutomationRequest,
+): Pair<Boolean, String?> {
+    val refusal = AutomationGate(context, repository).refusal()
+    if (refusal != null && request.completionIntent == null) return false to refusal
+    return AutomationJobs.schedule(context, request) to null
 }
 
 private fun Intent.stringExtra(name: String): String? = runCatching { getStringExtra(name) }.getOrNull()

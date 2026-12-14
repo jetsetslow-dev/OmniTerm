@@ -55,6 +55,14 @@ interface ServerDao {
     suspend fun deleteById(serverId: Int)
 }
 
+/** One local-clock hour of averaged history (tier-2 aggregation, computed in SQL). */
+data class HourlyMetricRow(
+    val bucketStart: Long,
+    val avgCpu: Float,
+    val avgRam: Float,
+    val avgTemp: Float?,
+)
+
 @Dao
 interface MetricHistoryDao {
     @Query("SELECT serverId, MAX(timestamp) AS lastAt FROM metric_history GROUP BY serverId")
@@ -71,6 +79,31 @@ interface MetricHistoryDao {
 
     @Query("SELECT * FROM metric_history WHERE serverId = :serverId AND timestamp >= :since ORDER BY timestamp ASC")
     suspend fun getMetricsSince(serverId: Int, since: Long): List<MetricHistoryEntity>
+
+    /**
+     * Tier-2 hourly aggregation in SQL: one row per local-clock hour since [since], with the
+     * hour's average CPU/RAM/temperature. The bucket is the local hour floor computed with
+     * each row's own UTC offset (`off`), matching `localHourStart` in MonitorHistory.kt even
+     * on DST transition days (a start-of-day-plus-hour formula drifts by an hour after the
+     * jump). Temperature averages ignore null readings (SQL AVG), exactly like the
+     * in-Kotlin path. A device parity test covers both DST transitions.
+     */
+    @Query(
+        """
+        SELECT ((ts + off) - ((ts + off) % 3600) - off) * 1000 AS bucketStart,
+        AVG(cpuUsage) AS avgCpu, AVG(ramUsage) AS avgRam, AVG(cpuTemperatureC) AS avgTemp
+        FROM (
+            SELECT timestamp / 1000 AS ts, cpuUsage, ramUsage, cpuTemperatureC,
+            CAST(strftime('%s', datetime(timestamp / 1000, 'unixepoch', 'localtime')) AS INTEGER)
+            - timestamp / 1000 AS off
+            FROM metric_history
+            WHERE serverId = :serverId AND timestamp >= :since
+        )
+        GROUP BY bucketStart
+        ORDER BY bucketStart ASC
+        """
+    )
+    suspend fun hourlySince(serverId: Int, since: Long): List<HourlyMetricRow>
 
     @Query("SELECT * FROM metric_history WHERE serverId = :serverId ORDER BY timestamp DESC LIMIT 1")
     suspend fun getLatestMetricForServer(serverId: Int): MetricHistoryEntity?
@@ -552,6 +585,10 @@ interface PersistentSessionDao {
     @Query("UPDATE persistent_sessions SET serverName = :serverName WHERE serverId = :serverId")
     suspend fun renameServer(serverId: Int, serverName: String)
 
+    /** Re-keys one saved session after its tmux session was renamed on the host. */
+    @Query("UPDATE persistent_sessions SET tmuxName = :newName WHERE serverId = :serverId AND tmuxName = :oldName")
+    suspend fun rename(serverId: Int, oldName: String, newName: String)
+
     @Query("DELETE FROM persistent_sessions WHERE serverId NOT IN (:keepServerIds)")
     suspend fun deleteExceptServers(keepServerIds: List<Int>)
 }
@@ -646,6 +683,14 @@ interface AutomationGrantDao {
 
     @Query("UPDATE automation_grants SET notify = :notify WHERE id = :id")
     suspend fun setNotify(id: Int, notify: String)
+
+    /** A token's editable scope: its name and the hosts it may run on. The token and its script stay. */
+    @Query("UPDATE automation_grants SET serverIds = :serverIds, label = :label WHERE id = :id")
+    suspend fun updateScope(id: Int, serverIds: String, label: String)
+
+    /** Points grant [id] at script [scriptId]; used only to re-point a token whose preset script was re-seeded under a new row id. */
+    @Query("UPDATE automation_grants SET scriptId = :scriptId WHERE id = :id")
+    suspend fun setScriptId(id: Int, scriptId: Int)
 }
 
 @Dao
@@ -661,6 +706,22 @@ interface AutomationUseDao {
 
     @Insert
     suspend fun insert(use: AutomationUseEntity): Long
+
+    /**
+     * Finishes the RUNNING use [id] (recorded when its run started): the final outcome lands
+     * on that same row, only while it still says running, so a stale finish cannot overwrite
+     * a newer use. Returns rows updated.
+     */
+    @Query("UPDATE automation_uses SET outcome = :outcome, detail = :detail, runKey = :runKey WHERE id = :id AND outcome = 'running'")
+    suspend fun finishRunningUse(id: Long, outcome: String, detail: String, runKey: String?): Int
+
+    /**
+     * Ends RUNNING uses started before [before] (their process died mid-run, so their finish
+     * never landed): conditional on the row still saying running, like [finishRunningUse].
+     * Returns rows updated.
+     */
+    @Query("UPDATE automation_uses SET outcome = :outcome, detail = :detail WHERE outcome = 'running' AND at < :before")
+    suspend fun finishStaleRunningUses(before: Long, outcome: String, detail: String): Int
 
     /** Keeps [grantId]'s newest [keep] uses. */
     @Query(
@@ -757,6 +818,30 @@ interface FleetScheduleDao {
 
     @Query("UPDATE fleet_schedules SET lastRunAt = :at, lastOutcome = :outcome, lastDetail = :detail, lastRunKey = :runKey WHERE id = :id")
     suspend fun recordRun(id: Int, at: Long, outcome: String, detail: String, runKey: String?)
+
+    /**
+     * [recordRun] only while the schedule still shows the RUNNING marker of the run identified
+     * by [expectedRunKey] (both null counts: a marker written before run keys were recorded):
+     * a stale-marker reconcile reading its snapshot then cannot overwrite the outcome the
+     * finish already recorded between the snapshot and this write. Returns rows updated.
+     */
+    @Query(
+        "UPDATE fleet_schedules SET lastRunAt = :at, lastOutcome = :outcome, lastDetail = :detail, lastRunKey = :runKey " +
+            "WHERE id = :id AND lastOutcome = 'running' AND ((:expectedRunKey IS NULL AND lastRunKey IS NULL) OR lastRunKey = :expectedRunKey)",
+    )
+    suspend fun recordRunIfRunning(id: Int, at: Long, outcome: String, detail: String, runKey: String?, expectedRunKey: String?): Int
+
+    /**
+     * [recordRun] only while the schedule does NOT show a live RUNNING marker: a concurrent
+     * attempt that lost the claim records its refusal this way, so it can never overwrite the
+     * running run's marker (its own finish lands conditionally over that marker). Returns rows updated.
+     */
+    @Query(
+        "UPDATE fleet_schedules SET lastRunAt = :at, lastOutcome = :outcome, lastDetail = :detail, lastRunKey = :runKey " +
+            "WHERE id = :id AND (lastOutcome IS NULL OR lastOutcome != 'running')",
+    )
+    suspend fun recordRunIfNotRunning(id: Int, at: Long, outcome: String, detail: String, runKey: String?): Int
+
 
     @Query("UPDATE fleet_schedules SET enabled = :enabled WHERE id = :id")
     suspend fun setEnabled(id: Int, enabled: Boolean)

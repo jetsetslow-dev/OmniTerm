@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import com.jetsetslow.omniterm.ui.ComposeServiceDraft
 import com.jetsetslow.omniterm.ui.ComposeStackDraft
+import com.jetsetslow.omniterm.ui.composeRawEditsDiffer
 import com.jetsetslow.omniterm.ui.parseDockerComposeYaml
 import com.jetsetslow.omniterm.ui.reconcileTopLevelVolumes
 import com.jetsetslow.omniterm.ui.renderComposeYaml
@@ -45,6 +46,26 @@ class ComposeCorpusRegressionTest {
         Fixture("v2-legacy.yml", listOf("web", "app", "db")),
         Fixture("podman-rootless.yml", listOf("frontend", "accel", "cache"), runtime = "podman"),
         Fixture("interpolation.yml", listOf("app", "journal")),
+        Fixture("include-extends.yml", listOf("web", "local", "shared")),
+        Fixture("secrets-configs.yml", listOf("app", "worker")),
+        Fixture("build-long-syntax.yml", listOf("api", "worker")),
+        Fixture("profiles.yml", listOf("app", "debug-tools", "metrics", "sidecar")),
+        Fixture("merge-key-list.yml", listOf("app", "only-base")),
+        Fixture(
+            "crlf-and-flow.yml",
+            listOf("normal"),
+            expectedIssues = listOf(
+                "flowy uses flow-style YAML, which the visual editor cannot show. Edit it in Raw YAML.",
+            ),
+        ),
+        Fixture(
+            "multi-doc.yml",
+            listOf("web", "worker"),
+            expectedIssues = listOf(
+                "This file has more than one YAML document. The visual editor cannot edit " +
+                    "across documents — use Raw YAML.",
+            ),
+        ),
         Fixture(
             "v1-legacy.yml",
             emptyList(),
@@ -97,6 +118,41 @@ class ComposeCorpusRegressionTest {
             val baseline = parse(f)
             assertEquals(f.file, load(f.file), renderComposeYaml(baseline.copy(), baseline))
         }
+    }
+
+    /**
+     * The Raw↔Visual toggle asks before discarding raw edits ([composeRawEditsDiffer] is that
+     * exact comparison in the builder). Opening a fixture in Raw and switching straight back to
+     * Visual without touching a character must not prompt: the rendered model is a fixed point
+     * of the file text.
+     */
+    @Test
+    fun raw_to_visual_toggle_without_edits_never_prompts() {
+        for (f in fixtures) {
+            val draft = parse(f)
+            assertFalse(
+                "${f.file}: a no-edit Raw→Visual switch would prompt about discarded edits",
+                composeRawEditsDiffer(load(f.file), draft, draft),
+            )
+        }
+    }
+
+    @Test
+    fun profiles_are_read_from_flow_and_block_forms() {
+        val draft = parse(fixtures.first { it.file == "profiles.yml" })
+        val byName = draft.services.associate { it.serviceName to it.profiles }
+        assertEquals(emptyList<String>(), byName["app"])
+        assertEquals(listOf("debug", "tools"), byName["debug-tools"])
+        assertEquals(listOf("observability"), byName["metrics"])
+        assertEquals(listOf("debug"), byName["sidecar"])
+    }
+
+    @Test
+    fun a_merge_key_list_records_every_alias_it_pulls_in() {
+        val draft = parse(fixtures.first { it.file == "merge-key-list.yml" })
+        val byName = draft.services.associate { it.serviceName to it.aliasRefs }
+        assertEquals(listOf("base", "extra"), byName["app"])
+        assertEquals(listOf("base"), byName["only-base"])
     }
 
     // ── commenting out ────────────────────────────────────────────────────────────────────────
@@ -334,7 +390,9 @@ class ComposeCorpusRegressionTest {
                 snapshots(baseline),
                 snapshots(reparsed).filterKeys { it != "brand-new" },
             )
-            assertEquals(f.file, emptyList<String>(), validateComposeDraft(edited))
+            // Adding a valid service cannot fix a file-level issue the fixture is CORRECT to carry
+            // (flow style, a second document): those stay, everything else must be clean.
+            assertEquals(f.file, f.expectedIssues, validateComposeDraft(edited))
         }
     }
 

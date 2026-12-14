@@ -1,6 +1,6 @@
 package com.jetsetslow.omniterm
 
-import com.jetsetslow.omniterm.ui.commandDangerHits
+import com.jetsetslow.omniterm.data.commandDangerHits
 import com.jetsetslow.omniterm.ui.fleetCommandDangerWarning
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull

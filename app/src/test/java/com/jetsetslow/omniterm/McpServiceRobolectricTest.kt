@@ -1,0 +1,173 @@
+package com.jetsetslow.omniterm
+
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.mcp.McpSettings
+import com.jetsetslow.omniterm.mcp.McpService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+
+/**
+ * The MCP service's binds are serialised and a failed bind leaves no live server behind: with
+ * the port held by someone else the state says busy and no server instance is registered live;
+ * a settings change during the retry backoff (a new token, then the freed port) converges on
+ * exactly one live server bound to the current port, however the collector and the retry loop
+ * interleave.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class McpServiceRobolectricTest {
+    @get:Rule val keyStore = TestAndroidKeyStore()
+
+    @Test
+    fun aBusyPortThenASettingsChangeDuringBackoffLeavesExactlyOneLiveServer() = runBlocking {
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        val repository = AppRepository(db)
+
+        val holder = ServerSocket(0)
+        val busyPort = holder.localPort
+        val freePort = ServerSocket(0).use { it.localPort }
+        repository.insertSetting(McpSettings.ENABLED, "true")
+        repository.insertSetting(McpSettings.TOKEN_HASH, "a".repeat(64))
+        repository.insertSetting(McpSettings.PORT, busyPort.toString())
+        repository.insertSetting(McpSettings.HOSTS, "")
+
+        val controller = Robolectric.buildService(McpService::class.java)
+        val service = controller.create().get()
+        try {
+            service.onStartCommand(null, 0, 1)
+            withTimeout(15_000) {
+                while (McpService.state.value.problem == null) delay(50)
+            }
+            var state = McpService.state.value
+            assertThat(state.running).isFalse()
+            assertThat(state.port).isNull()
+            assertWithMessage("a failed bind's instance is closed and deregistered, not left live")
+                .that(service.liveServerCount).isEqualTo(0)
+
+            // A settings change during the backoff (collector and retry loop both bind):
+            // first a token-only change (still busy), then the port freed.
+            repository.insertSetting(McpSettings.TOKEN_HASH, "b".repeat(64))
+            delay(1_500)
+            assertThat(service.liveServerCount).isEqualTo(0)
+            assertThat(McpService.state.value.running).isFalse()
+
+            holder.close()
+            repository.insertSetting(McpSettings.PORT, freePort.toString())
+            withTimeout(15_000) {
+                while (!McpService.state.value.running) delay(50)
+            }
+            state = McpService.state.value
+            assertWithMessage("state is consistent with the one live server").that(state.port).isEqualTo(freePort)
+            assertThat(state.problem).isNull()
+            assertThat(service.liveServerCount).isEqualTo(1)
+
+            // And it stays exactly one when the retry loop also fires during the backoff window.
+            delay(2_500)
+            assertThat(service.liveServerCount).isEqualTo(1)
+            assertThat(McpService.state.value.port).isEqualTo(freePort)
+        } finally {
+            runCatching { holder.close() }
+            controller.destroy()
+            withTimeout(5_000) {
+                // onDestroy resets the shared state.
+                while (McpService.state.value.running) delay(50)
+            }
+        }
+        Unit
+    }
+
+    /**
+     * The bind-retry loop rechecks listenFailed after its backoff wait: a settings change
+     * that binds successfully during the backoff must not be listened (and its healthy
+     * server closed) a second time when the backoff elapses. A socket held open to the
+     * healthy server across the backoff window proves continuity — a rebind would close
+     * it — and still answers after the window. Destroy then leaves nothing running.
+     */
+    @Test
+    fun aRetryFiringAfterASuccessfulSettingsChangeDoesNotRebindTheHealthyServer() = runBlocking {
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        val repository = AppRepository(db)
+        val token = "omt_retry-token-for-the-test"
+        val tokenHash = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+        val holder = ServerSocket(0)
+        val busyPort = holder.localPort
+        val freePort = ServerSocket(0).use { it.localPort }
+        repository.insertSetting(McpSettings.ENABLED, "true")
+        repository.insertSetting(McpSettings.TOKEN_HASH, tokenHash)
+        repository.insertSetting(McpSettings.PORT, busyPort.toString())
+        repository.insertSetting(McpSettings.HOSTS, "")
+
+        val controller = Robolectric.buildService(McpService::class.java)
+        val service = controller.create().get()
+        var held: Socket? = null
+        try {
+            service.onStartCommand(null, 0, 1)
+            withTimeout(15_000) {
+                while (McpService.state.value.problem == null) delay(50)
+            }
+            assertThat(McpService.state.value.running).isFalse()
+            assertThat(service.liveServerCount).isEqualTo(0)
+
+            // While the retry loop backs off (1s, then 2s, …), a port change binds the free
+            // port through the settings collector instead.
+            repository.insertSetting(McpSettings.PORT, freePort.toString())
+            withTimeout(15_000) {
+                while (!McpService.state.value.running) delay(50)
+            }
+            assertThat(McpService.state.value.port).isEqualTo(freePort)
+            assertThat(service.liveServerCount).isEqualTo(1)
+
+            // Held open across the remaining backoff windows: if the retry loop listened
+            // again anyway, closing the healthy server would kill this connection.
+            val heldSocket = Socket("127.0.0.1", freePort).apply { soTimeout = 10_000 }
+            held = heldSocket
+            delay(4_000)
+            assertThat(service.liveServerCount).isEqualTo(1)
+            assertThat(McpService.state.value.port).isEqualTo(freePort)
+
+            val body = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""
+            val head = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:$freePort\r\nAuthorization: Bearer $token\r\n" +
+                "Content-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n"
+            heldSocket.getOutputStream().write((head + body).toByteArray(Charsets.ISO_8859_1))
+            heldSocket.getOutputStream().flush()
+            val text = heldSocket.getInputStream().readBytes().toString(Charsets.ISO_8859_1)
+            assertWithMessage("the held connection still answers on the same server: $text")
+                .that(text.lineSequence().first()).contains("200")
+        } finally {
+            runCatching { held?.close() }
+            runCatching { holder.close() }
+            controller.destroy()
+            withTimeout(5_000) {
+                while (McpService.state.value.running) delay(50)
+            }
+            // Nothing resurrects the running state after destroy.
+            delay(1_500)
+            assertThat(McpService.state.value.running).isFalse()
+            assertThat(service.liveServerCount).isEqualTo(0)
+        }
+        Unit
+    }
+}

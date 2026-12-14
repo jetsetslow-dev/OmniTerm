@@ -48,6 +48,7 @@ import org.junit.Test
  * - A new token's notification is gone once every host succeeded; chosen "Always" on its card, the
  *   result stays, and tapping it opens the run in Fleet's history.
  * - The token's card lists each use, succeeded, opening its run.
+ * - The token's scope is edited in place (renamed, hosts re-picked); the same token keeps working.
  * - Revoke on the screen stops the token: the next request gets no answer.
  */
 class E2eAutomationTest {
@@ -61,7 +62,8 @@ class E2eAutomationTest {
         val repository = AppRepository(AppDatabase.getDatabase(context))
         val probe = AutomationProbe(context)
         fun scripts(): List<QuickScriptEntity> = runBlocking { repository.getAllScripts() }
-        fun grants(): List<AutomationGrantEntity> = runBlocking { repository.automationGrantsFlow.first() }.filter { it.label == LABEL }
+        fun grants(): List<AutomationGrantEntity> = runBlocking { repository.automationGrantsFlow.first() }
+            .filter { it.label == LABEL || it.label == EDITED_LABEL }
         val vm = ViewModelProvider(composeRule.activity)[AppViewModel::class.java]
         composeRule.waitUntil(15_000) { vm.servers.value.any { it.name == HOST } }
         val host = vm.servers.value.single { it.name == HOST }
@@ -106,6 +108,24 @@ class E2eAutomationTest {
             composeRule.onNodeWithTag("automation.token.done").performClick()
             composeRule.onNodeWithTag("automation.token").assertDoesNotExist()
             composeRule.onNodeWithTag("automation.grant.${grant.id}").assertExists()
+
+            // Edit the token's scope in place: rename it and re-pick its host. Unpicking the
+            // only host disables Save; picking it again re-enables. The token keeps working.
+            composeRule.onNodeWithTag("automation.grant.${grant.id}.edit").performClick()
+            composeRule.onNodeWithTag("automation.edit.label").performTextReplacement(EDITED_LABEL)
+            composeRule.onNodeWithContentDescription("Choose hosts").performClick()
+            composeRule.onNodeWithText(HOST).performClick()
+            composeRule.onNodeWithText("Done").performClick()
+            composeRule.onNodeWithTag("automation.edit.save").assertIsNotEnabled()
+            composeRule.onNodeWithContentDescription("Choose hosts").performClick()
+            composeRule.onNodeWithText(HOST).performClick()
+            composeRule.onNodeWithText("Done").performClick()
+            composeRule.onNodeWithTag("automation.edit.save").assertIsEnabled().performClick()
+            composeRule.waitUntil(5_000) { runBlocking { repository.automationGrantById(grant.id) }?.label == EDITED_LABEL }
+            val edited = runBlocking { repository.automationGrantById(grant.id) }!!
+            assertEquals("the token itself did not change", Automation.hash(token), edited.tokenHash)
+            assertEquals(listOf(host.id), Automation.parseServerIds(edited.serverIds))
+
             fun uses(): List<AutomationUseEntity> = runBlocking { repository.automationUsesFlow(grant.id).first() }
             fun details() = composeRule.showsNode(hasTestTag("fleet.history.details"))
             assertEquals("a new token shows progress and failures", RunNotify.FAILURES, grant.notify)
@@ -147,7 +167,7 @@ class E2eAutomationTest {
             val plainRun = requireNotNull(uses().first().runKey)
             val notice = RunNotifications.idFor(plainRun)
             composeRule.waitUntil(5_000) { TestNotifications.posted(notice) != null }
-            assertEquals("$LABEL ran $SCRIPT", TestNotifications.title(notice))
+            assertEquals("$EDITED_LABEL ran $SCRIPT", TestNotifications.title(notice))
             assertEquals("Succeeded on its host.", TestNotifications.text(notice))
             TestNotifications.posted(notice)!!.contentIntent.send()
             composeRule.waitUntil(10_000) { vm.currentScreen == Screen.Fleet && details() }
@@ -224,5 +244,6 @@ class E2eAutomationTest {
         const val HOST = "E2E Foreground Demo"
         const val SCRIPT = "E2E automation"
         const val LABEL = "E2E Tasker"
+        const val EDITED_LABEL = "E2E Tasker edited"
     }
 }

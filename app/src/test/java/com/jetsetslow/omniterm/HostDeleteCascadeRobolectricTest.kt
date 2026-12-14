@@ -4,9 +4,12 @@ import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AlertRuleEntity
+import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.TerraformConfigEntity
 import com.jetsetslow.omniterm.data.HostDependentCounts
+import com.jetsetslow.omniterm.data.decodeBookmarkPaths
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
 import com.jetsetslow.omniterm.data.PortForwardEntity
 import com.jetsetslow.omniterm.data.ServerEntity
@@ -46,6 +49,8 @@ class HostDeleteCascadeRobolectricTest {
 
     @Test
     fun aStarOnAHostWithNothingSavedSavesOnlyThatFolder() = withHosts { model, repository, kept, other ->
+        // Seeded in the legacy "|||"-joined format on purpose: older installs wrote that, and
+        // the decode path must still load it (assertions below go through that decode).
         repository.insertSetting("sftp_bookmarks_$kept", "/srv/kept")
         onMain {
             model.selectedServerId = kept
@@ -62,8 +67,11 @@ class HostDeleteCascadeRobolectricTest {
 
         onMain { model.addSftpBookmark("/srv/other") }
         awaitTrue { repository.getSetting("sftp_bookmarks_$other") != null }
-        assertEquals("/srv/other", repository.getSetting("sftp_bookmarks_$other"))
-        assertEquals("/srv/kept", repository.getSetting("sftp_bookmarks_$kept"))
+        // Asserted through the production decode, not the raw stored string: the on-disk format
+        // (formerly "|||"-joined, now a JSON string array) is an implementation detail — what
+        // must hold is that each host's stored bookmarks decode to exactly its own folders.
+        assertEquals(listOf("/srv/other"), decodeBookmarkPaths(repository.getSetting("sftp_bookmarks_$other")))
+        assertEquals(listOf("/srv/kept"), decodeBookmarkPaths(repository.getSetting("sftp_bookmarks_$kept")))
         awaitTrue { onMain { model.sftpBookmarks.toList() } == listOf("/srv/other") }
     }
 
@@ -118,8 +126,54 @@ class HostDeleteCascadeRobolectricTest {
         }
         awaitTrue { onMain { model.sftpBookmarks.toList() } == listOf("/srv/kept") }
         onMain { model.addSftpBookmark("/srv/new") }
-        awaitTrue { repository.getSetting("sftp_bookmarks_$kept") == "/srv/kept|||/srv/new" }
+        // Through the production decode: the legacy-seeded "/srv/kept" plus the new star decode
+        // to exactly the two folders, whatever wire format the write used.
+        awaitTrue {
+            decodeBookmarkPaths(repository.getSetting("sftp_bookmarks_$kept")) == listOf("/srv/kept", "/srv/new")
+        }
     }
+
+    @Test
+    fun deletingAHostListsItsPlaybooksAndTerraformAndRemovesTheirState() = withHosts { model, repository, _, doomed ->
+        repository.insertAnsiblePlaybook(
+            AnsiblePlaybookEntity(name = "web", controlHostId = doomed, targetGroup = "", rawYaml = "- hosts: all", createdAt = 1, updatedAt = 1),
+        )
+        val tfId = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = doomed, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+
+        val counts = model.hostDeletionCounts(setOf(doomed))
+        assertEquals(1, counts.ansiblePlaybooks)
+        assertEquals(1, counts.terraformConfigs)
+        val confirm = ConfirmController().apply { resources = ApplicationProvider.getApplicationContext<Application>().resources }
+        val message = hostDeleteMessage(confirm, "Lead.", counts)
+        assertTrue(message, "• 1 Ansible playbook" in message)
+        assertTrue(message, "• 1 Terraform config" in message)
+
+        // The control host answers: its Terraform state dir is removed before the rows go.
+        hosts.pwdReply = "/home/fixture"
+        onMain { model.deleteServer(checkNotNull(model.servers.value.first { it.id == doomed })) }
+        awaitTrue { repository.getServerById(doomed) == null }
+        assertTrue(hosts.commands.toString(), hosts.commands.any { it.contains("rm -rf") && it.contains("config-$tfId") })
+        assertTrue(repository.getAllAnsiblePlaybooks().isEmpty())
+        assertTrue(repository.getAllTerraformConfigs().isEmpty())
+    }
+
+    @Test
+    fun aHostWithUnreachableTerraformStateIsStillDeletedAndSaysSo() = withHosts { model, repository, _, doomed ->
+        repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = doomed, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+        )
+        // pwd answers blank: the remote cleanup cannot run. The host (and its config row) still
+        // go — the failure is reported, never a reason to keep a host the user deleted.
+        onMain { model.deleteServer(checkNotNull(model.servers.value.first { it.id == doomed })) }
+        awaitTrue { repository.getServerById(doomed) == null }
+        assertTrue(repository.getAllTerraformConfigs().isEmpty())
+        awaitTrue { onMain { model.terminalConnectError } != null }
+        assertTrue(onMain { model.terminalConnectError }.orEmpty(), "Terraform state" in onMain { model.terminalConnectError }.orEmpty())
+    }
+
+    private val hosts = QuietHosts()
 
     private lateinit var main: ExecutorCoroutineDispatcher
 
@@ -143,7 +197,7 @@ class HostDeleteCascadeRobolectricTest {
             val ids = listOf("Kept", "Doomed").map { name ->
                 repository.insertServer(ServerEntity(name = name, host = "127.0.0.1", port = 1, username = "fixture")).toInt()
             }
-            val model = withContext(main) { AppViewModel(application, QuietHosts()) }
+            val model = withContext(main) { AppViewModel(application, hosts) }
             store.put("test", model)
             awaitTrue { model.servers.value.count { it.id in ids } == 2 }
             block(model, repository, ids[0], ids[1])

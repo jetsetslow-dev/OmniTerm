@@ -109,7 +109,16 @@ data class SimLog(
     val message: String,
 )
 
-/** A remote file/directory entry (SFTP) — also carries text [content] when opened for editing. */
+/**
+ * A remote file/directory entry (SFTP) — also carries text [content] when opened for editing.
+ *
+ * [isSymbolicLink] marks an entry that is a link itself (SFTP `S_IFLNK`, an SMB reparse point,
+ * an FTP `MLSD`/`LIST` symlink), as opposed to the thing it points at. Semantics everywhere:
+ * deleting a link deletes the link only — never the target's contents — and a recursive tree
+ * walk must not descend into a linked directory. Copying a link *to a file* across endpoints
+ * copies the target's content (its size is the followed stat's, not the link's); copying a link
+ * *to a folder* is skipped and reported, since no protocol here recreates the link itself.
+ */
 data class SftpFile(
     val name: String,
     val isDirectory: Boolean,
@@ -117,6 +126,15 @@ data class SftpFile(
     var modDate: String,
     var modTimeSeconds: Long = 0L,
     var content: String = "",
+    var isSymbolicLink: Boolean = false,
+    /**
+     * This entry's name in its protocol's encoded segment form, when one exists (WebDAV: the
+     * raw href segment — a flat file `a%2Fb.txt` on the wire displays as `a/b.txt`). Path
+     * building for an operation on this entry must use this form, or the decoded display name
+     * rebuilds as a nested path and the operation lands on a different object. Null for
+     * protocols whose names are used as-is (SFTP/SMB/FTP).
+     */
+    var encodedName: String? = null,
 )
 
 /** How a paste/upload name-clash was resolved by the user. */

@@ -29,7 +29,8 @@
 # wake it, dismiss the keyguard and any system dialog that took focus, and allow the app past
 # Doze. Suites that save their own host at the lab host's address run on that clean install; the
 # lab host ("E2E Foreground Demo") is then provisioned once and trusted for the rest, so no suite
-# meets a duplicate row. Suites on the Access fixture library run next, on their own clean install;
+# meets a duplicate row, and the four E2E shares are seeded for the file suites when their fixture
+# is up. Suites on the Access fixture library run next, on their own clean install;
 # the normal app is rebuilt after them and checked for the fixture's seam. Script suites (such as
 # scripts/crash-smoke.sh) run last, each on a clean install of the normal app, with ANDROID_SERIAL
 # set; a script not on this branch yet is skipped, and the table says so.
@@ -221,6 +222,13 @@ provision_lab_host() {
     "$TEST_HOSTS" suite 'E2eLabHostProvisioner#trustLabHostKey' omniterm_e2e_trust_host=yes \
       >>"$LOGS/provision.log" 2>&1 ||
     { echo "device-sweep: provisioning the lab host failed (log: $LOGS/provision.log)" >&2; return 1; }
+  # The seeded shares the file suites await, only when their fixture is up (the suites themselves
+  # are not run then, by their fixtures list); seeded rows are inert for every other suite.
+  if grep -qx "omniterm-test-shares" <<<"$UP"; then
+    "$TEST_HOSTS" suite 'E2eLabHostProvisioner#provisionLabShares' omniterm_e2e_provision_shares=yes network_host host port user pass \
+      >>"$LOGS/provision.log" 2>&1 ||
+      { echo "device-sweep: seeding the lab shares failed (log: $LOGS/provision.log)" >&2; return 1; }
+  fi
   LAB_HOST=true
 }
 

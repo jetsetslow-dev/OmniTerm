@@ -2,6 +2,7 @@ package com.jetsetslow.omniterm
 
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -25,6 +26,12 @@ internal object TestShell {
      * own plus [env], or only [env] when [clean]. Output and errors are merged. A script that does
      * not read its input still runs; one still running after [timeoutSeconds] is killed and fails
      * the test.
+     *
+     * The script never reaches this machine's own tmux server. `TMUX` and `TMUX_PANE` are always
+     * removed (tmux follows `TMUX` ahead of `TMUX_TMPDIR`, so a run from inside a tmux pane used to
+     * create sessions in the user's server, and one test's `kill-server` ended it), and the
+     * `tmux` the script finds runs only on [tmuxSocket], an explicit `-S` socket the test owns.
+     * Without one it refuses ([TMUX_REFUSED]).
      */
     fun run(
         script: String,
@@ -34,12 +41,18 @@ internal object TestShell {
         shell: File = requireNotNull(sh) { "no POSIX sh on this machine" },
         timeoutSeconds: Long = 30,
         flags: List<String> = emptyList(),
+        tmuxSocket: File? = null,
     ): Result {
         val process = ProcessBuilder(listOf(shell.absolutePath) + flags + listOf("-c", script))
             .redirectErrorStream(true)
             .apply {
-                if (clean) environment().clear()
-                environment().putAll(env)
+                val environment = environment()
+                if (clean) environment.clear()
+                environment.putAll(env)
+                environment.remove("TMUX")
+                environment.remove("TMUX_PANE")
+                if (tmuxSocket != null) environment[TMUX_SOCKET_VARIABLE] = tmuxSocket.absolutePath else environment.remove(TMUX_SOCKET_VARIABLE)
+                environment["PATH"] = withTmuxGuard(environment["PATH"])
             }
             .start()
         // Read while the script runs, so neither side waits on a full pipe and the timeout holds.
@@ -58,6 +71,42 @@ internal object TestShell {
         // A background child can hold the output open after the script exits.
         reader.join(5_000)
         return Result(output, process.exitValue())
+    }
+
+    /** What a script's `tmux` prints when it runs without [run]'s tmuxSocket. */
+    const val TMUX_REFUSED = "TestShell refused tmux: pass tmuxSocket so it cannot reach the tmux server of this machine"
+
+    private const val TMUX_SOCKET_VARIABLE = "OMNITERM_TEST_TMUX_SOCKET"
+
+    private val SYSTEM_PATHS = setOf("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", "/snap/bin", "/opt/homebrew/bin")
+
+    /** A folder holding the `tmux` every script finds first among the system's programs. */
+    private val tmuxGuard: File by lazy {
+        val dir = Files.createTempDirectory("omniterm-testshell-guard").toFile().apply { deleteOnExit() }
+        val real = find("tmux")?.absolutePath
+        val body = if (real == null) {
+            "echo 'tmux is not installed' >&2\nexit 127\n"
+        } else {
+            "if [ -n \"\${$TMUX_SOCKET_VARIABLE:-}\" ]; then exec '$real' -S \"\$$TMUX_SOCKET_VARIABLE\" \"\$@\"; fi\n" +
+                "echo '$TMUX_REFUSED' >&2\nexit 97\n"
+        }
+        File(dir, "tmux").apply {
+            writeText("#!/bin/sh\n$body")
+            setExecutable(true)
+            deleteOnExit()
+        }
+        dir
+    }
+
+    /**
+     * [path] with the guard folder ahead of its first system folder, so a test's own stubs still
+     * come first; at the end when it names none, ahead of any a script appends.
+     */
+    private fun withTmuxGuard(path: String?): String {
+        val parts = path?.split(':')?.filter { it.isNotEmpty() }.orEmpty().toMutableList()
+        val at = parts.indexOfFirst { it.trimEnd('/') in SYSTEM_PATHS }
+        parts.add(if (at < 0) parts.size else at, tmuxGuard.absolutePath)
+        return parts.joinToString(":")
     }
 
     /** What `[shell] -n` says is wrong with [script]'s syntax, or null when it parses. */

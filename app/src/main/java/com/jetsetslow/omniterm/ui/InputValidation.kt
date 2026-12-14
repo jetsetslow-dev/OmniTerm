@@ -1,5 +1,7 @@
 package com.jetsetslow.omniterm.ui
 
+import com.jetsetslow.omniterm.data.LanNetwork
+
 /**
  * Validators for typed numeric input.
  *
@@ -41,7 +43,41 @@ fun percentError(input: String): String? {
     }
 }
 
-/** A MAC address in colon or hyphen separated hex, as Wake-on-LAN requires. */
+/**
+ * A Wake-on-LAN target address: where the magic packet is sent. Two shapes are usable:
+ *
+ * - an IPv4 dotted quad that is neither loopback (127/8) nor the unspecified 0.0.0.0 — a
+ *   unicast host address works too (the socket sends with SO_BROADCAST, and a unicast send
+ *   still reaches that host), so no subnet is known here to demand a true broadcast, and
+ *   refusing every non-broadcast quad would refuse targets that wake fine;
+ * - an IPv6 literal that is neither loopback nor unspecified: IPv6 has no broadcast, so the
+ *   packet goes to the host's unicast address ([WakeOnLan.directedBroadcast] returns it as
+ *   itself), which the send path already dials by name.
+ *
+ * A hostname is refused (it could resolve anywhere, or nowhere, at send time). Both literal
+ * judgements are [LanNetwork]'s, shared with the LAN sweep.
+ */
+fun broadcastIpError(input: String): String? {
+    val trimmed = input.trim()
+    if (trimmed.isEmpty()) return "Required"
+    val unusable = "Use a broadcast IPv4 address like 192.168.1.255, or the host's IPv6 address"
+    if (LanNetwork.isIpv4Address(trimmed)) {
+        val firstOctet = trimmed.substringBefore('.').toInt()
+        return if (firstOctet == 127 || trimmed == "0.0.0.0") "That address is loopback or unspecified, not a Wake-on-LAN target" else null
+    }
+    LanNetwork.ipv6Groups(trimmed)?.let { groups ->
+        val loopback = groups == listOf(0, 0, 0, 0, 0, 0, 0, 1)
+        val unspecified = groups.all { it == 0 }
+        return if (loopback || unspecified) "That address is loopback or unspecified, not a Wake-on-LAN target" else null
+    }
+    return unusable
+}
+
+/**
+ * A MAC address in colon or hyphen separated hex, as Wake-on-LAN requires. Separators are
+ * normalized first, so a mixed form such as `AA:BB-CC:DD-EE:FF` is accepted here and — because the
+ * view model validates with this same function — everywhere else too.
+ */
 fun macAddressError(input: String): String? {
     val trimmed = input.trim()
     if (trimmed.isEmpty()) return "Required"
@@ -51,4 +87,26 @@ fun macAddressError(input: String): String? {
         return "Use the form AA:BB:CC:DD:EE:FF"
     }
     return null
+}
+
+/** A SecureOn password is optional: blank is no password, anything else must be 6 bytes. */
+fun secureOnError(input: String): String? {
+    val trimmed = input.trim()
+    if (trimmed.isEmpty()) return null
+    return if (WakeOnLan.secureOnBytes(trimmed) != null) null
+    else "Use 6 bytes: 12 hex digits, like A1B2C3D4E5F6"
+}
+
+/**
+ * Why a Wake-on-LAN target with these fields cannot be saved, or null when it can. The view
+ * model returns this to its caller instead of dropping the save, so the editor stays open and
+ * shows the reason rather than dismissing as if the target had been saved.
+ */
+fun wolTargetError(name: String, mac: String, broadcast: String, port: Int, secureOnPassword: String): String? = when {
+    name.isBlank() -> "Enter a name for this target."
+    macAddressError(mac) != null -> "Use the form AA:BB:CC:DD:EE:FF for the MAC address."
+    broadcastIpError(broadcast) != null -> "Use an IPv4 broadcast address like 192.168.1.255, or the host's IPv6 address."
+    port !in 1..65535 -> "UDP port must be 1-65535."
+    secureOnError(secureOnPassword) != null -> "SecureOn password must be 6 bytes (12 hex digits), or blank."
+    else -> null
 }

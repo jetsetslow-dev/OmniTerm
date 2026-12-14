@@ -33,7 +33,13 @@ class FtpFsClient(
 
     private val lock = Mutex()
     private var ftp: FTPClient? = null
-    private val transferClients = java.util.concurrent.ConcurrentHashMap.newKeySet<FTPClient>()
+
+    // One pooled transfer connection, reused across calls on this instance until it fails (the
+    // login round-trips were most of a small transfer's cost). Serialized by [transferLock]:
+    // an FTP control channel cannot multiplex, so transfers on one client never overlapped
+    // safely anyway; separate client instances still transfer in parallel.
+    private val transferLock = Mutex()
+    @Volatile private var pooledTransferFtp: FTPClient? = null
 
     private fun connectLocked(): FTPClient {
         ftp?.let { existing ->
@@ -43,30 +49,45 @@ class FtpFsClient(
         return dial().also { ftp = it }
     }
 
-    /** Fresh logged-in binary/passive connection; the socket never outlives a failed setup step. */
+    /**
+     * Fresh logged-in binary/passive connection; the socket never outlives a failed setup step.
+     * UTF-8 is asked for first (see [negotiateFtpUtf8]); a server that refuses OPTS UTF8 gets
+     * one redial in its own default encoding, so its listing bytes are decoded as it sends
+     * them instead of being forced through UTF-8 anyway.
+     */
     private fun dial(): FTPClient {
-        val client = FTPClient()
-        client.controlEncoding = "UTF-8"
-        client.connectTimeout = route.connectTimeoutMs
-        client.defaultTimeout = 15_000
-        ShareTunnelSockets.connectFtp(client, host, if (port > 0) port else 21, route)
-        try {
-            client.soTimeout = 30_000
-            if (!FTPReply.isPositiveCompletion(client.replyCode)) {
-                throw IOException("FTP server refused connection: ${client.replyString?.trim()}")
+        var utf8 = true
+        while (true) {
+            val client = FTPClient()
+            // Set before connect: commons-net builds its control readers then, so changing
+            // the encoding afterwards would not change how replies are decoded.
+            client.controlEncoding = if (utf8) "UTF-8" else FTP.DEFAULT_CONTROL_ENCODING
+            client.connectTimeout = route.connectTimeoutMs
+            client.defaultTimeout = 15_000
+            ShareTunnelSockets.connectFtp(client, host, if (port > 0) port else 21, route)
+            try {
+                client.soTimeout = 30_000
+                if (!FTPReply.isPositiveCompletion(client.replyCode)) {
+                    throw IOException("FTP server refused connection: ${client.replyString?.trim()}")
+                }
+                val user = if (anonymous || username.isBlank()) "anonymous" else username
+                val pass = if (anonymous || username.isBlank()) "guest@omniterm.app" else password
+                if (!client.login(user, pass)) {
+                    throw IOException("FTP login failed: ${client.replyString?.trim()}")
+                }
+                if (utf8 && !negotiateFtpUtf8(client)) {
+                    runCatching { client.disconnect() }
+                    utf8 = false
+                    continue
+                }
+                client.enterLocalPassiveMode()
+                if (!client.setFileType(FTP.BINARY_FILE_TYPE)) throw IOException("FTP server rejected binary mode.")
+                return client
+            } catch (e: Exception) {
+                runCatching { client.disconnect() }
+                throw e
             }
-            val user = if (anonymous || username.isBlank()) "anonymous" else username
-            val pass = if (anonymous || username.isBlank()) "guest@omniterm.app" else password
-            if (!client.login(user, pass)) {
-                throw IOException("FTP login failed: ${client.replyString?.trim()}")
-            }
-            client.enterLocalPassiveMode()
-            if (!client.setFileType(FTP.BINARY_FILE_TYPE)) throw IOException("FTP server rejected binary mode.")
-        } catch (e: Exception) {
-            runCatching { client.disconnect() }
-            throw e
         }
-        return client
     }
 
     private fun teardownLocked() {
@@ -77,7 +98,14 @@ class FtpFsClient(
         ftp = null
     }
 
-    private suspend fun <T> withFtp(block: (FTPClient) -> T): T = withContext(Dispatchers.IO) {
+    /**
+     * [retryOnDeadTransport] must be false for mkdir/rename/delete, mirroring SMB: an ambiguous
+     * failure (the server acted, then the transport died before the reply) retried would surface
+     * a misleading already-exists / not-found, and a multi-step recursive delete retried from
+     * the top would fail on the entries it already removed. Only idempotent reads retry once,
+     * on a dead transport only.
+     */
+    private suspend fun <T> withFtp(retryOnDeadTransport: Boolean = true, block: (FTPClient) -> T): T = withContext(Dispatchers.IO) {
         lock.withLock {
             var attempt = 0
             while (true) {
@@ -91,7 +119,7 @@ class FtpFsClient(
                     // always rebuild; retry only when the transport itself died mid-command.
                     val transportDead = !client.isConnected
                     teardownLocked()
-                    if (transportDead && attempt++ < 1) continue
+                    if (retryOnDeadTransport && transportDead && attempt++ < 1) continue
                     throw e
                 }
             }
@@ -101,22 +129,35 @@ class FtpFsClient(
     }
 
     /**
-     * Transfers run on their own dedicated connection: FTP can't multiplex one control channel,
-     * so going through [withFtp]'s lock would park every directory listing behind a long
-     * download/upload. No retry either — the caller-owned streams are already partially
-     * written/consumed when a transfer dies, and re-running [block] would silently duplicate
-     * downloaded bytes or upload only the leftover tail.
+     * Transfers run on their own pooled connection, kept separate from [withFtp]'s control
+     * channel: FTP can't multiplex one control channel, so going through [withFtp]'s lock would
+     * park every directory listing behind a long download/upload. The pooled connection is
+     * reused across calls until it fails — a failed transfer tears it down and the next call
+     * redials. No retry either — the caller-owned streams are already partially written/consumed
+     * when a transfer dies, and re-running [block] would silently duplicate downloaded bytes or
+     * upload only the leftover tail.
      */
     private suspend fun <T> withTransferFtp(block: (FTPClient) -> T): T = withContext(Dispatchers.IO) {
-        val client = dial()
-        transferClients += client
-        try {
-            block(client)
-        } finally {
-            transferClients -= client
-            runCatching { if (client.isConnected) client.logout() }
-            runCatching { if (client.isConnected) client.disconnect() }
+        transferLock.withLock {
+            val client = pooledTransferFtp?.takeIf { existing ->
+                existing.isConnected && runCatching { existing.sendNoOp() }.getOrDefault(false)
+            } ?: dial().also { pooledTransferFtp = it }
+            try {
+                block(client)
+            } catch (e: Exception) {
+                teardownTransfer(client)
+                throw e
+            } catch (e: Error) {
+                teardownTransfer(client)
+                throw e
+            }
         }
+    }
+
+    private fun teardownTransfer(client: FTPClient) {
+        if (pooledTransferFtp === client) pooledTransferFtp = null
+        runCatching { if (client.isConnected) client.logout() }
+        runCatching { if (client.isConnected) client.disconnect() }
     }
 
     /** Fail with the server's own reply text instead of a boolean, so the UI can show a reason. */
@@ -139,23 +180,62 @@ class FtpFsClient(
                     size = if (f.isDirectory) 0L else f.size.coerceAtLeast(0L),
                     modDate = formatFsDate(modMillis),
                     modTimeSeconds = modMillis / 1000,
+                    // commons-net types a symlink as SYMBOLIC_LINK_TYPE (from MLSD's
+                    // OS.unix=symlink fact or a LIST 'l' permission string), so a link to a
+                    // folder still reports isDirectory == false here.
+                    isSymbolicLink = f.isSymbolicLink(),
                 )
             }
     }
 
     override suspend fun mkdir(path: String) {
-        withFtp { it.check(it.makeDirectory(path), "mkdir") }
+        withFtp(retryOnDeadTransport = false) { it.check(it.makeDirectory(path), "mkdir") }
     }
 
     override suspend fun rename(oldPath: String, newPath: String, isDirectory: Boolean) {
-        withFtp { it.check(it.rename(oldPath, newPath), "rename") }
+        withFtp(retryOnDeadTransport = false) { it.check(it.rename(oldPath, newPath), "rename") }
     }
 
     override suspend fun delete(path: String, isDirectory: Boolean) {
-        withFtp {
-            if (isDirectory) it.check(it.removeDirectory(path), "rmdir")
-            else it.check(it.deleteFile(path), "delete")
+        withFtp(retryOnDeadTransport = false) { client ->
+            if (!isDirectory) {
+                // A file, or a symlink (the VM deletes links with isDirectory == false):
+                // DELE removes the link itself on servers that report symlinks via MLSD/LIST.
+                client.check(client.deleteFile(path), "delete")
+                return@withFtp
+            }
+            // Recursive folder delete: RMD refuses a non-empty directory, so walk the tree
+            // depth-first. A symlink child is unlinked with DELE, never descended into.
+            fun deleteTree(dirPath: String, depth: Int) {
+                if (depth > 40) throw IOException("Folder nesting too deep (>40) — aborting delete of \"$path\".")
+                val children = client.listFiles(dirPath.ifBlank { "/" })
+                    ?: throw IOException("FTP list failed: ${client.replyString?.trim()}")
+                for (child in children) {
+                    if (child.name == "." || child.name == "..") continue
+                    val childPath = if (dirPath.endsWith("/")) dirPath + child.name else "$dirPath/${child.name}"
+                    when {
+                        child.isSymbolicLink() -> client.check(client.deleteFile(childPath), "delete")
+                        child.isDirectory -> deleteTree(childPath, depth + 1)
+                        else -> client.check(client.deleteFile(childPath), "delete")
+                    }
+                }
+                client.check(client.removeDirectory(dirPath), "rmdir")
+            }
+            deleteTree(path, 0)
         }
+    }
+
+    /**
+     * The followed size via MLST where the server reports one for a link's target; null when it
+     * reports none (many servers answer MLST for a symlink with the link's own facts/size 0).
+     */
+    override suspend fun followedSize(path: String): Long? = withFtp { client ->
+        runCatching { client.mlistFile(path)?.size?.takeIf { it > 0L } }.getOrNull()
+    }
+
+    /** Whether MLST's entry for [path] is a directory; null when the server cannot say. */
+    override suspend fun followedIsDirectory(path: String): Boolean? = withFtp { client ->
+        runCatching { client.mlistFile(path)?.isDirectory }.getOrNull()
     }
 
     override suspend fun downloadTo(path: String, output: OutputStream, onProgress: ((Long, Long) -> Unit)?): Long =
@@ -179,9 +259,29 @@ class FtpFsClient(
 
     override fun close() {
         teardownLocked()
+        pooledTransferFtp?.let { client ->
+            pooledTransferFtp = null
+            runCatching { if (client.isConnected) client.logout() }
+            runCatching { if (client.isConnected) client.disconnect() }
+        }
     }
 
     override fun cancelActiveTransfers() {
-        transferClients.toList().forEach { client -> runCatching { client.disconnect() } }
+        // Disconnecting the pooled control socket unblocks the in-flight transfer's data
+        // stream; withTransferFtp then tears the pooled client down and the next call redials.
+        pooledTransferFtp?.let { client -> runCatching { client.disconnect() } }
     }
 }
+
+/**
+ * Asks [client]'s server for UTF-8 names (RFC 2640 OPTS UTF8 ON) before any listing: true
+ * when it agreed, so the UTF-8 control encoding set before connecting stands. A refusal —
+ * any non-completion reply, or the command failing outright — is false, and the caller
+ * redials in the server's default encoding rather than forcing UTF-8 on a server that
+ * does not speak it. [client] must already be connected and logged in.
+ */
+internal fun negotiateFtpUtf8(client: FTPClient): Boolean =
+    runCatching {
+        client.sendCommand("OPTS UTF8 ON")
+        FTPReply.isPositiveCompletion(client.replyCode)
+    }.getOrDefault(false)

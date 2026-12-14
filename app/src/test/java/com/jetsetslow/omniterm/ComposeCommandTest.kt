@@ -71,6 +71,9 @@ class ComposeCommandTest {
             }
             val path = "${dir.absolutePath}/stack dir/compose.yml"
             val yaml = "services:\n  web:\n    image: \"nginx:1.27\" # it's ünïcode \$HOME `x` \\ %s\n"
+            // A live file already there, so the deploy backs it up — and must remove that
+            // backup again once the deploy succeeds, not leave stale configs behind.
+            File(path).apply { parentFile.mkdirs(); writeText("services:\n  old:\n    image: old\n") }
             val output = TestShell.run(
                 RemoteCommands.composeDeploy(path, "probe", runtime = "docker"),
                 stdin = yaml,
@@ -78,6 +81,7 @@ class ComposeCommandTest {
             ).output
             assertTrue(output, output.contains("OMNITERM_DEPLOY_OK"))
             org.junit.Assert.assertEquals(yaml, File(path).readText())
+            assertTrue("the backup is removed once the deploy succeeds", !File("$path.omniterm.bak").exists())
             assertTrue(File(dir, "calls").readText().contains("up -d"))
         } finally {
             dir.deleteRecursively()
@@ -93,6 +97,7 @@ class ComposeCommandTest {
         assertTrue("prefers podman-compose when Podman is the usable runtime", cmd.indexOf("grep -qi podman") < cmd.indexOf("docker-compose"))
         assertTrue("validates with config before swapping", cmd.contains("config > /dev/null"))
         assertTrue("backs up the live file", cmd.contains(".omniterm.bak"))
+        assertTrue("removes the backup after a successful deploy", cmd.contains("rm -f '$path.omniterm.bak'"))
         assertTrue("restores on failure", cmd.contains("restoring previous compose file"))
         assertTrue("emits success sentinel", cmd.contains("OMNITERM_DEPLOY_OK"))
         // Operates on the EXACT absolute file via -f, never a guessed relative name.
@@ -108,6 +113,64 @@ class ComposeCommandTest {
         val moveIdx = cmd.indexOf("mv \"\$tmp\" '$path'")
         assertTrue(stageIdx in 0 until validateIdx)
         assertTrue(validateIdx in 0 until moveIdx)
+    }
+
+    @Test
+    fun deploy_passes_every_profile_to_validation_and_up() {
+        // A profiled service starts only when its profile is named; without the flags the deploy
+        // used to report success while Compose silently skipped it.
+        val cmd = RemoteCommands.composeDeploy(
+            "/srv/app/docker-compose.yml", "app", profiles = listOf("debug", "tools", "debug", " "),
+        )
+        assertTrue(cmd, cmd.contains("-f \"\$tmp\" -p 'app' --profile 'debug' --profile 'tools' config > /dev/null"))
+        assertTrue(cmd, cmd.contains("-f '/srv/app/docker-compose.yml' -p 'app' --profile 'debug' --profile 'tools' up -d"))
+        // Duplicates and blanks collapse to one flag per profile: staged config, then both
+        // branches of the podman-aware `up` carry the same single `--profile 'debug'`.
+        assertEquals("duplicates and blanks collapse", 3, cmd.split("--profile 'debug'").size - 1)
+        assertValidShell(cmd)
+
+        val multifile = RemoteCommands.composeDeploy(
+            composeFilePath = "/srv/app/compose.override.yml",
+            project = "app",
+            workingDir = "/srv/app",
+            configFiles = "compose.yml,compose.override.yml",
+            profiles = listOf("debug"),
+        )
+        assertTrue(multifile, multifile.contains("-f '/srv/app/compose.yml' -f \"\$tmp\" -p 'app' --profile 'debug' config > /dev/null"))
+        assertTrue(multifile, multifile.contains("-f '/srv/app/compose.override.yml' -p 'app' --profile 'debug' up -d"))
+        assertValidShell(multifile)
+    }
+
+    @Test
+    fun deploy_without_profiles_is_unchanged() {
+        val cmd = RemoteCommands.composeDeploy("/srv/app/docker-compose.yml", "app")
+        assertTrue(cmd, !cmd.contains("--profile"))
+        val action = RemoteCommands.dockerComposeAction("app", "/srv/app", "compose.yml", "up")
+        assertTrue(action, !action.contains("--profile"))
+    }
+
+    @Test
+    fun stack_actions_pass_profiles_to_every_lifecycle_verb() {
+        for (action in listOf("up", "pull", "build", "down", "logs", "ps", "update")) {
+            val cmd = RemoteCommands.dockerComposeAction(
+                "proj", "/srv/proj", "compose.yml", action, profiles = listOf("debug", "tools"),
+            )
+            assertTrue("$action carries the profiles", cmd.contains("--profile 'debug' --profile 'tools'"))
+            assertValidShell(cmd)
+        }
+        // Update reaches pull, build, up and ps through the same flags.
+        val update = RemoteCommands.dockerComposeAction(
+            "proj", "/srv/proj", "compose.yml", "update", profiles = listOf("debug"),
+        )
+        for (verb in listOf("pull", "build --pull", "up -d", "ps")) {
+            assertTrue("update $verb carries the profile", update.contains("--profile 'debug' $verb"))
+        }
+        // A profile named like a shell metacharacter stays one quoted argument.
+        val hostile = RemoteCommands.dockerComposeAction(
+            "proj", "/srv/proj", "compose.yml", "build", profiles = listOf("x'; rm -rf / #"),
+        )
+        assertTrue(hostile, hostile.contains(RemoteCommands.shellQuote("x'; rm -rf / #")))
+        assertValidShell(hostile)
     }
 
     @Test
@@ -454,5 +517,57 @@ class ComposeCommandTest {
         val cache = vols.first { it.name == "cache_vol" }
         assertTrue("cache_vol has 0 links so unused", !cache.inUse)
         assertTrue(vols.any { it.name == "media" && it.size == "512.5MB" })
+    }
+
+    @Test
+    fun profiles_are_resolved_host_side_under_the_stack_flags() {
+        val cmd = RemoteCommands.composeProfiles("proj", "/srv/proj", "compose.yml,override.yml", runtime = "docker")
+        assertTrue(cmd, cmd.contains("cd '/srv/proj'"))
+        assertTrue(cmd, cmd.contains("-f 'compose.yml' -f 'override.yml' -p 'proj'"))
+        assertTrue(cmd, cmd.contains("config --profiles"))
+        assertValidShell(cmd)
+        assertEquals(
+            listOf("debug", "tools"),
+            com.jetsetslow.omniterm.data.RemoteCommands.parseComposeProfiles("debug\n\n tools \ndebug\r\n"),
+        )
+        assertEquals(
+            emptyList<String>(),
+            com.jetsetslow.omniterm.data.RemoteCommands.parseComposeProfiles(""),
+        )
+    }
+
+    @Test
+    fun profiles_parsing_keeps_only_single_token_profile_lines() {
+        // Host chatter around `config --profiles` (warnings, level= lines, quoted or
+        // spaced text) is not a profile name and must never become a --profile flag.
+        val out = """
+            level=warning msg="profiles ignored"
+            WARNING: No services to build
+            debug
+            "quoted-profile"
+            'single-quoted'
+            two words
+            tools-1.2_x
+            debug
+            has/slash
+            semi;colon
+            under_score.
+        """.trimIndent()
+        assertEquals(
+            listOf("debug", "tools-1.2_x", "under_score."),
+            com.jetsetslow.omniterm.data.RemoteCommands.parseComposeProfiles(out),
+        )
+        assertEquals(
+            emptyList<String>(),
+            com.jetsetslow.omniterm.data.RemoteCommands.parseComposeProfiles("time=1 level=info msg=ok\nno profiles here\n"),
+        )
+    }
+
+    @Test
+    fun deploy_temps_carry_the_staged_file_marker_and_the_trap() {
+        val cmd = RemoteCommands.composeDeploy("/srv/app/docker-compose.yml", "app")
+        assertTrue(cmd, cmd.contains(".omniterm-part-"))
+        assertTrue(cmd, cmd.contains("trap 'rm -f \"\$tmp\" \"\$err\"' EXIT"))
+        assertValidShell(cmd)
     }
 }

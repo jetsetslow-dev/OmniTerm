@@ -7,6 +7,8 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -187,8 +189,14 @@ class TermHostViewRobolectricTest {
         // Two "New session…" nodes exist while the menu is open: the session list's button
         // underneath and this menu item, composed later — take the menu item (index 1).
         composeTestRule.onAllNodesWithText("New session…")[1].performClick()
-        composeTestRule.waitUntil(10_000) { nodes(CHOICE).size >= 2 }
-        composeTestRule.onAllNodesWithText(CHOICE)[1].performClick()
+        // The choice now also lives in the session list itself (for the shown host), so a
+        // bare index over every CHOICE node is ambiguous: scope to the new-session host
+        // picker's own rows (siblings of its tagged name field), where B's row follows A's
+        // in saved order — index 1, as before.
+        fun pickerChoices() =
+            composeTestRule.onAllNodes(hasTestTag("term.controlMode") and hasAnySibling(hasTestTag("term.newSession.nameField")))
+        composeTestRule.waitUntil(10_000) { pickerChoices().fetchSemanticsNodes().size >= 2 }
+        pickerChoices()[1].performClick()
         composeTestRule.waitForIdle()
         val after = withContext(main) { model.tmuxControlModeFor(checkNotNull(model.selectedServer)) }
         assertEquals("tapping the words toggles the choice", !before, after)

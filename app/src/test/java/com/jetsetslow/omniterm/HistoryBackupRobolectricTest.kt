@@ -9,25 +9,39 @@ import com.jetsetslow.omniterm.data.AlertRuleEntity
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
+import com.jetsetslow.omniterm.data.AlertSubjects
+import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
+import com.jetsetslow.omniterm.data.CrashLog
+import com.jetsetslow.omniterm.data.CredentialProfileEntity
 import com.jetsetslow.omniterm.data.EndpointChecks
 import com.jetsetslow.omniterm.data.FleetRunEntity
 import com.jetsetslow.omniterm.data.FleetRunHistory
 import com.jetsetslow.omniterm.data.McpCallEntity
+import com.jetsetslow.omniterm.data.KubeClusterEntity
 import com.jetsetslow.omniterm.data.MetricHistoryEntity
+import com.jetsetslow.omniterm.data.NetworkShareEntity
 import com.jetsetslow.omniterm.data.OpenAlerts
 import com.jetsetslow.omniterm.data.PersistentSessionEntity
+import com.jetsetslow.omniterm.data.ProxmoxServerEntity
 import com.jetsetslow.omniterm.data.QuickScriptEntity
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.SnmpDeviceEntity
+import com.jetsetslow.omniterm.data.SshKeyEntity
 import com.jetsetslow.omniterm.data.StackRegistryEntity
+import com.jetsetslow.omniterm.data.TelnetHostEntity
+import com.jetsetslow.omniterm.data.TerraformConfigEntity
 import com.jetsetslow.omniterm.data.UseOutcome
+import com.jetsetslow.omniterm.data.WolTargetEntity
 import com.jetsetslow.omniterm.data.mcp.McpSettings
+import com.jetsetslow.omniterm.data.ssh.SshHostKeyTrust
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.BackupContents
 import com.jetsetslow.omniterm.ui.BackupHistory
 import com.jetsetslow.omniterm.ui.BackupSelection
 import com.jetsetslow.omniterm.ui.HostSort
 import com.jetsetslow.omniterm.ui.KEEP_ALIVE_PROMPT_SETTING
+import com.jetsetslow.omniterm.ui.TermSessionScope
 import com.jetsetslow.omniterm.ui.backupTooLargeToRestore
 import com.jetsetslow.omniterm.ui.hashPinForStorage
 import kotlinx.coroutines.CompletableDeferred
@@ -35,12 +49,14 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -425,6 +441,452 @@ class HistoryBackupRobolectricTest {
         assertTrue(backupTooLargeToRestore(json, envelope(20), encrypted = true, maxInputChars = 1_000, maxPlainBytes = 100, maxCiphertextBytes = 12) != null)
     }
 
+    @Test
+    fun wrongPassphraseRestoreChangesNothing() = withModel { model, main, repo, db ->
+        repo.insertServer(host("web"))
+        SshHostKeyTrust.replaceEntries(mapOf("web.lan|ssh-ed25519" to "AAAAbefore"))
+        val knownHostsBefore = SshHostKeyTrust.exportEntries()
+        val backup = export(model, main, BackupSelection())
+        val serversBefore = repo.getAllServers().map { it.name to it.host }
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "a-wrong-passphrase")
+        assertFalse(message, ok)
+        assertTrue(message, message.contains("Wrong passphrase"))
+        assertEquals(serversBefore, repo.getAllServers().map { it.name to it.host })
+        assertEquals(knownHostsBefore, SshHostKeyTrust.exportEntries())
+    }
+
+    @Test
+    fun truncatedBackupIsRefused() = withModel { model, main, repo, db ->
+        repo.insertServer(host("web"))
+        val backup = export(model, main, BackupSelection())
+
+        val (ok, message) = restoreResult(model, main, backup.dropLast(24), BackupSelection())
+        assertFalse(message, ok)
+        assertTrue(message, message.contains("incomplete"))
+        assertEquals(listOf("web"), repo.getAllServers().map { it.name })
+    }
+
+    @Test
+    fun newerSchemaIsRefused() = withModel { model, main, repo, db ->
+        val backup = JSONObject()
+            .put("format", "omniterm-backup")
+            .put("schema", 6)
+            .put("servers", JSONArray())
+            .toString()
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "")
+        assertFalse(message, ok)
+        assertTrue(message, message.contains("newer"))
+        assertTrue(repo.getAllServers().isEmpty())
+    }
+
+    /**
+     * A restore that fails after importing pinned host keys (here: a script entry that is not
+     * an object, failing in the scripts step that follows the host-key import) rolls the
+     * database back and compensates the external trust store, so neither keeps half the restore.
+     */
+    @Test
+    fun failedRestoreAfterKnownHostsImportCompensatesKnownHosts() = withModel { model, main, repo, db ->
+        SshHostKeyTrust.replaceEntries(mapOf("other.lan|ssh-ed25519" to "AAAAbefore"))
+        val knownHostsBefore = SshHostKeyTrust.exportEntries()
+        val backup = JSONObject()
+            .put("format", "omniterm-backup")
+            .put("schema", 5)
+            .put("servers", JSONArray().put(JSONObject()
+                .put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                .put("username", "admin").put("authType", "password")))
+            .put("knownHosts", JSONObject().put("web.lan|ssh-ed25519", "AAAAafter"))
+            .put("quickScripts", JSONArray().put("bogus"))
+            .toString()
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "")
+        assertFalse(message, ok)
+        assertEquals(emptyList<String>(), repo.getAllServers().map { it.name })
+        assertEquals(knownHostsBefore, SshHostKeyTrust.exportEntries())
+    }
+
+    @Test
+    fun keysForUnpickedHostsAreReportedSkipped() = withModel { model, main, repo, db ->
+        val pickedProfile = repo.insertProfile(
+            CredentialProfileEntity(profileName = "picked-profile", username = "admin", authType = "password", password = "pw-picked"),
+        ).toInt()
+        val unpickedProfile = repo.insertProfile(
+            CredentialProfileEntity(profileName = "unpicked-profile", username = "admin", authType = "password", password = "pw-unpicked"),
+        ).toInt()
+        repo.insertKey(SshKeyEntity(alias = "picked-key", keyType = "ED25519", privateKey = "picked-private", publicKey = "picked-public", fingerprint = "SHA256:picked"))
+        repo.insertKey(SshKeyEntity(alias = "unpicked-key", keyType = "ED25519", privateKey = "unpicked-private", publicKey = "unpicked-public", fingerprint = "SHA256:unpicked"))
+        val picked = repo.insertServer(
+            host("picked").copy(authType = "profile", authProfileId = pickedProfile, authKeyAlias = "picked-key"),
+        ).toInt()
+        repo.insertServer(
+            host("unpicked").copy(authType = "profile", authProfileId = unpickedProfile, authKeyAlias = "unpicked-key"),
+        )
+        val backup = export(model, main, BackupSelection())
+
+        withContext(Dispatchers.IO) { db.clearAllTables() }
+        val (ok, message) = restoreResult(
+            model, main, backup, BackupSelection(), selectedBackupServerIds = setOf(picked),
+        )
+        assertTrue(message, ok)
+        assertEquals(listOf("picked"), repo.getAllServers().map { it.name })
+        assertEquals(listOf("picked-key"), repo.getAllKeys().map { it.alias })
+        assertEquals(listOf("picked-profile"), repo.getAllProfiles().map { it.profileName })
+        assertTrue(message, message.contains("Skipped 1 key(s) not used by any restored host or share (unpicked-key)"))
+        assertTrue(message, message.contains("1 profile(s) not used by any restored host or share (unpicked-profile)"))
+    }
+
+    @Test
+    fun secondExportWhileRunningCallsBackWithFailure() = withModel { model, main, repo, db ->
+        repo.insertServer(host("web"))
+        val firstUri = Uri.parse("content://backup-fixture/second-export-first-${System.nanoTime()}.json")
+        val secondUri = Uri.parse("content://backup-fixture/second-export-second-${System.nanoTime()}.json")
+        shadowOf(application.contentResolver).registerOutputStream(firstUri, ByteArrayOutputStream())
+        shadowOf(application.contentResolver).registerOutputStream(secondUri, ByteArrayOutputStream())
+        val first = CompletableDeferred<Pair<Boolean, String>>()
+        val second = CompletableDeferred<Pair<Boolean, String>>()
+        // Both calls run back-to-back on the main dispatcher: the first sets the running
+        // flag synchronously, and its coroutine cannot run until this block yields the
+        // main thread — so the second call deterministically meets an export in flight.
+        withContext(main) {
+            model.exportBackup(firstUri, PASSPHRASE, application, BackupSelection()) { ok, message -> first.complete(ok to message) }
+            model.exportBackup(secondUri, PASSPHRASE, application, BackupSelection()) { ok, message -> second.complete(ok to message) }
+        }
+        val (secondOk, secondMessage) = withTimeout(20_000) { second.await() }
+        val (firstOk, firstMessage) = withTimeout(20_000) { first.await() }
+        assertTrue(firstMessage, firstOk)
+        assertFalse(secondMessage, secondOk)
+        assertTrue(secondMessage, secondMessage.contains("already running"))
+        waitWhileOnMain(main) { model.backupExportRunning }
+    }
+
+    /**
+     * The stores outside the database apply only after the commit: a restore that throws inside
+     * its transaction (here the bogus script row, after the host-key point) leaves both the
+     * pinned host keys and the crash history untouched — no compensation run could have saved
+     * them had the process died at that point — and the same backup without the fault applies both.
+     */
+    @Test
+    fun externalStoresApplyOnlyAfterTheCommit() = withModel { model, main, repo, db ->
+        CrashLog.clear(application)
+        val beforeCrashAt = System.currentTimeMillis() - 2_000L
+        val afterCrashAt = System.currentTimeMillis() - 1_000L
+        CrashLog.replace(application, listOf(CrashLog.Entry(beforeCrashAt, "before crash")))
+        SshHostKeyTrust.replaceEntries(mapOf("other.lan|ssh-ed25519" to "AAAAbefore"))
+        val knownHostsBefore = SshHostKeyTrust.exportEntries()
+        val crashLogsBefore = CrashLog.all(application).map { it.timeMs }
+        val selection = BackupSelection(crashLogs = true)
+        fun backup(scripts: JSONArray) = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put(
+                "servers", JSONArray().put(
+                    JSONObject().put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                        .put("username", "admin").put("authType", "password"),
+                ),
+            )
+            .put("knownHosts", JSONObject().put("web.lan|ssh-ed25519", "AAAAafter"))
+            .put("crashLogs", JSONArray().put(JSONObject().put("t", afterCrashAt).put("r", "after crash")))
+            .put("quickScripts", scripts)
+            .toString()
+
+        val (ok, message) = restoreResult(model, main, backup(JSONArray().put("bogus")), selection, passphrase = "")
+        assertFalse(message, ok)
+        assertEquals(emptyList<String>(), repo.getAllServers().map { it.name })
+        assertEquals(knownHostsBefore, SshHostKeyTrust.exportEntries())
+        assertEquals(crashLogsBefore, CrashLog.all(application).map { it.timeMs })
+
+        val (appliedOk, appliedMessage) = restoreResult(model, main, backup(JSONArray()), selection, passphrase = "")
+        assertTrue(appliedMessage, appliedOk)
+        assertTrue(appliedMessage, "1 crash log(s)" in appliedMessage)
+        assertEquals("AAAAafter", SshHostKeyTrust.exportEntries()["web.lan|ssh-ed25519"])
+        assertEquals("AAAAbefore", SshHostKeyTrust.exportEntries()["other.lan|ssh-ed25519"])
+        assertTrue(CrashLog.all(application).map { it.timeMs }.containsAll(listOf(beforeCrashAt, afterCrashAt)))
+    }
+
+    /**
+     * A backup whose automation tokens this phone already holds still switches automation and
+     * the AI assistant off (a live token keeps working under restored data otherwise), keeps the
+     * existing token's scope and notification choice, and names what was deduped, what was
+     * dropped, and the assistant hosts with no counterpart here.
+     */
+    @Test
+    fun automationSwitchesOffEvenWhenEveryTokenWasAlreadyHere() = withModel { model, main, repo, db ->
+        val web = repo.insertServer(host("web")).toInt()
+        repo.insertScript(
+            QuickScriptEntity(emoji = "", name = "Restart", command = "uptime", color = "cyan", category = "General"),
+        )
+        val scriptId = repo.getAllScripts().single { it.name == "Restart" }.id
+        val tokenA = Automation.hash("omt_alpha-token-for-the-test")
+        val tokenB = Automation.hash("omt_beta-token-for-the-test")
+        val tokenC = Automation.hash("omt_gamma-token-for-the-test")
+        val tokenD = Automation.hash("omt_delta-token-for-the-test")
+        val assistantToken = Automation.hash("omt_assistant-token-for-the-test")
+        repo.insertAutomationGrant(
+            AutomationGrantEntity(
+                scriptId = scriptId, serverIds = web.toString(), tokenHash = tokenA, label = "Alpha",
+                createdAt = 1L, notify = "always",
+            ),
+        )
+        repo.insertSetting(Automation.SETTING_ENABLED, "true")
+        repo.insertSetting(McpSettings.ENABLED, "true")
+        repo.insertSetting(McpSettings.TOKEN_HASH, "f".repeat(64))
+
+        fun grant(label: String, hash: String, script: String, hosts: JSONArray, notify: String = "off") = JSONObject()
+            .put("script", JSONObject().put("category", "General").put("name", script))
+            .put("serverIds", hosts).put("tokenHash", hash).put("label", label)
+            .put("createdAt", 1L).put("notify", notify)
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put(
+                "servers", JSONArray().put(
+                    JSONObject().put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                        .put("username", "admin").put("authType", "password"),
+                ),
+            )
+            .put(
+                "quickScripts", JSONArray().put(
+                    JSONObject().put("name", "Restart").put("command", "uptime").put("category", "General"),
+                ),
+            )
+            .put(
+                "automation", JSONObject()
+                    .put(
+                        "grants", JSONArray()
+                            .put(grant("Alpha", tokenA, "Restart", JSONArray().put(7)))
+                            .put(grant("Beta", tokenB, "Restart", JSONArray().put(7)))
+                            .put(grant("GhostScript", tokenC, "No such script", JSONArray().put(7)))
+                            .put(grant("GhostHost", tokenD, "Restart", JSONArray().put(999)))
+                            .put(grant("BadHash", "not-a-token-hash", "Restart", JSONArray().put(7)))
+                    )
+                    .put(
+                        "assistant", JSONObject().put("tokenHash", assistantToken)
+                            .put("hosts", JSONArray().put(999)).put("anyCommand", false),
+                    ),
+            )
+            .toString()
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "")
+        assertTrue(message, ok)
+        assertEquals("false", repo.getSetting(Automation.SETTING_ENABLED))
+        assertEquals("false", repo.getSetting(McpSettings.ENABLED))
+        assertTrue(message, "Automation and the AI assistant are off" in message)
+        assertTrue(message, "1 automation token(s)" in message)
+        assertTrue(message, "Alpha" in message && "kept as they are" in message)
+        assertTrue(message, "GhostScript" in message && "not restored" in message)
+        assertTrue(message, "GhostHost" in message)
+        assertTrue(message, "BadHash" in message)
+        assertTrue(message, "AI assistant's token" in message && "were not restored" in message)
+
+        val grants = repo.getAutomationGrants().associateBy { it.tokenHash }
+        assertEquals(setOf(tokenA, tokenB), grants.keys)
+        assertEquals("the token this phone held keeps its scope", web.toString(), grants.getValue(tokenA).serverIds)
+        assertEquals("and its notification choice", "always", grants.getValue(tokenA).notify)
+        assertEquals("the new token points at the restored host", web.toString(), grants.getValue(tokenB).serverIds)
+    }
+
+    /**
+     * A key alias, script name or WoL MAC the backup brings with different material than the row
+     * saved here is skipped and named in the completion message; an identical row is a silent skip.
+     */
+    @Test
+    fun divergentDuplicateRowsAreNamedAndIdenticalOnesAreSilent() = withModel { model, main, repo, db ->
+        repo.insertKey(
+            SshKeyEntity(
+                alias = "main", keyType = "ED25519", privateKey = "PRIVATE-OLD", publicKey = "PUBLIC-OLD",
+                fingerprint = "SHA256:old",
+            ),
+        )
+        repo.insertKey(
+            SshKeyEntity(
+                alias = "samekey", keyType = "ED25519", privateKey = "PRIVATE-SAME", publicKey = "PUBLIC-SAME",
+                fingerprint = "SHA256:same",
+            ),
+        )
+        repo.insertScript(
+            QuickScriptEntity(emoji = "", name = "Backup check", command = "old-command", color = "cyan", category = "General"),
+        )
+        repo.insertScript(
+            QuickScriptEntity(emoji = "", name = "Same script", command = "same-command", color = "cyan", category = "General"),
+        )
+        repo.insertWolTarget(
+            WolTargetEntity(name = "NAS", macAddress = "AA:BB:CC:DD:EE:01", secureOnPassword = "aabbccddeeff"),
+        )
+        repo.insertWolTarget(
+            WolTargetEntity(name = "Spare", macAddress = "AA:BB:CC:DD:EE:02", secureOnPassword = "112233445566"),
+        )
+
+        fun key(alias: String, priv: String, pub: String, fp: String) = JSONObject()
+            .put("alias", alias).put("keyType", "ED25519").put("privateKey", priv)
+            .put("publicKey", pub).put("fingerprint", fp)
+        fun script(name: String, command: String) = JSONObject()
+            .put("name", name).put("command", command).put("category", "General")
+        fun wol(name: String, mac: String, secureOn: String) = JSONObject()
+            .put("name", name).put("macAddress", mac).put("secureOnPassword", secureOn)
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put(
+                "sshKeys", JSONArray()
+                    .put(key("main", "PRIVATE-NEW", "PUBLIC-NEW", "SHA256:new"))
+                    .put(key("samekey", "PRIVATE-SAME", "PUBLIC-SAME", "SHA256:same")),
+            )
+            .put(
+                "quickScripts", JSONArray()
+                    .put(script("Backup check", "new-command"))
+                    .put(script("Same script", "same-command")),
+            )
+            .put(
+                "wolTargets", JSONArray()
+                    .put(wol("NAS backup", "aa:bb:cc:dd:ee:01", "112233445566"))
+                    .put(wol("Spare backup", "AA:BB:CC:DD:EE:02", "11:22:33:44:55:66")),
+            )
+            .toString()
+        val selection = BackupSelection.NONE.copy(sshKeys = true, scripts = true, wolTargets = true)
+
+        val (ok, message) = restoreResult(model, main, backup, selection, passphrase = "")
+        assertTrue(message, ok)
+        assertTrue(message, "Skipped key \"main\"" in message)
+        assertTrue(message, "Skipped script \"Backup check\"" in message)
+        assertTrue(message, "Skipped WoL \"NAS backup\"" in message)
+        assertFalse(message, "Skipped key \"samekey\"" in message)
+        assertFalse(message, "Skipped script \"Same script\"" in message)
+        assertFalse(message, "Skipped WoL \"Spare backup\"" in message)
+
+        assertEquals("PRIVATE-OLD", repo.getAllKeys().single { it.alias == "main" }.privateKey)
+        assertEquals("old-command", repo.getAllScripts().single { it.name == "Backup check" }.command)
+        assertEquals(
+            "aabbccddeeff",
+            repo.getAllWolTargets().single { it.macAddress.equals("AA:BB:CC:DD:EE:01", ignoreCase = true) }.secureOnPassword,
+        )
+    }
+
+    /**
+     * An export reads every section inside one transaction: a host (and its rule) deleted while
+     * the export is gated between its first read and the rest still yields one consistent file —
+     * host and rule together — never the host from before the delete with the rule from after it.
+     * The counts are the written JSON's own, read back by the export itself.
+     */
+    @Test
+    fun exportIsOneConsistentSnapshotWhenAHostIsDeletedMidRead() = withModel { model, main, repo, db ->
+        val web = repo.insertServer(host("web")).toInt()
+        repo.insertRule(
+            AlertRuleEntity(
+                serverId = web, metricName = "CPU Usage", thresholdValue = 87f, severity = "WARNING",
+                notes = "export-tear-check",
+            ),
+        )
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        withContext(main) {
+            model.backupExportSnapshotGate = {
+                started.complete(Unit)
+                release.await()
+            }
+        }
+        try {
+            val uri = Uri.parse("content://backup-fixture/tearing-${System.nanoTime()}.json")
+            val bytes = ByteArrayOutputStream()
+            shadowOf(application.contentResolver).registerOutputStream(uri, bytes)
+            val exported = CompletableDeferred<Pair<Boolean, String>>()
+            withContext(main) {
+                model.exportBackup(uri, PASSPHRASE, application, BackupSelection()) { ok, message ->
+                    exported.complete(ok to message)
+                }
+            }
+            withTimeout(20_000) { started.await() }
+            val deleted = CompletableDeferred<Unit>()
+            kotlin.concurrent.thread(isDaemon = true, name = "backup-tear-delete") {
+                try {
+                    runBlocking { repo.deleteServerAndDependents(web) }
+                    deleted.complete(Unit)
+                } catch (t: Throwable) {
+                    deleted.completeExceptionally(t)
+                }
+            }
+            // Give the delete its chance to commit under the gate (it may instead be held by the
+            // snapshot itself); either way releasing the gate must not tear the file.
+            withTimeoutOrNull(3_000) { deleted.await() }
+            release.complete(Unit)
+            val (ok, message) = withTimeout(20_000) { exported.await() }
+            assertTrue(message, ok)
+            assertTrue(message, "1 servers" in message)
+            assertTrue(message, "1 rules" in message)
+            withTimeout(20_000) { deleted.await() }
+            assertTrue(repo.getAllServers().isEmpty())
+            waitWhileOnMain(main) { model.backupExportRunning }
+        } finally {
+            withContext(main) { model.backupExportSnapshotGate = {} }
+            release.complete(Unit)
+        }
+    }
+
+    /**
+     * A restored App Lock engages at once — the screen is locked when the restore reports, not at
+     * the next cold start — and a setting write still in flight from before the restore does not
+     * land afterwards and overwrite the restored value.
+     */
+    @Test
+    fun restoredAppLockEngagesNowAndPendingWritesDoNotOverwriteIt() = withModel { model, main, repo, db ->
+        val pin = hashPinForStorage("2468")
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put(
+                "settings", JSONObject()
+                    .put("app_pin", pin).put("app_lock_enabled", "true").put("app_lock_grace_ms", "60000")
+                    .put("term_session_scope", "all"),
+            )
+            .toString()
+        assertFalse(withContext(main) { model.isAppLocked })
+
+        withContext(main) { model.updateTermSessionScope(TermSessionScope.ThisHost) }
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "")
+        assertTrue(message, ok)
+        assertTrue(message, "App Lock now asks for the backup's PIN." in message)
+        assertEquals(pin, repo.getSetting("app_pin"))
+        assertEquals("the pre-restore pending write did not overwrite the restored scope", "all", repo.getSetting("term_session_scope"))
+        assertTrue("locked immediately at restore completion", withContext(main) { model.isAppLocked })
+        assertTrue(withContext(main) { model.isAppLockEnabled })
+        assertEquals(pin, withContext(main) { model.savedPin })
+    }
+
+    /** A backup host whose name differs only by case from a saved host's is skipped and named. */
+    @Test
+    fun caseVariantHostNameIsSkippedAndReportedOnRestore() = withModel { model, main, repo, db ->
+        repo.insertServer(host("web"))
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put(
+                "servers", JSONArray().put(
+                    JSONObject().put("id", 9).put("name", "WEB").put("host", "other.lan").put("port", 22)
+                        .put("username", "admin").put("authType", "password"),
+                ),
+            )
+            .toString()
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "")
+        assertTrue(message, ok)
+        assertEquals(listOf("web"), repo.getAllServers().map { it.name })
+        assertTrue(message, "Skipped \"WEB\"" in message)
+    }
+
+    /** A host with an incomplete proxy is skipped and named on restore, never inserted broken. */
+    @Test
+    fun hostWithIncompleteProxyIsSkippedAndReportedOnRestore() = withModel { model, main, repo, db ->
+        fun server(id: Int, name: String, proxyHost: String, proxyPort: Int) = JSONObject()
+            .put("id", id).put("name", name).put("host", "$name.lan").put("port", 22)
+            .put("username", "admin").put("authType", "password")
+            .put("proxyType", "http").put("proxyHost", proxyHost).put("proxyPort", proxyPort)
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put("servers", JSONArray().put(server(9, "brokenproxy", "", 0)).put(server(10, "good", "proxy.lan", 8080)))
+            .toString()
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "")
+        assertTrue(message, ok)
+        assertEquals(listOf("good"), repo.getAllServers().map { it.name })
+        assertTrue(message, "Skipped \"brokenproxy\"" in message)
+        assertTrue(message, "proxy is incomplete" in message)
+    }
+
     private suspend fun export(model: AppViewModel, main: CoroutineDispatcher, selection: BackupSelection): String {
         val uri = Uri.parse("content://backup-fixture/history-${System.nanoTime()}.json")
         val bytes = ByteArrayOutputStream()
@@ -444,12 +906,328 @@ class HistoryBackupRobolectricTest {
     }
 
     private suspend fun restore(model: AppViewModel, main: CoroutineDispatcher, backup: String, selection: BackupSelection): String {
-        val done = CompletableDeferred<Pair<Boolean, String>>()
-        withContext(main) { model.restoreEncryptedBackup(backup, PASSPHRASE, selection) { ok, message -> done.complete(ok to message) } }
-        val (ok, message) = withTimeout(20_000) { done.await() }
+        val (ok, message) = restoreResult(model, main, backup, selection)
         assertTrue(message, ok)
-        waitWhileOnMain(main) { model.backupRestoreRunning }
         return message
+    }
+
+    /** A restore's raw (success, message), for the refusals the success helper above cannot want. */
+    private suspend fun restoreResult(
+        model: AppViewModel,
+        main: CoroutineDispatcher,
+        backup: String,
+        selection: BackupSelection,
+        passphrase: String = PASSPHRASE,
+        selectedBackupServerIds: Set<Int>? = null,
+    ): Pair<Boolean, String> {
+        val done = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            model.restoreEncryptedBackup(backup, passphrase, selection, selectedBackupServerIds) { ok, message ->
+                done.complete(ok to message)
+            }
+        }
+        val result = withTimeout(20_000) { done.await() }
+        waitWhileOnMain(main) { model.backupRestoreRunning }
+        return result
+    }
+
+    /**
+     * The restore's post-commit follow-ups: the restored App Lock engages FIRST, and a
+     * throwing step (host-limit reconcile, ping-count reload, …) is collected as a note
+     * instead of escaping — the caller always gets its result callback and the lock always
+     * engages. (The unguarded sequence wedged the dialog with no callback on any throw.)
+     */
+    /**
+     * Every section that dedups against a row already saved here names the row it skipped
+     * when the saved row's settings differ (SNMP, Proxmox, shares, Kubernetes, Telnet,
+     * Ansible, Terraform), and a divergent credential profile is now skipped and reported
+     * too instead of aborting the whole restore. Saved rows stay unchanged; an SNMP alert
+     * rule still remaps to the saved device, and its line says so.
+     */
+    @Test
+    fun divergentRowsAreNamedForEverySectionAndAProfileNoLongerAbortsTheRestore() = withModel { model, main, repo, db ->
+        val webId = repo.insertServer(host("web")).toInt()
+        val profileId = repo.insertProfile(
+            CredentialProfileEntity(profileName = "profile1", username = "admin", authType = "password", password = "old-pw"),
+        ).toInt()
+        val snmpId = repo.insertSnmpDevice(
+            SnmpDeviceEntity(name = "switch", host = "10.0.0.9", port = 161, version = 2, community = "old-community"),
+        ).toInt()
+        val proxmoxId = repo.insertProxmoxServer(
+            ProxmoxServerEntity(name = "prox", host = "pve.lan", port = 8006, tokenId = "root@pam!backup", tokenSecret = "old-secret"),
+        ).toInt()
+        repo.insertNetworkShare(
+            NetworkShareEntity(name = "Files", protocol = "SMB", address = "nas.lan", port = 445, sharePath = "files", username = "old-user", password = "old-pw"),
+        )
+        repo.insertKubeCluster(KubeClusterEntity(name = "kube", server = "https://k8s.lan:6443", token = "old-token"))
+        repo.insertTelnetHost(TelnetHostEntity(name = "old-name", host = "gear.lan", port = 23))
+        repo.insertAnsiblePlaybook(AnsiblePlaybookEntity(name = "play", controlHostId = webId, rawYaml = "old: playbook"))
+        repo.insertTerraformConfig(TerraformConfigEntity(name = "tf", controlHostId = webId, mainTf = "old-main"))
+
+        fun row(vararg fields: Pair<String, Any>) = JSONObject().apply { fields.forEach { (k, v) -> put(k, v) } }
+        val backup = JSONObject()
+            .put("format", "omniterm-backup").put("schema", 5)
+            .put(
+                "servers", JSONArray().put(
+                    JSONObject().put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                        .put("username", "admin").put("authType", "password").put("authPassword", "pw-web"),
+                ),
+            )
+            .put(
+                "credentialProfiles", JSONArray().put(
+                    row(
+                        "id" to 3, "profileName" to "profile1", "username" to "admin",
+                        "authType" to "password", "password" to "new-pw",
+                    ),
+                ),
+            )
+            .put(
+                "snmpDevices", JSONArray().put(
+                    row(
+                        "id" to 5, "name" to "switch", "host" to "10.0.0.9", "port" to 161,
+                        "version" to 2, "community" to "new-community",
+                    ),
+                ),
+            )
+            .put(
+                "proxmoxServers", JSONArray().put(
+                    row(
+                        "id" to 6, "name" to "prox", "host" to "pve.lan", "port" to 8006,
+                        "tokenId" to "root@pam!backup", "tokenSecret" to "new-secret",
+                    ),
+                ),
+            )
+            .put(
+                "networkShares", JSONArray().put(
+                    row(
+                        "id" to 8, "name" to "Files", "protocol" to "SMB", "address" to "nas.lan",
+                        "port" to 445, "sharePath" to "files", "username" to "new-user", "password" to "new-pw",
+                    ),
+                ),
+            )
+            .put(
+                "kubeClusters", JSONArray().put(
+                    row("name" to "kube", "server" to "https://k8s.lan:6443", "token" to "new-token"),
+                ),
+            )
+            .put("telnetHosts", JSONArray().put(row("name" to "new-name", "host" to "gear.lan", "port" to 23)))
+            .put(
+                "ansiblePlaybooks", JSONArray().put(
+                    row("name" to "play", "controlHostId" to 7, "rawYaml" to "new: playbook"),
+                ),
+            )
+            .put(
+                "terraformConfigs", JSONArray().put(
+                    row("name" to "tf", "controlHostId" to 7, "mainTf" to "new-main"),
+                ),
+            )
+            .put(
+                "alertRules", JSONArray().put(
+                    row(
+                        "id" to 31, "serverId" to AlertSubjects.snmp(5), "metricName" to "Uptime Days",
+                        "thresholdValue" to 30.0, "severity" to "WARNING", "triggerWindow" to "5m",
+                        "notes" to "snmp rule",
+                    ),
+                ),
+            )
+            .toString()
+
+        val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "")
+        assertTrue("a divergent profile no longer aborts the restore: $message", ok)
+        for (named in listOf(
+            "Skipped credential profile \"profile1\"",
+            "Skipped SNMP device \"switch\"",
+            "Skipped Proxmox server \"prox\"",
+            "Skipped share \"Files\"",
+            "Skipped Kubernetes cluster \"kube\"",
+            "Skipped Telnet connection \"new-name\"",
+            "Skipped Ansible playbook \"play\"",
+            "Skipped Terraform config \"tf\"",
+            "its alert rules now point at the saved device",
+            "its alert rules now point at the saved server",
+        )) {
+            assertTrue(message, named in message)
+        }
+
+        assertEquals("old-pw", repo.getAllProfiles().single { it.id == profileId }.password)
+        assertEquals("old-community", repo.getAllSnmpDevices().single { it.id == snmpId }.community)
+        assertEquals("old-secret", repo.getAllProxmoxServers().single { it.id == proxmoxId }.tokenSecret)
+        assertEquals("old-user", repo.getAllNetworkShares().single().username)
+        assertEquals("old-token", repo.getAllKubeClusters().single().token)
+        assertEquals("old-name", repo.getAllTelnetHosts().single().name)
+        assertEquals("old: playbook", repo.getAllAnsiblePlaybooks().single().rawYaml)
+        assertEquals("old-main", repo.getAllTerraformConfigs().single().mainTf)
+        assertEquals(
+            "the SNMP alert rule remaps to the saved device",
+            AlertSubjects.snmp(snmpId),
+            repo.getAllRules().single { it.notes == "snmp rule" }.serverId,
+        )
+    }
+
+    /**
+     * A pin verified while a restore runs survives that restore's failure: compensation
+     * merges (undoing only the restore's own import, keeping concurrent pins) instead of
+     * replacing the whole store with the pre-restore snapshot.
+     */
+    @Test
+    fun aFailedRestoreKeepsPinsVerifiedWhileItRan() = withModel { model, main, repo, db ->
+        SshHostKeyTrust.replaceEntries(mapOf("other.lan|ssh-ed25519" to "AAAAbefore"))
+        model.backupRestoreKnownHostsGate = {
+            SshHostKeyTrust.importEntries(mapOf("concurrent.lan|ssh-ed25519" to "AAAAconcurrent"))
+        }
+        try {
+            val backup = JSONObject()
+                .put("format", "omniterm-backup")
+                .put("schema", 5)
+                .put("servers", JSONArray().put(JSONObject()
+                    .put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                    .put("username", "admin").put("authType", "password")))
+                .put("knownHosts", JSONObject().put("web.lan|ssh-ed25519", "AAAAafter"))
+                .put("quickScripts", JSONArray().put("bogus"))
+                .toString()
+
+            val (ok, message) = restoreResult(model, main, backup, BackupSelection(), passphrase = "")
+            assertFalse(message, ok)
+            val entries = SshHostKeyTrust.exportEntries()
+            assertEquals("AAAAbefore", entries["other.lan|ssh-ed25519"])
+            assertEquals("the pin verified during the failed restore survives", "AAAAconcurrent", entries["concurrent.lan|ssh-ed25519"])
+            assertFalse("and the failed restore's own pin was never applied", entries.containsKey("web.lan|ssh-ed25519"))
+        } finally {
+            model.backupRestoreKnownHostsGate = {}
+        }
+    }
+
+    /**
+     * A crash entry recorded while a restore runs survives that restore's failure:
+     * compensation is merge-not-replace (undoing only this restore's own merged entries,
+     * keeping concurrent extras), in both restore paths' shared primitive.
+     */
+    @Test
+    fun aFailedRestoreKeepsCrashEntriesRecordedWhileItRan() = withModel { model, main, repo, db ->
+        CrashLog.clear(application)
+        val now = System.currentTimeMillis()
+        val beforeAt = now - 3_000L
+        val concurrentAt = now - 2_000L
+        val backupAt = now - 1_000L
+        CrashLog.replace(application, listOf(CrashLog.Entry(beforeAt, "before crash")))
+        model.backupRestoreKnownHostsGate = {
+            CrashLog.merge(application, listOf(CrashLog.Entry(concurrentAt, "concurrent crash")))
+        }
+        try {
+            val backup = JSONObject()
+                .put("format", "omniterm-backup").put("schema", 5)
+                .put("servers", JSONArray().put(JSONObject()
+                    .put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                    .put("username", "admin").put("authType", "password")))
+                .put("crashLogs", JSONArray().put(JSONObject().put("t", backupAt).put("r", "backup crash")))
+                .put("quickScripts", JSONArray().put("bogus"))
+                .toString()
+
+            val (ok, message) = restoreResult(model, main, backup, BackupSelection(crashLogs = true), passphrase = "")
+            assertFalse(message, ok)
+            val times = CrashLog.all(application).map { it.timeMs }
+            assertTrue("the pre-restore entry stays", beforeAt in times)
+            assertTrue("the entry recorded mid-restore survives its failure", concurrentAt in times)
+            assertFalse("and the failed restore's own crash entry was never applied", backupAt in times)
+
+            // The deferred-apply path's primitive: a merge that landed is removed entry by
+            // entry on failure, again keeping the concurrent extra.
+            val backupEntry = CrashLog.Entry(backupAt, "backup crash")
+            CrashLog.merge(application, listOf(backupEntry))
+            CrashLog.removeMerged(
+                application,
+                before = listOf(CrashLog.Entry(beforeAt, "before crash")),
+                merged = listOf(backupEntry),
+            )
+            val afterCompensation = CrashLog.all(application).map { it.timeMs }
+            assertTrue(beforeAt in afterCompensation)
+            assertTrue("the concurrent extra survives the compensation too", concurrentAt in afterCompensation)
+            assertFalse("only this restore's merged entry is removed", backupAt in afterCompensation)
+        } finally {
+            model.backupRestoreKnownHostsGate = {}
+            CrashLog.clear(application)
+        }
+    }
+
+    /**
+     * A preset toggle started while a restore runs does not land over the restored state:
+     * queued behind the restore's transaction (or drained at its start), the final setting
+     * is the restore report's, and the toggle works again once the restore finishes.
+     */
+    @Test
+    fun aPresetToggleDuringARestoreDoesNotLandOverTheRestoredSetting() = withModel { model, main, repo, db ->
+        repo.insertSetting("fleet_presets", "true")
+        model.backupRestoreKnownHostsGate = {
+            withContext(main) { model.toggleFleetPresets(false) }
+            delay(500)
+        }
+        try {
+            val backup = JSONObject()
+                .put("format", "omniterm-backup").put("schema", 5)
+                .put("servers", JSONArray().put(JSONObject()
+                    .put("id", 7).put("name", "web").put("host", "web.lan").put("port", 22)
+                    .put("username", "admin").put("authType", "password")))
+                .put("settings", JSONObject().put("fleet_presets", "true"))
+                .toString()
+
+            val (ok, message) = restoreResult(model, main, backup, BackupSelection(settings = true), passphrase = "")
+            assertTrue(message, ok)
+            assertEquals(
+                "the restored setting stands; the mid-restore toggle never landed",
+                "true",
+                repo.getSetting("fleet_presets"),
+            )
+
+            withContext(main) { model.toggleFleetPresets(false) }
+            withTimeout(10_000) {
+                while (repo.getSetting("fleet_presets") != "false") delay(50)
+            }
+        } finally {
+            model.backupRestoreKnownHostsGate = {}
+        }
+    }
+
+    @Test
+    fun restorePostCommitLockEngagesFirstAndThrowingStepsAreNoted() = withModel { model, _, _, _ ->
+        val order = mutableListOf<String>()
+        val message = model.finishBackupRestorePostCommit(
+            success = true,
+            message = "Restored.",
+            lockSettingsPresent = true,
+            engageRestoredLock = { order += "lock" },
+            steps = listOf(
+                "reconciling the host limit" to { order += "reconcile"; throw java.io.IOException("db boom") },
+                "reloading the restored ping counts" to { order += "pings" },
+            ),
+        )
+        assertEquals(listOf("lock", "reconcile", "pings"), order)
+        assertTrue(message, message.contains("Restored."))
+        assertTrue(message, message.contains("reconciling the host limit (db boom)"))
+
+        // A lock engagement failure is noted the same way, and later steps still run.
+        order.clear()
+        val lockFailureMessage = model.finishBackupRestorePostCommit(
+            success = true,
+            message = "Restored.",
+            lockSettingsPresent = true,
+            engageRestoredLock = { order += "lock"; throw java.io.IOException("lock boom") },
+            steps = listOf("reloading the restored sessions" to { order += "sessions" }),
+        )
+        assertEquals(listOf("lock", "sessions"), order)
+        assertTrue(lockFailureMessage, lockFailureMessage.contains("engaging the restored App Lock (lock boom)"))
+
+        // No lock settings / failed restore: no engagement, steps still attempted (the
+        // caller's lambdas guard on success themselves).
+        order.clear()
+        val clean = model.finishBackupRestorePostCommit(
+            success = false,
+            message = "Nope.",
+            lockSettingsPresent = true,
+            engageRestoredLock = { order += "lock" },
+            steps = listOf("reconciling the host limit" to { order += "reconcile" }),
+        )
+        assertEquals(listOf("reconcile"), order)
+        assertEquals("Nope.", clean)
     }
 
     private fun withModel(block: suspend (AppViewModel, CoroutineDispatcher, AppRepository, AppDatabase) -> Unit) = runBlocking {

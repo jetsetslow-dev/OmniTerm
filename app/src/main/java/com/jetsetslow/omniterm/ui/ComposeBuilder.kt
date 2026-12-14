@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -167,6 +168,14 @@ data class ComposeStackDraft(
     // refuse to run it. Format 2.x, 3.x and the current Compose Spec are structurally identical here
     // (`version:` is obsolete and merely informative), so they need no special casing.
     var hasServicesSection: Boolean = true,
+    // Services written in flow style (`web: {image: ...}`) at the service column. The visual editor
+    // cannot represent a flow mapping, so they are never parsed as editable services — but they ARE
+    // real services, and silently hiding one (say, a database) would be worse than naming it.
+    val flowStyleServices: MutableList<String> = mutableListOf(),
+    // True when a second `---` document follows content. Both documents merge into one model here,
+    // which would corrupt edits across the boundary, so validation names it instead of offering a
+    // visual save; Raw YAML still round-trips byte-for-byte.
+    var hasMultipleDocuments: Boolean = false,
     // Non-null when editing a real on-disk file. Drives surgical (non-destructive) saves.
     var originalText: String? = null,
     // Absolute working directory of the stack being edited (empty for brand-new drafts).
@@ -288,9 +297,11 @@ private fun renameYamlKey(line: String, newKey: String): String {
     return line.substring(0, start) + (if (quote != null) "$quote$newKey$quote" else newKey) + line.substring(colon)
 }
 
-// A YAML anchor ("&name") or alias ("*name") standing alone as a line's value.
+// A YAML anchor ("&name") standing alone as a line's value.
 private val ANCHOR_ONLY = Regex("""^&\S+$""")
-private val ALIAS_ONLY = Regex("""^\*(\S+)$""")
+
+// Every alias in a merge-key value: `<<: *base` pulls one mapping in, `<<: [*a, *b]` several.
+private val ALIAS_ANY = Regex("""\*([^\s,\[\]{}]+)""")
 
 /**
  * The key of a BLOCK mapping line — `web:` or, when the author anchors it for reuse, `web: &web` —
@@ -396,6 +407,7 @@ private val TOP_ENTRY_CONFIG_KEYS = setOf(
     "ipam", "labels", "name",
 )
 
+private val FLOW_SERVICE_HEADER = Regex("""^([A-Za-z0-9][A-Za-z0-9_.-]*):\s*\{""")
 private val FLOW_EXTENDS_SERVICE = Regex("(?:^|[,{]\\s*)service\\s*:\\s*([^,}]+)")
 private val FLOW_EXTENDS_FILE = Regex("(?:^|[,{]\\s*)file\\s*:")
 private val FLOW_EXTERNAL_TRUE = Regex("(?:^|[,{]\\s*)external\\s*:\\s*true(?:\\s*[,}]|$)")
@@ -476,6 +488,13 @@ fun validateComposeDraft(draft: ComposeStackDraft, baseline: ComposeStackDraft? 
     if (!draft.hasServicesSection) {
         issues += "No services: section. This looks like the Compose v1 format, " +
             "which current Docker/Podman Compose cannot run — convert it in Raw YAML."
+    }
+    if (draft.hasMultipleDocuments) {
+        issues += "This file has more than one YAML document. The visual editor cannot edit " +
+            "across documents — use Raw YAML."
+    }
+    draft.flowStyleServices.forEach {
+        issues += "$it uses flow-style YAML, which the visual editor cannot show. Edit it in Raw YAML."
     }
     val activeServices = draft.services.filterNot { it.isCommentedOut }
     // Compose has nothing to run once every service is deleted or commented out, and the file it
@@ -715,6 +734,7 @@ fun parseDockerComposeYaml(
     var dependsOnEntryIndent = -1     // indent of that map's entry names
     var spanKey = ""                  // body key whose block value is still open
     var spanIsText = false            // that block is a `|`/`>` text block, not YAML structure
+    var contentSeen = false           // a live line has been read (a leading `---` opens document one)
     var extendsFromFile = false       // the open `extends:` names a service in another file
     var envEntryIndent = -1           // indent of a map-form environment's entries
     var dependsOnEntry = ""           // the map-form depends_on entry whose lines are being read
@@ -760,6 +780,19 @@ fun parseDockerComposeYaml(
         val content = effective.trim()
         if (content.isEmpty()) continue
         val indent = indentOf(effective)
+
+        // A `---` line at column 0 after content has begun opens a SECOND document. Both would
+        // merge into this one model (each `services:` reopening the section), so the file is
+        // flagged for validation instead of silently flattened. A leading `---` merely opens the
+        // first document. Only a column-0 separator counts: block-scalar text is indented.
+        if (!isCommented) {
+            if (indent == 0 && (content == "---" || content.startsWith("--- "))) {
+                if (contentSeen) draft.hasMultipleDocuments = true
+                contentSeen = true
+                continue
+            }
+            contentSeen = true
+        }
 
         // top-level key (indent 0). `name: x` is the Compose project name; `services:` opens the
         // service map; `volumes:`/`networks:` open their respective top-level sections; any other
@@ -888,6 +921,24 @@ fun parseDockerComposeYaml(
         }
 
         if (!inServices) continue
+
+        // A service written in flow style (`web: {image: ...}`) has no block header to parse, so
+        // it used to vanish from the visual editor without a word. Record it by name instead:
+        // validation reports it, and its lines stay untouched in the file like any other line the
+        // editor does not own. Only the service column counts — a flow mapping deeper in (a
+        // depends_on condition, a build block) belongs to the service above it.
+        if (!isCommented) {
+            val flowName = FLOW_SERVICE_HEADER.find(content)?.groupValues?.get(1)
+            val atServiceColumn = indent == serviceIndent || (serviceIndent == -1 && indent in 1..4)
+            if (flowName != null && atServiceColumn && isValidComposeName(flowName) &&
+                flowName !in SERVICE_CONFIG_KEYS && !flowName.startsWith("x-")
+            ) {
+                finish()
+                if (flowName !in draft.flowStyleServices) draft.flowStyleServices += flowName
+                if (serviceIndent == -1) serviceIndent = indent
+                continue
+            }
+        }
 
         // service header (first indented key level under services:)
         val blockKey = blockKeyOf(content)
@@ -1049,7 +1100,7 @@ fun parseDockerComposeYaml(
             // A hand-commented block may sit a column off its siblings, so it gets one column of slack.
             val atBody = if (svc.isCommentedOut) kotlin.math.abs(indent - svc.bodyIndent) <= 1 else indent == svc.bodyIndent
             if (!atBody) {
-                if (key == "<<") ALIAS_ONLY.find(value)?.let { svc.aliasRefs += it.groupValues[1] }
+                if (key == "<<") ALIAS_ANY.findAll(value).forEach { svc.aliasRefs += it.groupValues[1] }
                 when {
                     spanKey == "extends" && key == "service" && !extendsFromFile ->
                         svc.serviceRefs += ComposeServiceRef(value, idx, "extends")
@@ -1091,7 +1142,7 @@ fun parseDockerComposeYaml(
                     // `<<: *base` merges another mapping in, so image/ports/… can come from there.
                     "<<" -> {
                         svc.inheritsImage = true
-                        ALIAS_ONLY.find(value)?.let { svc.aliasRefs += it.groupValues[1] }
+                        ALIAS_ANY.findAll(value).forEach { svc.aliasRefs += it.groupValues[1] }
                     }
                     "build" -> svc.inheritsImage = true
                     // `extends: web` and `extends: {service: web}` name a service in this file,
@@ -1719,14 +1770,25 @@ fun ComposeBuilder(viewModel: AppViewModel) {
         }
     }
 
-    var deploying by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    // Deploy state lives in the ViewModel beside the draft slots (see AppViewModel): paging
+    // away, rotating, or switching subtabs cannot lose a running deploy or its outcome, and
+    // the Stacks surface gates its buttons on the same state. The fields below lock while
+    // [deploying] — edits made mid-deploy would silently not be part of the deployed snapshot.
+    val isExisting = draft.originalText != null
+    // This stack's deploy identity (the same file/project the Deploy button computes):
+    // a result recorded for another stack on this host never displays here.
+    val deployProject = if (isExisting) draft.projectName else draft.stackName.ifBlank { draft.projectName.ifBlank { "stack" } }
+    val deployFilePath = if (isExisting && draft.composeFilePath.isNotBlank()) {
+        draft.composeFilePath
+    } else {
+        "~/${draft.projectName.ifBlank { "stack" }}/${draft.fileName.ifBlank { "docker-compose.yml" }}"
+    }
+    val deploying = viewModel.isComposeDeployRunning(draftServerId)
+    val result = viewModel.composeDeploySlotFor(draftServerId, deployFilePath, deployProject)?.result
     val copyToClipboard = rememberClipboardCopy()
 
-    val confirm = rememberConfirm()
+    val confirm = rememberVmConfirm(viewModel, "compose.builder")
     ConfirmHost(confirm)
-
-    val isExisting = draft.originalText != null
 
     fun yamlToDeploy(): String =
         if (rawMode) rawText else renderComposeYaml(draft, parsedBaseline)
@@ -1746,6 +1808,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
     }
 
     fun attemptClearOrExit(exitBuilder: Boolean) {
+        if (deploying) return
         if (isDirty()) {
             confirm.ask(
                 confirm.str(R.string.discard_changes),
@@ -1813,7 +1876,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                         Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.copy_deploy_output))
                     }
                 }
-                TextButton(onClick = { result = null }) { Text(stringResource(R.string.dismiss)) }
+                TextButton(onClick = { viewModel.recordComposeDeployResult(draftServerId, null, deployFilePath, deployProject) }) { Text(stringResource(R.string.dismiss)) }
             }
         }
 
@@ -1827,7 +1890,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     Text(if (isExisting) stringResource(R.string.editing_existing_stack) else stringResource(R.string.new_stack), fontSize = 11.sp, color = OmniTheme.status.muted)
                 }
                 if (active != null) {
-                    TextButton(onClick = { attemptClearOrExit(exitBuilder = false) }) { Text(stringResource(R.string.new_clear)) }
+                    TextButton(onClick = { attemptClearOrExit(exitBuilder = false) }, enabled = !deploying) { Text(stringResource(R.string.new_clear)) }
                 }
             }
 
@@ -1851,11 +1914,12 @@ fun ComposeBuilder(viewModel: AppViewModel) {
             }
 
             // ── view toggle ──
-            val tabs = listOf("Visual", "Raw YAML")
+            val tabs = listOf(stringResource(R.string.compose_visual), stringResource(R.string.compose_raw_yaml))
             PrimaryTabRow(selectedTabIndex = if (rawMode) 1 else 0, containerColor = Color.Transparent) {
                 tabs.forEachIndexed { i, t ->
                     Tab(
                             selected = (i == 1) == rawMode,
+                            enabled = !deploying,
                             onClick = {
                                 when {
                                     i == 1 && !rawMode -> {
@@ -1894,7 +1958,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     } else {
                         Spacer(Modifier.weight(1f))
                     }
-                    IconButton(onClick = {
+                    IconButton(enabled = !deploying, onClick = {
                         rawFullScreen = true
                         fullScreenEditorHost.show {
                             FullScreenCodeEditor(
@@ -1912,7 +1976,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                                 subtitle = stringResource(R.string.lines_chars, rawText.count { it == '\n' } + 1, rawText.length),
                                 dirty = false,
                                 canSave = true,
-                                saveLabel = "Done",
+                                saveLabel = stringResource(R.string.done),
                                 fontSize = 12.sp,
                                 language = CodeLanguage.YAML,
                                 highlightMaxChars = viewModel.editorHighlightLimit,
@@ -1925,6 +1989,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                 CodeEditor(
                     value = rawText,
                     onValueChange = { rawText = it },
+                    enabled = !deploying,
                     fontSize = 12.sp,
                     language = CodeLanguage.YAML,
                     highlightMaxChars = viewModel.editorHighlightLimit,
@@ -1938,10 +2003,11 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     label = { Text(stringResource(R.string.stack_name_compose_name_key_optional)) },
                     placeholder = { Text(stringResource(R.string.e_g_example_stack)) },
                     singleLine = true,
+                    enabled = !deploying,
                     colors = omniTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                    VisualEditor(draft) { draft = it }
+                    VisualEditor(draft) { if (!deploying) draft = it }
                     if (validationIssues.isNotEmpty()) {
                         Column(
                             Modifier.fillMaxWidth()
@@ -1960,7 +2026,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     Spacer(Modifier.height(4.dp))
                 var previewExpanded by remember { mutableStateOf(false) }
                 Row(
-                    Modifier.fillMaxWidth().clickable { previewExpanded = !previewExpanded },
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { previewExpanded = !previewExpanded },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -1993,6 +2059,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     label = { Text(stringResource(R.string.project_name_name_deploy_directory)) },
                     placeholder = { Text(stringResource(R.string.e_g_my_stack)) },
                     singleLine = true,
+                    enabled = !deploying,
                     colors = omniTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2014,11 +2081,14 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                     // Docker renders as the default selection until the user picks explicitly.
                     FilterChip(
                         selected = draft.runtime != "podman",
+                        enabled = !deploying,
                         onClick = { draft = draft.copy(runtime = "docker") },
                         label = { Text(stringResource(R.string.docker)) },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                     FilterChip(
                         selected = draft.runtime == "podman",
+                        enabled = !deploying,
                         onClick = {
                             draft = draft.copy(
                                 runtime = "podman",
@@ -2032,6 +2102,7 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                             )
                         },
                         label = { Text(stringResource(R.string.podman)) },
+                        modifier = Modifier.heightIn(min = 48.dp),
                     )
                 }
             } else if (isExisting && bothRuntimes && draft.runtime.isNotBlank()) {
@@ -2041,72 +2112,130 @@ fun ComposeBuilder(viewModel: AppViewModel) {
                 )
             }
 
-            // An offline host keeps its draft here, so the user can come back to it once it is up.
-            // Found in the collected list so the note and Deploy follow the host going offline and
-            // coming back; [AppViewModel.selectedServer] reads the list once and never updated them.
-            val host = servers.find { it.id == viewModel.selectedServerId }
-            val hostOnline = host != null && viewModel.isPickableHost(host)
-            if (host != null && !hostOnline) {
+            Spacer(Modifier.height(32.dp))
+        }
+
+        // Deploy stays pinned below the scrolling form, so it is reachable from anywhere in the
+        // form instead of only at its end; the surrounding scaffold's imePadding keeps the footer
+        // above the keyboard, and so does this footer's own imePadding when hosted elsewhere.
+        // An offline host keeps its draft here, so the user can come back to it once it is up.
+        // Found in the collected list so the note and Deploy follow the host going offline and
+        // coming back; [AppViewModel.selectedServer] reads the list once and never updated them.
+        val host = servers.find { it.id == viewModel.selectedServerId }
+        val hostOnline = host != null && viewModel.isPickableHost(host)
+        // A host with auto refresh off has no checked status, so a draft host of that kind may
+        // attempt the deploy and get SSH's honest answer; a checked-offline host stays disabled.
+        val deployAllowed = composeDeployAllowed(
+            hostOnline = hostOnline,
+            hostAutoRefreshOff = host != null && !host.autoRefresh,
+            hostIsDraftHost = host != null && host.id == draftServerId,
+        )
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).imePadding(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (!hostOnline) {
                 Text(
-                    stringResource(R.string.compose_host_offline_draft_kept, host.name),
+                    if (host != null) stringResource(R.string.compose_host_offline_draft_kept, host.name)
+                    else stringResource(R.string.compose_no_host_selected),
                     fontSize = 11.sp,
                     color = OmniTheme.status.warn,
                     modifier = Modifier.testTag("compose.builder.offline"),
                 )
             }
+            viewModel.unconfirmedDeployNote?.let { note ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(OmniTheme.status.warn.copy(alpha = 0.12f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        note,
+                        fontSize = 11.sp,
+                        color = OmniTheme.status.warn,
+                        modifier = Modifier.weight(1f).testTag("compose.builder.unconfirmed"),
+                    )
+                    TextButton(onClick = { viewModel.dismissUnconfirmedDeployNote() }) {
+                        Text(stringResource(R.string.dismiss))
+                    }
+                }
+            }
+            if (deploying) {
+                // Snapshot-labelled: what is deploying is the text captured at the tap, and the
+                // locked fields below cannot change it until the deploy lands.
+                Text(
+                    stringResource(R.string.compose_deploying_locked),
+                    fontSize = 11.sp,
+                    color = OmniTheme.status.warn,
+                    modifier = Modifier.testTag("compose.builder.deploying"),
+                )
+            }
             OmniActionButton(
-                label = if (deploying) "Deploying…" else if (isExisting) "Validate & Deploy" else "Deploy Stack",
+                label = if (deploying) stringResource(R.string.compose_deploying_button)
+                else if (isExisting) stringResource(R.string.compose_validate_and_deploy)
+                else stringResource(R.string.compose_deploy_stack),
                 containerColor = OmniTheme.status.warn,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !deploying && hostOnline,
+                // One shared gate with the Stacks surface: no deploy over a running stream,
+                // no second deploy anywhere while one is in flight (the ViewModel refuses too).
+                enabled = !deploying && deployAllowed && !viewModel.actionStreamRunning && !viewModel.composeDeployRunning && !viewModel.stackProfilesResolving,
+                loading = deploying,
                     onClick = {
-                        if (viewModel.selectedServer == null) { result = false to "No host selected."; return@OmniActionButton }
+                        if (viewModel.selectedServer == null) { viewModel.recordComposeDeployResult(draftServerId, false to "No host selected.", deployFilePath, deployProject); return@OmniActionButton }
                         if (!rawMode && validationIssues.isNotEmpty()) {
-                            result = false to validationIssues.joinToString("\n")
+                            viewModel.recordComposeDeployResult(draftServerId, false to validationIssues.joinToString("\n"), deployFilePath, deployProject)
                             return@OmniActionButton
                         }
                         val yaml = yamlToDeploy()
-                        val fileName = draft.fileName.ifBlank { "docker-compose.yml" }
-                        val project = if (isExisting) draft.projectName else draft.stackName.ifBlank { draft.projectName.ifBlank { "stack" } }
-                    // Always operate on the EXACT absolute compose-file path. For an existing stack
-                    // this is the running file Docker reported; for a new stack, ~/<project>/<file>.
-                    val composeFilePath = if (isExisting && draft.composeFilePath.isNotBlank()) {
-                        draft.composeFilePath
-                    } else {
-                        "~/${draft.projectName.ifBlank { "stack" }}/$fileName"
-                    }
+                        // The exact text being deployed names its profiles (visual draft or raw
+                        // edits alike): a profiled service starts only when Compose is told so.
+                        val deployProfiles = parseDockerComposeYaml(yaml, draft.projectName).services
+                            .filterNot { it.isCommentedOut }
+                            .flatMap { it.profiles }
+                            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                    // Always operate on the EXACT absolute compose-file path (deployFilePath
+                    // above): for an existing stack the running file Docker reported; for a
+                    // new stack, ~/<project>/<file>.
                     val dropsServices = isExisting && composeDeployDropsServices(yaml, parsedBaseline)
                     confirm.ask(
                         if (isExisting) confirm.str(R.string.deploy_changes) else confirm.str(R.string.deploy_stack),
-                            confirm.str(R.string.target_file_it_s_validated_first, composeFilePath) +
+                            confirm.str(R.string.target_file_it_s_validated_first, deployFilePath) +
                                 if (dropsServices) "\n\n" + confirm.str(R.string.deploy_removes_dropped_services) else "",
                         confirmLabel = confirm.str(R.string.deploy),
                     ) {
                         dismissKeyboard()
-                        deploying = true
-                        result = null
+                        viewModel.recordComposeDeployResult(draftServerId, null, deployFilePath, deployProject)
                             viewModel.deployComposeStack(
-                                composeFilePath = composeFilePath,
-                                project = project,
+                                composeFilePath = deployFilePath,
+                                project = deployProject,
                                 yaml = yaml,
                                 workingDir = draft.workingDir,
                                 configFiles = draft.composeConfigFiles,
                                 runtime = draft.runtime,
                                 expectedServerId = draftServerId,
                                 removeOrphans = dropsServices,
+                                profiles = deployProfiles,
                             ) { ok, out ->
-                            deploying = false
-                            result = ok to out
+                            viewModel.recordComposeDeployResult(draftServerId, ok to out, deployFilePath, deployProject)
                         }
                     }
                 },
             )
-            Spacer(Modifier.height(32.dp))
         }
     }
 
     }
 }
+
+/**
+ * Whether Deploy may be tapped: the host is online, or it is the draft's own host with auto
+ * refresh off (whose unchecked status says nothing — the attempt gets SSH's honest answer).
+ * A checked-offline host (auto refresh on) stays disabled, as it always has.
+ */
+internal fun composeDeployAllowed(hostOnline: Boolean, hostAutoRefreshOff: Boolean, hostIsDraftHost: Boolean): Boolean =
+    hostOnline || (hostAutoRefreshOff && hostIsDraftHost)
 
 /**
  * Whether deploying [yaml] drops a service the file running as [baseline] has: deleted, renamed or
@@ -2297,6 +2426,7 @@ fun PodmanModifiersEditor(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(stringResource(R.string.rootless_keep_id_mapping), fontSize = 12.sp)
+                val keepIdCd = stringResource(R.string.rootless_keep_id_mapping)
                 Switch(
                     checked = keepIdEnabled,
                     onCheckedChange = { enabled ->
@@ -2311,7 +2441,7 @@ fun PodmanModifiersEditor(
                     },
                     modifier = Modifier
                         .testTag("podman-rootless-toggle")
-                        .semantics { contentDescription = "Rootless keep-ID mapping" },
+                        .semantics { contentDescription = keepIdCd },
                 )
             }
             Row(
@@ -2326,6 +2456,7 @@ fun PodmanModifiersEditor(
                         color = OmniTheme.status.muted,
                     )
                 }
+                val podCd = stringResource(R.string.group_services_in_podman_pod)
                 Switch(
                     checked = draft.podmanPodEnabled,
                     onCheckedChange = { enabled ->
@@ -2338,7 +2469,7 @@ fun PodmanModifiersEditor(
                     },
                     modifier = Modifier
                         .testTag("podman-pod-toggle")
-                        .semantics { contentDescription = "Group services in a Podman pod" },
+                        .semantics { contentDescription = podCd },
                 )
             }
             if (draft.podmanPodEnabled) {
@@ -2605,9 +2736,10 @@ fun ListEditor(title: String, items: List<String>, placeholderText: String, modi
                     }) { Icon(Icons.Filled.Delete, "Remove", tint = OmniTheme.status.error, modifier = Modifier.size(20.dp)) }
                 }
             }
+            val addTitleDescription = stringResource(R.string.add_item, title)
             TextButton(
                 onClick = { val n = items.toMutableList(); n.add(""); onChange(n) },
-                modifier = Modifier.semantics { contentDescription = "Add $title" },
+                modifier = Modifier.semantics { contentDescription = addTitleDescription },
             ) {
                 Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))

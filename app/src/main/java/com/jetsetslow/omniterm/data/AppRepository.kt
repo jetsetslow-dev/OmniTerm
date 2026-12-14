@@ -1,10 +1,83 @@
 package com.jetsetslow.omniterm.data
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlin.coroutines.CoroutineContext
+
+/** What a grant restore added, and the labels of the tokens this phone already had (kept as they were). */
+data class AutomationGrantRestoreResult(val added: Int, val dedupedLabels: List<String>)
+
+/**
+ * Decode a stored bookmark list ("sftp_bookmarks_<id>" / "share_bookmarks_<id>" setting). New
+ * values are a JSON string array ([encodeBookmarkPaths]), so a path may itself contain "|||" —
+ * the historical separator — without splitting into phantom bookmarks. A legacy value (paths
+ * joined with "|||") still loads: anything that is not a parseable JSON array is read the old
+ * way. Blank entries are dropped either way, as the legacy reader always did.
+ */
+internal fun decodeBookmarkPaths(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    val trimmed = raw.trim()
+    if (trimmed.startsWith("[")) {
+        val decoded = runCatching {
+            val array = org.json.JSONArray(trimmed)
+            (0 until array.length()).mapNotNull { array.optString(it).takeIf { path -> path.isNotBlank() } }
+        }.getOrNull()
+        if (decoded != null) return decoded
+    }
+    return raw.split("|||").filter { it.isNotBlank() }
+}
+
+/** Encode [paths] for storage as a JSON string array — see [decodeBookmarkPaths]. */
+internal fun encodeBookmarkPaths(paths: List<String>): String =
+    org.json.JSONArray(paths.filter { it.isNotBlank() }).toString()
+
+/**
+ * Memoizes server-secret decrypts by ciphertext (round-2 N10). [AppRepository.serversFlow] emits
+ * the whole table on every row change — telemetry rewrites status/health/latency constantly — and
+ * re-decrypting every secret on every emission is O(rows) AES work per poll tick. The cache key
+ * is the exact ciphertext, so a status-only emission decrypts nothing, a rotated secret decrypts
+ * exactly its own field, and semantics (including the unreadable flag) are unchanged: the same
+ * ciphertext always has the same plaintext under this phone's key. Bounded: the map is cleared
+ * whole past [maxEntries] distinct ciphertexts rather than growing for the process's life.
+ * [decrypt] is injectable so the counting regression test runs on the JVM.
+ */
+internal class ServerSecretDecryptCache(
+    private val decrypt: (String?) -> String?,
+    private val maxEntries: Int = 4096,
+) {
+    private val byCiphertext = HashMap<String, String?>()
+
+    private fun decryptCached(ciphertext: String?): String? {
+        if (ciphertext.isNullOrEmpty()) return decrypt(ciphertext)
+        synchronized(byCiphertext) {
+            if (byCiphertext.containsKey(ciphertext)) return byCiphertext[ciphertext]
+            val plain = decrypt(ciphertext)
+            if (byCiphertext.size >= maxEntries) byCiphertext.clear()
+            byCiphertext[ciphertext] = plain
+            return plain
+        }
+    }
+
+    fun decryptServer(server: ServerEntity): ServerEntity {
+        val authDecrypted = decryptCached(server.authPassword)
+        return server.copy(
+            authPassword = authDecrypted,
+            sudoPassword = decryptCached(server.sudoPassword) ?: "",
+            proxyPassword = decryptCached(server.proxyPassword) ?: "",
+        ).apply {
+            // A stored ciphertext that no longer decrypts reads blank like "no password":
+            // flag it (like AppPinRead.Unreadable) so the editor can warn and retype instead
+            // of presenting the host as password-less.
+            authPasswordUnreadable = !server.authPassword.isNullOrEmpty() && authDecrypted == null
+        }
+    }
+}
 
 class AppRepository(private val db: AppDatabase) {
     suspend fun <T> inTransaction(block: suspend () -> T): T = db.withTransaction(block)
@@ -22,9 +95,18 @@ class AppRepository(private val db: AppDatabase) {
     }
 
     suspend fun saveUniqueServer(server: ServerEntity, update: Boolean = false): Long = db.withTransaction {
+        val servers = getAllServers()
+        // The editor's name label says "unique": enforce it here, inside the saving transaction
+        // (on adds and on renames alike), case-insensitively and excluding the host itself.
+        val nameClash = servers.firstOrNull {
+            it.id != server.id && it.name.trim().equals(server.name.trim(), ignoreCase = true)
+        }
+        require(nameClash == null) {
+            "A host named \"${nameClash?.name}\" already exists. Existing server unchanged."
+        }
         val profiles = getAllProfiles()
         val identity = serverIdentity(server, profiles)
-        val existing = if (identity == null) null else getAllServers().firstOrNull {
+        val existing = if (identity == null) null else servers.firstOrNull {
             it.id != server.id && serverIdentity(it, profiles) == identity
         }
         if (existing != null) {
@@ -42,16 +124,35 @@ class AppRepository(private val db: AppDatabase) {
         db.serverDao().insertServer(encryptServer(server, if (server.id > 0) db.serverDao().getServerById(server.id) else null))
     suspend fun updateServer(server: ServerEntity) =
         db.serverDao().updateServer(encryptServer(server, db.serverDao().getServerById(server.id)))
+
+    /** The launch reset [startConnectionStateReset] started, or null when it started none. */
+    @Volatile private var connectionStateReset: Job? = null
+
+    /**
+     * Starts the launch reset: every host offline, its health and sign-in unknown, until this
+     * process checks it again. Each connection-state, health and sign-in write through this
+     * repository waits for the reset first, so a probe or terminal that reports before the reset
+     * has run can never have its result wiped by it. A reset that fails or is cancelled releases
+     * the writes as well.
+     */
+    fun startConnectionStateReset(scope: CoroutineScope, context: CoroutineContext = Dispatchers.IO): Job =
+        scope.launch(context) { db.serverDao().resetAllConnectionStates() }.also { connectionStateReset = it }
+
+    private suspend inline fun <T> afterConnectionStateReset(write: () -> T): T {
+        connectionStateReset?.join()
+        return write()
+    }
+
     suspend fun updateConnectionState(id: Int, status: String, health: Int, latency: Int) =
-        db.serverDao().updateConnectionState(id, status, health, latency)
-    suspend fun resetAllConnectionStates() = db.serverDao().resetAllConnectionStates()
+        afterConnectionStateReset { db.serverDao().updateConnectionState(id, status, health, latency) }
     suspend fun updateReachability(id: Int, status: String, latency: Int) =
-        db.serverDao().updateReachability(id, status, latency)
-    suspend fun updateHealthScore(id: Int, health: Int) = db.serverDao().updateHealthScore(id, health)
+        afterConnectionStateReset { db.serverDao().updateReachability(id, status, latency) }
+    suspend fun updateHealthScore(id: Int, health: Int) =
+        afterConnectionStateReset { db.serverDao().updateHealthScore(id, health) }
     suspend fun updateTmuxControlMode(id: Int, controlMode: Boolean?) = db.serverDao().updateTmuxControlMode(id, controlMode)
     suspend fun updateAutoRefresh(id: Int, on: Boolean) = db.serverDao().updateAutoRefresh(id, on)
     suspend fun updateAuthState(id: Int, authStatus: String, authError: String?) =
-        db.serverDao().updateAuthState(id, authStatus, authError)
+        afterConnectionStateReset { db.serverDao().updateAuthState(id, authStatus, authError) }
     suspend fun deleteServer(server: ServerEntity) = db.serverDao().deleteServer(server)
     suspend fun deleteServerAndDependents(serverId: Int) = db.withTransaction {
         db.metricHistoryDao().deleteForServer(serverId)
@@ -70,12 +171,14 @@ class AppRepository(private val db: AppDatabase) {
     /** What [deleteServerAndDependents] takes with [serverIds], counted for the delete dialog. */
     suspend fun dependentCounts(serverIds: Set<Int>): HostDependentCounts = HostDependentCounts(
         bookmarks = serverIds.sumOf { id ->
-            getSetting("sftp_bookmarks_$id").orEmpty().split("|||").count { it.isNotBlank() }
+            decodeBookmarkPaths(getSetting("sftp_bookmarks_$id")).size
         },
         tunnels = getAllPortForwards().count { it.serverId in serverIds },
         alertRules = getAllRules().count { it.serverId in serverIds },
         savedTmuxSessions = getPersistentSessions().count { it.serverId in serverIds },
         composeStacks = serverIds.sumOf { getStacksForServer(it).size },
+        ansiblePlaybooks = getAllAnsiblePlaybooks().count { it.controlHostId in serverIds },
+        terraformConfigs = getAllTerraformConfigs().count { it.controlHostId in serverIds },
     )
     suspend fun keepOnlyServers(keepServerIds: Set<Int>) {
         // Room expands an empty IN-list inconsistently across SQLite versions. A server ID is an
@@ -104,6 +207,8 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun getMetricsSince(serverId: Int, since: Long): List<MetricHistoryEntity> = db.metricHistoryDao().getMetricsSince(serverId, since)
     suspend fun latestMetric(serverId: Int): MetricHistoryEntity? = db.metricHistoryDao().latestForServer(serverId)
     suspend fun insertMetric(metric: MetricHistoryEntity) = db.metricHistoryDao().insertMetric(metric)
+    suspend fun insertMetrics(metrics: List<MetricHistoryEntity>) = db.metricHistoryDao().insertMetrics(metrics)
+    suspend fun hourlyMetricsSince(serverId: Int, since: Long): List<HourlyMetricRow> = db.metricHistoryDao().hourlySince(serverId, since)
     suspend fun pruneMetrics(cutoff: Long) = db.metricHistoryDao().pruneMetrics(cutoff)
 
     // SSH Key functions
@@ -236,13 +341,44 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun deleteTerraformConfig(config: TerraformConfigEntity) = db.terraformConfigDao().delete(config)
 
     suspend fun insertScript(script: QuickScriptEntity) = db.quickScriptDao().insertScript(script)
-    /** Deletes [script] and takes it off every rule that offered it as a runbook. */
-    suspend fun deleteScript(script: QuickScriptEntity) = db.withTransaction {
+    /**
+     * Deletes [script] and takes it off every rule that offered it as a runbook. Script Check
+     * rules that ran it go with it (with their open incidents): left behind, they would only
+     * ever report "unknown" for a script that no longer exists. Fleet schedules that ran it
+     * are switched off instead of deleted, keeping the row so its script-gone state explains
+     * itself; left on, each would re-fire its refusal notification at every run time. */
+    suspend fun deleteScript(script: QuickScriptEntity) = deleteScriptCascade(script, deleteGrants = true)
+
+    /**
+     * [deleteScript] without taking the script's automation grants: the preset toggles' OFF
+     * removes the row (and its script-check rules and runbook offers, and switches its schedules
+     * off) but keeps the tokens, dormant, so turning the presets back on — which re-seeds the
+     * script, under its old id where that is free — makes them work again instead of the toggle
+     * cycle having revoked every token a built-in script ever had.
+     */
+    suspend fun deleteScriptKeepingGrants(script: QuickScriptEntity) = deleteScriptCascade(script, deleteGrants = false)
+
+    private suspend fun deleteScriptCascade(script: QuickScriptEntity, deleteGrants: Boolean) = db.withTransaction {
+        val doomedRules = db.alertRuleDao().getAllRules()
+            .filter { it.metricName == HostChecks.SCRIPT_CHECK && ScriptChecks.scriptId(it) == script.id }
+        val doomedRuleIds = doomedRules.map { it.id }.toSet()
+        db.activeAlertDao().getActiveAlerts()
+            .filter { it.ruleId in doomedRuleIds }
+            .forEach { db.activeAlertDao().deleteAlert(it.id) }
+        doomedRules.forEach { db.alertRuleDao().deleteRule(it) }
+        db.fleetScheduleDao().all()
+            .filter { it.scriptId == script.id }
+            .forEach {
+                db.fleetScheduleDao().setEnabled(it.id, false)
+                db.fleetScheduleDao().setNextRun(it.id, null)
+            }
         db.quickScriptDao().deleteScript(script)
         db.alertRuleDao().clearRunbook(script.id)
-        // A grant for a deleted script could never run; it goes with it, and so does its history.
-        db.automationUseDao().deleteForScript(script.id)
-        db.automationGrantDao().deleteForScript(script.id)
+        if (deleteGrants) {
+            // A grant for a deleted script could never run; it goes with it, and so does its history.
+            db.automationUseDao().deleteForScript(script.id)
+            db.automationGrantDao().deleteForScript(script.id)
+        }
     }
 
     // Automation grants
@@ -256,7 +392,43 @@ class AppRepository(private val db: AppDatabase) {
         db.automationGrantDao().delete(id)
     }
     suspend fun markAutomationGrantUsed(id: Int, at: Long) = db.automationGrantDao().markUsed(id, at)
+    /** Points grant [id] at script [scriptId] (see the DAO); the token itself is unchanged. */
+    suspend fun setAutomationGrantScript(id: Int, scriptId: Int) = db.automationGrantDao().setScriptId(id, scriptId)
     suspend fun setAutomationGrantNotify(id: Int, notify: String) = db.automationGrantDao().setNotify(id, RunNotify.of(notify))
+    /**
+     * Retargets grant [id] (its hosts and name) without revoking it: the token itself and the
+     * script it runs are unchanged, only the DAO's scope columns move.
+     *
+     * The stored grant is re-read inside this transaction, never trusted from a dialog that
+     * opened earlier, so a concurrent edit between dialog and save cannot smuggle a widening
+     * past the re-authentication check. Widening means [serverIds] names a host the stored
+     * grant does not already have; a label change plays no part, so narrowing, an equal host
+     * set and a label-only change are not widening. A fresh save
+     * ([authenticatedForStoredServerIds] null) applies a non-widening change at once and
+     * answers [AutomationGrantScopeSave.NeedsReauthentication] for a widening one without
+     * writing. An authenticated save applies only while the stored hosts are still the ones
+     * the prompt was staged against, and otherwise answers
+     * [AutomationGrantScopeSave.ChangedSinceAuthentication] without writing.
+     */
+    suspend fun saveAutomationGrantScope(
+        id: Int,
+        serverIds: List<Int>,
+        label: String,
+        authenticatedForStoredServerIds: Collection<Int>? = null,
+    ): AutomationGrantScopeSave = db.withTransaction {
+        val dao = db.automationGrantDao()
+        val stored = dao.byId(id) ?: return@withTransaction AutomationGrantScopeSave.Missing
+        val storedServerIds = Automation.parseServerIds(stored.serverIds)
+        if (authenticatedForStoredServerIds != null) {
+            if (storedServerIds.toSet() != authenticatedForStoredServerIds.toSet()) {
+                return@withTransaction AutomationGrantScopeSave.ChangedSinceAuthentication
+            }
+        } else if (automationGrantScopeWidens(storedServerIds, serverIds)) {
+            return@withTransaction AutomationGrantScopeSave.NeedsReauthentication(storedServerIds)
+        }
+        dao.updateScope(id, Automation.joinServerIds(serverIds), label.trim())
+        AutomationGrantScopeSave.Applied
+    }
     suspend fun getAutomationGrants(): List<AutomationGrantEntity> = db.automationGrantDao().all()
 
     fun automationUsesFlow(grantId: Int): Flow<List<AutomationUseEntity>> = db.automationUseDao().usesFlow(grantId)
@@ -284,13 +456,31 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun setFleetScheduleEnabled(id: Int, enabled: Boolean) = db.fleetScheduleDao().setEnabled(id, enabled)
     suspend fun recordFleetScheduleRun(id: Int, at: Long, outcome: String, detail: String, runKey: String?) =
         db.fleetScheduleDao().recordRun(id, at, outcome, detail.take(Automation.USE_DETAIL_CHARS), runKey)
+
+    /** [recordFleetScheduleRun] only over the RUNNING marker of [expectedRunKey]'s run; rows updated. */
+    suspend fun recordFleetScheduleRunIfRunning(id: Int, at: Long, outcome: String, detail: String, runKey: String?, expectedRunKey: String?): Int =
+        db.fleetScheduleDao().recordRunIfRunning(id, at, outcome, detail.take(Automation.USE_DETAIL_CHARS), runKey, expectedRunKey)
+
+    /** [recordFleetScheduleRun] only while no live RUNNING marker stands; rows updated. */
+    suspend fun recordFleetScheduleRunIfNotRunning(id: Int, at: Long, outcome: String, detail: String, runKey: String?): Int =
+        db.fleetScheduleDao().recordRunIfNotRunning(id, at, outcome, detail.take(Automation.USE_DETAIL_CHARS), runKey)
+
     suspend fun deleteFleetSchedule(id: Int) = db.fleetScheduleDao().delete(id)
 
-    /** Adds [use] to its token's history, keeping the newest [keep]. */
-    suspend fun recordAutomationUse(use: AutomationUseEntity, keep: Int = Automation.KEEP_USES) = db.withTransaction {
-        db.automationUseDao().insert(use.copy(detail = use.detail.take(Automation.USE_DETAIL_CHARS)))
+    /** Adds [use] to its token's history, keeping the newest [keep]; returns the new row id. */
+    suspend fun recordAutomationUse(use: AutomationUseEntity, keep: Int = Automation.KEEP_USES): Long = db.withTransaction {
+        val id = db.automationUseDao().insert(use.copy(detail = use.detail.take(Automation.USE_DETAIL_CHARS)))
         db.automationUseDao().prune(use.grantId, keep)
+        id
     }
+
+    /** Finishes the RUNNING use [id] in place (see the DAO); rows updated. */
+    suspend fun finishAutomationUseIfRunning(id: Long, outcome: String, detail: String, runKey: String?): Int =
+        db.automationUseDao().finishRunningUse(id, outcome, detail.take(Automation.USE_DETAIL_CHARS), runKey)
+
+    /** Ends RUNNING uses older than [before] (a dead process's unfinished runs); rows updated. */
+    suspend fun finishStaleRunningAutomationUses(before: Long, outcome: String, detail: String): Int =
+        db.automationUseDao().finishStaleRunningUses(before, outcome, detail.take(Automation.USE_DETAIL_CHARS))
 
     /** Every token's uses, by grant id, for a backup. */
     suspend fun automationUsesForBackup(): Map<Int, List<AutomationUseEntity>> = db.automationUseDao().all().groupBy { it.grantId }
@@ -298,22 +488,25 @@ class AppRepository(private val db: AppDatabase) {
     /**
      * Adds the grants whose token this phone does not know yet, and each grant's uses this phone
      * has not logged (a token it knows keeps its own notification choice). Returns how many grants
-     * were added.
+     * were added, and the labels of the ones this phone already had, whose stored scope is kept.
      */
     suspend fun restoreAutomationGrants(
         grants: List<Pair<AutomationGrantEntity, List<AutomationUseEntity>>>,
         keepUses: Int = Automation.KEEP_USES,
-    ): Int = db.withTransaction {
+    ): AutomationGrantRestoreResult = db.withTransaction {
         val dao = db.automationGrantDao()
         val uses = db.automationUseDao()
         var added = 0
+        val dedupedLabels = mutableListOf<String>()
         for ((grant, used) in grants) {
-            val id = dao.byTokenHash(grant.tokenHash)?.id ?: dao.insert(grant.copy(id = 0)).toInt().also { added++ }
+            val existingId = dao.byTokenHash(grant.tokenHash)?.id
+            val id = existingId ?: dao.insert(grant.copy(id = 0)).toInt().also { added++ }
+            if (existingId != null) dedupedLabels += grant.label.ifBlank { "unnamed token" }
             val logged = uses.usesOf(id).mapTo(mutableSetOf()) { it.copy(id = 0) }
             used.map { it.copy(id = 0, grantId = id) }.filter(logged::add).forEach { uses.insert(it) }
             uses.prune(id, keepUses)
         }
-        added
+        AutomationGrantRestoreResult(added, dedupedLabels)
     }
 
     // Fleet run history
@@ -497,6 +690,18 @@ class AppRepository(private val db: AppDatabase) {
         db.appSettingDao().getAllSettingsFlow().map { list -> list.map(::decryptSetting) }
     suspend fun getAllSettings(): List<AppSettingEntity> = db.appSettingDao().getAllSettings().map(::decryptSetting)
     suspend fun getSetting(key: String): String? = db.appSettingDao().getSetting(key)?.let(::decryptSetting)?.value
+
+    /**
+     * The stored app PIN, keeping three cases apart that the decrypted-settings list cannot: no row
+     * ([AppPinRead.Absent]), a row that decrypts ([AppPinRead.Present]), and a row that exists but
+     * no longer decrypts ([AppPinRead.Unreadable], e.g. the Keystore key was lost). Other settings
+     * keep reading blank on failure; App Lock must not, or a lost key would silently turn it off.
+     */
+    suspend fun readAppPin(): AppPinRead {
+        val row = db.appSettingDao().getSetting("app_pin") ?: return AppPinRead.Absent
+        val decrypted = SecretStore.decrypt(row.value)
+        return if (decrypted.isNullOrBlank()) AppPinRead.Unreadable else AppPinRead.Present(decrypted)
+    }
     suspend fun insertSetting(key: String, value: String) =
         db.appSettingDao().insertSetting(encryptSetting(AppSettingEntity(key, value)))
     suspend fun deleteSetting(key: String) = db.appSettingDao().deleteSetting(key)
@@ -510,12 +715,13 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun deletePersistentSessionsForServer(serverId: Int) = db.persistentSessionDao().deleteForServer(serverId)
     suspend fun renamePersistentSessionsForServer(serverId: Int, serverName: String) =
         db.persistentSessionDao().renameServer(serverId, serverName)
+    suspend fun renamePersistentSession(serverId: Int, oldName: String, newName: String) =
+        db.persistentSessionDao().rename(serverId, oldName, newName)
 
-    private fun decryptServer(server: ServerEntity): ServerEntity = server.copy(
-        authPassword = SecretStore.decrypt(server.authPassword),
-        sudoPassword = SecretStore.decrypt(server.sudoPassword) ?: "",
-        proxyPassword = SecretStore.decrypt(server.proxyPassword) ?: "",
-    )
+    /** Ciphertext-keyed memo for [decryptServer] (see [ServerSecretDecryptCache]). */
+    private val serverSecretCache = ServerSecretDecryptCache(decrypt = { SecretStore.decrypt(it) })
+
+    private fun decryptServer(server: ServerEntity): ServerEntity = serverSecretCache.decryptServer(server)
 
     /**
      * Encrypts [incoming] for storage, unless it is blank while [existingCipher] still holds a
@@ -533,7 +739,15 @@ class AppRepository(private val db: AppDatabase) {
     }
 
     private fun encryptServer(server: ServerEntity, existing: ServerEntity? = null): ServerEntity = server.copy(
-        authPassword = encryptPreserving(server.authPassword, existing?.authPassword),
+        // A blank key alias is never meaningful — every reader treats "" as no alias
+        // (HostCredentials takeIf-isNotBlank, ServerIdentity does not include the alias at
+        // all) — so normalize it to null at the save boundary instead of persisting ""
+        // (lean-gate key-install cleanup contract: a restored password host reads null).
+        authKeyAlias = server.authKeyAlias?.takeIf { it.isNotBlank() },
+        // A host that does not sign in with its own password stores none: a key or profile host
+        // must not keep a stale password JSch could offer beside the key. A password host keeps
+        // the undecryptable-ciphertext preservation above.
+        authPassword = if (server.authType == "password") encryptPreserving(server.authPassword, existing?.authPassword) else null,
         sudoPassword = encryptPreserving(server.sudoPassword, existing?.sudoPassword) ?: "",
         proxyPassword = encryptPreserving(server.proxyPassword, existing?.proxyPassword) ?: "",
     )
@@ -550,8 +764,12 @@ class AppRepository(private val db: AppDatabase) {
     private fun encryptKey(key: SshKeyEntity, existingCipher: String? = null): SshKeyEntity =
         key.copy(privateKey = encryptPreserving(key.privateKey, existingCipher) ?: "")
 
-    private fun decryptProfile(profile: CredentialProfileEntity): CredentialProfileEntity =
-        profile.copy(password = SecretStore.decrypt(profile.password))
+    private fun decryptProfile(profile: CredentialProfileEntity): CredentialProfileEntity {
+        val decrypted = SecretStore.decrypt(profile.password)
+        return profile.copy(password = decrypted).apply {
+            passwordUnreadable = !profile.password.isNullOrEmpty() && decrypted == null
+        }
+    }
 
     private fun encryptProfile(profile: CredentialProfileEntity, existingCipher: String? = null): CredentialProfileEntity =
         profile.copy(password = encryptPreserving(profile.password, existingCipher))
@@ -613,6 +831,13 @@ class AppRepository(private val db: AppDatabase) {
     }
 }
 
+/** What [AppRepository.readAppPin] found for the stored app PIN (see its note). */
+sealed interface AppPinRead {
+    data object Absent : AppPinRead
+    data class Present(val pin: String) : AppPinRead
+    data object Unreadable : AppPinRead
+}
+
 /**
  * The rows stored for some hosts that go when they are deleted. [trustedHostKeys] is filled in by
  * the caller, which knows which hosts stay.
@@ -623,5 +848,34 @@ data class HostDependentCounts(
     val alertRules: Int = 0,
     val savedTmuxSessions: Int = 0,
     val composeStacks: Int = 0,
+    val ansiblePlaybooks: Int = 0,
+    val terraformConfigs: Int = 0,
     val trustedHostKeys: Int = 0,
 )
+
+/**
+ * Whether saving [newServerIds] over [storedServerIds] widens an automation grant's scope:
+ * the new set names a host the stored set does not have. Duplicates and order do not matter,
+ * and a label is not part of a scope's hosts, so a subset, an equal set and a label-only
+ * change never widen.
+ */
+internal fun automationGrantScopeWidens(storedServerIds: Collection<Int>, newServerIds: Collection<Int>): Boolean =
+    newServerIds.toSet() - storedServerIds.toSet() != emptySet<Int>()
+
+/** What [AppRepository.saveAutomationGrantScope] did (see its note). */
+sealed interface AutomationGrantScopeSave {
+    /** The scope was written. */
+    data object Applied : AutomationGrantScopeSave
+
+    /** No grant with that id any more; nothing was written. */
+    data object Missing : AutomationGrantScopeSave
+
+    /** The stored hosts moved since re-authentication was staged; nothing was written. */
+    data object ChangedSinceAuthentication : AutomationGrantScopeSave
+
+    /**
+     * The save widens the scope against the stored hosts ([storedServerIds], the baseline an
+     * authenticated retry must still match); nothing was written until the user re-authenticates.
+     */
+    data class NeedsReauthentication(val storedServerIds: List<Int>) : AutomationGrantScopeSave
+}

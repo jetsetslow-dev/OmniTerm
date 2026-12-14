@@ -84,6 +84,84 @@ object LanNetwork {
         return subnet(typed.substringBefore('/'), prefix)
     }
 
+    /** True when [address] is an IPv4 dotted quad (four decimal octets, each 0 to 255). */
+    fun isIpv4Address(address: String): Boolean = parse(address) != null
+
+    /**
+     * True when [address] is an IPv6 literal: eight hex groups with at most one `::`
+     * compression (an embedded dotted quad counts as the last two groups), brackets and a
+     * `%zone` suffix tolerated. Purely syntactic — no lookup — so it is safe on a typed
+     * address that must be refused before anything is dialled.
+     */
+    fun isIpv6Address(address: String): Boolean = ipv6Groups(address) != null
+
+    /** [address]'s eight IPv6 groups (0..0xFFFF), or null when it is not an IPv6 literal. */
+    fun ipv6Groups(address: String): List<Int>? {
+        var text = address.trim().removeSurrounding("[", "]").substringBefore('%')
+        if (text.isEmpty() || ':' !in text) return null
+        // An embedded IPv4 tail ("::ffff:192.0.2.1") is the last two groups.
+        if ('.' in text) {
+            val tail = text.substringAfterLast(':')
+            val v4 = parse(tail) ?: return null
+            val hi = ((v4 shr 16) and 0xFFFF).toString(16)
+            val lo = (v4 and 0xFFFF).toString(16)
+            text = text.substringBeforeLast(':') + ":$hi:$lo"
+        }
+        fun groups(part: String): List<Int>? =
+            if (part.isEmpty()) emptyList()
+            else part.split(':').map { group ->
+                if (group.isEmpty() || group.length > 4) return null
+                group.toIntOrNull(16)?.takeIf { it in 0..0xFFFF } ?: return null
+            }
+        val sides = text.split("::")
+        return when (sides.size) {
+            1 -> groups(sides[0])?.takeIf { it.size == 8 }
+            2 -> {
+                val head = groups(sides[0]) ?: return null
+                val tail = groups(sides[1]) ?: return null
+                val explicit = head.size + tail.size
+                if (explicit > 7) {
+                    null
+                } else {
+                    head + List(8 - explicit) { 0 } + tail
+                }
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * The broadcast address of [network]'s subnet at [prefixLength] (for example
+     * `192.168.5.255` for `192.168.4.0/23`), or null when either part is not usable. This is the
+     * address Wake-on-LAN sends its magic packet to: deriving it from the scanned prefix matters
+     * on anything wider or narrower than a /24, where a guessed `.255` last octet is wrong.
+     */
+    fun broadcastAddress(network: String, prefixLength: Int): String? {
+        val ip = parse(network) ?: return null
+        if (prefixLength !in 0..32) return null
+        val mask = (0xFFFFFFFFL shl (32 - prefixLength)) and 0xFFFFFFFFL
+        return format((ip and mask) or (mask.inv() and 0xFFFFFFFFL))
+    }
+
+    /** The broadcast address of a CIDR such as `192.168.4.0/23`, or null when it is not a CIDR. */
+    fun broadcastForCidr(cidr: String): String? {
+        val parts = cidr.trim().split('/')
+        if (parts.size != 2) return null
+        return broadcastAddress(parts[0], parts[1].toIntOrNull() ?: return null)
+    }
+
+    /** True when IPv4 [address] lies inside CIDR [cidr]; false for a malformed address or CIDR. */
+    fun contains(cidr: String, address: String): Boolean {
+        val parts = cidr.trim().split('/')
+        if (parts.size != 2) return false
+        val network = parse(parts[0]) ?: return false
+        val host = parse(address) ?: return false
+        val prefixLength = parts[1].toIntOrNull() ?: return false
+        if (prefixLength !in 0..32) return false
+        val mask = (0xFFFFFFFFL shl (32 - prefixLength)) and 0xFFFFFFFFL
+        return (network and mask) == (host and mask)
+    }
+
     private const val TYPED = "Enter an address, or a subnet like 192.168.1.0/24 (a /22 to a /30), or leave it blank on Wi-Fi or Ethernet."
 
     private fun parse(address: String): Long? {

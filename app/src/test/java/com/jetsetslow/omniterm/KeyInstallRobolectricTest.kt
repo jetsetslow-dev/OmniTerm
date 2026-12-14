@@ -153,10 +153,14 @@ class KeyInstallRobolectricTest {
             assertThat(hosts.keyChecks.getValue("profile.invalid").username).isEqualTo("team-user")
 
             // Only the host where the key works and that signed in by password now uses the key.
+            // The switch clears its stored password: a host that does not sign in with its own
+            // password stores none (AppRepository's encryptServer, and HostCredentials.build
+            // offers none either), so a key host never retains a usable password beside the key
+            // and switching back to password sign-in would need it re-entered.
             val saved = all.associateWith { checkNotNull(repository.getServerById(it)) }
             assertThat(saved.getValue(added).authType).isEqualTo("key")
             assertThat(saved.getValue(added).authKeyAlias).isEqualTo("Laptop")
-            assertThat(saved.getValue(added).authPassword).isEqualTo("pw")
+            assertThat(saved.getValue(added).authPassword).isNull()
             listOf(refused, windows, readonly, down).forEach {
                 assertWithMessage(saved.getValue(it).name).that(saved.getValue(it).authType).isEqualTo("password")
             }

@@ -1,3 +1,82 @@
+# Hardening rounds, OSC 52, the tmux lifecycle and the iOS groundwork (PR #205, app lane, 2026-12-14)
+
+Branch `next-plan-items` from main `609da761` (Lane: app): the audited fix rounds (final-audit
+clusters, two re-audits, piecemeal per-area rounds), the features queued behind them, and the
+Kotlin Multiplatform groundwork transplanted from #144. OpenCode's working tracker for this branch
+moved to the private docs (`internal-docs/docs/WORK_PROGRESS_PR205_TRACKER.md`).
+
+## User-visible changes
+
+- **Clipboard from the host (OSC 52)**: a program on the host that copies text (tmux, Neovim and
+  others) puts it on the phone's clipboard, in every kind of session; Settings → **Copy from host
+  to this device** turns it off. **Terminal options** gains **Copy tmux buffer**/**Copy host
+  clipboard**, **Paste tmux buffer**/**Paste host clipboard** (asks first, like a phone paste) and
+  **Send clipboard to tmux buffer**.
+- **tmux**: a new session can be named; **Attach existing tmux…** renames sessions on the host. A
+  hidden `omniterm-keepalive` session keeps the tmux server up when the last session ends, a pane
+  whose program exits keeps its output, and a host whose tmux server is gone says so once and
+  forgets its sessions. (The cgroup move of the tmux server was taken out again: lingering is the
+  supported way to survive logout; a later PR adds a notice when it is off.)
+- **Hosts**: bulk edit and bulk test of the selected hosts, **Select All** selects what is shown,
+  one filter panel (search, status, groups, tags), sort by name ignores case, and the address and
+  name share one line on each card.
+- **Infra**: Containers, Kubernetes, Ansible and Terraform each have their own section; the
+  playbook and Terraform editors share one editor with validation you can see.
+- **Automation tokens**: edit a token's scope in place; widening it asks you to authenticate.
+- **Files and shares**: deletes and copies that say what really happened, confirmed staging
+  deletes, SMB transfers that cancel, capped previews; editors refuse oversized or binary files
+  instead of truncating them.
+- **PIN and App Lock**: changing the PIN needs the current one, the lockout survives a clock
+  rollback and process death, and an unreadable PIN fails closed.
+- **Fleet**: pushes run from a frozen snapshot, Run now reports its outcome, runs are reconciled
+  after process death, and a schedule picks its hosts in its own editor.
+- **Network tools**: bounded probes, cancellable scans, Wake-on-LAN with SecureOn and IPv6.
+- **Terminal**: real mouse reporting, sticky modifiers, and themes that read well in every
+  combination.
+- **Start-up**: a host checked in the first moments after launch keeps its fresh result instead of
+  showing offline until the next check.
+- **Code editor**: a find or Replace-all with a runaway regular expression gives up after its time
+  limit instead of running on, and cancelling a find takes effect at once.
+
+## What changed
+
+- Room 36 → 37: `wol_targets.secureOnPassword` (nullable; rows saved before have none).
+- `shared/`: the Kotlin Multiplatform module and `iosApp/` scaffold from #144; the Go tunnel engine
+  builds for iOS in CI (`ios-pr-check.yml`). Baseline profiles generated for both release flavours.
+- Start-up ordering: `AppRepository.startConnectionStateReset` returns the launch reset's Job and
+  every connection-state, reachability, health and sign-in write joins it first. The ViewModel's
+  background work (forwarding resume, schedule reconcile, telemetry polling, share probe, stale
+  automation sweep) starts from `startBackgroundWork()`, dispatched to Main after construction:
+  `viewModelScope` is `Main.immediate`, so a launch from `init` used to run inline before later
+  property initialisers (review U6-core-1/2).
+- Tests: `LiveAppViewModels` plus `MainActivityRule` and a policy test stop a test class from
+  leaving ViewModels running into later classes (the cause of the full-suite TerminalEndHealth
+  failure). `TestShell` strips `TMUX`/`TMUX_PANE` and only lets tmux run on a test-owned `-S`
+  socket; `TestHostIsolationTest` guards both after a test ended the owner's tmux server.
+  `test-hosts.sh suite` requires `ANDROID_SERIAL`.
+- Code editor: find and Replace-all waited with `future.get()` under `withContext(IO)`, which a
+  coroutine timeout or cancellation cannot end, so their time bounds never applied (a catastrophic
+  regex held the lane for its whole run). `runInterruptible` ends the wait. A lane's permit now
+  comes back before its result is published, so a find submitted right after reading the last
+  one is not skipped. Both found by the 1-CPU repeat leg.
+
+## Validation
+
+Local, on the machine lock (`media-server`), one processor pinned for the repeat leg:
+
+| Leg | Head | Result |
+|---|---|---|
+| Unit tests, OpenSource (`testOpenSourceDebugUnitTest --rerun`) | `a275a8d4` | 2319 tests, 0 failed, 9 skipped (12 min) |
+| Unit tests, PlayStore, twice (`--rerun`) | `a275a8d4` | 2319 / 0 / 9 both times (11 min 29 s, 11 min 20 s) |
+| `repeat-changed-tests.sh --base origin/main --runs 5 --cpus 1` (131 changed classes) | `8e39e2e3` | base run and repeats 1–2 green; repeat 3: 1281 tests, 1 failed, the known tmux control-mode flake the owner waived for this PR (backlog row 2026-12-14); the leg stops at its first failing repeat |
+| `git diff --check origin/main...HEAD` | this commit | clean |
+| Failing-first checks | | the reset gate test fails without the join; the start-up order test fails with the old inline launch; the TMUX test fails without the stripping; on the old CodeEditor a cancelled find waited 14988 ms and a 250 ms find 12291 ms |
+
+`8e39e2e3` changed only one test's wait (`AlertForwardingRobolectricTest`), which then ran four
+times in the repeat leg. The earlier repeat legs found the two CodeEditor races and that test's
+race; a comparison run on `bba2cfc2` hit the CodeEditor permit race too, so it predates this
+round. The lean gate and CI results are in the pull request's ready comment.
+
 # Same-screen actions, simpler sort menus and leaving hosts out of Fleet (owner, 2026-12-08)
 
 The owner's UI-consistency asks of 2026-12-08, from `main` at `c58737f` (Lane: app). The owner:
@@ -2818,6 +2897,69 @@ the release had it. Every pull request now checks everything the app ships, not 
 | `generate-release-sboms.sh` with a stand-in `gradlew` (no Gradle: the machine lock was held) | passed: placeholder settings and a throwaway keystore (mode 600) given to each build, both baselines checked, each SBOM kept, the keystore removed |
 | `test-workflow-guards.sh`, release rules | passed; 7 broken copies fail: scan missing, publishing not waiting for it, scan after an upload, a tag push skipping the job, a condition on govulncheck, the job holding an environment, the Maven graphs left out |
 | release scan job's steps | govulncheck 2 to 8 s warm (49 s cold); advisory check 9 s; SBOMs 73 s and Gradle setup 15 s on a GitHub runner (PR Check's SBOM job, 2026-11-30); about 3 minutes in all before the build job starts |
+
+# Kotlin Multiplatform, phase 1 — 2026-11-09
+
+Scope: the shared Kotlin module and an iOS app that builds and tests on CI, the first step of
+OmniTerm on iOS (decision: `docs/adr/0004-kotlin-multiplatform-for-ios.md`). This branch starts
+from main 06474d5. New features land first on `kotlin-automation` (PR #138); this branch merges
+main as they do. Independent review and merge remain the user's responsibility.
+
+- `shared/`: a Kotlin Multiplatform module for Android and iOS (`iosArm64`,
+  `iosSimulatorArm64`), building the dynamic `OmniTermShared` framework.
+- Pure logic moved to `shared/src/commonMain` under its old package, so app imports are unchanged:
+  `HealthScoring`, `SshConfig`, `RefreshOutcome`, `RemoteModels`, `HostTools`.
+  - `HostTool`'s PATH and time bounds moved to a new shared `HostShell` object; `RemoteCommands`
+    points at it, so there is still one copy.
+  - `SshConfig`'s JVM-only `putIfAbsent` became `getOrPut` (first value wins, as before).
+- Their tests moved to `shared/src/commonTest` on `kotlin.test`. The JVM run is
+  `:shared:testAndroidHostTest`; the iOS run is `:shared:iosSimulatorArm64Test` (macOS only).
+  Kotlin/Native refuses a comma in a backtick test name, so `RefreshOutcomeTest` uses camelCase.
+- Compose Multiplatform 1.12.2 and the Compose compiler apply to the iOS source set only. The
+  Android app's dependencies are unchanged.
+- `iosApp/`: an XcodeGen project (iOS 17, Swift 6) for a SwiftUI app hosting a shared Compose
+  screen that says the iOS app is in development, a privacy manifest, and an XCTest suite that calls
+  the shared ssh_config parser from Swift and loads the screen.
+- CI:
+  - New `iOS Check` workflow on macOS: shared tests on the simulator, then `xcodebuild test` on the
+    newest iPhone simulator. Actions pinned to the Android workflows' commits; XcodeGen 2.46.0
+    checked against its SHA-256.
+  - `:shared:testAndroidHostTest` added to PR Check, the debug and release workflows, the
+    main-branch gate (`scripts/ci-gradle-gate.sh` and its test) and `scripts/local-pr-check.sh`.
+  - `shared/` added to the PR Check and CodeQL change detectors, with a detector test that fails
+    without it.
+- Dependency verification: the refresh resolves the shared module and its iOS libraries. The
+  macOS Kotlin/Native prebuilt, which only a Mac downloads, has hand-added checksums from Maven
+  Central (its SHA-1 matches Maven Central's published one).
+- Dependency updates the gate requires, the same versions `kotlin-automation` took in 82702ea: AGP
+  9.5.1, Gradle 9.9.0, biometric 1.4.0-beta01, mockk 1.14.12, Roborazzi 1.78.0, UI Automator
+  2.4.1, setup-java 6.2.0, codeql-action 4.39.3. Kotlin stays at 2.4.0 (CodeQL lists up to 2.4.20;
+  Dependabot would propose 2.4.21); the hold now names `org.jetbrains.kotlin.multiplatform` too.
+
+## Validation
+
+- On this Linux host: `:shared:compileAndroidMain`, `:shared:compileKotlinIosArm64`,
+  `:shared:compileKotlinIosSimulatorArm64` and `:shared:compileTestKotlinIosSimulatorArm64`
+  pass; linking and running iOS tests need macOS, so CI does those.
+- `:shared:testAndroidHostTest`: HealthScoringTest 4, RefreshOutcomeTest 9, SshConfigParserTest 4,
+  all passed.
+- `scripts/test-change-detectors.sh`: 29 checks passed; the shared case fails with `shared/`
+  removed. `scripts/test-ci-gradle-gate.sh` passed. Actions allowlist: every action allowed.
+- `./scripts/local-pr-check.sh --full` passed on this tree: unit tests with the shared JVM run,
+  lint, strict dependency verification, no advisories or outstanding updates, secret scan, the API
+  35 device matrix (15 tests), and CodeQL 2.27.4 with no alerts (75,852 lines).
+- iOS Check on macOS: pending until the branch is pushed.
+
+## Next on this branch
+
+1. Merge main as `kotlin-automation` features land.
+2. More pure logic into `commonMain` (the remote parsers need `String.format` and UTF-16LE
+   encoding replaced first).
+3. The Go network core behind `SshTransport` on Android, then iOS adapters (Keychain,
+   notifications, background limits) with a warning wherever Apple does not allow a feature.
+
+Before an authorized merge, consolidate this tracker into the private handover and remove it from
+the merge tree.
 
 ## Automation (Ansible playbooks + Terraform configs) — 2026-12-11 late
 

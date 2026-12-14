@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationManager
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.automation.AutomationGate
+import com.jetsetslow.omniterm.automation.AutomationRequest
 import com.jetsetslow.omniterm.automation.AutomationRunner
 import com.jetsetslow.omniterm.automation.RunNotifications
 import com.jetsetslow.omniterm.data.AppDatabase
@@ -397,12 +398,17 @@ class AutomationRunnerRobolectricTest {
         val hangs = CopyOnWriteArrayList<String>()
         /** Hosts whose command waits until the test completes theirs. */
         val held = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        /** Hosts whose OS probe waits until the test completes theirs. */
+        val heldOsProbes = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
         val commands = CopyOnWriteArrayList<Pair<SshCredentials, String>>()
 
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             commands.add(creds to command)
             if (creds.host in unreachable) return "SSH Error: Connection refused"
-            if (command == RemoteCommands.OS_PROBE) return os[creds.host] ?: "Linux\n/bin/bash"
+            if (command == RemoteCommands.OS_PROBE) {
+                heldOsProbes[creds.host]?.await()
+                return os[creds.host] ?: "Linux\n/bin/bash"
+            }
             if (creds.host in hangs) awaitCancellation()
             held[creds.host]?.await()
             return replies[creds.host] ?: ""
@@ -417,9 +423,333 @@ class AutomationRunnerRobolectricTest {
             error("automation opens no shell")
     }
 
+    /**
+     * Revoking the grant after the first host ran stops the hosts still being probed: their
+     * commands are never sent, each says why in the result (and so in the history). Unchanged,
+     * the same run reaches every host.
+     */
+    @Test
+    fun revokingTheGrantMidRunKeepsLaterHostsCommandsFromBeingSent() = withLab { transport ->
+        val thirdId = repository.insertServer(ServerEntity(name = "third", host = THIRD, username = "fixture")).toInt()
+        try {
+            transport.heldOsProbes[PI] = CompletableDeferred()
+            transport.heldOsProbes[THIRD] = CompletableDeferred()
+            val (grant, hash) = grant(script("uptime"), listOf(nasId, piId, thirdId))
+
+            val running = async { runner(transport).run(grant, hash) }
+            withTimeout(15_000) {
+                while (transport.commands.none { it.first.host == NAS && it.second == "uptime" }) delay(20)
+            }
+            delay(300)
+            repository.deleteAutomationGrant(grant)
+            transport.heldOsProbes.values.forEach { it.complete(Unit) }
+            val result = withTimeout(15_000) { running.await() }
+
+            val revoked = application.getString(R.string.automation_revoked_mid_run)
+            val hosts = result.hosts.associateBy { it.name }
+            assertEquals(0, hosts.getValue("nas").exit)
+            for (name in listOf("pi", "third")) {
+                assertTrue("$name was revoked mid-run", hosts.getValue(name).skipped)
+                assertEquals(revoked, hosts.getValue(name).note)
+            }
+            assertTrue(
+                "no later host was sent the command",
+                transport.commands.none { it.second == "uptime" && it.first.host != NAS },
+            )
+
+            // Unchanged, the same three-host run reaches every host.
+            val (controlGrant, controlHash) = grant(script("uptime"), listOf(nasId, piId, thirdId))
+            transport.commands.clear()
+            val control = runner(transport).run(controlGrant, controlHash)
+            assertTrue(control.hosts.all { it.exit == 0 })
+            assertEquals(3, transport.commands.count { it.second == "uptime" })
+        } finally {
+            repository.getServerById(thirdId)?.let { repository.deleteServer(it) }
+        }
+    }
+
+    /**
+     * A queued job runs the scope snapshotted at enqueue, intersected with the grant as it
+     * stands: widening the grant afterwards does not widen the queued run, and a snapshot
+     * naming another script than the grant's refuses outright (a revoked grant already refuses
+     * in run(), as aRevokedOrWrongTokenRunsNothing pins). The snapshot survives the job extras.
+     */
+    @Test
+    fun aQueuedRunUsesItsSnapshotScopeNotAWidenedOne() = withLab { transport ->
+        val scriptId = script("uptime")
+        val (grant, hash) = grant(scriptId, listOf(nasId))
+        val snapshotServers = nasId.toString()
+
+        val request = AutomationRequest(grant, hash, snapshotScriptId = scriptId, snapshotServerIds = snapshotServers)
+        val restored = AutomationRequest.from(request.toExtras())!!
+        assertEquals(scriptId, restored.snapshotScriptId)
+        assertEquals(snapshotServers, restored.snapshotServerIds)
+
+        // The grant widens after enqueue (an authenticated scope save): the queued run still
+        // reaches only its snapshot host.
+        val savedScope = repository.saveAutomationGrantScope(
+            grant, listOf(nasId, piId), "Tasker", authenticatedForStoredServerIds = listOf(nasId),
+        )
+        assertEquals(com.jetsetslow.omniterm.data.AutomationGrantScopeSave.Applied, savedScope)
+        val result = runner(transport).run(grant, hash, snapshotScriptId = scriptId, snapshotServerIds = snapshotServers)
+        assertEquals(listOf("nas"), result.hosts.map { it.name })
+        assertTrue("the widened-in host was never contacted", transport.commands.none { it.first.host == PI })
+
+        val mismatched = runner(transport).run(grant, hash, snapshotScriptId = scriptId + 999, snapshotServerIds = snapshotServers)
+        assertEquals(application.getString(R.string.automation_grant_changed_queued), mismatched.error)
+    }
+
+    /**
+     * An EMPTY snapshot (the grant named no hosts at enqueue) is not an absent one: it
+     * survives the job extras distinctly, and the queued run refuses for no hosts instead of
+     * falling back to the grant's (meanwhile widened) hosts.
+     */
+    @Test
+    fun anEmptySnapshotSurvivesTheExtrasAndRefusesTheQueuedRun() = withLab { transport ->
+        val scriptId = script("uptime")
+        val (grant, hash) = grant(scriptId, listOf(nasId))
+
+        val request = AutomationRequest(grant, hash, snapshotScriptId = scriptId, snapshotServerIds = "")
+        val restored = AutomationRequest.from(request.toExtras())!!
+        assertEquals("", restored.snapshotServerIds)
+        // And absent stays absent (the legacy no-snapshot path, unaffected).
+        assertEquals(null, AutomationRequest.from(AutomationRequest(grant, hash).toExtras())!!.snapshotServerIds)
+
+        val result = runner(transport).run(grant, hash, snapshotScriptId = scriptId, snapshotServerIds = restored.snapshotServerIds)
+        assertEquals(application.getString(R.string.automation_no_hosts), result.error)
+        assertTrue("no host was contacted", transport.commands.isEmpty())
+    }
+
+    /**
+     * Narrowing the grant mid-run: hosts still queued behind the parallel limit (more hosts
+     * than Automation.PARALLEL_HOSTS, their probes gated) are skipped when their turn comes —
+     * they are outside the grant as it now stands — and nothing is sent to them, not even a probe.
+     */
+    @Test
+    fun narrowingTheGrantMidRunSkipsQueuedHostsWithoutContactingThem() = withLab { transport ->
+        val extraIds = mutableListOf<Int>()
+        val extraHosts = (1..8).map { "10.0.1.$it" }
+        extraHosts.forEachIndexed { index, host ->
+            extraIds += repository.insertServer(
+                ServerEntity(name = "extra$index", host = host, username = "fixture"),
+            ).toInt()
+        }
+        try {
+            val allIds = listOf(nasId, piId) + extraIds
+            val firstEight = allIds.take(Automation.PARALLEL_HOSTS)
+            val queuedHosts = extraHosts.takeLast(2)
+            (listOf(NAS, PI) + extraHosts).forEach { transport.heldOsProbes[it] = CompletableDeferred() }
+            val (grant, hash) = grant(script("uptime"), allIds)
+
+            val running = async { runner(transport).run(grant, hash) }
+            withTimeout(15_000) {
+                while (transport.commands.count { it.second == RemoteCommands.OS_PROBE } < Automation.PARALLEL_HOSTS) delay(20)
+            }
+            delay(300)
+            val saved = repository.saveAutomationGrantScope(grant, firstEight, "Tasker")
+            assertEquals(com.jetsetslow.omniterm.data.AutomationGrantScopeSave.Applied, saved)
+            transport.heldOsProbes.values.forEach { it.complete(Unit) }
+            val result = withTimeout(15_000) { running.await() }
+
+            val narrowed = application.getString(R.string.automation_host_removed_mid_run)
+            val byName = result.hosts.associateBy { it.name }
+            for (name in listOf("extra6", "extra7")) {
+                assertTrue("$name was skipped when narrowed out", byName.getValue(name).skipped)
+                assertEquals(narrowed, byName.getValue(name).note)
+            }
+            assertTrue(
+                "nothing was sent to the narrowed-out hosts, not even a probe",
+                transport.commands.none { it.first.host in queuedHosts },
+            )
+            assertEquals(
+                Automation.PARALLEL_HOSTS,
+                result.hosts.count { it.exit == 0 },
+            )
+        } finally {
+            extraIds.forEach { id -> repository.getServerById(id)?.let { repository.deleteServer(it) } }
+        }
+    }
+
+    /** The use is recorded RUNNING at the start and finished in place when the run ends. */
+    @Test
+    fun theUseIsRunningFromTheStartAndFinishedInPlace() = withLab { transport ->
+        transport.held[PI] = CompletableDeferred()
+        val (grant, hash) = grant(script("uptime"), listOf(nasId, piId))
+
+        val running = async { runner(transport).run(grant, hash) }
+        val runningUse = withTimeout(15_000) {
+            var found: AutomationUseEntity? = null
+            while (found == null) {
+                found = repository.automationUsesFlow(grant).first().singleOrNull()
+                    ?.takeIf { it.outcome == UseOutcome.RUNNING }
+                if (found == null) delay(20)
+            }
+            found
+        }
+        assertNotNull("the running use carries the run's key", runningUse.runKey)
+
+        transport.held.getValue(PI).complete(Unit)
+        val result = withTimeout(15_000) { running.await() }
+        val uses = repository.automationUsesFlow(grant).first()
+        assertEquals("the finish lands on the same row, not a second one", 1, uses.size)
+        assertEquals(runningUse.id, uses.single().id)
+        assertEquals(UseOutcome.OK, uses.single().outcome)
+        assertEquals(result.runKey, uses.single().runKey)
+        assertEquals(runningUse.runKey, result.runKey)
+    }
+
+    /**
+     * Auto refresh switched off mid-run: the host still being probed when its first host
+     * finished is skipped at the post-probe recheck, saying so, and its command is never
+     * sent — the run does not execute on the partition taken at its start. Unchanged, the
+     * same run reaches it.
+     */
+    @Test
+    fun turningAutoRefreshOffMidRunKeepsLaterHostsCommandsFromBeingSent() = withLab { transport ->
+        transport.heldOsProbes[PI] = CompletableDeferred()
+        val (grant, hash) = grant(script("uptime"), listOf(nasId, piId))
+
+        val running = async { runner(transport).run(grant, hash) }
+        withTimeout(15_000) {
+            while (transport.commands.none { it.first.host == NAS && it.second == "uptime" }) delay(20)
+        }
+        delay(300)
+        val pi = repository.getServerById(piId)!!
+        repository.updateServer(pi.copy(autoRefresh = false))
+        transport.heldOsProbes.values.forEach { it.complete(Unit) }
+        val result = withTimeout(15_000) { running.await() }
+
+        val byName = result.hosts.associateBy { it.name }
+        assertEquals(0, byName.getValue("nas").exit)
+        val skippedPi = byName.getValue("pi")
+        assertTrue("pi was skipped when its auto refresh went off mid-run", skippedPi.skipped)
+        assertEquals(application.getString(R.string.check_skipped_auto_refresh_off), skippedPi.note)
+        assertTrue(
+            "no command was sent to pi",
+            transport.commands.none { it.first.host == PI && it.second == "uptime" },
+        )
+
+        // Unchanged (auto refresh back on), the same two-host run reaches every host.
+        repository.updateServer(pi.copy(autoRefresh = true))
+        transport.commands.clear()
+        val (controlGrant, controlHash) = grant(script("uptime"), listOf(nasId, piId))
+        val control = runner(transport).run(controlGrant, controlHash)
+        assertTrue(control.hosts.all { it.exit == 0 })
+        assertEquals(2, transport.commands.count { it.second == "uptime" })
+    }
+
+    /**
+     * The host deleted mid-run variant: fresh existence recheck skips it at the post-probe
+     * point, saying so, and nothing is sent. Unchanged, the same run reaches the host.
+     */
+    @Test
+    fun deletingAHostMidRunSkipsItWithoutSendingItsCommand() = withLab { transport ->
+        transport.heldOsProbes[PI] = CompletableDeferred()
+        val (grant, hash) = grant(script("uptime"), listOf(nasId, piId))
+
+        val running = async { runner(transport).run(grant, hash) }
+        withTimeout(15_000) {
+            while (transport.commands.none { it.first.host == NAS && it.second == "uptime" }) delay(20)
+        }
+        delay(300)
+        repository.deleteServer(repository.getServerById(piId)!!)
+        transport.heldOsProbes.values.forEach { it.complete(Unit) }
+        val result = withTimeout(15_000) { running.await() }
+
+        val byName = result.hosts.associateBy { it.name }
+        assertEquals(0, byName.getValue("nas").exit)
+        val skippedPi = byName.getValue("pi")
+        assertTrue("pi was skipped when it was deleted mid-run", skippedPi.skipped)
+        assertEquals(application.getString(R.string.unattended_host_deleted_mid_run), skippedPi.note)
+        assertTrue(
+            "no command was sent to the deleted pi",
+            transport.commands.none { it.first.host == PI && it.second == "uptime" },
+        )
+
+        // Unchanged, the same run reaches pi (restored under its id for the lab cleanup).
+        repository.insertServer(ServerEntity(id = piId, name = "pi", host = PI, username = "fixture"))
+        transport.commands.clear()
+        val (controlGrant, controlHash) = grant(script("uptime"), listOf(nasId, piId))
+        val control = runner(transport).run(controlGrant, controlHash)
+        assertTrue(control.hosts.all { it.exit == 0 })
+        assertEquals(2, transport.commands.count { it.second == "uptime" })
+    }
+
+    /**
+     * A host deleted while queued behind the parallel limit is refused by the central
+     * existence guard before its probe: skipped with the deleted note, and nothing — not
+     * even a probe — is sent to it. Its queued neighbour still runs.
+     */
+    @Test
+    fun deletingAQueuedHostMidRunSendsItNothingNotEvenAProbe() = withLab { transport ->
+        val extraIds = mutableListOf<Int>()
+        val extraHosts = (1..8).map { "10.0.1.$it" }
+        extraHosts.forEachIndexed { index, host ->
+            extraIds += repository.insertServer(
+                ServerEntity(name = "extra$index", host = host, username = "fixture"),
+            ).toInt()
+        }
+        try {
+            val allIds = listOf(nasId, piId) + extraIds
+            (listOf(NAS, PI) + extraHosts).forEach { transport.heldOsProbes[it] = CompletableDeferred() }
+            val (grant, hash) = grant(script("uptime"), allIds)
+
+            val running = async { runner(transport).run(grant, hash) }
+            withTimeout(15_000) {
+                while (transport.commands.count { it.second == RemoteCommands.OS_PROBE } < Automation.PARALLEL_HOSTS) delay(20)
+            }
+            delay(300)
+            // The last host is queued behind the permits: delete it before its turn comes.
+            repository.deleteServer(checkNotNull(repository.getServerById(extraIds.last())))
+            transport.heldOsProbes.values.forEach { it.complete(Unit) }
+            val result = withTimeout(15_000) { running.await() }
+
+            val deleted = result.hosts.single { it.name == "extra7" }
+            assertTrue("the deleted queued host was skipped", deleted.skipped)
+            assertEquals(application.getString(R.string.unattended_host_deleted_mid_run), deleted.note)
+            assertTrue(
+                "nothing was sent to the deleted host, not even a probe",
+                transport.commands.none { it.first.host == extraHosts.last() },
+            )
+            assertEquals("its queued neighbour still ran", 0, result.hosts.single { it.name == "extra6" }.exit)
+        } finally {
+            extraIds.forEach { id -> repository.getServerById(id)?.let { repository.deleteServer(it) } }
+        }
+    }
+
+    /** The startup sweep ends only stale RUNNING uses, conditional on the row still running. */
+    @Test
+    fun theStaleRunningUsesSweepFinishesOnlyOldRows() = withLab { _ ->
+        val (grant, _) = grant(script("uptime"), listOf(nasId))
+        val now = 2_000_000_000L
+        val oldId = repository.recordAutomationUse(
+            AutomationUseEntity(
+                grantId = grant, at = now - Automation.RUN_TIMEOUT_MS - 300_000,
+                outcome = UseOutcome.RUNNING, detail = "Running…", runKey = "old-run",
+            ),
+        ).toInt()
+        val liveId = repository.recordAutomationUse(
+            AutomationUseEntity(
+                grantId = grant, at = now,
+                outcome = UseOutcome.RUNNING, detail = "Running…", runKey = "live-run",
+            ),
+        ).toInt()
+
+        val updated = repository.finishStaleRunningAutomationUses(
+            now - (Automation.RUN_TIMEOUT_MS + 2 * 60_000L), UseOutcome.FAILED, "stopped",
+        )
+
+        assertEquals(1, updated)
+        val uses = repository.automationUsesFlow(grant).first().associateBy { it.id }
+        assertEquals(UseOutcome.FAILED, uses.getValue(oldId).outcome)
+        assertEquals("stopped", uses.getValue(oldId).detail)
+        assertEquals("the live row is untouched", UseOutcome.RUNNING, uses.getValue(liveId).outcome)
+    }
+
     private companion object {
         const val NAS = "10.0.0.10"
         const val PI = "10.0.0.11"
+        const val THIRD = "10.0.0.12"
         const val SCRIPT_NAME = "automation fixture"
     }
 }

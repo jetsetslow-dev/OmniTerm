@@ -1,5 +1,7 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.term.TermRow
+import com.jetsetslow.omniterm.data.term.TermSpan
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.ui.TerminalFindState
 import com.jetsetslow.omniterm.ui.TerminalMatch
@@ -48,6 +50,30 @@ class TerminalSearchTest {
     }
 
     @Test
+    fun legacySpansWithoutGlyphsStillPlaceMatchesByCodePoint() {
+        // A span built without cached glyphs: one cell per code point, as before the rewrite.
+        val rows = listOf(TermRow(listOf(TermSpan("ab日本cd", fg = 0, bg = 0, bold = false, inverse = false))))
+        assertEquals(listOf(m(0, 4, 6)), findInTerminal(rows, "cd"))
+        assertEquals(listOf(m(0, 2, 4)), findInTerminal(rows, "日本"))
+        assertEquals(listOf(m(1, 0, 1)), findInTerminal(rows, "A", firstRow = 1))
+    }
+
+    @Test
+    fun fiftyThousandRowsSearchInBoundedTime() {
+        val emulator = TerminalEmulator(80, 24, scrollbackLimit = 60_000)
+        val payload = buildString {
+            repeat(50_000) { append("row $it has a needle-here marker\r\n") }
+        }
+        emulator.feed(payload.toByteArray())
+        val rows = emulator.snapshot().rows
+        val started = System.nanoTime()
+        val found = findInTerminal(rows, "needle-here")
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(50_000, found.size)
+        assertTrue("50k-row search took ${elapsedMs}ms", elapsedMs < 20_000)
+    }
+
+    @Test
     fun anEmptyQueryFindsNothingAndRowsAreNumberedFromFirstRow() {
         val rows = rowsOf(20, 2, "abc\r\n")
 
@@ -91,6 +117,32 @@ class TerminalSearchTest {
         assertEquals(m(2, 0, 1), find.currentMatch)
 
         find.refresh(emptyList(), shift = 0)
+        assertNull(find.currentMatch)
+    }
+
+    @Test
+    fun searchingFlagCoversTheGapBetweenQueries() {
+        val find = TerminalFindState()
+        assertTrue(!find.searching)
+
+        find.showResults(listOf(m(5, 0, 1)), bottomRow = 10)
+        assertTrue(!find.searching)
+
+        // A new query is being searched: the previous matches must not read as current.
+        find.beginSearch()
+        assertTrue(find.searching)
+        assertEquals(m(5, 0, 1), find.currentMatch)
+
+        find.showResults(listOf(m(9, 0, 1)), bottomRow = 10)
+        assertTrue(!find.searching)
+
+        find.beginSearch()
+        find.refresh(listOf(m(9, 0, 1)), shift = 0)
+        assertTrue(!find.searching)
+
+        find.beginSearch()
+        find.clear()
+        assertTrue(!find.searching)
         assertNull(find.currentMatch)
     }
 

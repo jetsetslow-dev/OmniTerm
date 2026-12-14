@@ -1,0 +1,11 @@
+# CRLF line endings throughout, plus one service written in flow style. The block service parses
+# normally; the flow service cannot be shown by the visual editor, so it must be called out by
+# name instead of silently vanishing.
+name: crlf
+
+services:
+  flowy: {image: "nginx:1.27", ports: ["8081:80"]}
+  normal:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"

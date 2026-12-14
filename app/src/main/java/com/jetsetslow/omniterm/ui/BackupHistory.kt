@@ -269,6 +269,20 @@ internal object BackupHistory {
     private fun tenths(value: Float): Double = Math.round(value * 10.0) / 10.0
 }
 
+/** The grants a backup carries that can be added here, and each one it could not, named with why. */
+internal data class RestoredGrants(
+    val grants: List<Pair<AutomationGrantEntity, List<AutomationUseEntity>>>,
+    /** A dropped grant's label and the reason it was dropped, for the restore's report. */
+    val dropped: List<String>,
+)
+
+/** An assistant's settings to write, and how many of its hosts this phone has none of. */
+internal data class RestoredAssistant(
+    val settings: Map<String, String>,
+    /** Hosts (and a tunnel host) the backup named that no restored or existing host matches. */
+    val unmappedHosts: Int,
+)
+
 /**
  * Automation, the AI assistant and App Lock: what lets other apps, assistants or a person in. A
  * backup carries them, so a restored phone works as the old one did (user, Nov 9), but a restore
@@ -333,36 +347,58 @@ internal object BackupAccess {
         obj: JSONObject?,
         scriptId: (JSONObject?) -> Int?,
         serverId: (Int) -> Int?,
-    ): List<Pair<AutomationGrantEntity, List<AutomationUseEntity>>> {
-        val arr = obj?.optJSONArray("grants") ?: return emptyList()
-        return (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val tokenHash = o.optString("tokenHash").takeIf { SHA256_HEX.matches(it) } ?: return@mapNotNull null
-            val script = scriptId(o.optJSONObject("script")) ?: return@mapNotNull null
+    ): RestoredGrants {
+        val arr = obj?.optJSONArray("grants") ?: return RestoredGrants(emptyList(), emptyList())
+        val grants = mutableListOf<Pair<AutomationGrantEntity, List<AutomationUseEntity>>>()
+        val dropped = mutableListOf<String>()
+        val seenTokenHashes = mutableSetOf<String>()
+        fun recordDropped(label: String, reason: String) {
+            dropped += "${label.ifBlank { "unnamed token" }} ($reason)"
+        }
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val label = o.optString("label").take(200)
+            val tokenHash = o.optString("tokenHash").takeIf { SHA256_HEX.matches(it) }
+                ?: run { recordDropped(label, "malformed token"); continue }
+            if (tokenHash in seenTokenHashes) {
+                recordDropped(label, "duplicate token in the backup")
+                continue
+            }
+            val script = scriptId(o.optJSONObject("script"))
+                ?: run { recordDropped(label, "its script was not restored"); continue }
             val ids = o.optJSONArray("serverIds")
-            val hosts = (0 until (ids?.length() ?: 0)).mapNotNull { ids!!.optInt(it, 0).takeIf { id -> id > 0 }?.let(serverId) }
-            if (hosts.isEmpty()) return@mapNotNull null
-            AutomationGrantEntity(
+            val rawHosts = (0 until (ids?.length() ?: 0)).mapNotNull { ids!!.optInt(it, 0).takeIf { id -> id > 0 } }
+            val hosts = rawHosts.mapNotNull(serverId)
+            if (hosts.isEmpty()) {
+                recordDropped(label, if (rawHosts.isEmpty()) "no hosts in the backup" else "none of its hosts were restored")
+                continue
+            }
+            seenTokenHashes.add(tokenHash)
+            grants += AutomationGrantEntity(
                 scriptId = script,
                 serverIds = Automation.joinServerIds(hosts),
                 tokenHash = tokenHash,
-                label = o.optString("label").take(200),
+                label = label,
                 createdAt = o.optLong("createdAt", 0L).takeIf { it > 0 } ?: System.currentTimeMillis(),
                 lastUsedAt = o.optLong("lastUsedAt", 0L).takeIf { it > 0 },
                 notify = RunNotify.of(o.optString("notify")),
             ) to BackupHistory.usesFrom(o.optJSONArray("uses"))
-        }.distinctBy { it.first.tokenHash }
+        }
+        return RestoredGrants(grants, dropped)
     }
 
     /**
      * The assistant's settings to write, its hosts pointed at this phone's by [serverId], and its
      * switch off; null when the backup has none.
      */
-    fun assistantFrom(obj: JSONObject?, serverId: (Int) -> Int?): Map<String, String>? {
+    fun assistantFrom(obj: JSONObject?, serverId: (Int) -> Int?): RestoredAssistant? {
         val o = obj?.optJSONObject("assistant") ?: return null
         val ids = o.optJSONArray("hosts")
-        val hosts = (0 until (ids?.length() ?: 0)).mapNotNull { ids!!.optInt(it, 0).takeIf { id -> id > 0 }?.let(serverId) }
-        val tunnelHost = o.optInt("tunnelHost", 0).takeIf { it > 0 }?.let(serverId)
+        val rawHosts = (0 until (ids?.length() ?: 0)).mapNotNull { ids!!.optInt(it, 0).takeIf { id -> id > 0 } }
+        val hosts = rawHosts.mapNotNull(serverId)
+        val rawTunnelHost = o.optInt("tunnelHost", 0)
+        val tunnelHost = rawTunnelHost.takeIf { it > 0 }?.let(serverId)
+        val unmappedHosts = rawHosts.size - hosts.size + if (rawTunnelHost > 0 && tunnelHost == null) 1 else 0
         val out = mutableMapOf(
             McpSettings.ENABLED to "false",
             McpSettings.HOSTS to Automation.joinServerIds(hosts),
@@ -373,7 +409,7 @@ internal object BackupAccess {
         o.optString("tokenHash").takeIf { SHA256_HEX.matches(it) }?.let { out[McpSettings.TOKEN_HASH] = it }
         McpSettings.port(o.opt("port")?.toString())?.let { out[McpSettings.PORT] = it.toString() }
         if (tunnelHost != null) McpSettings.port(o.opt("tunnelPort")?.toString())?.let { out[McpSettings.TUNNEL_PORT] = it.toString() }
-        return out
+        return RestoredAssistant(out, unmappedHosts)
     }
 
     /**

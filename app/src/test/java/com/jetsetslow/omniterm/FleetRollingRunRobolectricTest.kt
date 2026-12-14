@@ -180,6 +180,38 @@ class FleetRollingRunRobolectricTest {
         assertTrue("the waiting hosts never started", "c" !in hosts.started() && "d" !in hosts.started())
     }
 
+    /** A host deleted while its batch waits is rechecked before its attempt and never run on. */
+    @Test
+    fun aHostDeletedWhileWaitingIsNeverAttempted() = withHosts { model, main, hosts, ids ->
+        hosts.holding.add("a")
+        withContext(main) {
+            model.updateBroadcastBatchSize(1)
+            model.updateBroadcastStopOnFailure(false)
+            model.runFleetBroadcast(COMMAND, ids)
+        }
+        waitWhileOnMain(main, 10_000) { model.broadcastResults.getOrNull(0)?.status != BroadcastStatus.Running }
+        assertEquals(
+            listOf(BroadcastStatus.Running, BroadcastStatus.Waiting, BroadcastStatus.Waiting, BroadcastStatus.Waiting),
+            withContext(main) { model.broadcastResults.map { it.status } },
+        )
+        // Delete c (third host) while b holds the second batch open behind a.
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        repository.getServerById(ids[2])?.let { repository.deleteServer(it) }
+        hosts.release.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.isBroadcastExecuting }
+
+        assertEquals("c was never attempted", listOf("a", "b", "d"), hosts.started())
+        val cards = withContext(main) { model.broadcastResults.toList() }
+        assertEquals(
+            listOf(BroadcastStatus.Success, BroadcastStatus.Success, BroadcastStatus.NotRun, BroadcastStatus.Success),
+            cards.map { it.status },
+        )
+        assertEquals(
+            ApplicationProvider.getApplicationContext<Application>().getString(R.string.broadcast_host_removed),
+            cards[2].note,
+        )
+    }
+
     private fun withHosts(
         block: suspend (AppViewModel, CoroutineDispatcher, RollingHosts, List<Int>) -> Unit,
     ) = runBlocking {

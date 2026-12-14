@@ -23,11 +23,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -61,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import com.jetsetslow.omniterm.data.*
+import com.jetsetslow.omniterm.data.shares.MAX_ENTRY_NAME_BYTES
+import com.jetsetslow.omniterm.data.shares.decodeWebDavPathForDisplay
 import com.jetsetslow.omniterm.data.shares.ShareRoute
 import com.jetsetslow.omniterm.data.tunnel.LiveRoutes
 import kotlinx.coroutines.delay
@@ -74,13 +79,21 @@ private fun CompactSftpIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    checked: Boolean? = null,
+    onCheckedChange: ((Boolean) -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    // A checked toggle carries checkbox semantics (state included); a plain button is clickable.
+    val action = if (checked != null && onCheckedChange != null) {
+        Modifier.toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange)
+    } else {
+        Modifier.clickable(enabled = enabled, onClick = onClick)
+    }
     Box(
         modifier = modifier
-            .size(36.dp)
+            .size(48.dp)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, onClick = onClick),
+            .then(action),
         contentAlignment = Alignment.Center,
         content = content,
     )
@@ -94,8 +107,10 @@ private fun CompactSftpIconToggleButton(
     content: @Composable BoxScope.() -> Unit,
 ) {
     CompactSftpIconButton(
-        onClick = { onCheckedChange(!checked) },
+        onClick = {},
         modifier = modifier,
+        checked = checked,
+        onCheckedChange = onCheckedChange,
         content = content,
     )
 }
@@ -182,9 +197,10 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
     val credentialProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     val credentialProfilesById = credentialProfiles.associateBy { it.id }
     val savedTunnels by viewModel.tunnels.collectAsStateWithLifecycle()
-    var showDialog by remember { mutableStateOf(false) }
     var showScanDialog by remember { mutableStateOf(false) }
-    var editingShare by remember { mutableStateOf<NetworkShareEntity?>(null) }
+    // The share editor's visibility derives from the ViewModel draft (shareDialogDraft):
+    // a rotation recomposes this tab around the same draft — password and save error
+    // included — instead of stranding it invisibly behind a plain remember flag.
     val protocols = listOf("SMB", "FTP", "SFTP", "NFS", "WEBDAV", "CUSTOM")
     val confirm = rememberConfirm()
     ConfirmHost(confirm)
@@ -223,8 +239,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                 )
             }
             Button(onClick = {
-                editingShare = null
-                showDialog = true
+                viewModel.beginShareDialog(null)
             }) {
                 Icon(Icons.Filled.Add, null)
                 Spacer(Modifier.width(6.dp))
@@ -277,8 +292,7 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
                             viewModel.testNetworkShare(share)
                         },
                         onEdit = {
-                            editingShare = share
-                            showDialog = true
+                            viewModel.beginShareDialog(share)
                         },
                         onDelete = {
                             confirm.ask(
@@ -293,17 +307,31 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
         }
     }
 
-    if (showDialog) {
+    // Open exactly while a draft exists: a rotation (or a save finishing mid-rotation)
+    // recomposes around the same draft and its error instead of losing the dialog.
+    viewModel.shareDialogDraft?.let { shareDraft ->
         NetworkShareDialog(
-            initial = editingShare,
+            initial = shareDraft.takeIf { it.editingId > 0 }?.toEntity(viewModel::defaultNetworkSharePort),
             protocols = protocols,
             credentialProfiles = credentialProfiles,
             tunnels = savedTunnels,
             defaultPort = { viewModel.defaultNetworkSharePort(it) },
-            onDismiss = { showDialog = false },
+            onDismiss = {
+                // Dismissing forgets the ViewModel draft (password included); a rotation is
+                // not a dismiss and keeps it.
+                viewModel.dismissShareDialogDraft()
+            },
             onSave = {
                 viewModel.saveNetworkShare(it)
-                showDialog = false
+            },
+            draft = shareDraft,
+            onDraftChange = viewModel::updateShareDialogDraft,
+            saving = viewModel.shareDialogSaving,
+            saveError = viewModel.shareDialogSaveError,
+            onSaveRequest = {
+                // The dialog stays open until the persist answers: success clears the draft
+                // (and with it this dialog); failure leaves both in place.
+                viewModel.saveShareDialogDraft { }
             },
         )
     }
@@ -312,16 +340,20 @@ private fun NetworkSharesTab(viewModel: AppViewModel) {
         NetworkShareScanDialog(
             viewModel = viewModel,
             scannedHostsByIp = scannedHostsByIp,
-            onDismiss = { showScanDialog = false },
-            onConfigure = { hit ->
-                editingShare = shareDraftFromScan(hit, anonymous = hit.protocol != "SFTP")
+            onDismiss = {
+                // Dismissing the dialog stops a running scan instead of leaving it probing.
+                viewModel.cancelNetworkShareScan()
                 showScanDialog = false
-                showDialog = true
+            },
+            onConfigure = { hit ->
+                viewModel.beginShareDialog(shareDraftFromScan(hit, anonymous = hit.protocol != "SFTP"))
+                showScanDialog = false
             },
             onSave = { hit ->
-                viewModel.addNetworkShareFromScan(hit)
-                if (hit.protocol !in setOf("SMB", "SFTP")) {
-                    showScanDialog = false
+                // Close only once the save actually landed; on failure the dialog stays open
+                // with the reason in its status line (and on the tab's message card).
+                viewModel.addNetworkShareFromScan(hit) { saved ->
+                    if (saved) showScanDialog = false
                 }
             },
         )
@@ -373,6 +405,9 @@ private fun NetworkShareScanDialog(
                     val barModifier = Modifier.fillMaxWidth().height(2.dp)
                     if (progress == null) LinearProgressIndicator(modifier = barModifier)
                     else LinearProgressIndicator(progress = { progress }, modifier = barModifier)
+                    TextButton(onClick = { viewModel.cancelNetworkShareScan() }) {
+                        Text(stringResource(R.string.stop))
+                    }
                 }
                 // Protocol noise filter: e.g. drop WebDAV on networks where every printer
                 // answers on 80/443. Persisted; at least one stays enabled.
@@ -459,8 +494,9 @@ private fun shareDraftFromScan(hit: NetworkShareScanHit, anonymous: Boolean): Ne
         sharePath = hit.sharePath,
         anonymous = anonymous,
         useHttps = hit.protocol == "WEBDAV" && (hit.port == 443 || hit.port == 8443),
-        lastChecked = System.currentTimeMillis(),
-        lastStatus = "online",
+        // Scanned is not checked: this draft has had no availability check yet.
+        lastChecked = 0L,
+        lastStatus = "unknown",
     )
 
 /**
@@ -636,10 +672,13 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
         }
     }
 
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var renameTarget by remember { mutableStateOf<SftpFile?>(null) }
-    var renameInput by remember { mutableStateOf("") }
-    var menuForName by remember { mutableStateOf<String?>(null) }
+    var showCreateFolderDialog by rememberSaveable { mutableStateOf(false) }
+    // The rename target is saved by name and re-resolved from the VM's listing, so the
+    // dialog and its draft survive rotation (the listing is VM-held across it).
+    var renameTargetName by rememberSaveable { mutableStateOf<String?>(null) }
+    val renameTarget = renameTargetName?.let { name -> viewModel.shareEntries.firstOrNull { it.name == name } }
+    var renameInput by rememberSaveable { mutableStateOf("") }
+    var menuForName by rememberSaveable { mutableStateOf<String?>(null) }
     val copyToClipboard = rememberClipboardCopy()
     val selectionMode = viewModel.shareSelectionMode
     val selectedShareFiles = viewModel.shareEntries.filter { it.name in viewModel.shareSelected && !it.isDirectory }
@@ -966,6 +1005,8 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 existingNames = viewModel.shareEntries.map { it.name },
                 confirm = confirm,
                 onPaste = { viewModel.pasteIntoShare() },
+                destShareId = share.id,
+                destDir = viewModel.sharePath,
             )
             Spacer(Modifier.height(8.dp))
         }
@@ -997,12 +1038,11 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
         val searchQuery = viewModel.shareSearchQuery.trim()
         val filterActive = viewModel.shareSearchActive && !viewModel.shareSearchRecursive &&
             !selectionMode && searchQuery.isNotEmpty()
+        // Remembered on the query: recompiling the glob on every recomposition otherwise.
+        val wildcardRegex = remember(searchQuery) { globToRegex(searchQuery) }
         val displayedFiles = when {
             !filterActive -> viewModel.shareEntries
-            viewModel.shareSearchWildcard -> {
-                val rx = globToRegex(searchQuery)
-                viewModel.shareEntries.filter { rx.matches(it.name) }
-            }
+            viewModel.shareSearchWildcard -> viewModel.shareEntries.filter { wildcardRegex.matches(it.name) }
             else -> viewModel.shareEntries.filter { it.name.contains(searchQuery, ignoreCase = true) }
         }
         val showRecursiveResults = viewModel.shareSearchActive && viewModel.shareSearchRecursive && !selectionMode
@@ -1043,7 +1083,16 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                     Spacer(Modifier.width(12.dp))
                                     Column {
                                         Text(
-                                            hit.path.removePrefix(if (currentDir == "/") "/" else "$currentDir/"),
+                                            // Hits carry operation (encoded-segment) paths for
+                                            // navigation; a WebDAV label shows the decoded names
+                                            // (other protocols' names are used as-is).
+                                            if (share.protocol.equals("WEBDAV", ignoreCase = true)) {
+                                                decodeWebDavPathForDisplay(
+                                                    hit.path.removePrefix(if (currentDir == "/") "/" else "$currentDir/"),
+                                                )
+                                            } else {
+                                                hit.path.removePrefix(if (currentDir == "/") "/" else "$currentDir/")
+                                            },
                                             fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 13.sp,
                                         )
                                         Text(
@@ -1087,6 +1136,8 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                 OverflowLazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), state = listState) {
                     uniqueItems(displayedFiles, key = { it.name }) { file ->
                         val isSelected = file.name in viewModel.shareSelected
+                        val selectLabel = stringResource(R.string.select_file)
+                        val multiSelectLabel = stringResource(R.string.multi_select)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1100,7 +1151,22 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                         }
                                     },
                                     onLongClick = { viewModel.shareToggleSelect(file.name) },
+                                    onLongClickLabel = multiSelectLabel,
                                 )
+                                // Inside the combinedClickable so the action merges into its node:
+                                // a parent semantics node cannot merge a merging clickable child.
+                                // Outside selection mode this mirrors the long-press; inside it a
+                                // plain tap already toggles, so no custom action is offered.
+                                .semantics {
+                                    if (!selectionMode) {
+                                        customActions = listOf(
+                                            CustomAccessibilityAction(selectLabel) {
+                                                viewModel.shareToggleSelect(file.name)
+                                                true
+                                            },
+                                        )
+                                    }
+                                }
                                 .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1196,7 +1262,7 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                         onClick = {
                                             menuForName = null
                                             renameInput = file.name
-                                            renameTarget = file
+                                            renameTargetName = file.name
                                         },
                                     )
                                     DropdownMenuItem(
@@ -1207,8 +1273,11 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                                             menuForName = null
                                             confirm.ask(
                                                 confirm.str(R.string.delete_4, file.name),
-                                                if (file.isDirectory) confirm.str(R.string.deletes_this_folder_on_the_share)
-                                                else confirm.str(R.string.deletes_this_file_on_the_share),
+                                                when {
+                                                    file.isSymbolicLink -> confirm.str(R.string.deletes_this_link_on_the_share)
+                                                    file.isDirectory -> confirm.str(R.string.deletes_this_folder_on_the_share)
+                                                    else -> confirm.str(R.string.deletes_this_file_on_the_share)
+                                                },
                                                 confirmLabel = confirm.str(R.string.delete),
                                             ) { viewModel.shareDelete(file) }
                                         },
@@ -1230,8 +1299,10 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
     }
 
     renameTarget?.let { target ->
+        val newName = renameInput.trim()
+        val nameError = entryNameError(renameInput)
         AlertDialog(
-            onDismissRequest = { renameTarget = null },
+            onDismissRequest = { renameTargetName = null },
             title = { Text(stringResource(R.string.rename_2, target.name)) },
             text = {
                 OutlinedTextField(
@@ -1240,18 +1311,31 @@ private fun ShareBrowserView(viewModel: AppViewModel, share: NetworkShareEntity)
                     label = { Text(stringResource(R.string.new_name)) },
                     singleLine = true,
                     colors = omniTextFieldColors(),
+                    isError = nameError != null,
+                    supportingText = nameError?.let { message -> { Text(message) } },
                 )
             },
             confirmButton = {
                 Button(
-                    enabled = renameInput.isNotBlank() && !renameInput.contains('/') && renameInput != target.name,
+                    enabled = isValidEntryName(renameInput) && newName != target.name,
                     onClick = {
-                        viewModel.shareRename(target, renameInput)
-                        renameTarget = null
+                        renameTargetName = null
+                        // Renaming onto an existing name replaces that entry on every protocol
+                        // here (WebDAV MOVE sends Overwrite: T, SFTP/SMB/FTP rename over) — warn
+                        // before clobbering, exactly as the SFTP pane does. The check is against
+                        // the open folder's listing; when that listing is unavailable or stale
+                        // the rename proceeds as it always has.
+                        val clobbers = newName != target.name && viewModel.shareEntries.any { it.name == newName }
+                        if (!clobbers) viewModel.shareRename(target, newName)
+                        else confirm.ask(
+                            confirm.str(R.string.overwrite_2, newName),
+                            confirm.str(R.string.already_exists_in_this_folder_and, newName),
+                            confirmLabel = confirm.str(R.string.overwrite),
+                        ) { viewModel.shareRename(target, newName) }
                     },
                 ) { Text(stringResource(R.string.rename)) }
             },
-            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text(stringResource(R.string.cancel)) } },
+            dismissButton = { TextButton(onClick = { renameTargetName = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
 }
@@ -1267,8 +1351,18 @@ private fun CrossClipboardBar(
     confirm: ConfirmController,
     onPaste: () -> Unit,
     modifier: Modifier = Modifier,
+    destServerId: Int? = null,
+    destShareId: Int? = null,
+    destDir: String = "",
 ) {
     val hasFolders = viewModel.crossClipboard.any { it.isDirectory }
+    // Nested overwrites inside staged folders are invisible to the top-level name check, so
+    // count them (bounded) for this destination and warn below before the paste runs.
+    val warningKey = "$destServerId|$destShareId|$destDir|${viewModel.crossPasteRecurseFolders}|" +
+        viewModel.crossClipboard.joinToString(";") { "${it.serverId}|${it.shareId}|${it.dir}|${it.name}" }
+    SafeLaunchedEffect(warningKey) {
+        viewModel.refreshCrossPasteNestedOverwriteWarning(destServerId, destShareId, destDir.ifBlank { "/" })
+    }
     OmniCard(modifier = modifier.fillMaxWidth(), ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -1356,6 +1450,20 @@ private fun CrossClipboardBar(
                     )
                 }
             }
+            // Files inside a staged folder that already exist at the destination are replaced
+            // by the merge even when no top-level name clashes — warn with the count here.
+            viewModel.crossPasteNestedOverwriteCount?.takeIf { it > 0 }?.let { count ->
+                Text(
+                    if (viewModel.crossPasteNestedOverwriteTruncated) {
+                        "At least $count file(s) inside the folder(s) will be overwritten"
+                    } else {
+                        "$count file(s) inside the folder(s) will be overwritten"
+                    },
+                    fontSize = 11.sp,
+                    color = OmniTheme.status.warn,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
         }
     }
 }
@@ -1370,23 +1478,64 @@ internal fun NetworkShareDialog(
     defaultPort: (String) -> Int,
     onDismiss: () -> Unit,
     onSave: (NetworkShareEntity) -> Unit,
+    // Production wiring: the ViewModel-held draft (survives rotation; see
+    // AppViewModel.ShareDialogDraft). When [draft] is given the fields seed from it and every
+    // edit is pushed back through [onDraftChange]; [onSaveRequest] then persists the draft in
+    // the ViewModel and the dialog stays open until that answers ([saving]/[saveError] report
+    // its state). Null draft keeps the standalone behaviour the dialog tests exercise.
+    draft: AppViewModel.ShareDialogDraft? = null,
+    onDraftChange: (AppViewModel.ShareDialogDraft) -> Unit = {},
+    saving: Boolean = false,
+    saveError: String? = null,
+    onSaveRequest: (() -> Unit)? = null,
 ) {
-    var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
-    var protocol by remember(initial) { mutableStateOf(initial?.protocol ?: "SMB") }
-    var address by remember(initial) { mutableStateOf(initial?.address.orEmpty()) }
-    var portText by remember(initial) { mutableStateOf((initial?.port ?: defaultPort(protocol)).toString()) }
-    var sharePath by remember(initial) { mutableStateOf(initial?.sharePath.orEmpty()) }
-    var workgroup by remember(initial) { mutableStateOf(initial?.workgroup.orEmpty()) }
-    var username by remember(initial) { mutableStateOf(initial?.username.orEmpty()) }
-    var password by remember(initial) { mutableStateOf(initial?.password.orEmpty()) }
-    var authProfileId by remember(initial) { mutableStateOf(initial?.authProfileId) }
-    var anonymous by remember(initial) { mutableStateOf(initial?.anonymous ?: true) }
-    var useHttps by remember(initial) { mutableStateOf(initial?.useHttps ?: (protocol == "WEBDAV")) }
-    var notes by remember(initial) { mutableStateOf(initial?.notes.orEmpty()) }
-    var tunnelId by remember(initial) { mutableStateOf(initial?.tunnelId) }
-    var tunnelHost by remember(initial) { mutableStateOf(initial?.tunnelHost.orEmpty()) }
+    val seedProtocol = draft?.protocol ?: initial?.protocol ?: "SMB"
+    var name by remember { mutableStateOf(draft?.name ?: initial?.name.orEmpty()) }
+    var protocol by remember { mutableStateOf(seedProtocol) }
+    var address by remember { mutableStateOf(draft?.address ?: initial?.address.orEmpty()) }
+    var portText by remember { mutableStateOf(draft?.portText ?: (initial?.port ?: defaultPort(seedProtocol)).toString()) }
+    var sharePath by remember { mutableStateOf(draft?.sharePath ?: initial?.sharePath.orEmpty()) }
+    var workgroup by remember { mutableStateOf(draft?.workgroup ?: initial?.workgroup.orEmpty()) }
+    var username by remember { mutableStateOf(draft?.username ?: initial?.username.orEmpty()) }
+    var password by remember { mutableStateOf(draft?.password ?: initial?.password.orEmpty()) }
+    var authProfileId by remember { mutableStateOf(draft?.authProfileId ?: initial?.authProfileId) }
+    var anonymous by remember { mutableStateOf(draft?.anonymous ?: initial?.anonymous ?: true) }
+    var useHttps by remember { mutableStateOf(draft?.useHttps ?: initial?.useHttps ?: (seedProtocol == "WEBDAV")) }
+    var notes by remember { mutableStateOf(draft?.notes ?: initial?.notes.orEmpty()) }
+    var tunnelId by remember { mutableStateOf(draft?.tunnelId ?: initial?.tunnelId) }
+    var tunnelHost by remember { mutableStateOf(draft?.tunnelHost ?: initial?.tunnelHost.orEmpty()) }
     var menuExpanded by remember { mutableStateOf(false) }
-    var errorText by remember(initial) { mutableStateOf<String?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    // Mirror every edit into the ViewModel draft as it happens, so a rotation (which kills the
+    // remembers above) re-seeds from the draft instead of losing the half-typed share. The
+    // effect itself is unconditional (its keys are the fields); the draft seed it writes from
+    // is read through rememberUpdatedState, and with no draft (standalone use) it is a no-op.
+    val currentDraft by rememberUpdatedState(draft)
+    SafeLaunchedEffect(name, protocol, address, portText, sharePath, workgroup, username, password, authProfileId, anonymous, useHttps, notes, tunnelId, tunnelHost) {
+        val seed = currentDraft ?: return@SafeLaunchedEffect
+        onDraftChange(
+            AppViewModel.ShareDialogDraft(
+                editingId = seed.editingId,
+                name = name,
+                protocol = protocol,
+                address = address,
+                portText = portText,
+                sharePath = sharePath,
+                workgroup = workgroup,
+                username = username,
+                password = password,
+                authProfileId = authProfileId,
+                anonymous = anonymous,
+                useHttps = useHttps,
+                notes = notes,
+                tunnelId = tunnelId,
+                tunnelHost = tunnelHost,
+                lastChecked = seed.lastChecked,
+                lastStatus = seed.lastStatus,
+                draftKey = seed.draftKey,
+            ),
+        )
+    }
     // Why the tunnel picked cannot carry this protocol (a Cloudflare Access tunnel and an SMB share).
     val tunnelProblem = tunnelId?.let { id -> tunnels.firstOrNull { it.id == id } }
         ?.let { ShareRoute.cannotCarry(protocol, it.kind, it.name) }
@@ -1401,12 +1550,29 @@ internal fun NetworkShareDialog(
                 "SMB needs a Share/path value such as Public or Media."
             normalizedProtocol == "SFTP" && anonymous ->
                 "SFTP needs a username or credential profile."
+            credentialProfiles.firstOrNull { it.id == authProfileId }
+                ?.let { !shareProfileOffered(it.authType, normalizedProtocol) } == true ->
+                "SSH key profiles can only be used for SFTP shares. Pick a password profile, or enter a username and password."
             !anonymous && authProfileId == null && username.isBlank() ->
                 "Username is required when anonymous login is off and no profile is selected."
             tunnelProblem != null -> tunnelProblem
             else -> null
         }
     }
+
+    // Computed once per recomposition, so Save's gate and the messages shown on the fields agree.
+    // validateDraft() returns its first failing reason, in the order address, port, SMB share,
+    // SFTP/username, tunnel; each field below shows that reason only when it is the first failure,
+    // and any reason no field owns (SFTP anonymous, the tunnel) is shown under the fields instead.
+    // Before this, the reason was only written to errorText by Save's click — unreachable while
+    // Save stayed disabled — so an invalid draft just looked like a mysteriously dead button.
+    val shareProtocol = protocol.uppercase(Locale.ROOT)
+    val addressMissing = address.isBlank()
+    val portInvalid = shareProtocol != "CUSTOM" && portError(portText) != null
+    val smbShareMissing = shareProtocol == "SMB" && sharePath.trim().trim('/').isBlank()
+    val usernameMissing = !anonymous && authProfileId == null && username.isBlank()
+    val draftError = validateDraft()
+    val fieldErrorShown = addressMissing || portInvalid || smbShareMissing || usernameMissing
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1443,6 +1609,13 @@ internal fun NetworkShareDialog(
                                 onClick = {
                                     portText = portAfterProtocolSwitch(portText, defaultPort(protocol), defaultPort(option))
                                     protocol = option
+                                    // A key profile selected for SFTP is not offered (and cannot
+                                    // sign in) on any other protocol: drop back to inline login
+                                    // rather than saving a share that can only fail.
+                                    if (credentialProfiles.firstOrNull { it.id == authProfileId }
+                                        ?.let { !shareProfileOffered(it.authType, option) } == true) {
+                                        authProfileId = null
+                                    }
                                     if (option == "SFTP") anonymous = false
                                     // Sensible TLS default when switching to WebDAV; still user-editable.
                                     if (option == "WEBDAV") useHttps = true
@@ -1462,11 +1635,12 @@ internal fun NetworkShareDialog(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text(stringResource(R.string.address)) }, modifier = Modifier.weight(1f), singleLine = true, colors = omniTextFieldColors())
+                    OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text(stringResource(R.string.address)) }, modifier = Modifier.weight(1f), singleLine = true, colors = omniTextFieldColors(), isError = addressMissing, supportingText = if (addressMissing) draftError?.let { message -> { Text(message) } } else null)
                     OutlinedTextField(
                         value = portText,
                         onValueChange = { portText = it.filter(Char::isDigit).take(5) },
                         isError = protocol.uppercase(Locale.ROOT) != "CUSTOM" && portError(portText) != null,
+                        supportingText = if (!addressMissing && portInvalid) draftError?.let { message -> { Text(message) } } else null,
                         label = { Text(stringResource(R.string.port)) },
                         modifier = Modifier.width(96.dp),
                         singleLine = true,
@@ -1474,7 +1648,7 @@ internal fun NetworkShareDialog(
                         colors = omniTextFieldColors(),
                     )
                 }
-                PathTextField(value = sharePath, onValueChange = { sharePath = it }, label = { Text(stringResource(R.string.share_path)) }, placeholder = { Text(stringResource(R.string.sharedfolder_or_exports_media)) }, modifier = Modifier.fillMaxWidth(), colors = omniTextFieldColors())
+                PathTextField(value = sharePath, onValueChange = { sharePath = it }, label = { Text(stringResource(R.string.share_path)) }, placeholder = { Text(stringResource(R.string.sharedfolder_or_exports_media)) }, modifier = Modifier.fillMaxWidth(), colors = omniTextFieldColors(), isError = smbShareMissing, supportingText = if (!addressMissing && !portInvalid && smbShareMissing) draftError?.let { message -> { Text(message) } } else null)
                 if (protocol == "WEBDAV") {
                     // Explicit rather than inferred from the port: Basic auth over plain HTTP on a
                     // nonstandard TLS port (Synology's 5006, say) would send the password unseen.
@@ -1483,7 +1657,7 @@ internal fun NetworkShareDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { useHttps = !useHttps }
+                            .toggleable(value = useHttps, role = Role.Switch) { useHttps = it }
                             .padding(vertical = 4.dp)
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -1494,7 +1668,7 @@ internal fun NetworkShareDialog(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Switch(checked = useHttps, onCheckedChange = null)
+                        Switch(checked = useHttps, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
                     }
                     if (!useHttps && !anonymous) {
                         PlainHttpWarning(stringResource(R.string.webdav_without_https_sends_password))
@@ -1505,9 +1679,9 @@ internal fun NetworkShareDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = protocol != "SFTP") {
-                            anonymous = !anonymous
-                            if (anonymous) {
+                        .toggleable(value = anonymous, enabled = protocol != "SFTP", role = Role.Checkbox) { on ->
+                            anonymous = on
+                            if (on) {
                                 authProfileId = null
                                 username = ""
                                 password = ""
@@ -1519,6 +1693,7 @@ internal fun NetworkShareDialog(
                         checked = anonymous,
                         onCheckedChange = null,
                         enabled = protocol != "SFTP",
+                        modifier = Modifier.clearAndSetSemantics {},
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.anonymous_guest_login))
@@ -1532,7 +1707,7 @@ internal fun NetworkShareDialog(
                         )
                     }
                     Text(stringResource(R.string.credential_profile), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OverflowLazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
                             FilterChip(
                                 selected = authProfileId == null,
@@ -1540,7 +1715,10 @@ internal fun NetworkShareDialog(
                                 label = { Text(stringResource(R.string.new_profile)) },
                             )
                         }
-                        uniqueItems(credentialProfiles, key = { it.id }) { profile ->
+                        uniqueItems(
+                            credentialProfiles.filter { shareProfileOffered(it.authType, protocol) },
+                            key = { it.id },
+                        ) { profile ->
                             FilterChip(
                                 selected = authProfileId == profile.id,
                                 onClick = { authProfileId = profile.id },
@@ -1551,7 +1729,7 @@ internal fun NetworkShareDialog(
                     if (authProfileId == null) {
                         Text(stringResource(R.string.saving_will_create_a_reusable_credential), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         OutlinedTextField(value = workgroup, onValueChange = { workgroup = it }, label = { Text(stringResource(R.string.workgroup_domain)) }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = omniTextFieldColors())
-                        OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(stringResource(R.string.username)) }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = omniTextFieldColors())
+                        OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(stringResource(R.string.username)) }, modifier = Modifier.fillMaxWidth(), singleLine = true, colors = omniTextFieldColors(), isError = usernameMissing, supportingText = if (!addressMissing && !portInvalid && !smbShareMissing && usernameMissing) draftError?.let { message -> { Text(message) } } else null)
                         OmniPasswordField(value = password, onValueChange = { password = it }, label = stringResource(R.string.password), modifier = Modifier.fillMaxWidth())
                     }
                 }
@@ -1566,17 +1744,24 @@ internal fun NetworkShareDialog(
                     problem = tunnelProblem,
                 )
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, colors = omniTextFieldColors())
-                errorText?.let {
+                (errorText ?: saveError ?: draftError?.takeIf { !fieldErrorShown })?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
                 }
             }
         },
         confirmButton = {
-            // Keep Save disabled while the draft is invalid; validateDraft() still runs on click so
-            // the reason is shown if anything slips through.
-            Button(enabled = validateDraft() == null, onClick = {
-                validateDraft()?.let {
+            // Keep Save disabled while the draft is invalid; the same computed draftError is shown
+            // on the offending field above, so the reason is visible before Save is ever tapped.
+            Button(enabled = draftError == null && !saving, onClick = {
+                draftError?.let {
                     errorText = it
+                    return@Button
+                }
+                if (onSaveRequest != null) {
+                    // Draft mode: the ViewModel persists its snapshot and answers through
+                    // onResult — the caller closes the dialog only on success, and a failure
+                    // leaves the dialog open with the draft (and [saveError]) intact.
+                    onSaveRequest()
                     return@Button
                 }
                 onSave(
@@ -1600,7 +1785,7 @@ internal fun NetworkShareDialog(
                         tunnelHost = if (tunnelId != null) tunnelHost.trim() else "",
                     )
                 )
-            }) { Text(stringResource(R.string.save)) }
+            }) { Text(if (saving) "Saving…" else stringResource(R.string.save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
@@ -1617,6 +1802,14 @@ internal fun portAfterProtocolSwitch(portText: String, oldDefault: Int, newDefau
     val wasDefault = typed.isEmpty() || typed.toIntOrNull() == oldDefault
     return if (!wasDefault) portText else newDefault.takeIf { it > 0 }?.toString().orEmpty()
 }
+
+/**
+ * Whether a credential profile of [authType] may be offered for a share of [protocol]: SSH key
+ * profiles can only sign in to SFTP shares, so every other protocol is offered password
+ * profiles only (a key chip there saved a share that could never sign in).
+ */
+internal fun shareProfileOffered(authType: String, protocol: String): Boolean =
+    protocol.uppercase(Locale.ROOT) == "SFTP" || !authType.equals("key", ignoreCase = true)
 
 private fun shareUri(share: NetworkShareEntity): String {
     val scheme = when (share.protocol.uppercase(Locale.ROOT)) {
@@ -1659,14 +1852,14 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     val largeBatchFileThreshold = viewModel.sftpLargeBatchFileThreshold
     val largeBatchBytesThreshold = viewModel.sftpLargeBatchBytesThreshold
 
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var showNewFileDialog by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by rememberSaveable { mutableStateOf(false) }
+    var showNewFileDialog by rememberSaveable { mutableStateOf(false) }
     var showSudoConfirmDialog by remember { mutableStateOf(false) }
     val copyToClipboard = rememberClipboardCopy()
 
     // Editable path bar: tap the path to type a destination and jump straight there.
-    var editingPath by remember { mutableStateOf(false) }
-    var pathInput by remember { mutableStateOf("") }
+    var editingPath by rememberSaveable { mutableStateOf(false) }
+    var pathInput by rememberSaveable { mutableStateOf("") }
 
     // Scroll the file list back to the top on every directory change. Without an explicit state,
     // Compose reuses the prior scroll offset because common entry names (bin, etc, var…) collide
@@ -1674,8 +1867,10 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     val fileListState = androidx.compose.foundation.lazy.rememberLazyListState()
     SafeLaunchedEffect(viewModel.sftpPath) { fileListState.scrollToItem(0) }
 
-    var showRenameDialog by remember { mutableStateOf<SftpFile?>(null) }
-    var renameInput by remember { mutableStateOf("") }
+    // Saved by name and re-resolved from the VM's listing, as in the shares pane above.
+    var renameTargetName by rememberSaveable { mutableStateOf<String?>(null) }
+    val showRenameDialog = renameTargetName?.let { name -> viewModel.sftpEntries.firstOrNull { it.name == name } }
+    var renameInput by rememberSaveable { mutableStateOf("") }
 
     var selectedFileForOption by remember { mutableStateOf<SftpFile?>(null) }
     var pendingLargeDownloadConfirm by rememberSaveable { mutableStateOf(false) }
@@ -1707,7 +1902,9 @@ fun SftpFilesTab(viewModel: AppViewModel) {
     // Device files (picked here, or shared from another app) go into the current remote directory,
     // after asking about any same-named file they would replace.
     fun uploadFromDevice(uris: List<android.net.Uri>) {
-        confirmUploadOverwrites(confirm, context, uris, filesList.mapTo(mutableSetOf()) { it.name }) {
+        // The full listing, not the visible one: an overwrite warning blind to hidden dotfiles
+        // silently replaced them (rename/paste already check the full listing).
+        confirmUploadOverwrites(confirm, context, uris, viewModel.sftpEntries.mapTo(mutableSetOf()) { it.name }) {
             if (uris.size >= largeBatchFileThreshold) pendingLargeUploadUris = uris
             else viewModel.sftpUploadMany(uris, context)
         }
@@ -2254,6 +2451,8 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                 existingNames = viewModel.sftpEntries.map { it.name },
                 confirm = confirm,
                 onPaste = { viewModel.pasteIntoSftp() },
+                destServerId = viewModel.selectedServerId,
+                destDir = viewModel.sftpPath,
             )
         }
 
@@ -2289,12 +2488,11 @@ fun SftpFilesTab(viewModel: AppViewModel) {
         val searchQuery = viewModel.sftpSearchQuery.trim()
         val filterActive = viewModel.sftpSearchActive && !viewModel.sftpSearchRecursive &&
             !selectionMode && searchQuery.isNotEmpty()
+        // Remembered on the query: recompiling the glob on every recomposition otherwise.
+        val wildcardRegex = remember(searchQuery) { globToRegex(searchQuery) }
         val displayedFiles = when {
             !filterActive -> filesList
-            viewModel.sftpSearchWildcard -> {
-                val rx = globToRegex(searchQuery)
-                filesList.filter { rx.matches(it.name) }
-            }
+            viewModel.sftpSearchWildcard -> filesList.filter { wildcardRegex.matches(it.name) }
             else -> filesList.filter { it.name.contains(searchQuery, ignoreCase = true) }
         }
         val searchResults = viewModel.sftpSearchResults
@@ -2395,6 +2593,8 @@ fun SftpFilesTab(viewModel: AppViewModel) {
             ) {
                 uniqueItems(displayedFiles, key = { it.name }) { file ->
                     val isSelected = file.name in viewModel.sftpSelected
+                    val selectLabel = stringResource(R.string.select_file)
+                    val multiSelectLabel = stringResource(R.string.multi_select)
                     // Direction A: hairline file rows (the ShareBrowser row pattern), not cards.
                     Column(modifier = Modifier.fillMaxWidth().animateItem(fadeInSpec = OmniMotion.effects(), placementSpec = OmniMotion.listPlacement, fadeOutSpec = OmniMotion.effects())) {
                         Row(
@@ -2410,7 +2610,22 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                         }
                                     },
                                     onLongClick = { viewModel.sftpToggleSelect(file.name) },
+                                    onLongClickLabel = multiSelectLabel,
                                 )
+                                // Inside the combinedClickable so the action merges into its node:
+                                // a parent semantics node cannot merge a merging clickable child.
+                                // Outside selection mode this mirrors the long-press; inside it a
+                                // plain tap already toggles, so no custom action is offered.
+                                .semantics {
+                                    if (!selectionMode) {
+                                        customActions = listOf(
+                                            CustomAccessibilityAction(selectLabel) {
+                                                viewModel.sftpToggleSelect(file.name)
+                                                true
+                                            },
+                                        )
+                                    }
+                                }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -2558,9 +2773,11 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                                 TextButton(
                                     onClick = {
                                         selectedFileForOption = null
-                                        // Extraction unpacks into the current folder and silently
-                                        // replaces same-named files. The archive's contents aren't
-                                        // known without listing it, so warn about the risk itself.
+                                        // Extraction unpacks into a same-named subfolder of this
+                                        // folder (not into this folder itself), replacing only
+                                        // same-named files inside that subfolder; the ViewModel
+                                        // additionally lists the archive first and refuses unsafe
+                                        // entries before extracting anything.
                                         confirm.ask(
                                             confirm.str(R.string.extract_here_2),
                                             confirm.str(R.string.unpacks_into_this_folder_existing_files, file.name),
@@ -2602,7 +2819,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                             onClick = {
                                 selectedFileForOption = null
                                 renameInput = file.name
-                                showRenameDialog = file
+                                renameTargetName = file.name
                             }
                         ) {
                             Icon(Icons.Filled.DriveFileRenameOutline, null)
@@ -2738,23 +2955,27 @@ fun SftpFilesTab(viewModel: AppViewModel) {
 
         // Renamer Dialog Box
         showRenameDialog?.let { renameFile ->
+            val renameNameError = entryNameError(renameInput)
             AlertDialog(
-                onDismissRequest = { showRenameDialog = null },
+                onDismissRequest = { renameTargetName = null },
                 title = { Text(stringResource(R.string.rename_file)) },
                 text = {
                     OutlinedTextField(
                         value = renameInput,
                         onValueChange = { renameInput = it },
                         label = { Text(stringResource(R.string.new_name_2)) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        isError = renameNameError != null,
+                        supportingText = renameNameError?.let { message -> { Text(message) } },
                     )
                 },
                 confirmButton = {
                     Button(
+                        enabled = isValidEntryName(renameInput) && renameInput.trim() != renameFile.name,
                         onClick = {
                             if (renameInput.isNotBlank()) {
-                                val newName = renameInput
-                                showRenameDialog = null
+                                val newName = renameInput.trim()
+                                renameTargetName = null
                                 // Renaming onto an existing name replaces that entry (`mv` semantics
                                 // in sudo mode) — warn before clobbering.
                                 val clobbers = newName != renameFile.name &&
@@ -2772,7 +2993,7 @@ fun SftpFilesTab(viewModel: AppViewModel) {
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showRenameDialog = null }) { Text(stringResource(R.string.cancel)) }
+                    TextButton(onClick = { renameTargetName = null }) { Text(stringResource(R.string.cancel)) }
                 }
             )
         }
@@ -2796,7 +3017,8 @@ private fun SftpSplitHandle(onReset: () -> Unit, onDrag: (Float) -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(32.dp)
+            // 48.dp touch strip around the 4.dp drawn grip below (F11).
+            .height(48.dp)
             .semantics {
                 contentDescription = resizeLabel
                 customActions = listOf(
@@ -2852,8 +3074,15 @@ private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, 
             IconButton(onClick = { viewModel.paneBNavigateUp() }, enabled = viewModel.paneBPath.trim('/').isNotEmpty()) {
                 Icon(Icons.Filled.ArrowUpward, contentDescription = stringResource(R.string.up_one_folder))
             }
-            IconButton(onClick = { viewModel.loadPaneB(viewModel.paneBPath.ifBlank { null }) }) {
-                Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.refresh_2))
+            IconButton(
+                onClick = { viewModel.loadPaneB(viewModel.paneBPath.ifBlank { null }) },
+                enabled = viewModel.paneBServerId != null && !viewModel.paneBLoading,
+            ) {
+                if (viewModel.paneBLoading) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.refresh_2))
+                }
             }
         }
         Text(
@@ -2863,6 +3092,11 @@ private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, 
         )
         viewModel.paneBError?.let {
             Text(it, color = OmniTheme.status.error, fontSize = 11.sp, fontFamily = OmniFonts.mono, modifier = Modifier.padding(horizontal = 4.dp))
+        }
+        // With entries already showing, a reload keeps them and reports itself the way the
+        // primary pane does: a thin progress bar over the listing, not a blanking spinner.
+        if (viewModel.paneBLoading && viewModel.paneBEntries.isNotEmpty()) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
         when {
@@ -2895,7 +3129,7 @@ private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, 
                         Text(file.name, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         if (!file.isDirectory) Text(formatBytes(file.size), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Box {
-                            IconButton(onClick = { menu = true }, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = { menu = true }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions), modifier = Modifier.size(16.dp))
                             }
                             OverflowDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -2996,13 +3230,19 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
                 if (hasRunningTransfers) {
                     TextButton(
                         onClick = { confirmCancelAllTransfers = true },
-                        modifier = Modifier.testTag("sftp.transfers.cancelAll"),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("sftp.transfers.cancelAll").heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Text(stringResource(R.string.cancel_all), fontSize = 11.sp, color = OmniTheme.status.warn)
                     }
                 } else {
-                    Text(stringResource(R.string.clear_logs), fontSize = 11.sp, color = OmniTheme.status.error, modifier = Modifier.clickable { confirmClearTransfers = true })
+                    TextButton(
+                        onClick = { confirmClearTransfers = true },
+                        modifier = Modifier.testTag("sftp.transfers.clearLogs").heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(stringResource(R.string.clear_logs), fontSize = 11.sp, color = OmniTheme.status.error)
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -3064,7 +3304,7 @@ fun SftpTransfersTab(viewModel: AppViewModel) {
                                     color = accent,
                                 )
                                 if (item.status == SftpTransferStatus.InProgress) {
-                                    IconButton(onClick = { viewModel.cancelSftpTransfer(item.id) }, modifier = Modifier.size(28.dp)) {
+                                    IconButton(onClick = { viewModel.cancelSftpTransfer(item.id) }, modifier = Modifier.size(48.dp)) {
                                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cancel_transfer), tint = OmniTheme.status.warn, modifier = Modifier.size(16.dp))
                                     }
                                 }
@@ -3520,17 +3760,6 @@ private fun BookmarkEditDialog(
     )
 }
 
-/** Converts a glob (`*`/`?`) to a case-insensitive Regex; every other character is literal. */
-private fun globToRegex(glob: String): Regex {
-    val sb = StringBuilder()
-    for (c in glob) when (c) {
-        '*' -> sb.append(".*")
-        '?' -> sb.append('.')
-        else -> sb.append(Regex.escape(c.toString()))
-    }
-    return Regex(sb.toString(), RegexOption.IGNORE_CASE)
-}
-
 /** Resolves a content URI's display name (the filename an upload will use), or null if unknown. */
 /** The name the device file [uri] takes on the host (see [UploadName]), or null when it reports none usable. */
 internal fun deviceUploadName(context: android.content.Context, uri: android.net.Uri): String? =
@@ -3613,7 +3842,7 @@ fun PasteConflictDialog(viewModel: AppViewModel) {
                         Column {
                             Text(c.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                conflictDetail(c),
+                                conflictDetail(c, viewModel.pasteConflictNestedOverwrites[c.name] ?: 0),
                                 fontSize = 10.sp,
                                 color = when (c.verdict) {
                                     ConflictVerdict.IDENTICAL -> OmniTheme.status.ok
@@ -3651,9 +3880,14 @@ private fun conflictActionLabel(action: ConflictAction): String = when (action) 
     ConflictAction.KEEP_BOTH -> "Keep both"
 }
 
-private fun conflictDetail(c: TransferConflict): String = when (c.verdict) {
+private fun conflictDetail(c: TransferConflict, nestedOverwrites: Int = 0): String = when (c.verdict) {
     ConflictVerdict.DIRECTORY ->
-        "Folder — contents merge into the existing folder rather than replacing it"
+        "Folder — contents merge into the existing folder rather than replacing it" +
+            if (nestedOverwrites > 0) {
+                "; $nestedOverwrites file(s) inside already exist at the destination and will be overwritten"
+            } else {
+                ""
+            }
     ConflictVerdict.IDENTICAL ->
         "Identical content (checksums match) — overwriting changes nothing"
     ConflictVerdict.DIFFERENT ->
@@ -3663,13 +3897,38 @@ private fun conflictDetail(c: TransferConflict): String = when (c.verdict) {
             "${formatBytes(c.sourceSize)} vs ${formatBytes(c.destSize)} at destination"
 }
 
-/** Asks for the name of a new folder or file here; [onCreate] gets it, never blank and never with a "/". */
+/**
+ * Whether [name] (trimmed) can be one entry's name in either file browser: never blank, never
+ * a path separator ('/' or '\' — a backslash is a separator on the Windows-flavoured protocols
+ * and must not smuggle a path into a rename), never the dot segments "." or "..", and never
+ * longer than [MAX_ENTRY_NAME_BYTES] UTF-8 *bytes* (the entry-name limit of the filesystems
+ * behind both browsers — counted in bytes, so a CJK name reaches it in a third of the
+ * characters). Names that merely start with a dot (".hidden", "...") stay valid.
+ */
+internal fun isValidEntryName(name: String): Boolean {
+    val trimmed = name.trim()
+    return trimmed.isNotEmpty() && trimmed != "." && trimmed != ".." && '/' !in trimmed && '\\' !in trimmed &&
+        trimmed.toByteArray(Charsets.UTF_8).size <= MAX_ENTRY_NAME_BYTES
+}
+
+/** The inline error for [isValidEntryName], or null when the name is acceptable (blank included: the confirm button's disabled state covers it). */
+internal fun entryNameError(name: String): String? {
+    if (name.isBlank() || isValidEntryName(name)) return null
+    val bytes = name.trim().toByteArray(Charsets.UTF_8).size
+    if (bytes > MAX_ENTRY_NAME_BYTES) {
+        return "Names can't be longer than $MAX_ENTRY_NAME_BYTES bytes (this one is $bytes bytes)."
+    }
+    return "Names can't contain '/' or '\\', and can't be '.' or '..'."
+}
+
+/** Asks for the name of a new folder or file here; [onCreate] gets it, never blank and never an invalid entry name (see [isValidEntryName]). */
 @Composable
 private fun NewNameDialog(@StringRes title: Int, @StringRes label: Int, onDismiss: () -> Unit, onCreate: (String) -> Unit) {
-    var name by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     SafeLaunchedEffect(Unit) { focus.requestFocus() }
-    val valid = name.isNotBlank() && !name.contains('/')
+    val valid = isValidEntryName(name)
+    val nameError = entryNameError(name)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(title)) },
@@ -3682,6 +3941,8 @@ private fun NewNameDialog(@StringRes title: Int, @StringRes label: Int, onDismis
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (valid) onCreate(name.trim()) }),
                 colors = omniTextFieldColors(),
+                isError = nameError != null,
+                supportingText = nameError?.let { message -> { Text(message) } },
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
             )
         },

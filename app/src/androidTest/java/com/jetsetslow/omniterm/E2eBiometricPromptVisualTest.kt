@@ -116,7 +116,10 @@ class E2eBiometricPromptVisualTest {
     @Test
     fun showsBrandedSystemPromptLongEnoughForVisualInspection() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("omniterm_e2e_biometric_visual") == "yes")
-        assertTrue(
+        // The API 35 emulator's virtual fingerprint sensor does not enrol, so this leg cannot run
+        // there: skip it (counted as skipped, never a pass) instead of failing the suite. On a
+        // device with an enrolled strong biometric the prompt below still runs in full.
+        assumeTrue(
             "Opt-in visual fixture requires an enrolled strong biometric",
             BiometricCryptoGate.canAuthenticate(composeRule.activity),
         )

@@ -9,6 +9,7 @@ import com.jetsetslow.omniterm.ui.AppLockGrace
 import com.jetsetslow.omniterm.ui.AppLockGraceWindow
 import com.jetsetslow.omniterm.ui.SystemPreviousExitReader
 import com.jetsetslow.omniterm.ui.hashPinForStorage
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -82,7 +83,7 @@ class AppLockUserExitRobolectricTest {
     private fun unlockedScreen(): MainActivityHarness.Screen {
         val screen = app.openScreen()
         assertTrue("App Lock is on, so a first open asks", screen.model.isAppLocked)
-        screen.model.biometricSuccessUnlock()
+        runBlocking { screen.model.biometricSuccessUnlock() }
         assertFalse(screen.model.isAppLocked)
         return screen
     }

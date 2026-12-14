@@ -23,8 +23,21 @@ fun serverRoute(tunnelId: Int?, tunnelHost: String): String =
 
 fun serverIdentity(server: ServerEntity, profiles: List<CredentialProfileEntity>): ServerIdentity? {
     val profile = if (server.authType == "profile") {
-        profiles.firstOrNull { it.id == server.authProfileId } ?: return null
-    } else null
+        profiles.firstOrNull { it.id == server.authProfileId }
+    } else {
+        null
+    }
+    if (server.authType == "profile" && profile == null) {
+        // The profile was deleted after this host was saved. Stay matchable on the host's stored
+        // user and the missing profile's id instead of returning null, which blinded duplicate
+        // detection for every such host: two hosts on the same deleted profile still collide,
+        // hosts on different deleted profiles never do, and neither matches a direct login.
+        return ServerIdentity(
+            server.host.trim().lowercase(Locale.ROOT), server.port,
+            server.username, "profile:${server.authProfileId ?: "none"}",
+            serverRoute(server.tunnelId, server.tunnelHost),
+        )
+    }
     return ServerIdentity(
         server.host.trim().lowercase(Locale.ROOT), server.port,
         profile?.username ?: server.username, profile?.authType ?: server.authType,

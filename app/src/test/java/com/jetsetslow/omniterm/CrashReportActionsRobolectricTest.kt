@@ -16,9 +16,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -37,6 +37,8 @@ import java.io.ByteArrayOutputStream
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class CrashReportActionsRobolectricTest {
+    @get:Rule val mainActivity = MainActivityRule()
+
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private val prefs get() = context.getSharedPreferences("startup_crash_report", Context.MODE_PRIVATE)
 
@@ -67,7 +69,7 @@ class CrashReportActionsRobolectricTest {
 
     @Test
     fun reportOnGitHubOpensTheBrowserEvenWhenNoBrowserIsVisibleToTheApp() {
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = mainActivity.start()
         val issue = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/jetsetslow-dev/OmniTerm/issues/new"))
         assertNull("this device answers resolveActivity with null, as the owner's did", issue.resolveActivity(activity.packageManager))
 
@@ -87,7 +89,7 @@ class CrashReportActionsRobolectricTest {
 
     @Test
     fun saveReportAsFileWritesTheWholeReportToTheChosenFile() {
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val activity = mainActivity.start()
 
         activity.button("Save report as file").performClick()
 

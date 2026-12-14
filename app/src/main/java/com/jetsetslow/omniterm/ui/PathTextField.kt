@@ -43,6 +43,8 @@ fun PathTextField(
     onImeAction: () -> Unit = {},
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
     autofocus: Boolean = false,
+    isError: Boolean = false,
+    supportingText: (@Composable () -> Unit)? = null,
 ) {
     val focus = remember { FocusRequester() }
     if (autofocus) SafeLaunchedEffect(Unit) { focus.requestFocus() }
@@ -67,5 +69,7 @@ fun PathTextField(
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = imeAction),
         keyboardActions = KeyboardActions(onAny = { onImeAction() }),
         colors = colors,
+        isError = isError,
+        supportingText = supportingText,
     )
 }

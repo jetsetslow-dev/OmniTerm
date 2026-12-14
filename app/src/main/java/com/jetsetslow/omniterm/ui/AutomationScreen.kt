@@ -3,11 +3,15 @@ package com.jetsetslow.omniterm.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -15,7 +19,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -40,19 +43,23 @@ import com.jetsetslow.omniterm.ui.theme.OmniFonts
 /**
  * Tools → Automation: whether other apps may run scripts, the tokens that let them, and how to use
  * one. The switch applies at once; a new token needs App Lock or the phone's screen lock and is
- * shown only once.
+ * shown only once, as does widening an existing token's hosts (narrowing or renaming one never does).
  */
 @Composable
 fun AutomationToolView(viewModel: AppViewModel) {
     val grants by viewModel.automationGrants.collectAsStateWithLifecycle()
     val scripts by viewModel.quickScripts.collectAsStateWithLifecycle()
     val servers by viewModel.servers.collectAsStateWithLifecycle()
-    var creating by remember { mutableStateOf(false) }
-    var newToken by remember { mutableStateOf<String?>(null) }
     var revoking by remember { mutableStateOf<AutomationGrantEntity?>(null) }
 
-    ToolScaffold(viewModel, "Automation", onAdd = { creating = true }) {
-        ToolCardColumn {
+    ToolScaffold(viewModel, "Automation", onAdd = { viewModel.openAutomationNewToken() }) {
+        // One lazy list (the grants are the long part): the switch, notice, header, each grant
+        // and the how-to card are its items.
+        OverflowLazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
             ToolSwitchCard(
                 title = stringResource(R.string.automation_switch),
                 help = stringResource(R.string.automation_switch_help),
@@ -62,20 +69,48 @@ fun AutomationToolView(viewModel: AppViewModel) {
             ) {
                 Text(stringResource(R.string.automation_rules), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            }
 
-            SettingsCardHeader(stringResource(R.string.automation_tokens), "", OmniTheme.status.info)
-            if (grants.isEmpty()) {
-                Text(
-                    stringResource(R.string.automation_no_tokens),
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("automation.empty"),
+            viewModel.automationGrantScopeNotice?.let { notice ->
+                item {
+                OmniCard(modifier = Modifier.fillMaxWidth().testTag("automation.edit.notice")) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            notice,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 12.sp,
+                            color = OmniTheme.status.error,
+                        )
+                        TextButton(onClick = viewModel::dismissAutomationGrantScopeNotice) {
+                            Text(stringResource(R.string.dismiss))
+                        }
+                    }
+                }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SettingsCardHeader(stringResource(R.string.automation_tokens), "", OmniTheme.status.info)
+                    if (grants.isEmpty()) {
+                        Text(
+                            stringResource(R.string.automation_no_tokens),
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("automation.empty"),
+                        )
+                    }
+                }
+            }
+            uniqueItems(grants, key = { it.id }) { grant ->
+                GrantCard(
+                    viewModel, grant, scripts, servers,
+                    onRevoke = { revoking = grant },
+                    onEdit = { viewModel.openAutomationEditToken(grant) },
                 )
             }
-            grants.forEach { grant ->
-                GrantCard(viewModel, grant, scripts, servers, onRevoke = { revoking = grant })
-            }
 
+            item {
             OmniCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.automation_how_title), fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -98,17 +133,21 @@ fun AutomationToolView(viewModel: AppViewModel) {
                     }
                 }
             }
+            }
         }
     }
 
-    if (creating) {
+    viewModel.automationNewTokenDrafts.current?.let { draft ->
         NewTokenDialog(
-            viewModel, scripts, servers,
-            onDismiss = { creating = false },
-            onCreated = { token -> creating = false; newToken = token },
+            viewModel, draft, scripts, servers,
+            onDismiss = { viewModel.closeAutomationNewToken(draft) },
         )
     }
-    newToken?.let { token -> TokenShownOnceDialog(token, onDone = { newToken = null }) }
+    // ViewModel-held shown-once token: rotation shows it again, Done drops it, and
+    // it never passes through rememberSaveable, saved state or disk.
+    viewModel.automationShownOnceToken?.let { token ->
+        TokenShownOnceDialog(token, onDone = viewModel::clearAutomationShownOnceToken)
+    }
     revoking?.let { grant ->
         val name = scripts.find { it.id == grant.scriptId }?.name ?: stringResource(R.string.automation_grant_missing_script)
         AlertDialog(
@@ -122,6 +161,27 @@ fun AutomationToolView(viewModel: AppViewModel) {
                 ) { Text(stringResource(R.string.automation_revoke), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { revoking = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    viewModel.automationEditTokenDrafts.current?.let { draft ->
+        EditTokenDialog(
+            viewModel, draft, scripts, servers,
+            onDismiss = { viewModel.closeAutomationEditToken(draft) },
+        )
+    }
+    viewModel.pendingAutomationGrantScope?.let { pending ->
+        val scriptName = scripts.find { it.id == grants.find { it.id == pending.grantId }?.scriptId }?.name
+            ?: stringResource(R.string.automation_grant_missing_script)
+        SensitiveActionDialog(
+            viewModel = viewModel,
+            key = "automation.widen.${pending.generation}",
+            title = R.string.automation_widen_authenticate,
+            question = stringResource(R.string.automation_widen_question, scriptName, hostNames(pending.serverIds, servers)),
+            biometricSubtitle = R.string.confirm_it_s_you,
+            noScreenLockText = R.string.automation_widen_no_screen_lock,
+            onCancel = viewModel::cancelPendingAutomationGrantScope,
+            onAuthenticated = viewModel::confirmPendingAutomationGrantScope,
+            confirmTag = "automation.edit.widen.confirm",
         )
     }
 }
@@ -141,6 +201,7 @@ private fun GrantCard(
     scripts: List<QuickScriptEntity>,
     servers: List<ServerEntity>,
     onRevoke: () -> Unit,
+    onEdit: () -> Unit,
 ) {
     val script = scripts.find { it.id == grant.scriptId }
     val uses by remember(grant.id) { viewModel.automationUses(grant.id) }.collectAsStateWithLifecycle(emptyList())
@@ -165,6 +226,9 @@ private fun GrantCard(
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            TextButton(onClick = onEdit, modifier = Modifier.testTag("automation.grant.${grant.id}.edit")) {
+                Text(stringResource(R.string.automation_edit_token))
             }
             TextButton(onClick = onRevoke, modifier = Modifier.testTag("automation.grant.${grant.id}.revoke")) {
                 Text(stringResource(R.string.automation_revoke), color = MaterialTheme.colorScheme.error)
@@ -207,32 +271,142 @@ private const val USES_SHOWN = 20
 private const val USES_MORE = 50
 
 /**
+ * Changes an existing token's scope — its name and the hosts it may run on — in place, so
+ * whoever holds the token keeps working on the new hosts (owner, 2026-12-12). The script it
+ * runs does not change here: revoking and making a new token is the path to a different script.
+ * Adding a host asks for App Lock or the screen lock again (the ViewModel stages that check);
+ * narrowing, keeping the same hosts, or only renaming applies at once.
+ */
+@Composable
+private fun EditTokenDialog(
+    viewModel: AppViewModel,
+    draft: AutomationEditTokenDraft,
+    scripts: List<QuickScriptEntity>,
+    servers: List<ServerEntity>,
+    onDismiss: () -> Unit,
+) {
+    // The draft's own state (see AutomationEditTokenDraft): rotation — or leaving
+    // this screen while its save is in flight — finds the same edits, saving flag
+    // and outcome showing, instead of a dialog repeated from the saved grant.
+    var label by draft.labelState
+    val hostIds = draft.hostIds
+    val grant = draft.initialGrant
+    val script = scripts.find { it.id == grant.scriptId }
+    val changed = draft.changed
+    val canSave = label.isNotBlank() && hostIds.isNotEmpty() && changed && !draft.saving
+
+    AlertDialog(
+        onDismissRequest = { if (!draft.saving) onDismiss() },
+        title = { Text(stringResource(R.string.automation_edit_token)) },
+        text = {
+            Column(modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                draft.errorText?.let { message ->
+                    Text(
+                        message,
+                        fontSize = 12.sp,
+                        color = OmniTheme.status.error,
+                        modifier = Modifier.testTag("automation.edit.error"),
+                    )
+                }
+                Text(
+                    stringResource(
+                        R.string.automation_grant_runs,
+                        script?.name ?: stringResource(R.string.automation_grant_missing_script),
+                        hostNames(hostIds, servers),
+                    ),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(stringResource(R.string.automation_edit_script_note), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it.take(60) },
+                    label = { Text(stringResource(R.string.automation_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("automation.edit.label"),
+                )
+                HostPickerField(
+                    label = stringResource(R.string.automation_hosts),
+                    servers = servers,
+                    selectedIds = hostIds.toSet(),
+                    onToggle = { id -> if (!hostIds.remove(id)) hostIds.add(id) },
+                    modifier = Modifier.testTag("automation.edit.hosts"),
+                )
+                if (hostIds.isEmpty()) {
+                    Text(stringResource(R.string.automation_pick_hosts), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
+        confirmButton = {
+            if (draft.saving) {
+                TextButton(
+                    onClick = {},
+                    enabled = false,
+                    modifier = Modifier.testTag("automation.edit.save"),
+                ) {
+                    CircularProgressIndicator(Modifier.height(18.dp))
+                    Spacer(Modifier.padding(horizontal = 4.dp))
+                    Text(stringResource(R.string.saving))
+                }
+            } else {
+                TextButton(
+                    onClick = {
+                        // Stays open in its saving state until the ViewModel reports
+                        // the outcome: applied or staged-for-reauthentication drops
+                        // this draft (the re-authentication prompt then takes over,
+                        // as before); a refusal leaves the reason showing here.
+                        viewModel.updateAutomationGrantScope(grant.id, hostIds.toList(), label)
+                    },
+                    enabled = canSave,
+                    modifier = Modifier.testTag("automation.edit.save"),
+                ) { Text(stringResource(R.string.save)) }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !draft.saving) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
+/**
  * Picks the script and hosts for a new token. The script must be one automation can run; the
  * token is made only after App Lock or the phone's screen lock.
  */
 @Composable
 private fun NewTokenDialog(
     viewModel: AppViewModel,
+    draft: AutomationNewTokenDraft,
     scripts: List<QuickScriptEntity>,
     servers: List<ServerEntity>,
     onDismiss: () -> Unit,
-    onCreated: (String) -> Unit,
 ) {
-    var label by remember { mutableStateOf("") }
-    var scriptId by remember { mutableStateOf<Int?>(null) }
-    val hostIds = remember { mutableStateListOf<Int>() }
+    // The draft's own state (see AutomationNewTokenDraft), authenticating included:
+    // rotation rebuilds this dialog — and its re-authentication prompt — as they were.
+    var label by draft.labelState
+    var scriptId by draft.scriptIdState
+    val hostIds = draft.hostIds
     var picking by remember { mutableStateOf(false) }
-    var authenticating by remember { mutableStateOf(false) }
+    var authenticating by draft.authenticatingState
     val script = scriptId?.let { id -> scripts.find { it.id == id } }
     val problem = viewModel.automationProblem(script)
     val hosts = hostNames(hostIds, servers)
     val canMake = problem == null && hostIds.isNotEmpty() && label.isNotBlank()
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!authenticating) onDismiss() },
         title = { Text(stringResource(R.string.automation_new_token)) },
         text = {
             Column(modifier = Modifier.verticalScrollWithIndicators(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                draft.errorText?.let { message ->
+                    Text(
+                        message,
+                        fontSize = 12.sp,
+                        color = OmniTheme.status.error,
+                        modifier = Modifier.testTag("automation.new.error"),
+                    )
+                }
                 OutlinedTextField(
                     value = label,
                     onValueChange = { label = it.take(60) },
@@ -267,14 +441,18 @@ private fun NewTokenDialog(
                 modifier = Modifier.testTag("automation.new.make"),
             ) { Text(stringResource(R.string.automation_make)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !authenticating) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
     )
     if (picking) {
-        ScriptPickerDialog(
+        SortedScriptPickerDialog(
             title = stringResource(R.string.automation_pick_script),
-            scripts = scripts.sortedWith(compareBy<QuickScriptEntity> { it.name.lowercase() }.thenBy { it.id }),
+            scripts = scripts,
             emptyText = stringResource(R.string.no_scripts_saved_yet),
-            onPick = { picked -> picked?.let { scriptId = it.id }; picking = false },
+            onPickScriptId = { scriptId = it },
             onDismiss = { picking = false },
         )
     }
@@ -289,7 +467,9 @@ private fun NewTokenDialog(
             onCancel = { authenticating = false },
             onAuthenticated = {
                 authenticating = false
-                viewModel.createAutomationGrant(script.id, hostIds.toList(), label, onCreated)
+                // The ViewModel puts the token in its shown-once slot and drops this
+                // draft when the insert lands, whichever way the screen meanwhile turns.
+                viewModel.createAutomationGrant(script.id, hostIds.toList(), label)
             },
             confirmTag = "automation.new.confirm",
         )

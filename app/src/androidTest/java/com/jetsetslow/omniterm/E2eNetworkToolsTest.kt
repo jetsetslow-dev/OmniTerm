@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.PortForwardEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -24,6 +25,15 @@ class E2eNetworkToolsTest {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("omniterm_e2e_network") == "yes")
         val host = requireNotNull(args.getString("host")?.takeIf(String::isNotBlank))
+        // The fleet host as the phone's own LAN reaches it, which is not the same address as
+        // `host`: `host` is 127.0.0.1 through adb reverse mappings, while a LAN sweep covers the
+        // phone's Wi-Fi/Ethernet subnet only (LanNetwork.scope) -- 127.0.0.1 is loopback, never in
+        // that subnet, so no sweep can ever report it. On an emulator the LAN address of the host
+        // machine is 10.0.2.2; test-hosts.sh supplies it as `network_host` (or an explicit
+        // network_host=... on a physical device), and the default below keeps a bare
+        // `host=127.0.0.1` invocation on an emulator pointing at the same place.
+        val networkHost = args.getString("network_host")?.takeIf(String::isNotBlank)
+            ?: if (host == "127.0.0.1") "10.0.2.2" else host
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
         val vm = AppViewModel(app)
 
@@ -76,11 +86,62 @@ class E2eNetworkToolsTest {
         assertNotNull(vm.speedTestMbps)
         assertNotNull(vm.speedTestLatencyMs)
 
+        // Probe the fleet's SSH port in the sweep as well as ping: on the emulator that port
+        // answers at networkHost (10.0.2.2) through the emulator's NAT, where the default SSH
+        // port 22 is not the fleet's and ICMP to the NAT alias is not promised.
+        vm.hostScanSshPort = sshPort.toString()
         vm.refreshLanScan(force = true)
-        assertTrue("LAN scan did not find $host", vm.hostScanResults.any { it.ip == host && it.isOnline })
+        val lanHost = vm.hostScanResults.firstOrNull { it.ip == networkHost && it.isOnline }
+        assertTrue(
+            "LAN scan did not find $networkHost (outcome=${vm.lanScanOutcome}, " +
+                "found=${vm.hostScanResults.joinToString(",") { "${it.ip}(ssh=${it.sshPort})" }})",
+            lanHost != null,
+        )
+        assertEquals("LAN scan found $networkHost but not on the fleet SSH port $sshPort", sshPort, lanHost?.sshPort)
 
         val repository = AppRepository(AppDatabase.getDatabase(app))
-        val tunnels = repository.getAllPortForwards().filter { it.name.startsWith("E2E") }
+        // Seed the two tunnels this leg exercises, on the SSH host whose own loopback serves the
+        // HTTP origin at 127.0.0.1:8080. They used to be assumed present from E2eLabSeedTest's
+        // manual physical-device seed, but the sweep's provisioner (E2eLabHostProvisioner) seeds
+        // only the lab host (the runtime fixture at LAB_PORT 2205) and shares, so on a clean
+        // install this leg found none. Attaching them to that provisioned host does not work
+        // either: the origin (labhttp) shares the `direct` fixture's network namespace, so only
+        // direct's SSH port (the fleet SSH port above, 2201) resolves 127.0.0.1:8080 -- from the
+        // runtime host that address is its own empty loopback and the tunnel channel is refused.
+        // Seed a direct host row (and trust its key) when the suite was given the fleet login,
+        // falling back to a provisioned/lab-seeded row on a physical lab where the seeded demo
+        // host already is that loopback origin. Existing tunnel rows are re-pointed if needed.
+        val allServers = repository.getAllServers()
+        val labUser = args.getString("user")?.takeIf(String::isNotBlank)
+        val labPass = args.getString("pass")?.takeIf(String::isNotBlank)
+        val labServer = allServers.firstOrNull { it.host == host && it.port == sshPort }
+            ?: if (labUser != null && labPass != null) {
+                E2eLabHosts.add(vm, "E2E Loopback Origin", host, sshPort, labUser, labPass, keepExisting = true)
+                    .also { E2eLabHosts.connectOnce(vm, it) }
+            } else {
+                allServers.firstOrNull { it.name == "E2E Foreground Demo" }
+                    ?: allServers.firstOrNull { it.host == host }
+            }
+        assertNotNull(
+            "no loopback-origin lab host row to attach tunnels to (run with lab_host provisioning, user/pass)",
+            labServer,
+        )
+        val seededNames = setOf("E2E Local HTTP", "E2E Dynamic SOCKS")
+        if (labServer != null) {
+            val wanted = listOf(
+                PortForwardEntity(serverId = labServer.id, name = "E2E Local HTTP", kind = "local", bindPort = 19080, destHost = "127.0.0.1", destPort = 8080),
+                PortForwardEntity(serverId = labServer.id, name = "E2E Dynamic SOCKS", kind = "dynamic", bindPort = 19081),
+            )
+            wanted.forEach { want ->
+                val existing = repository.getAllPortForwards().firstOrNull { it.name == want.name }
+                if (existing == null) {
+                    repository.insertPortForward(want)
+                } else if (existing.copy(id = 0) != want) {
+                    repository.updatePortForward(want.copy(id = existing.id))
+                }
+            }
+        }
+        val tunnels = repository.getAllPortForwards().filter { it.name in seededNames }
         assertEquals(2, tunnels.size)
         try {
             tunnels.forEach { tunnel ->

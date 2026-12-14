@@ -1,10 +1,14 @@
 package com.jetsetslow.omniterm
 
+import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
+import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.ui.LiveAppViewModels
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.withContext
@@ -38,6 +42,31 @@ internal suspend fun clearViewModelsAndAwaitTerminalJobs(
             children.joinAll()
         }
     }
+    failOnViewModelsLeftByEarlierTests()
+}
+
+/**
+ * Fails when an AppViewModel made by an earlier test is still alive (Robolectric gives each test
+ * its own Application, so one with another Application is not this test's). Every unit test runs
+ * in one process against one database: a ViewModel nobody cleared keeps probing every host the
+ * later tests add, and writes over their state (PR #205: two left by ColdStartRobolectricTest
+ * wrote unknown health over TerminalEndHealthRobolectricTest's host). Construct a ViewModel in a
+ * ViewModelStore the test clears, and start MainActivity through [MainActivityRule]. The leftovers
+ * are stopped here, so only one test fails for them.
+ */
+internal fun failOnViewModelsLeftByEarlierTests() {
+    val application = runCatching { ApplicationProvider.getApplicationContext<Application>() }.getOrNull() ?: return
+    val leftovers = LiveAppViewModels.snapshot().filter { it.getApplication<Application>() !== application }
+    if (leftovers.isEmpty()) return
+    leftovers.forEach {
+        it.viewModelScope.cancel()
+        LiveAppViewModels.remove(it)
+    }
+    throw AssertionError(
+        "${leftovers.size} AppViewModel(s) from an earlier test were never cleared; their poll loops " +
+            "were writing over this test's hosts. Clear each ViewModel a test makes (a ViewModelStore " +
+            "it clears) and start MainActivity through MainActivityRule, which destroys it.",
+    )
 }
 
 /**

@@ -6,6 +6,7 @@ import com.jetsetslow.omniterm.ui.insertedCodePoints
 import com.jetsetslow.omniterm.ui.isSingleTerminalEnter
 import com.jetsetslow.omniterm.ui.joinRowsRespectingWraps
 import com.jetsetslow.omniterm.ui.logicalLineAt
+import com.jetsetslow.omniterm.ui.terminalContentDescriptionText
 import com.jetsetslow.omniterm.ui.terminalLinkAt
 import com.jetsetslow.omniterm.ui.terminalColumnToTextIndex
 import org.junit.Assert.assertNull
@@ -240,5 +241,18 @@ class TerminalBufferTextTest {
     @Test
     fun plainTextHasNoLinks() {
         assertNull(terminalLinkAt("total 12K drwxr-xr-x 2 pi pi 4.0K", 10))
+    }
+
+    @Test
+    fun contentDescriptionIsStableShapeLabelNotBufferText() {
+        val e = TerminalEmulator(20, 5)
+        repeat(300) { e.feed("line-$it abcdefghij\r\n".toByteArray()) }
+        val rows = e.snapshot().rows
+        // Stable and short: the shape only, never buffer text that churns on every output tick.
+        assertEquals(
+            "Terminal output: ${rows.size} rows, 20 columns",
+            terminalContentDescriptionText(rows, cols = 20, prefix = "Terminal output: "),
+        )
+        assertEquals("Terminal output:", terminalContentDescriptionText(emptyList(), cols = 20, prefix = "Terminal output: "))
     }
 }

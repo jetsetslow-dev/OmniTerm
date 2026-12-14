@@ -164,6 +164,15 @@ class E2eTerminalLifecycleStressTest {
         var scenarioClosed = false
         var resumedAfterSwipe: MainActivity? = null
         var vm = scenario.viewModel()
+        // Background keep-alive is what posts the per-session notifications this test resumes
+        // through after the Recents swipe (TerminalSessionManager.startKeepAliveService is a
+        // no-op while it is off, and a fresh sweep install defaults it off). The notification
+        // permission is already granted above; answering the one-time prompt here keeps its
+        // modal dialog from covering the toolbar assertions on a device without the sweep's
+        // battery whitelist. Restored in finally.
+        val previousKeepAlive = vm.isBackgroundKeepAlive
+        vm.saveBackgroundKeepAliveToggle(true)
+        vm.answerKeepAlivePrompt(grant = false)
 
         await("seeded hosts", 15_000) {
             vm.servers.value.any { it.name == DIRECT } && vm.servers.value.any { it.name == PERSISTENT }
@@ -196,8 +205,6 @@ class E2eTerminalLifecycleStressTest {
             // The toolbar exposes the correct non-destructive action directly for each focused
             // pane. Disconnect is a separate, destructive gate and must never hide Background or
             // Leave-resumable choices inside its confirmation dialog.
-            await("session actions menu button", 10_000) { device.hasDescription("Session actions") }
-            device.clickDescription("Session actions")
             await("tmux leave toolbar action", 10_000) {
                 device.hasDescription("Leave current tmux session resumable")
             }
@@ -207,8 +214,6 @@ class E2eTerminalLifecycleStressTest {
             device.clickText("Cancel")
 
             vm.setMultiSshFocus(1)
-            await("session actions menu button again", 10_000) { device.hasDescription("Session actions") }
-            device.clickDescription("Session actions")
             await("ordinary background toolbar action", 10_000) {
                 device.hasDescription("Send current session to background")
             }
@@ -247,6 +252,15 @@ class E2eTerminalLifecycleStressTest {
             assertEquals(MultiSshLayout.Stacked, vm.multiSshLayout)
             assertEquals(2, vm.multiSshFocusedPane)
 
+            // The swipe leg resumes through the persistent session's notification, which the
+            // product only posts while background keep-alive is on. A fresh sweep install
+            // defaults it off (the physical-lab seed used to set it), so turn it on here and
+            // wait until the notification the swipe leg needs is actually posted.
+            val notifications = instrumentation.targetContext.getSystemService(NotificationManager::class.java)
+            await("persistent terminal notification posted", 10_000) {
+                notifications.activeNotifications.any { it.id == persistent.id.hashCode() }
+            }
+
             // Literal system Recents path on this physical device. Locking portrait makes
             // Quickstep and ADB share the same coordinate space; the accessibility snapshot's
             // disappearance is the authoritative swipe-dismiss signal even if ActivityScenario
@@ -268,7 +282,10 @@ class E2eTerminalLifecycleStressTest {
             scenario.close()
             scenarioClosed = true
 
-            val notifications = instrumentation.targetContext.getSystemService(NotificationManager::class.java)
+            // Wait on the notification itself: the swipe path may repost it asynchronously.
+            await("persistent terminal notification after Recents swipe", 10_000) {
+                notifications.activeNotifications.any { it.id == persistent.id.hashCode() }
+            }
             val persistentNotification = requireNotNull(
                 notifications.activeNotifications.find { it.id == persistent.id.hashCode() },
             ) { "Persistent terminal notification missing after Recents swipe" }
@@ -299,6 +316,7 @@ class E2eTerminalLifecycleStressTest {
         } finally {
             TerminalSessionManager.activeSessions.toList().forEach { vm.disconnectSession(it.id) }
             await("terminal cleanup", 20_000) { TerminalSessionManager.activeSessions.isEmpty() }
+            runCatching { vm.saveBackgroundKeepAliveToggle(previousKeepAlive) }
             if (!scenarioClosed) scenario.close()
             resumedAfterSwipe?.let { activity ->
                 instrumentation.runOnMainSync { activity.finishAndRemoveTask() }

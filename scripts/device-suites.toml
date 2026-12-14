@@ -31,11 +31,15 @@
 
 # Seen on API 35 runs, each fixed by waking the device and closing the dialog that took focus,
 # never by the app: device-sweep.sh reruns a suite once, labelled, only when its output has one.
+# The last is the fixture sshd dropping a connection before authentication (its PerSourcePenalties
+# after a flood of stale-host-key failures against a recreated fixture): a fixture-side drop the
+# app only reports, and gone by the rerun.
 setup_failures = [
   "No compose hierarchies found",
   "Waited for the root of the view hierarchy to have window focus",
   "RootViewWithoutFocusException",
   "isn't responding",
+  "connection is closed by foreign host",
 ]
 
 # Fixture credentials that run out by design, each with the command that renews it. device-sweep.sh
@@ -85,6 +89,13 @@ args = ["omniterm_e2e_sort=yes", "host", "port", "user", "pass", "second_port", 
 fixtures = ["omniterm-test-runtime-docker", "omniterm-test-direct", "omniterm-test-runtime-podman"]
 lab_host = false
 seconds = 13
+
+[suite.bulk-host-edit]
+run = "E2eBulkHostEditTest"
+args = ["omniterm_e2e_bulk_edit=yes"]
+fixtures = []
+lab_host = true
+seconds = 60
 
 [suite.alert-pause]
 run = "E2eAlertPauseTest"
@@ -269,8 +280,8 @@ seconds = 60
 
 [suite.alert-lifecycle-stress]
 run = "E2eAlertLifecycleStressTest"
-args = ["omniterm_e2e_alerts=yes", "network_host"]
-fixtures = ["omniterm-test-shares"]
+args = ["omniterm_e2e_alerts=yes", "network_host", "port", "user", "pass"]
+fixtures = ["omniterm-test-runtime-docker"]
 lab_host = false
 seconds = 120
 
@@ -292,6 +303,22 @@ seconds = 60
 run = "E2eAutomationTest"
 args = ["omniterm_e2e_automation=yes", "host"]
 fixtures = ["omniterm-test-runtime-docker"]
+lab_host = true
+seconds = 60
+
+[suite.automation-broadcast]
+# No opt-in argument and no host: the class says "with no host needed" and also runs in the ordinary
+# connected-test gate. 180s: its broadcast waits run to 30s each (AutomationProbe.ANSWER_MS).
+run = "AutomationBroadcastTest"
+args = []
+fixtures = []
+lab_host = false
+seconds = 180
+
+[suite.automation-editors]
+run = "E2eAutomationEditorsTest"
+args = ["omniterm_e2e_automation_editors=yes"]
+fixtures = []
 lab_host = true
 seconds = 60
 
@@ -335,6 +362,23 @@ run = "E2eCodeEditorGutterTest"
 args = ["omniterm_e2e_editor_gutter=yes"]
 fixtures = []
 lab_host = true
+seconds = 60
+
+[suite.compose-builder-back-navigation]
+# No opt-in argument and deliberately host-free (the class says so): it seeds a server row, never
+# connects, and deletes the row again, so it belongs with the no-lab-host suites, not the docker ones.
+run = "ComposeBuilderBackNavigationTest"
+args = []
+fixtures = []
+lab_host = false
+seconds = 120
+
+[suite.compose-builder-state-sync]
+# No opt-in argument: a pure Compose test of the builder's draft (no activity, database or host).
+run = "ComposeBuilderStateSyncTest"
+args = []
+fixtures = []
+lab_host = false
 seconds = 60
 
 [suite.compose-builder-ui-stress]
@@ -381,8 +425,8 @@ seconds = 120
 
 [suite.files-ui-stress]
 run = "E2eFilesUiStressTest"
-args = ["omniterm_e2e_files_protocol=yes", "omniterm_e2e_files_ui=yes"]
-fixtures = []
+args = ["omniterm_e2e_files_ui=yes"]
+fixtures = ["omniterm-test-shares", "omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 120
 
@@ -418,7 +462,7 @@ seconds = 60
 run = "E2eForegroundServiceProofTest"
 args = ["omniterm_e2e_foreground_proof=yes", "omniterm_e2e_foreground_essential=yes", "omniterm_e2e_demo_password=@OMNITERM_TEST_PASSWORD"]
 fixtures = ["omniterm-test-demo"]
-lab_host = false
+lab_host = true
 seconds = 60
 
 [suite.host-checks]
@@ -470,6 +514,13 @@ fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 60
 
+[suite.kubernetes-via-host]
+run = "E2eKubernetesViaHostTest"
+args = ["omniterm_e2e_kube_via_host=yes", "kube_lab_key", "host=10.0.2.2", "port=2225", "user=omnik8s"]
+fixtures = []
+lab_host = true
+seconds = 180
+
 [suite.markdown-preview]
 run = "E2eMarkdownPreviewTest"
 args = ["omniterm_e2e_markdown_preview=yes", "host", "port", "user", "pass", "omniterm_e2e_sftp_home"]
@@ -486,7 +537,7 @@ seconds = 60
 
 [suite.network-tools]
 run = "E2eNetworkToolsTest"
-args = ["omniterm_e2e_network=yes", "host"]
+args = ["omniterm_e2e_network=yes", "host", "network_host", "user", "pass"]
 fixtures = ["omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 60
@@ -522,7 +573,7 @@ seconds = 60
 [suite.remote-files-stress]
 run = "E2eRemoteFilesStressTest"
 args = ["omniterm_e2e_remote_files=yes"]
-fixtures = []
+fixtures = ["omniterm-test-shares", "omniterm-test-runtime-docker"]
 lab_host = true
 seconds = 120
 
@@ -551,6 +602,15 @@ seconds = 60
 run = "E2eSettingsStateStressTest"
 args = ["omniterm_e2e_settings_state=yes", "host", "pass", "user"]
 fixtures = ["omniterm-test-runtime-docker"]
+lab_host = false
+seconds = 120
+
+[suite.tasker-edit-activity]
+# No opt-in argument: it seeds its own script, grant and server row (192.0.2.10, TEST-NET-1, deleted
+# afterwards) and never connects, so no fixture and no lab host.
+run = "TaskerEditActivityTest"
+args = []
+fixtures = []
 lab_host = false
 seconds = 120
 
@@ -610,6 +670,13 @@ fixtures = []
 lab_host = true
 seconds = 60
 
+[suite.terminal-theme-matrix]
+run = "E2eTerminalThemeMatrixTest"
+args = ["omniterm_e2e_terminal_theme_matrix=yes"]
+fixtures = []
+lab_host = true
+seconds = 180
+
 [suite.terminal-typing]
 run = "E2eTerminalTypingTest"
 args = ["omniterm_e2e_terminal_typing=yes", "host", "port", "second_port"]
@@ -650,25 +717,25 @@ suites = ["ping", "crash-smoke"]
 suites = ["applock-window", "crash-smoke", "app-lock-biometric-cancel-pin", "biometric-prompt-visual"]
 
 [area.theme]
-suites = ["colours", "app-surfaces", "theme-tour", "crash-smoke"]
+suites = ["colours", "app-surfaces", "theme-tour", "terminal-theme-matrix", "crash-smoke"]
 
 [area.fleet]
-suites = ["fleet-tags", "host-sort", "ux-screens", "crash-smoke", "automation", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet"]
+suites = ["fleet-tags", "host-sort", "bulk-host-edit", "ux-screens", "crash-smoke", "automation", "automation-broadcast", "tasker-edit-activity", "fleet-diagnostic-actions", "fleet-push", "fleet-schedule", "fleet-sudo", "key-install", "mcp", "rolling-fleet", "script-check", "script-params-fleet"]
 
 [area.alerts]
 suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-stress", "alert-runbook"]
 
 [area.monitor]
-suites = ["auto-refresh", "host-sort", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
+suites = ["auto-refresh", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
 
 [area.smoke]
 suites = ["app-surfaces", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
 
 [area.containers]
-suites = ["compose-builder-ui-stress", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan"]
+suites = ["compose-builder-ui-stress", "compose-builder-back-navigation", "compose-builder-state-sync", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan", "automation-editors"]
 
 [area.kubernetes]
-suites = ["kubernetes-cluster", "crash-smoke"]
+suites = ["kubernetes-cluster", "kubernetes-via-host", "crash-smoke"]
 
 [area.backup]
 suites = ["backup-cancellation-feedback", "backup-checks", "backup-selection-feedback", "crash-smoke"]
@@ -792,6 +859,42 @@ paths = [
 areas = ["fleet"]
 
 [[rule]]
+# Alert runbooks live in automation/ but are alerts work: their suite asserts the run recorded in
+# Fleet's history itself, so the fleet suites (tokens, schedules) need not run for them. This rule
+# must stay above the automation/** rule below: the first matching rule decides a path.
+paths = ["app/src/main/java/com/jetsetslow/omniterm/automation/AlertRunbooks.kt"]
+areas = ["alerts"]
+
+[[rule]]
+# Automation outside the screens: token broadcasts and Tasker fire, the jobs and runner that run a
+# grant, Fleet's schedules, run notifications, and the Tasker edit screen. (AutomationScreens.kt,
+# the Ansible/Terraform editors, is containers work, below.)
+paths = ["app/src/main/java/com/jetsetslow/omniterm/automation/**"]
+areas = ["fleet"]
+
+[[rule]]
+# The automation token screen and its data: tokens and grants, schedule timing, and the {{param}}
+# values fleet runs ask for once. AutomationBroadcastTest, AutomationProbe and TaskerEditActivityTest
+# are listed because they are not E2e* classes, so the map's own-suite shortcut in change-scope.py
+# never selects them on their own; without a rule their changes would fall to smoke.
+paths = [
+  "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreen.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/Automation.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/FleetScheduleTiming.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/ScriptParams.kt",
+  "app/src/androidTest/java/com/jetsetslow/omniterm/AutomationBroadcastTest.kt",
+  "app/src/androidTest/java/com/jetsetslow/omniterm/AutomationProbe.kt",
+  "app/src/androidTest/java/com/jetsetslow/omniterm/TaskerEditActivityTest.kt",
+]
+areas = ["fleet"]
+
+[[rule]]
+# What may run unattended is one refusal shared by checks and schedules (fleet) and by the runbooks
+# an alert runs on its own (alerts).
+paths = ["app/src/main/java/com/jetsetslow/omniterm/data/UnattendedScripts.kt"]
+areas = ["fleet", "alerts"]
+
+[[rule]]
 paths = [
   "app/src/main/java/com/jetsetslow/omniterm/data/OpenAlerts.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/AlertForwarding.kt",
@@ -828,8 +931,14 @@ paths = [
 ]
 areas = []
 
-# Libraries. A runtime library a feature relies on runs that feature's suites; any other runtime
-# library runs [area.smoke].
+[[rule]]
+# The remote commands and the parsers that read them: containers first (every docker, compose and
+# podman command is here), shares second for the SFTP archive, sudo-read and transfer-conflict
+# parsers. There is no tunnel code in this file, and its tmux and monitor parsers are secondary
+# sections, so it gets its primary areas -- as InfraScreen.kt and data/ssh/** do -- not every
+# consumer's; a tmux or metrics change still routes through those areas' own files.
+paths = ["app/src/main/java/com/jetsetslow/omniterm/data/RemoteParsers.kt"]
+areas = ["containers", "shares"]
 
 [[rule]]
 paths = [
@@ -837,8 +946,20 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/AutomationScreens.kt",
   "app/src/main/java/com/jetsetslow/omniterm/data/AutomationGen.kt",
   "app/src/main/java/com/jetsetslow/omniterm/ui/ComposeBuilder.kt",
+  "app/src/main/java/com/jetsetslow/omniterm/data/ImageUpdates.kt",
+  "app/src/androidTest/java/com/jetsetslow/omniterm/ComposeBuilderBackNavigationTest.kt",
+  "app/src/androidTest/java/com/jetsetslow/omniterm/ComposeBuilderStateSyncTest.kt",
 ]
 areas = ["containers"]
+
+[[rule]]
+# The view model is every area's wiring in one very large file, so it cannot go to every area: that
+# would rerun every sweep on a change to the most-touched file in the app. It goes to the logic it
+# hosts that the audit named -- tokens, broadcasts and schedules (fleet) and container actions
+# (containers) -- plus smoke, whose surface walk opens the screens it routes between. Its tunnel,
+# terminal and other wiring is reached through the co-touched domain files those areas map.
+paths = ["app/src/main/java/com/jetsetslow/omniterm/ui/AppViewModel.kt"]
+areas = ["fleet", "containers", "smoke"]
 
 [[rule]]
 paths = [
@@ -860,6 +981,9 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/markdown/**",
 ]
 areas = ["editor"]
+
+# Libraries. A runtime library a feature relies on runs that feature's suites; any other runtime
+# library runs [area.smoke].
 
 [[library]]
 match = ["com.hierynomus:smbj", "io.github.daveboy:smbj-rpc", "commons-net:commons-net"]

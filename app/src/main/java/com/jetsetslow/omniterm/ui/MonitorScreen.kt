@@ -71,8 +71,8 @@ fun MonitorScreen(viewModel: AppViewModel) {
                 }
             },
             trailingContent = {
-                UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true)
-                IconButton(onClick = { showRebootDialog = true }, enabled = srv.status == "online", modifier = Modifier.size(32.dp)) {
+                UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true, intervalMs = viewModel.telemetryIntervalMs)
+                IconButton(onClick = { showRebootDialog = true }, enabled = srv.status == "online", modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
                 }
             }
@@ -361,7 +361,11 @@ fun CronMonitorTab(viewModel: AppViewModel, srv: ServerEntity) {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = { viewModel.loadCron() }, enabled = !viewModel.cronLoading) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            if (viewModel.cronLoading) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.reload), fontSize = 12.sp)
                         }
@@ -494,10 +498,10 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
             }
         }
         Row {
-            IconButton(onClick = onEdit, enabled = line.editable, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onEdit, enabled = line.editable, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.edit_cron_entry), modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.delete_cron_entry), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
             }
         }
@@ -753,7 +757,7 @@ fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {
                 OmniCard(modifier = Modifier.fillMaxWidth()) {
                     if (viewModel.metricsLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Text(viewModel.metricsErrorsById[srv.id] ?: "Waiting for verified CPU, memory and disk metrics.")
-                    TextButton(onClick = { viewModel.loadHostMetrics() }, enabled = !viewModel.metricsLoading) { Text(stringResource(R.string.retry_metrics)) }
+                    TextButton(onClick = { viewModel.loadHostMetrics(manual = true) }, enabled = !viewModel.metricsLoading) { Text(stringResource(R.string.retry_metrics)) }
                 }
             }
         }
@@ -1275,8 +1279,15 @@ fun ServicesTab(viewModel: AppViewModel, srv: ServerEntity) {
 fun LogsTab(viewModel: AppViewModel) {
     val loadedLogs = viewModel.logs
 
-    // Pull real journalctl output; refresh every 5s while "LIVE" is on.
-    SafeLaunchedEffect(viewModel.selectedServerId, viewModel.logFilterType, viewModel.isLogsLive) {
+    // Pull real journalctl output; refresh every 5s while "LIVE" is on and the activity is
+    // resumed — a stopped screen must not keep issuing journalctl loads in the background.
+    var resumed by remember { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        resumed = true
+        onPauseOrDispose { resumed = false }
+    }
+    SafeLaunchedEffect(viewModel.selectedServerId, viewModel.logFilterType, viewModel.isLogsLive, resumed) {
+        if (!resumed) return@SafeLaunchedEffect
         while (true) {
             viewModel.loadLogs(viewModel.logFilterType)
             if (!viewModel.isLogsLive) break

@@ -45,6 +45,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -69,23 +70,35 @@ class ShareTunnelRouteRobolectricTest {
     private val application: Application get() = ApplicationProvider.getApplicationContext()
 
     @Test
-    fun aShareWithATunnelIsCheckedOnlyThroughItAndShowsTheBadge() = withModel { model, main, repository ->
+    fun aShareWithATunnelIsCheckedOnlyThroughItNeverDirectly() = withModel { model, main, repository ->
         val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF))
         val share = share(repository, "media", tunnelId = home, tunnelHost = "10.77.0.9")
 
         withContext(main) { model.testNetworkShare(share) }
         val message = waitForMessage(model, main)
-        assertEquals("media: online through tunnel \"Home\" on 10.77.0.9:445.", message)
+        // Availability for a browsable (SMB) share is an authenticated listing, and this
+        // suite's loopback listener is not an SMB server — it accepts and hangs up, so the
+        // negotiation EOFs and the share legitimately reads unreachable with no badge. (The
+        // reachability tests below use NFS shares, whose check *is* reachability, to prove
+        // the badge and route-change behaviour this fake endpoint can satisfy.) What this
+        // test proves is the route: the probe dialled only through the tunnel, at the
+        // tunnel address, and never directly.
+        assertTrue(
+            "probe through the tunnel, reported offline: $message",
+            message.startsWith("media: unreachable through tunnel \"Home\" on 10.77.0.9:445."),
+        )
         assertEquals("only through the tunnel, at its tunnel address", listOf("10.77.0.9:445"), engine.dials.distinct())
         assertTrue("never directly: ${probe.asked}", probe.asked.none { it.startsWith("nas.invalid") })
-        assertEquals(mapOf(LiveRoutes.CHECK to home), LiveRoutes.through.value[LiveRoutes.share(share.id)])
-        assertEquals("online", repository.getAllNetworkShares().single { it.id == share.id }.lastStatus)
+        assertNull("no badge: the fake endpoint never answered as SMB", LiveRoutes.through.value[LiveRoutes.share(share.id)])
+        assertEquals("unreachable", repository.getAllNetworkShares().single { it.id == share.id }.lastStatus)
     }
 
     @Test
     fun onAWifiTheTunnelIsNotNeededOnTheShareIsCheckedDirectly() = withModel { model, main, repository ->
         val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF, directWifi = TunnelNetworks.stored(listOf("Home"))))
-        val share = share(repository, "media", tunnelId = home, tunnelHost = "10.77.0.9")
+        // NFS: a save-only protocol whose availability check is reachability — what the fake
+        // direct probe and loopback listener can honestly answer (see the SMB test above).
+        val share = share(repository, "media", tunnelId = home, tunnelHost = "10.77.0.9", protocol = "NFS")
         HostRoute.wifiName = { "Home" }
 
         withContext(main) { model.testNetworkShare(share) }
@@ -99,7 +112,9 @@ class ShareTunnelRouteRobolectricTest {
     fun aShareWhoseTunnelCarriesNothingIsOfflineBecauseOfItAndNeverTriedDirectly() = withModel { model, main, repository ->
         engine.state = TunnelStates.NEEDS_LOGIN
         val tailnet = repository.insertTunnel(TunnelEntity(name = "Tailnet", kind = TunnelKinds.TAILSCALE, config = TS_CONF))
-        val share = share(repository, "media", tunnelId = tailnet)
+        // NFS, as in the direct-check test: reachability is its check, so the loopback
+        // listener answering (by accepting) is a genuine "online" once signed in.
+        val share = share(repository, "media", tunnelId = tailnet, protocol = "NFS")
 
         withContext(main) { model.testNetworkShare(share) }
         val message = waitForMessage(model, main)
@@ -116,6 +131,31 @@ class ShareTunnelRouteRobolectricTest {
         withContext(main) { model.dismissNetworkShareMessage(); model.testNetworkShare(share) }
         assertEquals("media: online through tunnel \"Tailnet\" on nas.invalid:445.", waitForMessage(model, main))
         assertFalse(withContext(main) { share.id in model.shareTunnelDownReasons })
+    }
+
+    /**
+     * A browsable (SMB) share behind a tunnel whose peer never answers: the one reach dial
+     * classifies it tunnel-down by itself — exactly one dial, no authenticated retry behind
+     * it and no second dial to classify with. (Probing authenticated first and dialling again
+     * to classify took two dial sequences through the silent peer, ~90 s on device.)
+     */
+    @Test
+    fun aBrowsableShareWhoseTunnelPeerNeverAnswersIsClassifiedByTheOneReachDial() = withModel { model, main, repository ->
+        engine.dialFailure = IOException(
+            "Tunnel \"Home\" is not answering: its WireGuard peer has not replied since the tunnel started. " +
+                "Check the peer's Endpoint and that WireGuard runs there.",
+        )
+        val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF))
+        val share = share(repository, "media", tunnelId = home)
+
+        withContext(main) { model.testNetworkShare(share) }
+        val message = waitForMessage(model, main)
+        assertTrue(message, message.startsWith("media: unreachable through tunnel \"Home\" on nas.invalid:445. Tunnel \"Home\" is not answering"))
+        val reason = withContext(main) { model.shareTunnelDownReasons[share.id] }
+        assertTrue("its card says why: $reason", reason.orEmpty().contains("is not answering"))
+        assertEquals("one dial only: ${engine.dials}", listOf("nas.invalid:445"), engine.dials.toList())
+        assertTrue("never directly: ${probe.asked}", probe.asked.isEmpty())
+        assertEquals("unreachable", repository.getAllNetworkShares().single { it.id == share.id }.lastStatus)
     }
 
     /** A share whose tunnel no longer exists (a backup's that did not come back) names the share, and is never tried directly. */
@@ -176,7 +216,8 @@ class ShareTunnelRouteRobolectricTest {
     @Test
     fun aShareWhoseTunnelIsTakenAwayLeavesItAndIsCheckedDirectly() = withModel { model, main, repository ->
         val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF))
-        val share = share(repository, "media", tunnelId = home)
+        // NFS, as above: its reachability check is what records (and then drops) the badge.
+        val share = share(repository, "media", tunnelId = home, protocol = "NFS")
         withContext(main) { model.testNetworkShare(share) }
         waitForMessage(model, main)
         assertEquals(mapOf(LiveRoutes.CHECK to home), LiveRoutes.through.value[LiveRoutes.share(share.id)])
@@ -192,7 +233,8 @@ class ShareTunnelRouteRobolectricTest {
     @Test
     fun joiningTheWifiTheTunnelIsNotNeededOnChecksTheShareAgainDirectly() = withModel { model, main, repository ->
         val home = repository.insertTunnel(TunnelEntity(name = "Home", config = CONF, directWifi = TunnelNetworks.stored(listOf("Home"))))
-        val share = share(repository, "media", tunnelId = home)
+        // NFS, as above: its reachability check is what records (and then drops) the badge.
+        val share = share(repository, "media", tunnelId = home, protocol = "NFS")
         withContext(main) { model.testNetworkShare(share) }
         waitForMessage(model, main)
         assertEquals(mapOf(LiveRoutes.CHECK to home), LiveRoutes.through.value[LiveRoutes.share(share.id)])
@@ -211,6 +253,9 @@ class ShareTunnelRouteRobolectricTest {
     private class LoopbackEngine : TunnelEngine {
         val dials = CopyOnWriteArrayList<String>()
         @Volatile var state = TunnelStates.RUNNING
+
+        /** When set, every dial fails with it (after recording), as a silent peer's does. */
+        @Volatile var dialFailure: IOException? = null
         private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress()).also { server ->
             thread(isDaemon = true) { while (!server.isClosed) runCatching { server.accept().close() } }
         }
@@ -219,6 +264,7 @@ class ShareTunnelRouteRobolectricTest {
             override val state: String get() = this@LoopbackEngine.state
             override fun dial(host: String, port: Int, timeoutMs: Int): TunnelLink {
                 dials += "$host:$port"
+                dialFailure?.let { throw it }
                 return SocketLink(Socket(InetAddress.getLoopbackAddress(), server.localPort))
             }
             override val connections = 0
@@ -251,8 +297,14 @@ class ShareTunnelRouteRobolectricTest {
     private val engine = LoopbackEngine()
     private val probe = RecordingProbe()
 
-    private suspend fun share(repository: AppRepository, name: String, tunnelId: Int?, tunnelHost: String = ""): NetworkShareEntity {
-        val share = NetworkShareEntity(name = name, protocol = "SMB", address = "nas.invalid", port = 445, sharePath = name, tunnelId = tunnelId, tunnelHost = tunnelHost)
+    private suspend fun share(
+        repository: AppRepository,
+        name: String,
+        tunnelId: Int?,
+        tunnelHost: String = "",
+        protocol: String = "SMB",
+    ): NetworkShareEntity {
+        val share = NetworkShareEntity(name = name, protocol = protocol, address = "nas.invalid", port = 445, sharePath = name, tunnelId = tunnelId, tunnelHost = tunnelHost)
         return share.copy(id = repository.insertNetworkShare(share).toInt())
     }
 

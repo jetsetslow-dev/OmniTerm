@@ -168,6 +168,28 @@ class AutomationGenTest {
     }
 
     @Test
+    fun variableNamesAreTrimmedWhenGenerated() {
+        // The editor validates the trimmed name, so generation must emit that same
+        // name: " foo " is variable foo, never a block Terraform cannot refer to.
+        val tf = generateVariablesTf(listOf(TfVariable(" foo ", "bar")))
+        assertTrue(tf.contains("variable \"foo\" {"))
+        assertEquals(listOf(TfVariable("foo", "bar")), parseVariablesTf(tf))
+    }
+
+    @Test
+    fun literalDollarBraceDefaultRoundTripsAndEscapesItsFirstDollar() {
+        // HCL's scanner takes "$$" as one template-escape token, so a literal
+        // "$${x}" written plainly would leave "${x}" as a live interpolation.
+        // The first dollar is escaped as \\u0024 before template doubling, and
+        // the value still reads back as the literal the user typed.
+        val vars = listOf(TfVariable("tmpl", "\$\${x}"), TfVariable("pct", "%%{x}"))
+        val tf = generateVariablesTf(vars)
+        assertTrue(tf.contains("\"\\u0024\$\${x}\""))
+        assertTrue(tf.contains("\"\\u0025%%{x}\""))
+        assertEquals(vars, parseVariablesTf(tf))
+    }
+
+    @Test
     fun variablesTfQuotesDefaultsAndMarksSensitive() {
         val tf = generateVariablesTf(
             listOf(

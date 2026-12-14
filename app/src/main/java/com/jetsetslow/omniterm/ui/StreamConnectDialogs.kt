@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -126,7 +127,7 @@ fun TelnetConnectDialog(viewModel: AppViewModel) {
                     Modifier.fillMaxWidth().toggleable(value = save, role = Role.Checkbox, onValueChange = { save = it }),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(checked = save, onCheckedChange = null)
+                    Checkbox(checked = save, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
                     Text(stringResource(R.string.save_this_connection), Modifier.padding(start = 8.dp))
                 }
                 if (save) {
@@ -208,7 +209,7 @@ fun SerialConnectDialog(viewModel: AppViewModel) {
                             .selectable(selected = item.device.deviceName == chosen, role = Role.RadioButton) { chosen = item.device.deviceName },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RadioButton(selected = item.device.deviceName == chosen, onClick = null)
+                        RadioButton(selected = item.device.deviceName == chosen, onClick = null, modifier = Modifier.clearAndSetSemantics {})
                         Column(Modifier.padding(start = 8.dp)) {
                             Text(item.label, fontWeight = FontWeight.Bold)
                             Text(item.chip.label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

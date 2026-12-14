@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,17 +57,19 @@ fun SharedScriptEditorDialog(
     onDismiss: () -> Unit,
     onSave: (ScriptEditorDraft) -> Unit,
 ) {
-    var nameInput by remember { mutableStateOf(existing?.name ?: "") }
-    var emojiInput by remember { mutableStateOf(existing?.emoji ?: "CMD") }
-    var cmdInput by remember { mutableStateOf(existing?.command ?: initialCommand) }
-    var categoryInput by remember {
+    // Every field is saveable: rotation recreates the activity with this dialog still open
+    // (its visibility is saveable at the call sites), and the draft must come back with it.
+    var nameInput by rememberSaveable { mutableStateOf(existing?.name ?: "") }
+    var emojiInput by rememberSaveable { mutableStateOf(existing?.emoji ?: "CMD") }
+    var cmdInput by rememberSaveable { mutableStateOf(existing?.command ?: initialCommand) }
+    var categoryInput by rememberSaveable {
         mutableStateOf(existing?.category?.ifBlank { "General" } ?: initialCategory.ifBlank { "General" })
     }
-    var availableForQuick by remember { mutableStateOf(existing?.availableForQuick ?: defaultAvailableForQuick) }
-    var availableForFleet by remember { mutableStateOf(existing?.availableForFleet ?: defaultAvailableForFleet) }
-    var targetOs by remember { mutableStateOf(existing?.targetOs?.ifBlank { "Any" } ?: defaultTargetOs.ifBlank { "Any" }) }
-    var targetSystem by remember { mutableStateOf(existing?.targetSystem?.ifBlank { "Any" } ?: "Any") }
-    var notesInput by remember { mutableStateOf(existing?.notes ?: "") }
+    var availableForQuick by rememberSaveable { mutableStateOf(existing?.availableForQuick ?: defaultAvailableForQuick) }
+    var availableForFleet by rememberSaveable { mutableStateOf(existing?.availableForFleet ?: defaultAvailableForFleet) }
+    var targetOs by rememberSaveable { mutableStateOf(existing?.targetOs?.ifBlank { "Any" } ?: defaultTargetOs.ifBlank { "Any" }) }
+    var targetSystem by rememberSaveable { mutableStateOf(existing?.targetSystem?.ifBlank { "Any" } ?: "Any") }
+    var notesInput by rememberSaveable { mutableStateOf(existing?.notes ?: "") }
     var categoryMenuExpanded by remember { mutableStateOf(false) }
     var osMenuExpanded by remember { mutableStateOf(false) }
     var systemMenuExpanded by remember { mutableStateOf(false) }

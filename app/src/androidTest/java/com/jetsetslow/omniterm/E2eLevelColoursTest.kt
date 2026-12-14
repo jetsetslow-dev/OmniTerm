@@ -18,6 +18,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.MEMORY_GAUGE_TAG
 import com.jetsetslow.omniterm.ui.Screen
+import com.jetsetslow.omniterm.ui.theme.ConsoleLight
 import com.jetsetslow.omniterm.ui.theme.LightStatusColors
 import com.jetsetslow.omniterm.ui.usageLevelColor
 import org.junit.Assert.assertTrue
@@ -93,7 +94,13 @@ class E2eLevelColoursTest {
             val chip = composeRule.onNodeWithTag("snmp.version.2").captureToImage().toPixelMap()
             val chipFill = chip[chip.width / 2, chip.height / 6]
             composeRule.saveScreen("colours-selected-chip-light")
-            assertTrue("selected chip $chipFill is Light's secondary container", near(chipFill, Color(0xFFB3EBF2)))
+            // The token, not a magic hex: ConsoleLight's selectedContainer is what the scheme
+            // exposes as secondaryContainer (what a selected chip paints). The old hex was the
+            // pre-Console Light secondary container, replaced by the Console rehaul (#196).
+            assertTrue(
+                "selected chip $chipFill is ConsoleLight.selectedContainer ${ConsoleLight.selectedContainer}",
+                near(chipFill, ConsoleLight.selectedContainer),
+            )
             composeRule.onNodeWithText("Cancel").performClick()
 
             // Settings' sliders.

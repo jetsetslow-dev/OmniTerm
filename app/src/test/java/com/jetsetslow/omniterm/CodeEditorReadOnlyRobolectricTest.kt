@@ -59,6 +59,12 @@ class CodeEditorReadOnlyRobolectricTest {
     @Test
     fun replaceIsEnabledInAnEditableEditor() {
         searchFor(readOnly = false)
-        composeRule.onNode(hasText("Replace") and hasClickAction()).assertIsEnabled()
+        // Find is debounced and runs off Main now (F12), so the match count lands a beat
+        // after the query: wait on the button actually enabling, not a fixed pause.
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            runCatching {
+                composeRule.onNode(hasText("Replace") and hasClickAction()).assertIsEnabled()
+            }.isSuccess
+        }
     }
 }

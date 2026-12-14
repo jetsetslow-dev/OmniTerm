@@ -52,7 +52,43 @@ class RealMainPollingPolicyTest {
         )
     }
 
+    /**
+     * Every unit test shares one process and one database. A ViewModel a test never clears keeps
+     * probing the hosts the later tests add and writes over them: two left by a cold-start test
+     * wrote unknown health over another test's host (PR #205). [failOnViewModelsLeftByEarlierTests]
+     * catches a leftover at run time; this catches the two ways tests made them.
+     */
+    @Test
+    fun everyViewModelAndMainActivityATestMakesIsCleared() {
+        val root = listOf(File("src/test"), File("app/src/test")).first { it.isDirectory }
+        val sources = root.walkTopDown().filter { it.extension == "kt" && it.name != "RealMainPollingPolicyTest.kt" }.toList()
+        val activities = sources.filter { it.name !in MAIN_ACTIVITY_OWNERS && it.readText().contains(BUILD_MAIN_ACTIVITY) }
+        assertTrue(
+            "Start MainActivity through MainActivityRule, which destroys it:\n" + activities.joinToString("\n") { it.relativeTo(root).path },
+            activities.isEmpty(),
+        )
+        val uncleared = sources.filter { file ->
+            val text = file.readText()
+            CONSTRUCTS_VIEW_MODEL.containsMatchIn(text) && CLEARS_VIEW_MODELS.none { text.contains(it) }
+        }
+        assertTrue(
+            "Clear every AppViewModel a test makes (clearViewModelsAndAwaitTerminalJobs, or a store it clears):\n" +
+                uncleared.joinToString("\n") { it.relativeTo(root).path },
+            uncleared.isEmpty(),
+        )
+    }
+
     private companion object {
+        val BUILD_MAIN_ACTIVITY = "buildActivity(MainActivity"
+
+        val CONSTRUCTS_VIEW_MODEL = Regex("""\bAppViewModel\(""")
+
+        /** The shared teardown, or a ViewModelStore the test clears (`store`/`Store` + this). */
+        val CLEARS_VIEW_MODELS = listOf("clearViewModelsAndAwaitTerminalJobs(", "tore.clear()")
+
+        /** The two that start MainActivity and destroy it again (the harness closes its scenario). */
+        val MAIN_ACTIVITY_OWNERS = setOf("MainActivityRule.kt", "MainActivityHarness.kt")
+
         /** A loop whose condition reads a ViewModel: `model`, `viewModel`, `vm` and the like. */
         val VIEW_MODEL_POLL = Regex("""\bwhile\s*\(.*\b(\w*[mM]odel|vm)\.""")
 

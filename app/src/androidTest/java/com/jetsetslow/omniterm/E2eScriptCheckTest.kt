@@ -172,7 +172,9 @@ class E2eScriptCheckTest {
             }
 
             // The run is in the history once it ends, marked as the runbook's.
-            composeRule.waitUntil(60_000) { !vm.isBroadcastExecuting && runbookRuns().isNotEmpty() }
+            // The run is saved running as it starts and its end is saved after the broadcast
+            // stops executing, so wait for that final save: no host of it still running.
+            composeRule.waitUntil(60_000) { !vm.isBroadcastExecuting && runbookRuns().singleOrNull()?.running == 0 }
             val kept = runbookRuns().single()
             assertEquals(FleetRunHistory.SOURCE_RUNBOOK, kept.run.source)
             assertEquals("echo e2e-runbook-ran", kept.run.command)

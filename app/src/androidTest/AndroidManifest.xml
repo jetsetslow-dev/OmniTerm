@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test-APK only overlay: E2eIncomingTest's privileged-sender stand-in (see
+     E2eGrantSenderActivity). The permission below is declared ONLY here, never in the app
+     manifest — the app must not hold READ_CONTACTS itself (E2eIncomingTest asserts exactly
+     that before sharing). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+
+    <application>
+        <activity
+            android:name="com.jetsetslow.omniterm.E2eGrantSenderActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
+    </application>
+</manifest>

@@ -1,6 +1,7 @@
 package com.jetsetslow.omniterm.data
 
 import androidx.room.Entity
+import androidx.room.Ignore
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
@@ -122,7 +123,26 @@ data class ServerEntity(
     // servers from fleet mode"). Left out, it is in none of Fleet's lists, counts, picks, runs or
     // schedules, nor in Tasker's or AI assistants' runs, and stays fully usable on its own.
     val inFleet: Boolean = true,
-)
+) {
+    // Not stored: set by AppRepository's decrypt when a stored [authPassword] ciphertext exists
+    // but this phone can no longer decrypt it (it then reads blank, like a host with no
+    // password). The editor warns from it and HostCredentials.build names it. A body property,
+    // not a constructor parameter: Room's KSP matching refuses an @Ignore constructor parameter.
+    @Ignore var authPasswordUnreadable: Boolean = false
+}
+
+/**
+ * Re-carries [ServerEntity.authPasswordUnreadable] from [source] onto this entity after a
+ * `copy()`: the generated copy resets body properties, so an edited/bulk-copied host silently
+ * lost its "stored password unreadable" flag (and with it the editor warning and
+ * HostCredentials' clear refusal). The flag carries only while [ServerEntity.authPassword] is
+ * unchanged — a copy carrying a different password is a newly typed one, readable by
+ * construction. The data-class copy stays the sole copy owner; sites that copy a flagged
+ * entity call this on the result.
+ */
+internal fun ServerEntity.carryUnreadableFlagFrom(source: ServerEntity): ServerEntity = apply {
+    authPasswordUnreadable = source.authPasswordUnreadable && authPassword == source.authPassword
+}
 
 /**
  * A saved set of Fleet targets, picked again with one tap: hosts by id ([serverIds]), whole
@@ -221,8 +241,22 @@ data class CredentialProfileEntity(
     val authType: String, // "password", "key"
     val password: String? = null,
     val keyAlias: String? = null,
-    val groupName: String = "General"
-)
+    val groupName: String = "General",
+) {
+    // Not stored: set by AppRepository's decrypt when a stored [password] ciphertext exists
+    // but this phone can no longer decrypt it; HostCredentials.build names it. A body
+    // property, not a constructor parameter (Room's KSP matching, as on ServerEntity).
+    @Ignore var passwordUnreadable: Boolean = false
+}
+
+/**
+ * Re-carries [CredentialProfileEntity.passwordUnreadable] from [source] after a `copy()` (see
+ * [ServerEntity.carryUnreadableFlagFrom]): the generated copy resets body properties, so a
+ * copied profile silently lost its unreadable flag while its password field was unchanged.
+ */
+internal fun CredentialProfileEntity.carryUnreadableFlagFrom(source: CredentialProfileEntity): CredentialProfileEntity = apply {
+    passwordUnreadable = source.passwordUnreadable && password == source.password
+}
 
 @Entity(tableName = "alert_rules")
 data class AlertRuleEntity(
@@ -452,7 +486,10 @@ data class WolTargetEntity(
     val ipAddress: String = "",
     val port: Int = 9,
     val notes: String = "",
-    val lastWokenTime: Long = 0L
+    val lastWokenTime: Long = 0L,
+    // Optional SecureOn password (AMD SecureOn / password-protected magic packet): six bytes as
+    // twelve lowercase hex digits, appended after the 16 MACs when set. Null = plain packet.
+    val secureOnPassword: String? = null
 )
 
 /**
@@ -675,6 +712,12 @@ object UseOutcome {
     const val REFUSED = "refused"
     /** Nothing ran and nothing failed: every host it names has auto refresh off (a schedule). */
     const val SKIPPED = "skipped"
+    /**
+     * A schedule run claimed and in progress, written to the schedule at claim so a run the
+     * process does not survive still says it started; the finish overwrites it. Deliberately not
+     * in [ALL]: a backup/restore maps it to FAILED, which is what a run nobody saw finish is.
+     */
+    const val RUNNING = "running"
 
     val ALL = setOf(OK, FAILED, REFUSED, SKIPPED)
 }

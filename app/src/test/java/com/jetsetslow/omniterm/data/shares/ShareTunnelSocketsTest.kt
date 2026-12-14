@@ -104,6 +104,40 @@ class ShareTunnelSocketsTest {
     }
 
     @Test
+    fun ftpOptsUtf8AcceptedStaysOnOneConnection() {
+        FakeFtp().use { ftp ->
+            engine.ports[21] = ftp.port
+            val client = FtpFsClient("files.invalid", 21, "lab", "pw", anonymous = false, route = ShareRoute(TUNNEL))
+            try {
+                val names = runBlocking { client.list("/") }.map { it.name }
+                assertThat(names).containsExactly("hello.txt")
+            } finally {
+                client.close()
+            }
+            assertWithMessage("OPTS UTF8 ON asked once, before listing").that(ftp.optsCommands).isEqualTo(1)
+            assertWithMessage("one control connection").that(ftp.connections).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun ftpOptsUtf8RejectedRedialsInTheDefaultEncoding() {
+        FakeFtp().use { ftp ->
+            ftp.optsReply = "504 Unknown option"
+            ftp.pasvAddress = "127,0,0,1"
+            // Direct to the fake on loopback: no tunnel involved in the encoding negotiation.
+            val client = FtpFsClient("127.0.0.1", ftp.port, "lab", "pw", anonymous = false)
+            try {
+                val names = runBlocking { client.list("/") }.map { it.name }
+                assertThat(names).containsExactly("hello.txt")
+            } finally {
+                client.close()
+            }
+            assertWithMessage("OPTS UTF8 ON attempted once").that(ftp.optsCommands).isEqualTo(1)
+            assertWithMessage("redialled once in the default encoding, then listed").that(ftp.connections).isEqualTo(2)
+        }
+    }
+
+    @Test
     fun activeFtpThroughATunnelIsRefusedWithTheReason() {
         FakeFtp().use { ftp ->
             engine.ports[21] = ftp.port
@@ -239,6 +273,10 @@ class ShareTunnelSocketsTest {
         val port get() = control.localPort
         @Volatile var lastDataPort = 0
         @Volatile var dataConnections = 0
+        @Volatile var optsReply = "200 UTF8 OK"
+        @Volatile var pasvAddress = "192,0,2,9"
+        @Volatile var optsCommands = 0
+        @Volatile var connections = 0
 
         init {
             thread(isDaemon = true) {
@@ -250,6 +288,7 @@ class ShareTunnelSocketsTest {
         }
 
         private fun serve(socket: Socket) = socket.use {
+            connections++
             val input = socket.getInputStream().bufferedReader()
             val output = socket.getOutputStream()
             fun reply(line: String) = output.write("$line\r\n".toByteArray())
@@ -261,6 +300,7 @@ class ShareTunnelSocketsTest {
                 when (command) {
                     "USER" -> reply("331 password please")
                     "PASS" -> reply("230 logged in")
+                    "OPTS" -> { optsCommands++; reply(optsReply) }
                     "TYPE" -> reply("200 type set")
                     "SYST" -> reply("215 UNIX Type: L8")
                     "PWD" -> reply("257 \"/\"")
@@ -269,7 +309,7 @@ class ShareTunnelSocketsTest {
                         val listener = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
                         data = listener
                         lastDataPort = listener.localPort
-                        reply("227 Entering Passive Mode (192,0,2,9,${listener.localPort / 256},${listener.localPort % 256})")
+                        reply("227 Entering Passive Mode ($pasvAddress,${listener.localPort / 256},${listener.localPort % 256})")
                     }
                     "LIST" -> {
                         val listener = data

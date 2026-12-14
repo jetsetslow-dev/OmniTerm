@@ -78,10 +78,21 @@ class E2eIncomingTest {
                 context.contentResolver.openInputStream(Uri.parse(card))?.close()
             }
 
-            fun shareCard() = DeviceShell.run(
-                "am start -W -n ${context.packageName}/${IncomingActivity::class.java.name} -a android.intent.action.SEND " +
-                    "-t text/x-vcard -d $card --eu android.intent.extra.STREAM $card --grant-read-uri-permission",
-            )
+            // Share as a privileged sender would: a shell `am start --grant-read-uri-permission`
+            // cannot issue the grant on API 35 ("use startActivityAsCaller() instead" — verified
+            // in logcat), in-process firing is refused because this uid cannot itself read the
+            // card, and the app must never hold READ_CONTACTS (asserted above). So the test
+            // APK's own E2eGrantSenderActivity (declared with READ_CONTACTS in the test
+            // manifest, granted below) fires the SEND with the grant on it — the same grant a
+            // real Contacts share carries. The receiving flow under test (read → forward with
+            // grant → MainActivity → upload) is unchanged, including the onward-grant check.
+            fun shareCard() {
+                InstrumentationRegistry.getInstrumentation().uiAutomation
+                    .grantRuntimePermission("${context.packageName}.test", android.Manifest.permission.READ_CONTACTS)
+                DeviceShell.run(
+                    "am start -W -n ${context.packageName}.test/com.jetsetslow.omniterm.E2eGrantSenderActivity --es card $card",
+                )
+            }
             // Newest first, as the Transfers list shows them.
             fun uploads() = vm.sftpTransfers.filter { it.direction == "Upload" && it.name.startsWith(NAME) }
             shareCard()
@@ -138,6 +149,7 @@ class E2eIncomingTest {
                 composeRule.runOnUiThread { vm.closeAllSessions(); vm.takeSharedUploads() }
                 uploaded?.let { path -> runBlocking { transport.exec(creds, "rm -f '$path'") } }
                 rawContactId?.let { DeviceShell.run("content delete --uri content://com.android.contacts/raw_contacts?caller_is_syncadapter=true --where _id=$it") }
+                DeviceShell.run("pm revoke ${context.packageName}.test android.permission.READ_CONTACTS")
                 transport.shutdown()
             } catch (cleanup: Throwable) {
                 failure?.addSuppressed(cleanup) ?: throw cleanup

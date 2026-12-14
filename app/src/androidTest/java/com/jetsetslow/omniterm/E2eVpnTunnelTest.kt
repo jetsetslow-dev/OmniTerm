@@ -94,6 +94,8 @@ class E2eVpnTunnelTest {
             composeRule.runOnUiThread { vm.navigateTo(Screen.VpnTunnels) }
             composeRule.waitUntil(15_000) { has("vpn.add") }
             composeRule.onNodeWithTag("vpn.add").performClick()
+            composeRule.waitUntil(10_000) { has("vpn.add.wireguard") }
+            composeRule.onNodeWithTag("vpn.add.wireguard").performClick()
             composeRule.waitUntil(10_000) { has("vpn.config") }
             composeRule.onNodeWithTag("vpn.name").performTextInput(tunnelName)
             composeRule.onNodeWithTag("vpn.config").performTextInput("[Interface]\nPrivateKey = not-a-key\n")

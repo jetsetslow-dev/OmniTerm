@@ -118,11 +118,22 @@ private fun ProxmoxServerCard(
                     }
                     Text("${server.host}:${server.port} · ${server.tokenId}", fontSize = 11.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                OmniActionButton(stringResource(R.string.proxmox_refresh), { viewModel.refreshProxmox(server) }, small = true, enabled = view?.loading != true, modifier = Modifier.testTag("proxmox.refresh.${server.id}"))
-                Spacer(Modifier.width(6.dp))
-                OmniActionButton(stringResource(R.string.edit), onEdit, small = true, modifier = Modifier.testTag("proxmox.edit.${server.id}"))
-                Spacer(Modifier.width(6.dp))
-                OmniActionButton(stringResource(R.string.delete), onDelete, small = true, containerColor = OmniTheme.status.error, modifier = Modifier.testTag("proxmox.delete.${server.id}"))
+                OmniActionButton(stringResource(R.string.proxmox_refresh), { viewModel.refreshProxmox(server) }, small = true, enabled = view?.loading != true, loading = view?.loading == true, modifier = Modifier.testTag("proxmox.refresh.${server.id}"))
+                AutomationCardOverflowMenu(
+                    testTag = "proxmox.actions.${server.id}",
+                    actions = listOf(
+                        AutomationCardAction(
+                            label = stringResource(R.string.edit),
+                            testTag = "proxmox.edit.${server.id}",
+                            onClick = onEdit,
+                        ),
+                        AutomationCardAction(
+                            label = stringResource(R.string.delete),
+                            testTag = "proxmox.delete.${server.id}",
+                            onClick = onDelete,
+                        ),
+                    ),
+                )
             }
             DeviceAlertsLine(viewModel, AlertSubjects.proxmox(server.id), "proxmox.alerts.${server.id}")
             val untrusted = view?.untrusted
@@ -327,6 +338,7 @@ private fun ProxmoxGuestDialog(viewModel: AppViewModel, server: ProxmoxServerEnt
 /** Adds or edits a server. The token's secret is shown hidden and saved encrypted. */
 @Composable
 internal fun ProxmoxServerDialog(viewModel: AppViewModel, start: ProxmoxServerEntity, onDone: () -> Unit) {
+    val savedServers by viewModel.servers.collectAsStateWithLifecycle()
     var s by remember { mutableStateOf(start) }
     var portText by remember { mutableStateOf(start.port.toString()) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -348,6 +360,7 @@ internal fun ProxmoxServerDialog(viewModel: AppViewModel, start: ProxmoxServerEn
         NameAddressPortFields(
             s.name, { s = s.copy(name = it) }, s.host, { s = s.copy(host = it) }, portText, { portText = it },
             stringResource(R.string.proxmox_address), stringResource(R.string.proxmox_port), "proxmox",
+            savedServers = savedServers,
         )
         OutlinedTextField(s.tokenId, { s = s.copy(tokenId = it.trim()) }, label = { Text(stringResource(R.string.proxmox_token_id)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("proxmox.field.tokenId"))
         OmniPasswordField(s.tokenSecret, { s = s.copy(tokenSecret = it.trim()) }, stringResource(R.string.proxmox_token_secret), Modifier.fillMaxWidth().testTag("proxmox.field.tokenSecret"))

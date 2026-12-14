@@ -202,8 +202,12 @@ class E2eProxmoxTest {
             composeRule.onNodeWithTag("proxmox.status.$moved", useUnmergedTree = true).performScrollTo()
             composeRule.onNode(hasTestTag("proxmox.status.$moved") and hasText("is not the one you trusted", substring = true), useUnmergedTree = true).assertExists()
 
-            // Removing asks first.
-            composeRule.onNodeWithTag("proxmox.delete.$moved").performScrollTo().performClick()
+            // Removing asks first, through the card's overflow menu.
+            composeRule.onNodeWithTag("proxmox.actions.$moved").performScrollTo().performClick()
+            await("delete in the overflow menu", 10_000) {
+                composeRule.onAllNodes(hasTestTag("proxmox.delete.$moved")).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("proxmox.delete.$moved").performClick()
             composeRule.onNodeWithText("Remove $PREFIX changed?").assertExists()
             composeRule.onNodeWithTag("confirm.ok").performClick()
             await("server removed", 10_000) { vm.proxmoxServers.value.none { it.id == moved } }

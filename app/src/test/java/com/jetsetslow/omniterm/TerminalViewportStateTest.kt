@@ -113,4 +113,57 @@ class TerminalViewportStateTest {
         v.onContentChanged(30, 20) // e.g. clear-scrollback while scrolled up
         assertEquals(10, v.firstVisibleRow)
     }
+
+    @Test
+    fun fractionalOffsetAccumulatesWithoutMovingRows() {
+        val v = tailFollowing()
+        v.consumeScroll(4f, 10f, 100, 20)
+        assertEquals(80, v.firstVisibleRow)
+        assertEquals(-4f, v.scrollOffsetPx, 0.01f)
+        v.consumeScroll(4f, 10f, 100, 20)
+        assertEquals(-8f, v.scrollOffsetPx, 0.01f)
+        // At the tail boundary a push-back delta is unconsumed (honest boundary): the
+        // fractional pull-down remainder is left untouched rather than cancelled.
+        assertEquals(0f, v.consumeScroll(-3f, 10f, 100, 20))
+        assertEquals(80, v.firstVisibleRow)
+        assertEquals(-8f, v.scrollOffsetPx, 0.01f)
+    }
+
+    @Test
+    fun snapFoldsFractionalOffsetToNearestRow() {
+        val v = tailFollowing()
+        v.consumeScroll(26f, 10f, 100, 20) // -2 rows, -6px remainder
+        assertEquals(78, v.firstVisibleRow)
+        assertEquals(-6f, v.scrollOffsetPx, 0.01f)
+        // -0.6 rows rounds to the older row.
+        assertEquals(77, v.snapScrollOffset(100, 20, 10f))
+        assertEquals(0f, v.scrollOffsetPx, 0.01f)
+        assertTrue(v.scrolledUp)
+        v.consumeScroll(-24f, 10f, 100, 20) // +2 rows, +4px remainder
+        assertEquals(79, v.firstVisibleRow)
+        assertEquals(4f, v.scrollOffsetPx, 0.01f)
+        // +0.4 rows snaps back to the current row.
+        assertEquals(79, v.snapScrollOffset(100, 20, 10f))
+        assertEquals(0f, v.scrollOffsetPx, 0.01f)
+    }
+
+    @Test
+    fun boundaryClampDropsOffsetThatPushesPastTheTail() {
+        val v = tailFollowing()
+        v.consumeScroll(100f, 10f, 100, 20) // up to row 70
+        v.consumeScroll(-106f, 10f, 100, 20) // +10 rows to the tail, +6px overshoot remainder
+        assertEquals(80, v.firstVisibleRow)
+        assertTrue(v.followTail)
+        assertEquals(0f, v.scrollOffsetPx, 0.01f)
+    }
+
+    @Test
+    fun tailPinOnContentChangeClearsFractionalOffset() {
+        val v = tailFollowing()
+        v.consumeScroll(4f, 10f, 100, 20) // fractional pull-down, still tail-following
+        assertEquals(-4f, v.scrollOffsetPx, 0.01f)
+        v.onContentChanged(101, 20)
+        assertEquals(81, v.firstVisibleRow)
+        assertEquals(0f, v.scrollOffsetPx, 0.01f)
+    }
 }

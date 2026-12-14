@@ -34,6 +34,9 @@ class McpToolsTest {
     private inner class Fake : McpBackend {
         var exposed = setOf(1, 2)
         var anyCommand = false
+        var tokenHash: String? = null
+        /** Runs inside approve(), as the settings changing while the user is deciding would. */
+        var onApprove: (() -> Unit)? = null
         var answer = true
         val approvals = mutableListOf<McpApprovalRequest>()
         val runs = mutableListOf<Triple<QuickScriptEntity, List<Int>, Map<String, String>?>>()
@@ -47,6 +50,7 @@ class McpToolsTest {
             if (serverId == 1) listOf(McpAlert("Disk Usage", "/srv", 90f, 85f, "WARNING", 4_000, false)) else emptyList()
         override suspend fun scripts() = listOf(backup, uptime)
         override suspend fun anyCommandAllowed() = anyCommand
+        override suspend fun currentTokenHash() = tokenHash
         override suspend fun containers(server: ServerEntity) = if (containersFail) {
             Result.failure(IllegalStateException("${server.name} did not answer"))
         } else Result.success(
@@ -55,7 +59,11 @@ class McpToolsTest {
                 SimContainer("def", "db", "postgres:16", "", "exited", "standalone", server.id),
             ),
         )
-        override suspend fun approve(request: McpApprovalRequest): Boolean { approvals += request; return answer }
+        override suspend fun approve(request: McpApprovalRequest): Boolean {
+            approvals += request
+            onApprove?.invoke()
+            return answer
+        }
         override fun dangerHits(command: String) = if ("rm -rf" in command) listOf("rm -rf") else emptyList()
         override suspend fun run(script: QuickScriptEntity, servers: List<ServerEntity>, values: Map<String, String>?, by: String): Automation.RunResult {
             runs += Triple(script, servers.map { it.id }, values)
@@ -68,10 +76,12 @@ class McpToolsTest {
     private val tools = McpTools(fake)
     private val caller = McpCaller("Claude Code")
 
-    private fun call(name: String, args: String = "{}"): McpToolResult = runBlocking {
+    private fun call(name: String, args: String = "{}"): McpToolResult = callAs(caller, name, args)
+
+    private fun callAs(asCaller: McpCaller, name: String, args: String = "{}"): McpToolResult = runBlocking {
         val tool = tools.all().find { it.name == name } ?: error("no tool $name")
         try {
-            tool.call(Json.parseToJsonElement(args).jsonObject, caller)
+            tool.call(Json.parseToJsonElement(args).jsonObject, asCaller)
         } catch (e: McpToolError) {
             McpToolResult(e.message.orEmpty(), isError = true, refused = e.refused)
         }
@@ -255,5 +265,78 @@ class McpToolsTest {
             assertWithMessage(it).that(all.getValue(it).description).contains("approve")
         }
         assertWithMessage("only reading the host itself is open-world").that(all.getValue("host_status").openWorld).isFalse()
+    }
+
+    @Test
+    fun aHostUnsharedWhileApprovalWaitsDoesNotRun() {
+        fake.onApprove = { fake.exposed = setOf(1) }
+        val result = call("run_script", """{"script_id":11,"host_ids":[1,2]}""")
+        assertThat(result.isError).isFalse()
+        assertWithMessage("only the still-shared host runs").that(fake.runs.single().second).containsExactly(1)
+        val rows = result.structured!!["hosts"]!!.jsonArray.map { it.jsonObject }
+        val ran = rows.first { it["name"]!!.jsonPrimitive.content == "nas" }
+        assertThat(ran["ran"]!!.jsonPrimitive.content).isEqualTo("true")
+        val dropped = rows.first { it["name"]!!.jsonPrimitive.content == "pi" }
+        assertWithMessage("the dropped host is in the result with its reason").that(dropped["ran"]!!.jsonPrimitive.content).isEqualTo("false")
+        assertThat(dropped["note"]!!.jsonPrimitive.content).contains("no longer shared")
+        assertThat(result.text).contains("Not run (no longer shared with AI assistants): pi")
+        assertWithMessage("the approved-but-dropped host is named in the record's detail").that(result.detail).contains("pi")
+        assertNoSecrets(result)
+    }
+
+    @Test
+    fun everyHostUnsharedWhileApprovalWaitsRunsNothing() {
+        fake.onApprove = { fake.exposed = emptySet() }
+        val result = call("run_script", """{"script_id":11,"host_ids":[1,2]}""")
+        assertWithMessage("nothing left to run on is a refusal").that(result.refused).isTrue()
+        assertThat(result.isError).isTrue()
+        assertThat(result.text).contains("Nothing ran")
+        assertThat(result.text).contains("nas, pi")
+        assertThat(result.text).contains("no longer shared with AI assistants")
+        assertWithMessage("the approved run never reaches the runner").that(fake.runs).isEmpty()
+        assertThat(fake.approvals).hasSize(1)
+    }
+
+    @Test
+    fun tokenRotatedWhileApprovalWaitsDoesNotRun() {
+        // The caller authenticated with this hash (threaded from the Authorization header by the
+        // handler); the settings rotate it while the user is deciding.
+        val authenticated = "a".repeat(64)
+        fake.tokenHash = authenticated
+        fake.onApprove = { fake.tokenHash = "b".repeat(64) }
+        val rotated = callAs(McpCaller("Claude Code", tokenHash = authenticated), "run_script", """{"script_id":11,"host_ids":[1]}""")
+        assertWithMessage("a rotated token refuses the waiting run").that(rotated.refused).isTrue()
+        assertThat(rotated.isError).isTrue()
+        assertThat(rotated.text).contains("AI access changed while this run waited for approval")
+        assertThat(fake.runs).isEmpty()
+
+        // Revoking the token (no hash left) refuses it the same way.
+        fake.tokenHash = authenticated
+        fake.onApprove = { fake.tokenHash = null }
+        val revoked = callAs(McpCaller("Claude Code", tokenHash = authenticated), "run_script", """{"script_id":11,"host_ids":[1]}""")
+        assertThat(revoked.refused).isTrue()
+        assertThat(revoked.text).contains("AI access changed while this run waited for approval")
+        assertThat(fake.runs).isEmpty()
+    }
+
+    @Test
+    fun anyCommandTurnedOffWhileApprovalWaitsDoesNotRun() {
+        fake.anyCommand = true
+        fake.onApprove = { fake.anyCommand = false }
+        val result = call("run_command", """{"command":"id","host_ids":[1]}""")
+        assertWithMessage("turning any-command off during the wait stops the typed command").that(result.refused).isTrue()
+        assertThat(result.text).contains("has not allowed any command; use run_script")
+        assertThat(fake.runs).isEmpty()
+    }
+
+    @Test
+    fun anUnchangedAuthenticatedTokenStillRunsAfterApproval() {
+        val authenticated = "a".repeat(64)
+        fake.tokenHash = authenticated
+        val result = callAs(McpCaller("Claude Code", tokenHash = authenticated), "run_script", """{"script_id":11,"host_ids":[1]}""")
+        assertThat(result.refused).isFalse()
+        assertThat(result.isError).isFalse()
+        assertWithMessage("a token that did not change lets the approved run execute").that(fake.runs.single().second).containsExactly(1)
+        assertNoSecrets(result)
     }
 }

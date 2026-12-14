@@ -1,7 +1,8 @@
 package com.jetsetslow.omniterm.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,11 +24,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -57,8 +61,9 @@ internal fun CreateCredentialProfileDialog(
     onCreated: (newProfileId: Int, message: String) -> Unit = { _, _ -> },
     onFeedback: (ok: Boolean, message: String) -> Unit = { _, _ -> },
 ) {
-    var pName by remember { mutableStateOf("") }
-    var pUser by remember { mutableStateOf("") }
+    // Non-secrets survive rotation/process death; the password stays plain remember by design.
+    var pName by rememberSaveable { mutableStateOf("") }
+    var pUser by rememberSaveable { mutableStateOf("") }
     var pPass by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
@@ -115,10 +120,10 @@ internal fun GenerateKeyDialog(
     onGenerated: (GeneratedKey) -> Unit = {},
     onFinished: (ok: Boolean, message: String) -> Unit = { _, _ -> },
 ) {
-    var alias by remember { mutableStateOf("") }
+    var alias by rememberSaveable { mutableStateOf("") }
     // null: RSA on this phone; otherwise a key made on a security key.
-    var securityKeyType by remember { mutableStateOf<SkKeyType?>(null) }
-    var requirePin by remember { mutableStateOf(false) }
+    var securityKeyType by rememberSaveable { mutableStateOf<SkKeyType?>(null) }
+    var requirePin by rememberSaveable { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -139,10 +144,14 @@ internal fun GenerateKeyDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { securityKeyType = kind }
+                            .selectable(selected = securityKeyType == kind, role = Role.RadioButton) { securityKeyType = kind }
                             .testTag("authKeys.kind.${kind?.name ?: "Rsa"}"),
                     ) {
-                        RadioButton(selected = securityKeyType == kind, onClick = { securityKeyType = kind })
+                        RadioButton(
+                            selected = securityKeyType == kind,
+                            onClick = null,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
                         Text(stringResource(label), fontSize = 13.sp)
                     }
                 }
@@ -152,9 +161,16 @@ internal fun GenerateKeyDialog(
                     Text(stringResource(R.string.security_key_explainer), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clickable { requirePin = !requirePin },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("authKeys.requirePin")
+                            .toggleable(value = requirePin, role = Role.Checkbox) { requirePin = it },
                     ) {
-                        Checkbox(checked = requirePin, onCheckedChange = { requirePin = it }, modifier = Modifier.testTag("authKeys.requirePin"))
+                        Checkbox(
+                            checked = requirePin,
+                            onCheckedChange = null,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
                         Text(stringResource(R.string.security_key_require_pin), fontSize = 13.sp)
                     }
                 }

@@ -14,12 +14,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.TunnelKinds
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jetsetslow.omniterm.R
@@ -63,6 +67,10 @@ internal fun DeviceFormDialog(
 /**
  * Name, address and port, tagged `<tagPrefix>.field.name`, `.host` and `.port`. The address is
  * trimmed as it is typed and the port keeps up to five digits.
+ *
+ * When [savedServers] is non-empty, a saved-host picker (`<tagPrefix>.field.savedHost`) fills the
+ * name and address only — never the port (device ports such as SNMP 161 / Proxmox 8006 differ
+ * from a saved host's SSH port) and never any username or secret.
  */
 @Composable
 internal fun NameAddressPortFields(
@@ -75,9 +83,27 @@ internal fun NameAddressPortFields(
     addressLabel: String,
     portLabel: String,
     tagPrefix: String,
+    savedServers: List<ServerEntity> = emptyList(),
 ) {
-    OutlinedTextField(name, onName, label = { Text(stringResource(R.string.snmp_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.name"))
-    OutlinedTextField(host, { onHost(it.trim()) }, label = { Text(addressLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.host"))
+    var pickedSavedHostId by remember { mutableStateOf<Int?>(null) }
+    if (savedServers.isNotEmpty()) {
+        HostPickerField(
+            label = stringResource(R.string.use_a_saved_host),
+            servers = savedServers,
+            selectedIds = pickedSavedHostId?.let { setOf(it) } ?: emptySet(),
+            singleSelect = true,
+            onToggle = { id ->
+                savedServers.find { it.id == id }?.let { srv ->
+                    pickedSavedHostId = id
+                    onName(srv.name)
+                    onHost(srv.host)
+                }
+            },
+            modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.savedHost"),
+        )
+    }
+    OutlinedTextField(name, { pickedSavedHostId = null; onName(it) }, label = { Text(stringResource(R.string.snmp_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.name"))
+    OutlinedTextField(host, { pickedSavedHostId = null; onHost(it.trim()) }, label = { Text(addressLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.host"))
     OutlinedTextField(
         port, { onPort(it.filter(Char::isDigit).take(5)) }, label = { Text(portLabel) }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth().testTag("$tagPrefix.field.port"),

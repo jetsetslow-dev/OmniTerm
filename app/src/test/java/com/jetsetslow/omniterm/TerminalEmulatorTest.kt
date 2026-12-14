@@ -1,10 +1,17 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.term.MouseButtonSequences
+import com.jetsetslow.omniterm.data.term.MouseWheelSequences
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
+import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Deterministic unit tests for the pure-Kotlin ANSI emulator. No Android/network deps. */
 class TerminalEmulatorTest {
@@ -48,6 +55,272 @@ class TerminalEmulatorTest {
         e.feedStr("${esc}[>c${esc}[?6n${esc}[?15n${esc}[1m")
         assertEquals(null, e.takeReplies())
         assertEquals("xyz", rowText(e, 1).trimEnd())
+    }
+
+    /**
+     * The default-colour sentinels carry alpha 0x00, which no SGR path emits (palette and
+     * truecolour are always 0xFF), so explicit ANSI black / an RGB-identical truecolour stay
+     * distinct from "default" (SGR 49/39, reset) instead of colliding with it.
+     */
+    @Test
+    fun explicitBlackBackgroundAndTruecolourForegroundAreNotTheDefaults() {
+        val e = TerminalEmulator(80, 24)
+        e.feedStr("${esc}[40mX${esc}[49mY${esc}[0mZ")
+        val spans = e.snapshot().rows[0].spans
+        val x = spans.first { it.text.contains("X") }
+        val yz = spans.first { it.text.contains("Y") }
+        assertEquals(TerminalEmulator.PALETTE_256[0], x.bg)
+        assertTrue("explicit SGR 40 black must differ from the DEFAULT_BG sentinel",
+            x.bg != TerminalEmulator.DEFAULT_BG)
+        assertEquals(TerminalEmulator.DEFAULT_BG, yz.bg) // SGR 49, and reset keeps it
+        assertEquals(TerminalEmulator.DEFAULT_FG, yz.fg)
+        // Truecolour with the default fg's exact RGB (C8 D4 E8) is still not the default.
+        e.feedStr("\r${esc}[38;2;200;212;232mW")
+        val w = e.snapshot().rows[0].spans.first { it.text.contains("W") }
+        assertEquals(0xFFC8D4E8.toInt(), w.fg)
+        assertTrue(w.fg != TerminalEmulator.DEFAULT_FG)
+        assertEquals(TerminalEmulator.DEFAULT_BG, w.bg)
+    }
+
+    /** OSC 10/11 queries are answered only through the responder, in xterm's reply format. */
+    @Test
+    fun answersOscColourQueriesThroughTheResponder() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        // No responder: unanswered, as before.
+        e.feedStr("${esc}]11;?$bel")
+        assertEquals(null, e.takeReplies())
+        e.colorQueryResponder = { background -> if (background) 0xFF112233.toInt() else 0xFF445566.toInt() }
+        e.feedStr("${esc}]11;?$bel")
+        assertEquals("${esc}]11;rgb:11/22/33$bel", e.takeReplies()?.decodeToString())
+        // The no-semicolon query form, ST-terminated, split across feed chunks.
+        e.feedStr("${esc}]10")
+        assertEquals(null, e.takeReplies())
+        e.feedStr("?${esc}\\")
+        assertEquals("${esc}]10;rgb:44/55/66$bel", e.takeReplies()?.decodeToString())
+        // Set operations, other OSC codes and malformed queries stay unanswered and unprinted.
+        e.feedStr("${esc}]11;rgb:ff/00/00$bel${esc}]2;title$bel${esc}]11;?junk$bel${esc}]52;c;AAAA$bel")
+        assertEquals(null, e.takeReplies())
+        assertEquals("", rowText(e, 0))
+        e.colorQueryResponder = null
+        e.feedStr("${esc}]10;?$bel")
+        assertEquals(null, e.takeReplies())
+    }
+
+    private fun b64(text: String): String =
+        java.util.Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8))
+
+    /**
+     * OSC 52 sets (any selection, BEL- or ST-terminated, split across chunks) hand the decoded
+     * text to the responder and never produce a reply. These feeds are plain byte streams:
+     * the emulator dispatch is transport-agnostic, so a tmux pane and a plain SSH shell feed
+     * it identically.
+     */
+    @Test
+    fun osc52SetInvokesResponderOnBelAndSt() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        // No responder: the set is dropped silently, nothing printed, no reply.
+        e.feedStr("${esc}]52;c;${b64("dropped")}$bel")
+        assertEquals(null, e.takeReplies())
+        e.clipboardSetResponder = { received.add(it) }
+        e.feedStr("${esc}]52;c;${b64("bel-text")}$bel")
+        e.feedStr("${esc}]52;p;${b64("héllo 🙂")}${esc}\\")
+        val splitEncoded = b64("split-text")
+        e.feedStr("${esc}]52;s;${splitEncoded.substring(0, 4)}")
+        e.feedStr("${splitEncoded.substring(4)}${esc}\\")
+        assertEquals(listOf("bel-text", "héllo 🙂", "split-text"), received)
+        assertEquals(null, e.takeReplies())
+        assertEquals("", rowText(e, 0))
+    }
+
+    /** Accepted selections: c/p/s/q, 0..7, empty (three-part), and the two-part form. */
+    @Test
+    fun osc52SelectionVariantsInvokeResponder() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        val cases = listOf(
+            "52;c;${b64("one")}",
+            "52;p;${b64("two")}",
+            "52;s;${b64("three")}",
+            "52;q;${b64("four")}",
+            "52;0;${b64("five")}",
+            "52;7;${b64("six")}",
+            "52;;${b64("seven")}",
+            "52;${b64("eight")}",
+        )
+        cases.forEach { e.feedStr("${esc}]$it$bel") }
+        assertEquals(
+            listOf("one", "two", "three", "four", "five", "six", "seven", "eight"),
+            received,
+        )
+        assertEquals(null, e.takeReplies())
+    }
+
+    /** Queries, empty sets, invalid base64 and unaccepted selections never invoke or reply. */
+    @Test
+    fun osc52QueryEmptyAndInvalidNeverInvoke() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        val valid = b64("hello")
+        val payloads = listOf(
+            "52;c;?", "52;p;?", "52;0;?", "52;;?", "52;?", // queries: never answered
+            "52;c;", "52;;", "52;", // empty sets: never clear the phone clipboard
+            "52;c;!!!not-base64!!!", "52;c;A", // invalid base64
+            "52;x;$valid", "52;8;$valid", "52;cc;$valid", // unaccepted selections
+        )
+        payloads.forEach { e.feedStr("${esc}]$it$bel") }
+        assertEquals(emptyList<String>(), received)
+        assertEquals(null, e.takeReplies())
+        assertEquals("", rowText(e, 0))
+    }
+
+    /** Base64 wrapped with spaces/newlines (as line-wrapping senders emit) still decodes. */
+    @Test
+    fun osc52WhitespaceWrappedDataIsTolerated() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        val wrapped = b64("line-wrapped payload").chunked(4).joinToString("\n ")
+        e.feedStr("${esc}]52;c;$wrapped$bel")
+        assertEquals(listOf("line-wrapped payload"), received)
+    }
+
+    /** CAN/SUB cancel the OSC string with no dispatch, exactly as for colour queries. */
+    @Test
+    fun osc52CancelledByCanAndSubNeverInvokes() {
+        val e = TerminalEmulator(80, 24)
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        e.feedStr("${esc}]52;c;${b64("cancelled")}\u0018")
+        e.feedStr("${esc}]52;c;${b64("subbed")}\u001Aafter")
+        assertEquals(emptyList<String>(), received)
+        assertEquals("after", rowText(e, 0))
+    }
+
+    /**
+     * An OSC 52 payload past the 1024-char control-sequence cap still works, a non-52 OSC
+     * past it stays malformed and unanswered, and a colour query still answers afterwards.
+     */
+    @Test
+    fun osc52PayloadBeyond1024WorksOtherOscStaysMalformed() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        e.colorQueryResponder = { 0xFF112233.toInt() }
+        val bigText = "a".repeat(2048)
+        e.feedStr("${esc}]52;c;${b64(bigText)}$bel")
+        assertEquals(listOf(bigText), received)
+        // Non-52 OSC well past 1024 chars: malformed, unanswered, unprinted.
+        e.feedStr("${esc}]11;?" + "x".repeat(2000) + bel)
+        assertEquals(null, e.takeReplies())
+        // ...and the colour query still answers after the oversized OSC 52.
+        e.feedStr("${esc}]11;?$bel")
+        assertEquals("${esc}]11;rgb:11/22/33$bel", e.takeReplies()?.decodeToString())
+        assertEquals("", rowText(e, 0))
+    }
+
+    /**
+     * The remote-initiated cap is exactly 256,000 decoded bytes: at the cap the responder
+     * fires, one byte over it the whole set is ignored, never truncated-invoked. (A user's
+     * own copies keep the separate 900,000-byte Binder cap in the UI layer.)
+     */
+    @Test
+    fun osc52DecodedCapBoundaryIs256000Bytes() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        val atCap = "a".repeat(256_000)
+        e.feedStr("${esc}]52;c;${b64(atCap)}$bel")
+        assertEquals(listOf(atCap), received)
+        received.clear()
+        e.feedStr("${esc}]52;c;${b64("a".repeat(256_001))}$bel")
+        assertEquals(emptyList<String>(), received)
+        assertEquals(null, e.takeReplies())
+    }
+
+    /** More than 341,336 encoded chars (256,000 bytes in base64) is ignored whole. */
+    @Test
+    fun osc52OversizedDecodedPayloadNeverInvokes() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        // Two-part form; 341,338 encoded chars exceeds the 341,336 cap for 256,000 bytes.
+        e.feedStr("${esc}]52;" + "A".repeat(341_338) + bel + "ok")
+        assertEquals(emptyList<String>(), received)
+        assertEquals(null, e.takeReplies())
+        assertEquals("ok", rowText(e, 0))
+    }
+
+    /** An unterminated oversized OSC 52 stream is discarded boundedly; the parser recovers. */
+    @Test
+    fun osc52UnterminatedOversizedStreamIsDiscardedAndParserRecovers() {
+        val e = TerminalEmulator(80, 24)
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        e.feedStr("${esc}]52;c;" + "A".repeat(400_000))
+        e.feedStr("\u0018alive") // CAN ends the runaway sequence with no dispatch
+        assertEquals(emptyList<String>(), received)
+        assertEquals("alive", rowText(e, 0))
+    }
+
+    /** A throwing responder is swallowed: later text (and later sets) still process. */
+    @Test
+    fun osc52ResponderThrowingDoesNotBreakParser() {
+        val e = TerminalEmulator(80, 24)
+        val bel = "\u0007"
+        e.clipboardSetResponder = { throw RuntimeException("clipboard boom") }
+        e.feedStr("${esc}]52;c;${b64("hello")}${bel}after")
+        assertEquals("after", rowText(e, 0))
+        assertEquals(null, e.takeReplies())
+        val received = mutableListOf<String>()
+        e.clipboardSetResponder = { received.add(it) }
+        e.feedStr("${esc}]52;c;${b64("again")}$bel")
+        assertEquals(listOf("again"), received)
+    }
+
+    /**
+     * The OSC 52 responder installed from TerminalSessionManager is process-scoped: it
+     * needs no composition, activity or screen scope to land a write (this plain JVM test
+     * has none of those). Disabled, the factory is null and the emulator drops the set
+     * synchronously with no write at all.
+     */
+    @Test
+    fun osc52ResponderIsProcessScopedAndGateable() {
+        val written = CopyOnWriteArrayList<String>()
+        val landed = CountDownLatch(1)
+        val previous = TerminalSessionManager.hostClipboardWriter
+        TerminalSessionManager.hostClipboardWriter = { text ->
+            written.add(text)
+            landed.countDown()
+            true
+        }
+        try {
+            val e = TerminalEmulator(80, 24)
+            val bel = "\u0007"
+            e.clipboardSetResponder = TerminalSessionManager.osc52Responder(enabled = false)
+            assertNull(e.clipboardSetResponder)
+            e.feedStr("${esc}]52;c;${b64("blocked")}$bel")
+            assertEquals(emptyList<String>(), written.toList())
+            e.clipboardSetResponder = TerminalSessionManager.osc52Responder(enabled = true)
+            e.feedStr("${esc}]52;c;${b64("from-background-session")}$bel")
+            assertTrue(
+                "the process-scoped writer landed the set with no composition alive",
+                landed.await(5, TimeUnit.SECONDS),
+            )
+            assertEquals(listOf("from-background-session"), written.toList())
+        } finally {
+            TerminalSessionManager.hostClipboardWriter = previous
+        }
     }
 
     @Test
@@ -554,5 +827,135 @@ class TerminalEmulatorTest {
                 assertEquals(columns, snapshot.cols)
             }
         }
+    }
+
+    /** DECSET/DECRST ?1000/?1002/?1003/?1006/?1007 are tracked; reset and DECSTR clear them. */
+    @Test
+    fun mouseModesTrackDecSetDecRstResetAndSoftReset() {
+        val e = TerminalEmulator(80, 24)
+        assertFalse(e.mouseReportingActive)
+        assertFalse(e.mouseSgrEncoding)
+        assertFalse(e.alternateScrollMode)
+        e.feedStr("${esc}[?1000h")
+        assertTrue(e.mouseNormalTracking)
+        assertTrue(e.mouseReportingActive)
+        assertFalse(e.mouseButtonEventTracking)
+        e.feedStr("${esc}[?1002;1006h")
+        assertTrue(e.mouseButtonEventTracking)
+        assertTrue(e.mouseSgrEncoding)
+        e.feedStr("${esc}[?1007h")
+        assertTrue(e.alternateScrollMode)
+        e.feedStr("${esc}[?1000l")
+        assertFalse(e.mouseNormalTracking)
+        assertTrue(e.mouseReportingActive) // 1002 still on
+        e.feedStr("${esc}[?1002;1003l")
+        assertFalse(e.mouseReportingActive)
+        assertFalse(e.mouseButtonEventTracking)
+        assertFalse(e.mouseAnyEventTracking)
+        assertTrue(e.mouseSgrEncoding) // unchanged by other modes' resets
+        e.feedStr("${esc}[?1003h")
+        assertTrue(e.mouseAnyEventTracking)
+        assertTrue(e.mouseReportingActive)
+        e.feedStr("${esc}[!p") // DECSTR soft reset
+        assertFalse(e.mouseReportingActive)
+        assertFalse(e.mouseSgrEncoding)
+        assertFalse(e.alternateScrollMode)
+        e.feedStr("${esc}[?1000;1006;1007h")
+        assertTrue(e.mouseReportingActive)
+        e.reset()
+        assertFalse(e.mouseReportingActive)
+        assertFalse(e.mouseSgrEncoding)
+        assertFalse(e.alternateScrollMode)
+    }
+
+    /** SGR wheel encoding carries real 1-based coordinates and one press per tick. */
+    @Test
+    fun mouseWheelSequencesEncodeSgrWithCoordinatesAndTicks() {
+        val up = MouseWheelSequences.encode(wheelUp = true, ticks = 2, col = 5, row = 3, sgrEncoding = true)
+        assertEquals("${esc}[<64;5;3M${esc}[<64;5;3M", up.decodeToString())
+        val down = MouseWheelSequences.encode(wheelUp = false, ticks = 1, col = 1, row = 24, sgrEncoding = true)
+        assertEquals("${esc}[<65;1;24M", down.decodeToString())
+        assertEquals(0, MouseWheelSequences.encode(true, 0, 5, 3, sgrEncoding = true).size)
+    }
+
+    /** Without ?1006 the X10 fallback is ESC[M plus button/col/row bytes offset by 32. */
+    @Test
+    fun mouseWheelSequencesFallBackToX10WithoutSgr() {
+        val bytes = MouseWheelSequences.encode(wheelUp = true, ticks = 1, col = 5, row = 3, sgrEncoding = false)
+        assertEquals(listOf(0x1B, '['.code, 'M'.code, 64 + 32, 5 + 32, 3 + 32), bytes.map { it.toInt() and 0xFF })
+        val clamped = MouseWheelSequences.encode(wheelUp = false, ticks = 1, col = 300, row = 999, sgrEncoding = false)
+        assertEquals(listOf(0x1B, '['.code, 'M'.code, 65 + 32, 223 + 32, 223 + 32), clamped.map { it.toInt() and 0xFF })
+    }
+
+    /** Alternate scroll (?1007): one cursor key per tick, SS3 form under DECCKM, CSI otherwise. */
+    @Test
+    fun alternateScrollSequencesAreCursorKeysPerTick() {
+        assertEquals(
+            "${esc}[A${esc}[A",
+            MouseWheelSequences.encodeAlternateScroll(true, 2, applicationCursorKeys = false).decodeToString(),
+        )
+        assertEquals(
+            "${esc}OB",
+            MouseWheelSequences.encodeAlternateScroll(false, 1, applicationCursorKeys = true).decodeToString(),
+        )
+        assertEquals(0, MouseWheelSequences.encodeAlternateScroll(true, 0, false).size)
+    }
+
+    /** Kitty keyboard query (`CSI ? 0 u`): answered with our flags (none pushed, so 0). */
+    @Test
+    fun kittyKeyboardQueryIsAnsweredWithZeroFlags() {
+        val e = TerminalEmulator(80, 24)
+        e.feedStr("ab${esc}[?0u")
+        assertEquals("${esc}[?0u", e.takeReplies()?.decodeToString())
+        assertEquals("ab", rowText(e, 0).trimEnd())
+    }
+
+    /** DECSTR (soft reset) returns bracketed paste to off, like the other tracked modes. */
+    @Test
+    fun softResetClearsBracketedPasteMode() {
+        val e = TerminalEmulator(80, 24)
+        e.feedStr("${esc}[?2004h")
+        assertTrue(e.bracketedPasteMode)
+        e.feedStr("${esc}[!p")
+        assertFalse(e.bracketedPasteMode)
+    }
+
+    /** SGR mouse buttons: press ends M, release ends m, motion carries the 32 bit. */
+    @Test
+    fun mouseButtonSequencesEncodeSgrPressReleaseAndMotion() {
+        assertEquals(
+            "${esc}[<0;5;3M",
+            MouseButtonSequences.encode(button = 0, pressed = true, motion = false, col = 5, row = 3, sgrEncoding = true).decodeToString(),
+        )
+        assertEquals(
+            "${esc}[<0;5;3m",
+            MouseButtonSequences.encode(button = 0, pressed = false, motion = false, col = 5, row = 3, sgrEncoding = true).decodeToString(),
+        )
+        assertEquals(
+            "${esc}[<32;5;3M",
+            MouseButtonSequences.encode(button = 0, pressed = true, motion = true, col = 5, row = 3, sgrEncoding = true).decodeToString(),
+        )
+        assertEquals(
+            "${esc}[<0;5;3M${esc}[<0;5;3m",
+            MouseButtonSequences.encodeClick(button = 0, col = 5, row = 3, sgrEncoding = true).decodeToString(),
+        )
+    }
+
+    /** X10 fallback: press is button+32, release is button 3, motion is 32+button, all +32. */
+    @Test
+    fun mouseButtonSequencesFallBackToX10WithoutSgr() {
+        fun bytesOf(b: ByteArray) = b.map { it.toInt() and 0xFF }
+        assertEquals(
+            listOf(0x1B, '['.code, 'M'.code, 0 + 32, 5 + 32, 3 + 32),
+            bytesOf(MouseButtonSequences.encode(0, pressed = true, motion = false, 5, 3, sgrEncoding = false)),
+        )
+        assertEquals(
+            listOf(0x1B, '['.code, 'M'.code, 3 + 32, 5 + 32, 3 + 32),
+            bytesOf(MouseButtonSequences.encode(0, pressed = false, motion = false, 5, 3, sgrEncoding = false)),
+        )
+        assertEquals(
+            listOf(0x1B, '['.code, 'M'.code, 32 + 32, 5 + 32, 3 + 32),
+            bytesOf(MouseButtonSequences.encode(0, pressed = true, motion = true, 5, 3, sgrEncoding = false)),
+        )
     }
 }

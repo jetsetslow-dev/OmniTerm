@@ -443,7 +443,7 @@ func (p *pair) close() {
 }
 
 func (t *Tunnel) join(tcp net.Conn) (int, error) {
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	fds, err := socketPair()
 	if err != nil {
 		return -1, fmt.Errorf("The connection could not be handed to the app: %v", err)
 	}

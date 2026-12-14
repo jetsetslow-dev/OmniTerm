@@ -110,7 +110,12 @@ object SshConfigParser {
         val options = if (name in aliases) settingsFor(name, blocks) else emptyMap()
         return SshConfigJump(
             host = options["hostname"]?.let { expand(it, name) } ?: name,
-            port = explicitPort ?: options["port"]?.toIntOrNull() ?: 22,
+            // Same range rule as the host's own Port above: an explicit or aliased jump port
+            // outside 1-65535 (70000, 0, negative) is not a port a phone can dial, so it falls
+            // back to 22 instead of importing a never-connectable jump host.
+            port = explicitPort?.takeIf { it in 1..65535 }
+                ?: options["port"]?.toIntOrNull()?.takeIf { it in 1..65535 }
+                ?: 22,
             user = userPart.ifEmpty { options["user"].orEmpty() },
             identityFile = options["identityfile"],
         )
@@ -140,7 +145,8 @@ object SshConfigParser {
         val options = LinkedHashMap<String, String>()
         for (block in blocks) {
             if (!matches(alias, block.patterns)) continue
-            for ((key, value) in block.settings) options.putIfAbsent(key, value)
+            // The first value given for an option wins, as in ssh_config.
+            for ((key, value) in block.settings) options.getOrPut(key) { value }
         }
         return options
     }

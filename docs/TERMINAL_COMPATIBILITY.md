@@ -14,7 +14,7 @@ This matrix describes the implemented contract, not full xterm compatibility. Th
 | Alternate screen | Supported | DEC 47/1047/1049, including resize preservation for TUIs such as `vim`, `less`, and `htop`. |
 | Normal-screen reflow | Supported | Soft-wrapped lines reflow on width changes; hard line breaks remain distinct. |
 | OSC | Safely ignored | BEL and ST termination are parsed, but titles, hyperlinks, clipboard operations, and notifications are not acted on. In particular, OSC 52 cannot write the Android clipboard. |
-| Mouse reporting | Not supported | Touch gestures operate local scrollback; tmux mouse mode is disabled for app-created persistent sessions. |
+| Mouse reporting | Supported (wheel) | DECSET/DECRST ?1000/?1002/?1003/?1006/?1007 are tracked. Touch drags and hardware wheel either scroll the local buffer (reporting off), forward SGR (1006) or X10 wheel presses at the gesture's cell coordinates (reporting on; tmux forwards them to the pane), or emit cursor up/down keys (alternate scroll ?1007 only). Button press/drag motion reporting is not implemented. tmux mouse mode is disabled for app-created persistent sessions. |
 | Bracketed paste | Supported | DECSET 2004 is tracked and pasted blocks are wrapped with the standard begin/end markers. |
 | Focus reporting | Not supported | Android focus changes are not emitted as terminal focus events. |
 | Hardware keyboard | Supported | Navigation, Insert/Delete, Page Up/Down, F1–F12, explicit Ctrl-byte mappings, xterm modifiers, and Alt-prefixed input are encoded; Ctrl+Alt is reserved for AltGr/international text input. |

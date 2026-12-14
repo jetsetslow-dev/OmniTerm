@@ -5,16 +5,25 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.KubeDeployment
+import com.jetsetslow.omniterm.data.KubeSetup
+import com.jetsetslow.omniterm.data.KubeSnapshot
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.data.StackRegistryEntity
 import com.jetsetslow.omniterm.data.SimContainer
 import com.jetsetslow.omniterm.data.SimDockerImage
 import com.jetsetslow.omniterm.data.SimDockerVolume
+import com.jetsetslow.omniterm.data.TerraformConfigEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.ComposeStackDraft
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -182,6 +191,762 @@ class ContainerHostScopeRobolectricTest {
         assertEquals(a, model.selectedServerId)
     }
 
+    /**
+     * N1: Edit in Builder reads a's compose file, but the user switches to b while the read is
+     * still in flight. The read must run on a (captured at the tap) and the delayed seeding must
+     * not land on b — nor under a: the tap was overtaken by the switch, so nothing is seeded.
+     */
+    @Test
+    fun editingAStackAfterSwitchingHostsDoesNotSeedTheBuilder() = withHosts { model, transport, a, b ->
+        transport.composeReadOutput = "services:\n  web:\n    image: nginx\n"
+        transport.composeReadGate = CompletableDeferred()
+        val read = withContext(main) {
+            CoroutineScope(main).async { model.readComposeFile("/srv/web/docker-compose.yml", expectedServerId = a) }
+        }
+        withTimeout(5_000) { transport.composeReadStarted.await() }
+        withContext(main) { model.selectedServerId = b }
+        transport.composeReadGate?.complete(Unit)
+        val yaml = withTimeout(5_000) { read.await() }
+        assertEquals(transport.composeReadOutput, yaml)
+        assertEquals(listOf("a.invalid" to RemoteCommands.composeRead("/srv/web/docker-compose.yml")), transport.streamed.toList())
+
+        val seeded = withContext(main) {
+            model.beginComposeDraft(
+                ComposeStackDraft(projectName = "web", composeFilePath = "/srv/web/docker-compose.yml"),
+                expectedServerId = a,
+            )
+        }
+        assertFalse("seeding for a after switching to b is refused", seeded)
+        assertEquals("no draft is seeded on b", null, model.activeComposeDraft)
+        withContext(main) { model.selectedServerId = a }
+        assertEquals("and none under a either — the edit was abandoned by the switch", null, model.activeComposeDraft)
+
+        // Positive control: the same seed while a is still selected lands, as before.
+        val draft = ComposeStackDraft(projectName = "web", composeFilePath = "/srv/web/docker-compose.yml")
+        assertTrue(withContext(main) { model.beginComposeDraft(draft, expectedServerId = a) })
+        assertEquals(draft, model.activeComposeDraft)
+    }
+
+    /** N2: a shell tap with no container behind it used to do nothing at all, silently. */
+    @Test
+    fun aContainerShellWithNoContainerSaysSo() = withHosts { model, transport, _, _ ->
+        withContext(main) { model.openDockerExecShell("", "docker") }
+        assertTrue(model.actionStreamOutput, model.actionStreamOutput.contains("no container"))
+        assertTrue(transport.openShellHosts.isEmpty())
+    }
+
+    /**
+     * N2: with a live session on b focused, a Shell tap on a's container must open an a-bound
+     * session (selected host switches to a, `docker exec` runs there) — never type the exec
+     * command into b's focused terminal.
+     */
+    @Test
+    fun aContainerShellForAOpensOnAWhileBIsFocused() = withHosts { model, transport, a, b ->
+        withContext(main) { model.connectTerminalTo(b) }
+        waitWhileOnMain(main) { "b.invalid" !in transport.openShellHosts }
+        waitWhileOnMain(main) { model.isTerminalConnecting }
+        withContext(main) { model.openDockerExecShell("c0ffee000001", "docker", expectedServerId = a) }
+        // Await the asserted state itself, on main: openShellHosts flips when the transport
+        // opens the shell, which is before connectTerminal registers the session on the main
+        // dispatcher (activeSessions.add) — polling the transport list from this thread once
+        // raced ahead of that registration under full-suite load and failed on a session that
+        // landed a moment later.
+        waitWhileOnMain(main) { model.activeSessions.none { it.serverId == a } }
+        assertEquals(a, model.selectedServerId)
+        assertTrue(model.activeSessions.any { it.serverId == a })
+    }
+
+    /** N12: container logs/follow/stats rows belong to host a; after a switch to b they refuse. */
+    @Test
+    fun containerLogsRefuseAfterAHostSwitch() = withHosts { model, transport, a, b ->
+        withContext(main) {
+            model.selectedServerId = b
+            model.dockerContainerLogs("c0ffee000001", "web", "docker", expectedServerId = a)
+            model.dockerContainerFollowLogs("c0ffee000001", "web", "docker", expectedServerId = a)
+            model.dockerContainerStats("c0ffee000001", "web", "docker", expectedServerId = a)
+        }
+        delay(300)
+        assertTrue("nothing streamed to either host", transport.streamed.isEmpty())
+        assertTrue(model.actionStreamOutput, model.actionStreamOutput.contains("Action skipped"))
+    }
+
+    /**
+     * Every mutating container action carries the host its list belongs to: after a switch to b,
+     * an action confirmed for a's list must refuse — with the panel's skipped message — and stream
+     * nothing to either host. The same prune aimed at the selected host still runs there.
+     */
+    @Test
+    fun mutatingActionsRefuseAfterAHostSwitch() = withHosts { model, transport, a, b ->
+        withContext(main) {
+            model.selectedServerId = b
+            model.dockerVolumeAction("data", "remove", "docker", expectedServerId = a)
+            model.dockerNetworkAction("net1", "remove", "docker", expectedServerId = a)
+            model.dockerPruneImages(expectedServerId = a)
+            model.dockerPruneVolumes(expectedServerId = a)
+            model.dockerPruneNetworks(expectedServerId = a)
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "down", runtime = "docker", expectedServerId = a)
+            model.dockerStackServiceAction("web", "/srv/web", "docker-compose.yml", "svc", "scale", replicas = 2, runtime = "docker", expectedServerId = a)
+            model.dockerStackServiceAction("web", "/srv/web", "docker-compose.yml", "svc", "serviceStop", runtime = "docker", expectedServerId = a)
+        }
+        assertTrue("nothing streamed to either host", transport.streamed.isEmpty())
+        assertTrue(model.actionStreamOutput, model.actionStreamOutput.contains("Action skipped"))
+
+        withContext(main) {
+            model.selectedServerId = a
+            model.dockerPruneImages(expectedServerId = a)
+        }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        assertEquals("a.invalid", transport.streamed.single().first)
+        assertTrue(transport.streamed.single().second, "image prune" in transport.streamed.single().second)
+    }
+
+    /**
+     * Deleting a Terraform config removes its state dir on the control host first: when that
+     * cleanup cannot run, the delete is refused with a message and the row stays, so a retry
+     * once the host answers can still remove the state instead of orphaning it. With the host
+     * answering, both the dir (via `rm -rf`) and the row go.
+     */
+    @Test
+    fun terraformDeleteKeepsItsRowWhenTheRemoteCleanupFails() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val id = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        val config = checkNotNull(repository.getTerraformConfig(id))
+        // The fake answers `pwd` with "" by default: no home, so the cleanup cannot run.
+        var refused = false
+        try {
+            model.deleteTerraformConfig(config)
+        } catch (e: IllegalStateException) {
+            refused = true
+        }
+        assertTrue("the delete was refused where the UI can surface it", refused)
+        assertTrue("the row survives for a retry", repository.getTerraformConfig(id) != null)
+
+        transport.pwdHome = "/home/fixture"
+        model.deleteTerraformConfig(config)
+        assertTrue("the row goes once the state dir was removed", repository.getTerraformConfig(id) == null)
+    }
+
+    /**
+     * A deploy whose `OMNITERM_DEPLOY_OK` sentinel never arrives (lost with the connection)
+     * is not a flat failure when the project is in fact running: the read-back finds it and
+     * the outcome says so, unconfirmed. A real remote failure (non-zero exit) still reports
+     * its own error text and never reaches the read-back.
+     */
+    @Test
+    fun aDeployWhoseSentinelWasLostIsUnconfirmedWhenTheStackRuns() = withHosts { model, transport, a, _ ->
+        transport.deployOutput = " Container web-1 Started"
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+        val deployed = CompletableDeferred<Pair<Boolean, String>>()
+        model.deployWebFixture(a, deployed)
+        val (ok, msg) = withTimeout(5_000) { deployed.await() }
+        assertTrue(msg, ok)
+        assertTrue(msg, msg.contains("unconfirmed"))
+    }
+
+    @Test
+    fun aDeployTheRemoteRejectedStillReportsFailure() = withHosts { model, transport, a, _ ->
+        transport.deployOutput = "SSH Error: command failed (1): VALIDATION FAILED — stack unchanged:"
+        val deployed = CompletableDeferred<Pair<Boolean, String>>()
+        model.deployWebFixture(a, deployed)
+        val (ok, msg) = withTimeout(5_000) { deployed.await() }
+        assertFalse(msg, ok)
+        assertTrue(msg, msg.contains("VALIDATION FAILED"))
+        assertFalse(msg, msg.contains("unconfirmed"))
+    }
+
+    /**
+     * A stale-host tap while a mutating stream is running refuses WITHOUT cancelling it:
+     * containerHostChanged used showActionMessage, which cancelled the running stream job
+     * (and wiped its panel), so a stray tap on a stale list killed a long prune mid-flight.
+     */
+    @Test
+    fun aStaleHostTapRefusesWithoutCancellingTheRunningStream() = withHosts { model, transport, a, b ->
+        val gate = CompletableDeferred<Unit>()
+        transport.streamGate = gate
+        withContext(main) {
+            model.selectedServerId = a
+            model.dockerPruneImages(expectedServerId = a)
+        }
+        withTimeout(5_000) { while (!transport.streamStarted.isCompleted) delay(10) }
+        assertTrue(model.actionStreamRunning)
+
+        withContext(main) {
+            model.selectedServerId = b
+            model.dockerPruneImages(expectedServerId = a)
+        }
+        // The refusal neither cancels the stream nor writes into its output: it lands on the
+        // notice channel (Toast), the panel output is exactly what the winner streamed (here
+        // nothing yet), and the stale action never streamed.
+        assertEquals(
+            "Action skipped: the host changed. Refresh and retry.",
+            model.actionStreamRefusalNotice,
+        )
+        assertEquals("winner's output untouched", "", model.actionStreamOutput)
+        assertTrue("stream still running after the refusal", model.actionStreamRunning)
+        assertEquals(1, transport.streamed.size)
+        assertEquals(
+            "Action skipped: the host changed. Refresh and retry.",
+            model.consumeActionStreamRefusalNotice(),
+        )
+        assertEquals(null, model.actionStreamRefusalNotice)
+
+        gate.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        assertEquals(1, transport.streamed.size)
+        assertEquals("Done (no output)", model.actionStreamOutput)
+    }
+
+    /**
+     * N1: a profiled stack's verbs resolve its profiles host-side once (cached per
+     * host+runtime+project+files) and every verb then runs under them.
+     */
+    @Test
+    fun stackVerbsResolveProfilesOnceAndPassThemToEveryVerb() = withHosts { model, transport, a, _ ->
+        transport.profilesOutput = "media\n\ndebug\nmedia\n"
+        withContext(main) {
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "ps", runtime = "docker", expectedServerId = a)
+        }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        val ps = transport.streamed.single()
+        assertEquals("a.invalid", ps.first)
+        assertTrue(ps.second, ps.second.contains("--profile 'media' --profile 'debug'"))
+        assertTrue(ps.second, ps.second.contains("ps"))
+
+        transport.streamed.clear()
+        withContext(main) {
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "logs", runtime = "docker", expectedServerId = a)
+        }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        assertTrue(transport.streamed.single().second, transport.streamed.single().second.contains("--profile 'debug'"))
+        // The first verb's completion reloads the container lists, which invalidates the
+        // reload-scoped cache: the second verb re-resolves rather than trusting it.
+        assertEquals("re-resolved after the reload between verbs", 2, transport.profileExecs.get())
+    }
+
+    /**
+     * N2 (DOWN): the dialog target binds its host at open. Switching hosts mid-dialog and
+     * confirming refuses — nothing streams to the new host, and the refusal is said.
+     */
+    @Test
+    fun downDialogBoundToItsHostRefusesAfterAHostSwitch() = withHosts { model, transport, a, b ->
+        withContext(main) {
+            model.beginStackDown("web", "/srv/web", "docker-compose.yml", "docker", a)
+            model.selectedServerId = b
+            model.confirmStackDown(removeOrphans = false)
+        }
+        delay(300)
+        assertTrue("nothing streamed to either host", transport.streamed.isEmpty())
+        assertTrue(
+            model.actionStreamOutput + (model.actionStreamRefusalNotice ?: ""),
+            model.actionStreamOutput.contains("Action skipped") || model.actionStreamRefusalNotice != null,
+        )
+
+        // Positive control: bound and confirmed on the same host, the down runs there.
+        withContext(main) {
+            model.selectedServerId = a
+            model.beginStackDown("web", "/srv/web", "docker-compose.yml", "docker", a)
+            model.confirmStackDown(removeOrphans = false)
+        }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        assertEquals("a.invalid", transport.streamed.single().first)
+        assertTrue(transport.streamed.single().second, transport.streamed.single().second.contains("down"))
+    }
+
+    /**
+     * N2 (kube Scale): the dialog binds serverId+kubeKey at open. A host switch mid-dialog —
+     * confirmed for the captured host, or recomposed under the new one — refuses with a
+     * notice, and the fake transport receives nothing on the new host.
+     */
+    @Test
+    fun kubeScaleBoundToItsHostAndKeyRefusesAfterAHostSwitch() = withHosts { model, transport, a, b ->
+        val deployment = KubeDeployment(
+            namespace = "shop", name = "web", desired = 2, ready = 2, upToDate = 2, available = 2,
+            images = emptyList(), createdAt = null,
+        )
+        withContext(main) {
+            model.kubeSnapshots[model.kubeKey(a)] = KubeSnapshot(
+                setup = KubeSetup(kubectl = "", kubeconfig = null, contexts = emptyList(), currentContext = null, defaultNamespace = null),
+                context = null,
+                deployments = listOf(deployment),
+            )
+            model.kubeSnapshots[model.kubeKey(b)] = KubeSnapshot(
+                setup = KubeSetup(kubectl = "", kubeconfig = null, contexts = emptyList(), currentContext = null, defaultNamespace = null),
+                context = null,
+                deployments = listOf(deployment),
+            )
+        }
+        val keyA = model.kubeKey(a)
+
+        // Captured host, selected host moved on: refuses, notice channel, nothing streamed.
+        withContext(main) {
+            model.selectedServerId = b
+            model.kubeScale(a, deployment, 3, expectedServerId = a, expectedKubeKey = keyA)
+        }
+        assertTrue("nothing streamed", transport.streamed.isEmpty())
+        // No stream is running, so the refusal is the panel's static message (the notice
+        // channel carries it only over a running stream).
+        assertTrue(
+            "refusal said: output=${model.actionStreamOutput} notice=${model.actionStreamRefusalNotice}",
+            model.actionStreamOutput.contains("changed") || model.actionStreamRefusalNotice?.contains("changed") == true,
+        )
+        model.consumeActionStreamRefusalNotice()
+
+        // Recomposed under the new host (the old dialog bug): serverId/key mismatch refuses too.
+        withContext(main) {
+            model.kubeScale(b, deployment, 3, expectedServerId = a, expectedKubeKey = keyA)
+        }
+        assertTrue("nothing streamed to b", transport.streamed.isEmpty())
+
+        // Positive control: bound values still current, the scale runs on its host.
+        withContext(main) {
+            model.selectedServerId = a
+            model.kubeScale(a, deployment, 3, expectedServerId = a, expectedKubeKey = keyA)
+        }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        assertEquals("a.invalid", transport.streamed.single().first)
+        assertTrue(transport.streamed.single().second, transport.streamed.single().second.contains("web"))
+    }
+
+    /**
+     * N5: every refusal path (standalone stack, no containers, missing metadata, shell
+     * refusals, downed-stack probe, service host-changed) leaves a running stream, its job
+     * and its output untouched — the refusal rides the notice channel instead.
+     */
+    @Test
+    fun refusalsNeverCancelTheRunningStream() = withHosts { model, transport, a, b ->
+        val gate = CompletableDeferred<Unit>()
+        transport.streamGate = gate
+        withContext(main) {
+            model.selectedServerId = a
+            model.dockerPruneImages(expectedServerId = a)
+        }
+        withTimeout(5_000) { while (!transport.streamStarted.isCompleted) delay(10) }
+        assertTrue(model.actionStreamRunning)
+
+        fun refused(expected: String, trigger: () -> Unit) {
+            trigger()
+            assertTrue("stream still running after: $expected", model.actionStreamRunning)
+            assertEquals("winner output untouched after: $expected", "", model.actionStreamOutput)
+            assertEquals("no extra stream after: $expected", 1, transport.streamed.size)
+            val notice = model.consumeActionStreamRefusalNotice()
+            assertTrue("notice for $expected was: $notice", notice?.contains(expected) == true)
+        }
+
+        withContext(main) {
+            refused("compose working directory") {
+                model.dockerStackAction("standalone", "/srv/web", "docker-compose.yml", "ps", runtime = "docker", expectedServerId = a)
+            }
+            refused("no current containers") {
+                model.dockerStackServiceAction("web", "/srv/web", "docker-compose.yml", "front", "serviceStop", runtime = "docker", expectedServerId = a)
+            }
+            refused("compose metadata") {
+                model.dockerStackServiceAction("web", "", "docker-compose.yml", "front", "scale", replicas = 2, runtime = "docker", expectedServerId = a)
+            }
+            refused("no container") {
+                model.openDockerExecShell("", "docker", expectedServerId = a)
+            }
+            refused("no longer available") {
+                model.openDockerExecShell("c0ffee", "docker", expectedServerId = 999_999)
+            }
+            model.selectedServerId = b
+            refused("selected host changed") {
+                model.dockerStackServiceAction("web", "/srv/web", "docker-compose.yml", "front", "scale", replicas = 2, runtime = "docker", expectedServerId = a)
+            }
+            model.selectedServerId = a
+        }
+        // The downed-stack probe refusal (async): the fake answers no OMNITERM_COMPOSE_OK.
+        withContext(main) {
+            model.bringUpDownedStack(
+                StackRegistryEntity(serverId = a, runtime = "docker", project = "web", workingDir = "/srv/web", configFiles = "docker-compose.yml", lastSeenAt = 1L),
+            )
+        }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRefusalNotice == null }
+        assertTrue(model.actionStreamRunning)
+        assertEquals("", model.actionStreamOutput)
+        assertEquals(1, transport.streamed.size)
+        assertTrue(
+            "probe refusal notice: ${model.actionStreamRefusalNotice}",
+            model.actionStreamRefusalNotice?.contains("no longer exists") == true,
+        )
+
+        gate.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        assertEquals(1, transport.streamed.size)
+    }
+
+    /** N6: a second deploy anywhere (other file) refuses while one runs, recorded in its slot. */
+    @Test
+    fun aSecondDeployAnywhereRefusesWhileOneRuns() = withHosts { model, transport, a, _ ->
+        transport.deployOutput = " Container web-1 Started\nOMNITERM_DEPLOY_OK\n"
+        transport.deployGate = CompletableDeferred()
+        val first = CompletableDeferred<Pair<Boolean, String>>()
+        model.deployWebFixture(a, first)
+        waitWhileOnMain(main, 5_000) { !model.composeDeployRunning }
+        // The slot flips synchronously at the tap, but the deploy is only *sent* once the
+        // launched coroutine has run its shell check and intent write: wait for the send
+        // itself (the gated exec in the fake transport), or under load the counter below
+        // still reads 0 while the refusal itself lands correctly.
+        withTimeout(5_000) { while (transport.deployExecs.get() < 1) delay(10) }
+
+        val second = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            model.deployComposeStack(
+                "/srv/other/docker-compose.yml", "other", "services: {}\n",
+                workingDir = "/srv/other", configFiles = "docker-compose.yml", runtime = "docker", expectedServerId = a,
+            ) { ok, out -> second.complete(ok to out) }
+        }
+        val (ok2, msg2) = withTimeout(5_000) { second.await() }
+        assertFalse(msg2, ok2)
+        assertTrue(msg2, msg2.contains("Another deploy is already running"))
+        assertEquals(
+            "the refusal is recorded in the attempted stack's slot",
+            false to msg2,
+            model.composeDeploySlotFor(a, "/srv/other/docker-compose.yml", "other")?.result,
+        )
+        assertEquals("only the first deploy was sent", 1, transport.deployExecs.get())
+        assertTrue("the first deploy still runs", model.composeDeployRunning)
+
+        transport.deployGate?.complete(Unit)
+        val (ok1, msg1) = withTimeout(5_000) { first.await() }
+        assertTrue(msg1, ok1)
+        assertFalse(model.composeDeployRunning)
+    }
+
+    /** N16: a persisted deploy intent is consumed on relaunch, read back, and shown unconfirmed. */
+    @Test
+    fun aPersistedDeployIntentIsReadBackAsUnconfirmed() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+        repository.insertSetting(
+            model.DEPLOY_INTENT_SETTING,
+            model.encodeDeployIntent(a, "/srv/web/docker-compose.yml", "web", 123L),
+        )
+
+        model.checkPersistedDeployIntent()
+
+        val note = model.unconfirmedDeployNote
+        assertTrue("note: $note", note != null && note.contains("unconfirmed") && note.contains("web"))
+        assertTrue("the project was read back", transport.execs.contains(RemoteCommands.DOCKER_PS))
+        assertEquals(null, repository.getSetting(model.DEPLOY_INTENT_SETTING))
+        assertEquals(
+            false to note,
+            model.composeDeploySlotFor(a, "/srv/web/docker-compose.yml", "web")?.result,
+        )
+        model.dismissUnconfirmedDeployNote()
+        assertEquals(null, model.unconfirmedDeployNote)
+    }
+
+    /**
+     * N8: deleting the control host mid-apply stops the run — the tracked job is cancelled
+     * and the init→apply recheck fails stopped, so the apply command is never sent.
+     */
+    @Test
+    fun deletingTheControlHostMidApplyKeepsTheApplyFromBeingSent() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val configId = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "terraform {}\n", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        transport.pwdHome = "/home/fixture"
+        transport.terraformInitGate = CompletableDeferred()
+
+        withContext(main) { model.applyTerraformNow(configId) }
+        withTimeout(10_000) { transport.terraformInitStarted.await() }
+        assertTrue(model.automationBusy)
+
+        withContext(main) { model.deleteServer(checkNotNull(model.servers.value.firstOrNull { it.id == a })) }
+        waitWhileOnMain(main, 10_000) { model.servers.value.any { it.id == a } }
+        // Even releasing the gated init now, no apply may follow.
+        transport.terraformInitGate?.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.automationBusy }
+
+        assertTrue(
+            "apply was never sent: ${transport.streamed}",
+            transport.streamed.none { it.second.contains("terraform apply") },
+        )
+    }
+
+    /**
+     * N1: an address/identity move (host, port, or username) invalidates everything loaded
+     * for the old identity — container lists, downed stacks, the compose draft, and the
+     * host-keyed Kubernetes state. A name-only edit keeps all of it.
+     */
+    @Test
+    fun anAddressOrIdentityMoveClearsTheOldHostsStateButARenameDoesNot() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+        transport.volumes = "docker\tdata\tlocal\t/var/lib/docker/volumes/data\t1.2GB\t0"
+
+        suspend fun seed() {
+            repository.upsertStacks(
+                listOf(StackRegistryEntity(serverId = a, runtime = "docker", project = "gone", workingDir = "/srv/gone", configFiles = "docker-compose.yml", lastSeenAt = 1L)),
+            )
+            withContext(main) { model.loadDocker() }
+            waitWhileOnMain(main, 10_000) { model.dockerLoading || model.dockerContainers.isEmpty() || model.downedStacks.none { it.project == "gone" } }
+            withContext(main) {
+                model.kubeSnapshots[model.kubeKey(a)] = KubeSnapshot(
+                    setup = KubeSetup(kubectl = "", kubeconfig = null, contexts = emptyList(), currentContext = null, defaultNamespace = null),
+                    context = null,
+                )
+                model.kubeScopes[model.kubeKey(a)] = AppViewModel.KubeScope(namespace = "shop")
+                model.kubeErrors[model.kubeKey(a)] = "boom"
+                model.beginComposeDraft(ComposeStackDraft(projectName = "web"))
+            }
+        }
+
+        suspend fun assertSeeded() {
+            assertTrue("containers seeded", withContext(main) { model.dockerContainers.isNotEmpty() })
+            assertTrue("volumes seeded", withContext(main) { model.dockerVolumes.isNotEmpty() })
+            assertTrue("downed seeded", withContext(main) { model.downedStacks.any { it.project == "gone" } })
+            assertEquals(a, withContext(main) { model.activeComposeServerId })
+            assertTrue("kube snapshot seeded", withContext(main) { model.kubeSnapshots[model.kubeKey(a)] != null })
+        }
+
+        suspend fun assertCleared() {
+            assertTrue("containers cleared", withContext(main) { model.dockerContainers.isEmpty() })
+            assertTrue("volumes cleared", withContext(main) { model.dockerVolumes.isEmpty() })
+            assertTrue("downed cleared", withContext(main) { model.downedStacks.isEmpty() })
+            assertEquals("draft gone", null, withContext(main) { model.activeComposeServerId })
+            assertEquals("kube snapshot gone", null, withContext(main) { model.kubeSnapshots[model.kubeKey(a)] })
+            assertEquals("kube scope gone", null, withContext(main) { model.kubeScopes[model.kubeKey(a)] })
+            assertEquals("kube error gone", null, withContext(main) { model.kubeErrors[model.kubeKey(a)] })
+        }
+
+        suspend fun move(mutate: (ServerEntity) -> ServerEntity): String? {
+            val saved = CompletableDeferred<String?>()
+            val server = checkNotNull(repository.getServerById(a))
+            withContext(main) { model.updateServer(mutate(server)) { saved.complete(it) } }
+            assertEquals(null, withTimeout(10_000) { saved.await() })
+            return withContext(main) { model.consumeHostEditNotice() }
+        }
+
+        seed()
+        assertSeeded()
+        val hostNotice = move { it.copy(host = "moved.invalid", port = 2200, name = "Moved host fixture") }
+        assertCleared()
+        assertTrue("notice names old and new address: $hostNotice", hostNotice != null && "moved.invalid" in hostNotice && "2200" in hostNotice)
+
+        seed()
+        assertSeeded()
+        val userNotice = move { it.copy(username = "otheruser", name = "Moved user fixture") }
+        assertCleared()
+        assertTrue("notice names the username change: $userNotice", userNotice != null && "otheruser" in userNotice)
+
+        seed()
+        assertSeeded()
+        move { it.copy(name = "Renamed fixture") }
+        assertSeeded()
+    }
+
+    /** N3: an external compose edit is picked up after a container reload re-resolves profiles. */
+    @Test
+    fun profilesReResolveAfterAReloadWhenTheHostFileChanges() = withHosts { model, transport, a, _ ->
+        transport.profilesOutput = "debug\n"
+        withContext(main) {
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "ps", runtime = "docker", expectedServerId = a)
+        }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+
+        // The file gains a profile on the host; a reload invalidates the cached set.
+        transport.profilesOutput = "debug\ntools\n"
+        transport.streamed.clear()
+        withContext(main) { model.loadDocker() }
+        withContext(main) {
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "logs", runtime = "docker", expectedServerId = a)
+        }
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        val cmd = transport.streamed.single().second
+        assertTrue(cmd, cmd.contains("--profile 'debug' --profile 'tools'"))
+        assertEquals("asked again after the reload", 2, transport.profileExecs.get())
+    }
+
+    /**
+     * N5: during the profile-resolution round-trip the resolving flag reads busy (buttons
+     * gate on it), a second tap joins the same resolution, and a deploy attempted in the
+     * window refuses cleanly into its slot instead of slipping between tap and stream.
+     */
+    @Test
+    fun resolutionIsSingleFlightAndABusyWindowForDeploys() = withHosts { model, transport, a, _ ->
+        transport.profilesOutput = "debug\n"
+        transport.profilesGate = CompletableDeferred()
+        withContext(main) {
+            model.beginComposeDraft(ComposeStackDraft(projectName = "web"))
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "ps", runtime = "docker", expectedServerId = a)
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "ps", runtime = "docker", expectedServerId = a)
+        }
+        withTimeout(5_000) { transport.profilesStarted.await() }
+        assertTrue("resolving reads busy", withContext(main) { model.stackProfilesResolving })
+        // The tap owns the panel from the resolution window on, not only from stream start:
+        // an observer waiting for `actionStreamRunning` to finish must not exit during
+        // resolution and read an empty panel (the device stack-down failure).
+        assertTrue("panel busy during resolution", model.actionStreamRunning)
+
+        val deployed = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            model.deployComposeStack(
+                "/srv/web/docker-compose.yml", "web", "services: {}\n",
+                workingDir = "/srv/web", configFiles = "docker-compose.yml", runtime = "docker", expectedServerId = a,
+            ) { ok, out -> deployed.complete(ok to out) }
+        }
+        val (ok, msg) = withTimeout(5_000) { deployed.await() }
+        assertFalse(msg, ok)
+        assertEquals(
+            false to msg,
+            model.composeDeploySlotFor(a, "/srv/web/docker-compose.yml", "web")?.result,
+        )
+        assertTrue("nothing streamed yet, panel buffer untouched", transport.streamed.isEmpty())
+
+        transport.profilesGate?.complete(Unit)
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        assertEquals("one host resolution for both taps", 1, transport.profileExecs.get())
+        assertFalse(withContext(main) { model.stackProfilesResolving })
+    }
+
+    /**
+     * N9: a second deploy attempt at the same stack records its refusal without disarming
+     * the running slot — the first deploy still owns it and its outcome lands intact.
+     */
+    @Test
+    fun aSecondAttemptAtTheSameStackDoesNotDisarmTheRunningDeploy() = withHosts { model, transport, a, _ ->
+        transport.deployOutput = " Container web-1 Started\nOMNITERM_DEPLOY_OK\n"
+        transport.deployGate = CompletableDeferred()
+        val first = CompletableDeferred<Pair<Boolean, String>>()
+        model.deployWebFixture(a, first)
+        withTimeout(5_000) { while (transport.deployExecs.get() < 1) delay(10) }
+
+        val second = CompletableDeferred<Pair<Boolean, String>>()
+        withContext(main) {
+            model.deployComposeStack(
+                "/srv/web/docker-compose.yml", "web", "services: {}\n",
+                workingDir = "/srv/web", configFiles = "docker-compose.yml", runtime = "docker", expectedServerId = a,
+            ) { ok, out -> second.complete(ok to out) }
+        }
+        val (ok2, _) = withTimeout(5_000) { second.await() }
+        assertFalse(ok2)
+        assertTrue(
+            "the first deploy's slot still runs",
+            checkNotNull(model.composeDeploySlotFor(a, "/srv/web/docker-compose.yml", "web")).running,
+        )
+
+        transport.deployGate?.complete(Unit)
+        val (ok1, msg1) = withTimeout(5_000) { first.await() }
+        assertTrue(msg1, ok1)
+        val slot = checkNotNull(model.composeDeploySlotFor(a, "/srv/web/docker-compose.yml", "web"))
+        assertFalse("slot clears when the owner finishes", slot.running)
+        assertEquals(true to msg1, slot.result)
+    }
+
+    /** N2: deleting the host mid-deploy cancels the tracked deploy; no success is recorded for it. */
+    @Test
+    fun deletingTheHostMidDeployCancelsItWithoutRecordingSuccess() = withHosts { model, transport, a, _ ->
+        transport.deployOutput = " Container web-1 Started\nOMNITERM_DEPLOY_OK\n"
+        transport.deployGate = CompletableDeferred()
+        val first = CompletableDeferred<Pair<Boolean, String>>()
+        model.deployWebFixture(a, first)
+        withTimeout(5_000) { while (transport.deployExecs.get() < 1) delay(10) }
+        assertTrue(model.composeDeployRunning)
+
+        val host = checkNotNull(model.servers.value.firstOrNull { it.id == a })
+        withContext(main) { model.deleteServer(host) }
+        waitWhileOnMain(main, 10_000) { model.servers.value.any { it.id == a } }
+        transport.deployGate?.complete(Unit)
+        waitWhileOnMain(main, 10_000) { model.composeDeployRunning }
+
+        val slot = model.composeDeploySlotFor(a, "/srv/web/docker-compose.yml", "web")
+        assertTrue(
+            "no success recorded for the deleted host: ${slot?.result}",
+            slot?.result?.first != true,
+        )
+        assertEquals("only the one (cancelled) send happened", 1, transport.deployExecs.get())
+    }
+
+    /**
+     * N7: the persisted deploy intent is cleared only after its note is recorded — dying
+     * during the read-back (gated ps) leaves it for the next launch, which surfaces the note.
+     */
+    @Test
+    fun aDeployIntentSurvivesUntilItsNoteIsRecorded() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+        transport.psGate = CompletableDeferred()
+        repository.insertSetting(
+            model.DEPLOY_INTENT_SETTING,
+            model.encodeDeployIntent(a, "/srv/web/docker-compose.yml", "web", 123L),
+        )
+
+        // First launch: gated in the read-back. The intent must still be there (not yet
+        // consumed), or a death here would lose the outcome entirely.
+        val first = CoroutineScope(Dispatchers.IO).async { model.checkPersistedDeployIntent() }
+        withTimeout(5_000) { transport.psStarted.await() }
+        assertTrue(
+            "intent survives until its note is recorded",
+            repository.getSetting(model.DEPLOY_INTENT_SETTING) != null,
+        )
+
+        // Relaunch: a fresh ViewModel whose init re-runs the consume against the same gate.
+        val store2 = ViewModelStore()
+        val relaunched = withContext(main) { AppViewModel(application, transport) }
+        store2.put("relaunched", relaunched)
+        try {
+            transport.psGate?.complete(Unit)
+            first.await()
+            waitWhileOnMain(main, 10_000) { relaunched.unconfirmedDeployNote == null }
+            assertTrue(
+                "the relaunched model surfaces the note: ${relaunched.unconfirmedDeployNote}",
+                relaunched.unconfirmedDeployNote?.contains("unconfirmed") == true,
+            )
+            assertEquals(null, repository.getSetting(model.DEPLOY_INTENT_SETTING))
+        } finally {
+            clearViewModelsAndAwaitTerminalJobs(store2, main)
+        }
+    }
+
+    /**
+     * The stack-down output-visibility contract (device regression): during the profile
+     * resolution window the panel already reads running, so an observer awaiting
+     * `!actionStreamRunning` cannot exit early and read an empty panel; when running flips
+     * false the finished stream's output is what's there.
+     */
+    @Test
+    fun stackDownReadsBusyThroughResolutionAndShowsItsOutcomeAfter() = withHosts { model, transport, a, _ ->
+        transport.profilesOutput = "debug\n"
+        transport.profilesGate = CompletableDeferred()
+        withContext(main) {
+            model.dockerStackAction("web", "/srv/web", "docker-compose.yml", "down", runtime = "docker", expectedServerId = a)
+        }
+        withTimeout(5_000) { transport.profilesStarted.await() }
+        assertTrue("busy through the resolution window", model.actionStreamRunning)
+        assertTrue("nothing streamed yet", transport.streamed.isEmpty())
+
+        transport.profilesGate?.complete(Unit)
+        withTimeout(5_000) { while (transport.streamed.isEmpty()) delay(10) }
+        waitWhileOnMain(main, 10_000) { model.actionStreamRunning }
+        val down = transport.streamed.single().second
+        assertTrue(down, down.contains("down") && down.contains("--profile 'debug'"))
+        assertEquals("finished stream's outcome is visible once not running", "Done (no output)", model.actionStreamOutput)
+    }
+
+    /** Begin the `web` draft on [hostId] and deploy it, reporting the outcome into [deployed]. */
+    private suspend fun AppViewModel.deployWebFixture(
+        hostId: Int,
+        deployed: CompletableDeferred<Pair<Boolean, String>>,
+    ) {
+        withContext(main) { beginComposeDraft(ComposeStackDraft(projectName = "web")) }
+        withContext(main) {
+            deployComposeStack(
+                "/srv/web/docker-compose.yml", "web", "services: {}\n",
+                workingDir = "/srv/web", configFiles = "docker-compose.yml", runtime = "docker", expectedServerId = hostId,
+            ) { ok, out -> deployed.complete(ok to out) }
+        }
+    }
+
     private lateinit var main: CoroutineDispatcher
 
     private fun withHosts(body: suspend (AppViewModel, HostTransport, Int, Int) -> Unit) = runBlocking {
@@ -216,12 +981,63 @@ class ContainerHostScopeRobolectricTest {
         @Volatile var volumes = ""
         /** What the host answers when asked which removed images are left and who uses them. */
         @Volatile var imageUsers = ""
+        /** What `pwd` answers (the control host's home); blank when the host cannot be told apart. */
+        @Volatile var pwdHome = ""
+        /** What `DOCKER_PS` answers, for the deploy read-back. */
+        @Volatile var psOutput = ""
+        /** What the deploy script answers (its command carries the success sentinel's name). */
+        @Volatile var deployOutput = ""
+        /** What a compose-file read (`cat …`) answers, and the gate that can hold it open. */
+        @Volatile var composeReadOutput = ""
+        @Volatile var composeReadGate: CompletableDeferred<Unit>? = null
+        val composeReadStarted = CompletableDeferred<Unit>()
+        /** Host each opened shell was bound to, in order. */
+        val openShellHosts = CopyOnWriteArrayList<String>()
         val streamed = CopyOnWriteArrayList<Pair<String, String>>()
+        /** When set, a streamed action waits on it (and signals [streamStarted]) before finishing. */
+        @Volatile var streamGate: CompletableDeferred<Unit>? = null
+        val streamStarted = CompletableDeferred<Unit>()
+        /** What `compose config --profiles` answers, and how often it was asked. */
+        @Volatile var profilesOutput = ""
+        val profileExecs = java.util.concurrent.atomic.AtomicInteger(0)
+        /** Gate that can hold a profiles resolution open (single-flight / deploy-mid-window tests). */
+        @Volatile var profilesGate: CompletableDeferred<Unit>? = null
+        val profilesStarted = CompletableDeferred<Unit>()
+        /** Gate that can hold the deploy-intent read-back (`DOCKER_PS`) open. */
+        @Volatile var psGate: CompletableDeferred<Unit>? = null
+        val psStarted = CompletableDeferred<Unit>()
+        /** Every one-shot exec command, in order. */
+        val execs = CopyOnWriteArrayList<String>()
+        /** Gate that can hold a deploy's exec open (the second-deploy backstop test). */
+        @Volatile var deployGate: CompletableDeferred<Unit>? = null
+        val deployExecs = java.util.concurrent.atomic.AtomicInteger(0)
+        /** Gate that can hold a Terraform init stream open (the delete-mid-apply test). */
+        @Volatile var terraformInitGate: CompletableDeferred<Unit>? = null
+        val terraformInitStarted = CompletableDeferred<Unit>()
 
-        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String = when {
-            command == RemoteCommands.DOCKER_VOLUMES -> volumes
-            RemoteCommands.IMAGE_LEFT_MARK in command -> imageUsers
-            else -> ""
+        override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
+            execs.add(command)
+            if (command == RemoteCommands.DOCKER_VOLUMES) return volumes
+            if (command == RemoteCommands.DOCKER_PS) {
+                psStarted.complete(Unit)
+                psGate?.await()
+                return psOutput
+            }
+            if (command == "pwd") return pwdHome
+            if ("config --profiles" in command) {
+                profileExecs.incrementAndGet()
+                profilesStarted.complete(Unit)
+                profilesGate?.await()
+                return profilesOutput
+            }
+            if ("OT-WRITTEN" in command) return "OT-WRITTEN\n"
+            if (RemoteCommands.IMAGE_LEFT_MARK in command) return imageUsers
+            if ("OMNITERM_DEPLOY_OK" in command) {
+                deployExecs.incrementAndGet()
+                deployGate?.await()
+                return deployOutput
+            }
+            return ""
         }
 
         override suspend fun execStream(
@@ -231,6 +1047,18 @@ class ContainerHostScopeRobolectricTest {
             onChunk: suspend (String) -> Unit,
         ): String {
             streamed.add(creds.host to command)
+            streamStarted.complete(Unit)
+            if ("terraform init" in command) {
+                terraformInitStarted.complete(Unit)
+                terraformInitGate?.await()
+            }
+            streamGate?.await()
+            if (command.startsWith("cat ")) {
+                composeReadStarted.complete(Unit)
+                composeReadGate?.await()
+                onChunk(composeReadOutput)
+                return composeReadOutput
+            }
             return ""
         }
 
@@ -241,6 +1069,9 @@ class ContainerHostScopeRobolectricTest {
             cols: Int,
             rows: Int,
             onPhaseChange: ((String) -> Unit)?,
-        ): TerminalSession = IdleShell()
+        ): TerminalSession {
+            openShellHosts.add(creds.host)
+            return IdleShell()
+        }
     }
 }

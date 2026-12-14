@@ -3,8 +3,10 @@ package com.jetsetslow.omniterm
 import com.jetsetslow.omniterm.data.HostMetrics
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.WolTargetEntity
+import com.jetsetslow.omniterm.ui.BulkHostEdit
 import com.jetsetslow.omniterm.ui.DEVICE_LOCAL_SETTINGS
 import com.jetsetslow.omniterm.ui.HostSort
+import com.jetsetslow.omniterm.ui.filterHosts
 import com.jetsetslow.omniterm.ui.SortDirection
 import com.jetsetslow.omniterm.ui.sortHosts
 import com.jetsetslow.omniterm.ui.sshCommandFor
@@ -29,8 +31,13 @@ class HostListTest {
     )
     private val health = mapOf(1 to -1, 2 to 80, 3 to 30, 4 to 95)
 
-    private fun order(sort: HostSort, live: Map<Int, HostMetrics> = emptyMap(), direction: SortDirection = SortDirection.Natural) =
-        sortHosts(hosts, sort, health = { health.getValue(it.id) }, live = { live[it.id] }, direction = direction).map { it.name }
+    private fun order(
+        sort: HostSort,
+        live: Map<Int, HostMetrics> = emptyMap(),
+        direction: SortDirection = SortDirection.Natural,
+        from: List<ServerEntity> = hosts,
+    ) =
+        sortHosts(from, sort, health = { health.getValue(it.id) }, live = { live[it.id] }, direction = direction).map { it.name }
 
     private fun reading(cpu: Float, memUsed: Long, memTotal: Long = 100) =
         HostMetrics(cpu, memUsed, memTotal, 0, 0, 0f, 0f, 0f, 0, 0)
@@ -38,6 +45,114 @@ class HostListTest {
     @Test
     fun `name keeps the loaded order`() {
         assertEquals(listOf("alpha", "bravo", "charlie", "delta"), order(HostSort.Name))
+    }
+
+    @Test
+    fun `name sorts by name itself, case-insensitively, whatever order the list arrived in`() {
+        // Owner, 2026-12-12: "in servers tab sorting by name didn't actually sort by name".
+        // The list arrives in the database's ORDER BY name, whose collation is
+        // case-sensitive ("NAS" before "alpha"); the sort must not just trust it.
+        val shuffled = listOf(
+            host(3, "charlie", status = "connecting"),
+            host(1, "Alpha", status = "offline"),
+            host(4, "delta", latency = 5),
+            host(2, "BRAVO", latency = 40),
+        )
+        assertEquals(
+            listOf("Alpha", "BRAVO", "charlie", "delta"),
+            order(HostSort.Name, from = shuffled),
+        )
+        assertEquals(
+            listOf("delta", "charlie", "BRAVO", "Alpha"),
+            order(HostSort.Name, direction = SortDirection.Reversed, from = shuffled),
+        )
+        // Ties in the other orders keep this same name order, not the arrival order.
+        val live = shuffled.associate { it.id to reading(cpu = 40f, memUsed = 50) }
+        assertEquals(
+            listOf("Alpha", "BRAVO", "charlie", "delta"),
+            order(HostSort.Cpu, live, from = shuffled),
+        )
+    }
+
+    // The Servers tab's visible list is one definition (filterHosts) shared by the list and
+    // by Select All — owner, 2026-12-12: Select All ignored the group filter and selected
+    // hosts it hid. These pin the filter itself; the ViewModel wiring is pinned in
+    // SavedSessionRemovalRobolectricTest.
+    @Test
+    fun `the group chip shows only that group, and All shows every group`() {
+        val grouped = listOf(
+            host(1, "alpha").copy(groupName = "Lab"),
+            host(2, "bravo").copy(groupName = "Work"),
+            host(3, "charlie").copy(groupName = "Lab"),
+        )
+        fun shown(groups: Set<String>) = filterHosts(grouped, "", groups, "All", emptySet()).map { it.name }
+        assertEquals(listOf("alpha", "charlie"), shown(setOf("Lab")))
+        assertEquals(listOf("alpha", "bravo", "charlie"), shown(emptySet()))
+        assertEquals(emptyList<String>(), shown(setOf("Missing")))
+    }
+
+    @Test
+    fun `the status chip splits online, probed-offline and the rest`() {
+        val mixed = listOf(
+            host(1, "alpha", status = "online"),
+            host(2, "bravo", status = "offline").copy(autoRefresh = true),
+            host(3, "charlie", status = "offline").copy(autoRefresh = false),
+            host(4, "delta", status = "offline"),
+            host(5, "echo", status = "connecting"),
+        )
+        fun shown(status: String) = filterHosts(mixed, "", emptySet(), status, probedIds = setOf(4)).map { it.name }
+        assertEquals(listOf("alpha"), shown("Online"))
+        // Offline means probed-offline: auto-refresh on, or probed (charlie is neither).
+        assertEquals(listOf("bravo", "delta"), shown("Offline"))
+        assertEquals(listOf("charlie", "echo"), shown("Other"))
+        assertEquals(listOf("alpha", "bravo", "charlie", "delta", "echo"), shown("All"))
+    }
+
+    @Test
+    fun `search still finds by name through the shared filter`() {
+        assertEquals(
+            listOf("bravo"),
+            filterHosts(hosts, "BRAV", emptySet(), "All", emptySet()).map { it.name },
+        )
+        assertEquals(
+            emptyList<String>(),
+            filterHosts(hosts, "bravo", setOf("Lab"), "All", emptySet()).map { it.name },
+        )
+    }
+
+    @Test
+    fun `search finds by group and by tag, not only by name and address`() {
+        // Owner, 2026-12-12: the Servers search should filter by tags and groups too.
+        val grouped = listOf(
+            host(1, "alpha").copy(groupName = "Lab", tags = "db, prod"),
+            host(2, "bravo").copy(groupName = "Work", tags = "web"),
+            host(3, "charlie").copy(groupName = "Lab", tags = "cache"),
+        )
+        fun shown(query: String) = filterHosts(grouped, query, emptySet(), "All", emptySet()).map { it.name }
+        assertEquals(listOf("alpha", "charlie"), shown("lab"))
+        assertEquals(listOf("alpha"), shown("prod"))
+        assertEquals(listOf("alpha"), shown("#db"))
+        // A group or tag word only counts on its own host: bravo is neither Lab nor db.
+        assertEquals(listOf("bravo"), shown("work"))
+        assertEquals(emptyList<String>(), shown("missing"))
+    }
+
+    @Test
+    fun `several groups and tags can narrow together`() {
+        // Owner, 2026-12-12: hundreds of hosts need multi-pick groups and tags, not one at a time.
+        val fleet = listOf(
+            host(1, "alpha").copy(groupName = "Lab", tags = "db, prod"),
+            host(2, "bravo").copy(groupName = "Work", tags = "db"),
+            host(3, "charlie").copy(groupName = "Lab", tags = "web"),
+            host(4, "delta").copy(groupName = "Play", tags = "db, prod"),
+        )
+        fun names(groups: Set<String>, tags: Set<String> = emptySet(), tagsAll: Boolean = false) =
+            filterHosts(fleet, "", groups, "All", emptySet(), tags = tags, tagsAll = tagsAll).map { it.name }
+        assertEquals(listOf("alpha", "bravo", "charlie"), names(setOf("Lab", "Work")))
+        assertEquals(listOf("alpha", "bravo", "charlie", "delta"), names(emptySet(), tags = setOf("db", "web")))
+        assertEquals(listOf("alpha", "delta"), names(emptySet(), tags = setOf("db", "prod"), tagsAll = true))
+        assertEquals(listOf("alpha"), names(setOf("Lab"), tags = setOf("prod")))
+        assertEquals(emptyList<String>(), names(setOf("Lab"), tags = setOf("db", "web"), tagsAll = true))
     }
 
     @Test
@@ -132,6 +247,82 @@ class HostListTest {
         assertEquals(HostSort.Cpu, HostSort.fromSetting("cpu"))
         assertEquals(HostSort.Memory, HostSort.fromSetting("memory"))
         assertFalse("a settings backup carries the sort", "host_sort" in DEVICE_LOCAL_SETTINGS)
+    }
+
+    // Bulk edit (owner, 2026-12-12): the selection gets the editor's settings except the
+    // per-host identity; unset fields change nothing.
+    @Test
+    fun `bulk edit with nothing set changes nothing, identity included`() {
+        val srv = host(1, "alpha").copy(groupName = "Lab", tags = "db", tunnelId = 5, tunnelHost = "10.0.0.5")
+        assertEquals(srv, BulkHostEdit().applyTo(srv))
+    }
+
+    @Test
+    fun `bulk edit applies the settings it sets and adds tags without removing any`() {
+        val srv = host(1, "alpha").copy(groupName = "Lab", tags = "db", notes = "old", keepAlive = 30)
+        val edited = BulkHostEdit(
+            groupName = " Work ",
+            serverColor = "Ocean",
+            addTags = "prod, DB",
+            keepAlive = 60,
+            notes = "new note",
+            inFleet = false,
+            compression = true,
+            persistentSession = true,
+            agentForwarding = true,
+        ).applyTo(srv)
+        assertEquals("Work", edited.groupName)
+        assertEquals("Ocean", edited.serverColor)
+        assertEquals("db, prod", edited.tags)
+        assertEquals(60, edited.keepAlive)
+        assertEquals("new note", edited.notes)
+        assertFalse(edited.inFleet)
+        assertEquals(true, edited.sshCompression)
+        assertEquals(true, edited.persistentSession)
+        assertEquals(true, edited.agentForwarding)
+        // The per-host identity is never part of a bulk edit.
+        assertEquals(srv.name, edited.name)
+        assertEquals(srv.host, edited.host)
+        assertEquals(srv.port, edited.port)
+        assertEquals(srv.username, edited.username)
+        assertEquals(srv.autoRefresh, edited.autoRefresh)
+    }
+
+    @Test
+    fun `bulk edit switches credentials like the editor and retargets tunnels whole`() {
+        val srv = host(1, "alpha").copy(
+            authType = "password", authKeyAlias = "old-key", authProfileId = null,
+            tunnelId = 5, tunnelHost = "10.0.0.5",
+        )
+        val profiled = BulkHostEdit(credentialProfileId = 7).applyTo(srv)
+        assertEquals("profile", profiled.authType)
+        assertEquals(7, profiled.authProfileId)
+        assertNull(profiled.authKeyAlias)
+        assertEquals(5, profiled.tunnelId)
+        assertEquals("10.0.0.5", profiled.tunnelHost)
+
+        val keyed = BulkHostEdit(credentialKeyAlias = "main-key").applyTo(profiled)
+        assertEquals("key", keyed.authType)
+        assertEquals("main-key", keyed.authKeyAlias)
+        assertNull(keyed.authProfileId)
+
+        val direct = BulkHostEdit(tunnelTouched = true, tunnelId = null).applyTo(keyed)
+        assertNull(direct.tunnelId)
+        assertEquals("", direct.tunnelHost)
+    }
+
+    @Test
+    fun `bulk credential switch clears the host password, leaving credentials alone keeps it`() {
+        val srv = host(1, "alpha").copy(authType = "password", authPassword = "fixturepass123")
+
+        // Switching to a profile: the profile supplies its own credential, so the host's
+        // stored password must not survive to be offered beside it.
+        assertNull(BulkHostEdit(credentialProfileId = 7).applyTo(srv).authPassword)
+        // Switching to a key: no password is offered beside the key either.
+        assertNull(BulkHostEdit(credentialKeyAlias = "main-key").applyTo(srv).authPassword)
+        // No credential switch (the host stays on password sign-in): its password is kept.
+        assertEquals("fixturepass123", BulkHostEdit().applyTo(srv).authPassword)
+        assertEquals("fixturepass123", BulkHostEdit(groupName = "Lab").applyTo(srv).authPassword)
     }
 
     @Test

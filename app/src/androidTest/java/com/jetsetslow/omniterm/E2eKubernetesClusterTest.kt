@@ -11,7 +11,8 @@ import androidx.lifecycle.ViewModelProvider
 import com.jetsetslow.omniterm.data.KubeConfigFile
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.ui.AppViewModel
-import com.jetsetslow.omniterm.ui.INFRA_TAB_KUBERNETES
+import com.jetsetslow.omniterm.ui.INFRA_SECTION_CONTAINERS
+import com.jetsetslow.omniterm.ui.INFRA_SECTION_KUBERNETES
 import com.jetsetslow.omniterm.ui.Screen
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -25,7 +26,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * The Kubernetes tab on a saved cluster, opened on the device: the real screen and the app's own
+ * The Kubernetes section on a saved cluster, opened on the device: the real screen and the app's own
  * API client (`KubeApi`, reading JSON through `JsonTree`), against [E2eKubeApiServer], a small HTTPS
  * server inside this test that answers as a Kubernetes API server does. Its objects are samples in
  * the shapes the Kubernetes API documents, not recorded from a cluster; no cluster is involved. The
@@ -53,7 +54,7 @@ class E2eKubernetesClusterTest {
         try {
             composeRule.runOnUiThread {
                 vm.selectedServerId = host.id
-                vm.activeInfraTab = INFRA_TAB_KUBERNETES
+                vm.infraSection = INFRA_SECTION_KUBERNETES
                 vm.navigateTo(Screen.Infra)
             }
             vm.saveKubeClusters(host.id, KubeConfigFile.parse(api.kubeconfig(CONTEXT)))
@@ -88,7 +89,10 @@ class E2eKubernetesClusterTest {
             assertTrue("only reads: ${api.requests}", api.requests.none { it.contains("/exec") || it.contains("/log") })
         } finally {
             api.close()
-            composeRule.runOnUiThread { vm.activeInfraTab = 0 }
+            composeRule.runOnUiThread {
+                vm.activeInfraTab = 0
+                vm.infraSection = INFRA_SECTION_CONTAINERS
+            }
             vm.kubeClusters.value.filter { it.name == CONTEXT }.forEach { vm.deleteKubeCluster(it.id) }
             E2eLabHosts.remove(vm, HOST)
         }

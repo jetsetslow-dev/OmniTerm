@@ -141,7 +141,8 @@ class E2eComposeDeployStressTest {
             composeRule.onNodeWithText("Raw YAML").performScrollTo().performClick()
         }
 
-        composeRule.onNodeWithText("Validate & Deploy").performScrollTo().performClick()
+        // Deploy is pinned in the footer above the form, so it needs no scrolling to reach.
+        composeRule.onNodeWithText("Validate & Deploy").performClick()
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodes(hasText("Deploy changes?", substring = false))
                 .fetchSemanticsNodes().isNotEmpty()

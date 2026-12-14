@@ -1,7 +1,9 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.ui.SSH_AUTH_FAILURE_NEEDLES
 import com.jetsetslow.omniterm.ui.SshConnectionFailure
 import com.jetsetslow.omniterm.ui.classifySshConnectionFailure
+import com.jetsetslow.omniterm.ui.isTerminalAuthFailure
 import com.jetsetslow.omniterm.ui.sshFailureProvesEndpointUnreachable
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,5 +41,25 @@ class TunnelDownClassificationTest {
         assertEquals(SshConnectionFailure.Authentication, classifySshConnectionFailure("SSH Error: Auth fail"))
         assertEquals(SshConnectionFailure.Refused, classifySshConnectionFailure("SSH Error: Connection refused"))
         assertFalse(sshFailureProvesEndpointUnreachable(classifySshConnectionFailure("SSH Error: Tunnels are fun")))
+    }
+
+    /**
+     * OpenSSH's own refusal wordings ("Permission denied") classify as authentication, and the
+     * reconnect stop-rule agrees: one shared needle list, so the surfaces cannot drift apart.
+     */
+    @Test
+    fun permissionDeniedAndAuthenticationFailedAreAuthenticationEverywhere() {
+        for (raw in listOf("Permission denied (publickey,password).", "Authentication failed")) {
+            assertEquals(raw, SshConnectionFailure.Authentication, classifySshConnectionFailure("SSH Error: $raw"))
+            assertTrue(raw, isTerminalAuthFailure(raw))
+            assertFalse(
+                "an auth refusal proves the endpoint answered: $raw",
+                sshFailureProvesEndpointUnreachable(classifySshConnectionFailure(raw)),
+            )
+        }
+        for (needle in SSH_AUTH_FAILURE_NEEDLES) {
+            assertTrue(needle, isTerminalAuthFailure("prefix $needle suffix"))
+            assertEquals(needle, SshConnectionFailure.Authentication, classifySshConnectionFailure(needle))
+        }
     }
 }

@@ -6,7 +6,6 @@ import com.jetsetslow.omniterm.data.serverIdentity
 import com.jetsetslow.omniterm.data.profileServerConflicts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ServerIdentityTest {
@@ -37,12 +36,19 @@ class ServerIdentityTest {
             serverIdentity(host.copy(tunnelId = 1, authPassword = "rotated fixture secret"), emptyList()))
     }
 
-    @Test fun profilesUseTheirEffectiveLoginAndMissingProfilesNeverMatch() {
+    @Test fun profilesUseTheirEffectiveLoginAndMissingProfilesStayMatchableButDistinct() {
         val profile = CredentialProfileEntity(id = 9, profileName = "Renamed profile",
             username = "deploy", authType = "password")
         val indirect = host.copy(username = "", authType = "profile", authProfileId = 9)
         assertEquals(serverIdentity(host, emptyList()), serverIdentity(indirect, listOf(profile)))
-        assertNull(serverIdentity(indirect, emptyList()))
+        // Deleted profile: no longer null (that blinded duplicate detection), and never equal to
+        // the direct login it would have resolved to.
+        val unresolved = serverIdentity(indirect, emptyList())
+        assertNotEquals(null, unresolved)
+        assertNotEquals(serverIdentity(host, emptyList()), unresolved)
+        // Two hosts on the same deleted profile still collide; a different deleted profile does not.
+        assertEquals(unresolved, serverIdentity(indirect.copy(id = 2, name = "Twin"), emptyList()))
+        assertNotEquals(unresolved, serverIdentity(indirect.copy(authProfileId = 10), emptyList()))
     }
 
     @Test fun profileEditsReportAllNewDirectAndIndirectCollisions() {

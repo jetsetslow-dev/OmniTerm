@@ -5,6 +5,7 @@ import com.jetsetslow.omniterm.ui.MeasurementSystem
 import com.jetsetslow.omniterm.ui.alertPingCountError
 import com.jetsetslow.omniterm.ui.alertTargetError
 import com.jetsetslow.omniterm.ui.alertThresholdError
+import com.jetsetslow.omniterm.ui.broadcastIpError
 import com.jetsetslow.omniterm.ui.countError
 import com.jetsetslow.omniterm.ui.macAddressError
 import com.jetsetslow.omniterm.ui.percentError
@@ -65,11 +66,39 @@ class InputValidationTest {
     fun `mac address accepts colon and hyphen forms`() {
         assertNull(macAddressError("AA:BB:CC:DD:EE:FF"))
         assertNull(macAddressError("aa-bb-cc-dd-ee-ff"))
+        // Mixed separators normalize to one form, so the editor and the view model agree.
+        assertNull(macAddressError("AA:BB-CC:DD-EE:FF"))
         assertNull(macAddressError(" 00:11:22:33:44:55 "))
         assertNotNull(macAddressError("AA:BB:CC:DD:EE"))
         assertNotNull(macAddressError("AA:BB:CC:DD:EE:GG"))
         assertNotNull(macAddressError("AABBCCDDEEFF"))
         assertNotNull(macAddressError("zz"))
+    }
+
+    @Test
+    fun `a wol target is a plausible broadcast ipv4 or an ipv6 unicast`() {
+        assertNull(broadcastIpError("192.168.1.255"))
+        assertNull(broadcastIpError(" 10.0.0.255 "))
+        // A unicast quad wakes its host too (sent with SO_BROADCAST); the subnet is not
+        // known here, so no true-broadcast shape is demanded.
+        assertNull(broadcastIpError("192.168.1.50"))
+        assertNull(broadcastIpError("255.255.255.255"))
+        // IPv6 has no broadcast: the host's own unicast address is the target.
+        assertNull(broadcastIpError("2001:db8::1"))
+        assertNull(broadcastIpError("fe80::1"))
+        assertNull(broadcastIpError("[fd00::42]"))
+        assertNotNull(broadcastIpError(""))
+        assertNotNull(broadcastIpError("nas.lan"))
+        assertNotNull(broadcastIpError("192.168.1.300"))
+        assertNotNull(broadcastIpError("192.168.1"))
+        // Loopback and unspecified can never be woken from another machine.
+        assertNotNull(broadcastIpError("127.0.0.1"))
+        assertNotNull(broadcastIpError("127.5.0.9"))
+        assertNotNull(broadcastIpError("0.0.0.0"))
+        assertNotNull(broadcastIpError("::1"))
+        assertNotNull(broadcastIpError("::"))
+        assertNotNull(broadcastIpError("2001:db8::1::2"))
+        assertNotNull(broadcastIpError("12345::1"))
     }
 
     @Test

@@ -5,3 +5,7 @@
 *.kts text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+# The CRLF corpus fixture must keep its CRLF endings in the blob, or it stops testing CRLF.
+# whitespace=cr-at-eol treats that CR as the line terminator for `git diff --check`, so the
+# intentional CRLF is not flagged as trailing whitespace; a real space before the CR still is.
+app/src/test/resources/compose-corpus/crlf-and-flow.yml -text whitespace=cr-at-eol
