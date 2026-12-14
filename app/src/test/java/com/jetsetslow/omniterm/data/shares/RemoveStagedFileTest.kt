@@ -255,15 +255,23 @@ class RemoveStagedFileTest {
      */
     @Test
     fun `a segment matches a webdav entry compared decoded with decoded`() {
-        fun entry(name: String, encodedName: String?) = SftpFile(name, false, 1, "", encodedName = encodedName)
-        // SFTP->WebDAV: the dest segment escapes the plain % as %25, the listing spells %25%20.
-        assertEquals(true, entry("50% off.txt", "50%25%20off.txt").matchesSegment("50%25 off.txt"))
-        // The same name hex-escaped in different case by the other server.
-        assertEquals(true, entry("Ü.md", "%c3%9c.md").matchesSegment("%C3%9C.md"))
-        // The literal file a%20b (encoded a%2520b) is not the segment a%20b, which means "a b".
-        assertEquals(false, entry("a%20b", "a%2520b").matchesSegment("a%20b"))
-        // No encoded form recorded: the plain name is compared as before.
-        assertEquals(true, entry("a%20b", null).matchesSegment("a%20b"))
+        // (name, encodedName, operation segment, expected). Every case is checked, so a failure
+        // lists each mismatch rather than stopping at the first.
+        val cases = listOf(
+            // SFTP->WebDAV: the dest segment escapes the plain % as %25, the listing spells %25%20.
+            listOf("50% off.txt", "50%25%20off.txt", "50%25 off.txt", true),
+            // The same name hex-escaped in different case by the other server.
+            listOf("Ü.md", "%c3%9c.md", "%C3%9C.md", true),
+            // The literal file a%20b (encoded a%2520b) is not the segment a%20b, which means "a b".
+            listOf("a%20b", "a%2520b", "a%20b", false),
+            // No encoded form recorded: the plain name is compared as before.
+            listOf("a%20b", null, "a%20b", true),
+        )
+        val mismatches = cases.filter { (name, encodedName, segment, expected) ->
+            SftpFile(name as String, false, 1, "", encodedName = encodedName as String?)
+                .matchesSegment(segment as String) != expected
+        }
+        assertEquals("cases that disagree: $mismatches", emptyList<List<Any?>>(), mismatches)
     }
 
     // ── Orphaned commit backups whose destination stands ──
