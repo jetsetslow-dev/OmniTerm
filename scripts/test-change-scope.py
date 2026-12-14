@@ -83,6 +83,10 @@ expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eShareTunnelT
 expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eCrashCaptureStressTest.kt"]),
        ["crash-capture"], "a changed crash-capture class")
 expect("crash-capture" in suites([APP + "data/CrashLog.kt"]), True, "CrashLog selects crash-capture")
+# OC-U7-ci-tests-16: the fleet compose file's services route to the areas they serve.
+COMPOSE_SUITES = suites(["scripts/test-hosts/docker-compose.yml"])
+for expected_suite in ("vpn", "remote-files-stress", "snmp", "proxmox"):
+    expect(expected_suite in COMPOSE_SUITES, True, f"docker-compose.yml selects {expected_suite}")
 # Libraries from the version catalog: a runtime library runs its feature's suites, a tool none, and
 # anything unknown (the Android Gradle Plugin included) the smoke set.
 expect(suites([], ["com.hierynomus:smbj"]), SHARES + ["crash-smoke"], "SMB library")

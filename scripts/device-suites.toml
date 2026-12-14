@@ -928,6 +928,10 @@ paths = ["shared/**"]
 areas = ["monitor", "terminal", "containers", "shares"]
 
 [[rule]]
+paths = ["scripts/test-hosts/docker-compose.yml"]
+areas = ["tunnels", "shares", "snmp", "proxmox"]
+
+[[rule]]
 # Nothing a device suite covers: documentation, the site, CI and repository tooling, JVM-only tests,
 # the benchmark module and Gradle's checksums. The version catalog is read library by library below.
 paths = [
