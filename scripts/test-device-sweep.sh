@@ -444,6 +444,52 @@ rc=0; out="$(OMNITERM_OS_LAB="$OSLAB/proper" HOME="$OSLAB/home" bash "$OSLAB/os-
 [[ $rc -eq 0 && ! -e "$OSLAB/proper" ]] || fail "destroy refused a lab this script built (exit $rc): $out"
 trap 'rm -rf "$WORK"' EXIT
 
+# OC-U7-ci-tests-22: fixture secrets never ride in argv (visible in ps). Statically: no
+# sshpass -p, no curl --user with the real password, no smbclient -U with it interpolated,
+# no ssh-keygen -P/-N with the passphrase. Behaviourally: a stubbed verify run logs every
+# stub invocation's argv, and the password (test-value in this tree's .env) appears in none.
+grep -q 'sshpass -p' "$ROOT/scripts/test-hosts.sh" && fail "test-hosts.sh still passes a password with sshpass -p (argv)"
+grep -qF -- '--user "$USER_NAME:$PASSWORD"' "$ROOT/scripts/test-hosts.sh" && fail "test-hosts.sh still passes a password with curl --user (argv)"
+grep -qF -- '-U "$USER_NAME%$PASSWORD"' "$ROOT/scripts/test-hosts.sh" && fail "test-hosts.sh still interpolates the SMB password into argv"
+grep -qF -- "'\$USER_NAME%\$PASSWORD'" "$ROOT/scripts/test-hosts.sh" && fail "test-hosts.sh still interpolates the SMB password into a remote string"
+grep -qE 'ssh-keygen .* -(P|N) "\$KEY_PASSPHRASE"' "$ROOT/scripts/test-hosts.sh" && fail "test-hosts.sh still passes the key passphrase in ssh-keygen argv"
+mkdir -p "$WORK/stubbin3"
+cat >"$WORK/stubbin3/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "docker $*" >>"$CALLS"
+case "${1:-}" in
+  info) exit 0 ;;
+  ps) echo "omniterm-test-shares 127.0.0.1:445->445/tcp" ;;
+  exec) cat >/dev/null 2>&1 || true; echo probe-content ;;
+  run) echo probe-content ;;
+  compose) exit 0 ;;
+esac
+exit 0
+EOF
+cat >"$WORK/stubbin3/ssh" <<'EOF'
+#!/usr/bin/env bash
+echo "ssh $*" >>"$CALLS"
+echo Linux
+exit 0
+EOF
+cat >"$WORK/stubbin3/sshpass" <<'EOF'
+#!/usr/bin/env bash
+echo "sshpass ssHPASS=${SSHPASS:+set} $*" >>"$CALLS"
+while case "${1:-}" in -e) shift ;; -P) shift 2 ;; *) break ;; esac; do :; done
+exec "$@"
+EOF
+cat >"$WORK/stubbin3/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "curl $*" >>"$CALLS"
+case "$*" in *"%{http_code}"*) echo 200 ;; *) echo probe-content ;; esac
+exit 0
+EOF
+chmod +x "$WORK/stubbin3/"*
+: >"$LOG"
+(cd "$TH" && PATH="$WORK/stubbin3:$PATH" CALLS="$LOG" ./scripts/test-hosts.sh verify >/dev/null 2>&1) || true
+grep -q '^sshpass' "$LOG" || fail "the stubbed verify run never reached sshpass; the argv check proves nothing"
+grep -q 'test-value' "$LOG" && fail "the fixture password reached a stubbed command's argv: $(grep 'test-value' "$LOG" | head -n 3)"
+
 # --list and --prepare need no table; --prepare still refuses an unpinned run.
 ANDROID_SERIAL=emulator-5582 sweep --area tunnels --list | grep -q '^access' || fail "--list"
 rc=0; (unset ANDROID_SERIAL; sweep --prepare >/dev/null 2>&1) || rc=$?
