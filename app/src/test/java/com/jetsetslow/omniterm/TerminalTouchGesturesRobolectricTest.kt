@@ -1,0 +1,218 @@
+package com.jetsetslow.omniterm
+
+import android.app.Application
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.ShellScreen
+import com.jetsetslow.omniterm.ui.ShellSession
+import com.jetsetslow.omniterm.ui.TerminalSessionManager
+import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.Executors
+
+/**
+ * The terminal's touch gestures under an app that tracks the mouse (tmux with mouse on, vim, most
+ * TUIs), as the owner reported them on v0.9.320 (2026-12-14): a tap moved the cursor and never
+ * brought the keyboard back, and a drag selected text.
+ * A finger keeps the terminal's own gestures: a tap shows the keyboard (and never hides it), a
+ * drag scrolls, a long press copies. A real mouse still clicks and drags in the app, and a tap
+ * reaches it as one click only when the user opts in.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35])
+@OptIn(ExperimentalCoroutinesApi::class)
+class TerminalTouchGesturesRobolectricTest {
+
+    @get:Rule val compose = createComposeRule()
+
+    @Before
+    fun skipOnAarch64() {
+        assumeFalse(
+            "Robolectric native runtime is not available on Linux aarch64 hosts.",
+            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
+                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
+        )
+    }
+
+    @Test
+    fun aTapShowsTheKeyboardAndSendsNothingToAMouseApp() = withTerminal(mouseApp = true) { _, shell, session, keyboard ->
+        keyboard.reset()
+        compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { click(center) }
+        compose.waitForIdle()
+        assertEquals("a tap sends nothing: no click, no arrow keys", "", shell.writtenText())
+        assertTrue("a tap brings the keyboard up", keyboard.shows > 0)
+        assertEquals("a tap never takes the keyboard away", 0, keyboard.hides)
+    }
+
+    @Test
+    fun aDragScrollsAndNeverPressesAMouseButton() = withTerminal(mouseApp = true) { _, shell, session, keyboard ->
+        keyboard.reset()
+        compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        val sent = shell.writtenText()
+        assertFalse("no button press or button drag, which tmux takes as a selection: ${visible(sent)}", BUTTON_OR_DRAG.containsMatchIn(sent))
+        assertTrue("the drag scrolls the app's history as wheel ticks: ${visible(sent)}", WHEEL.containsMatchIn(sent))
+        assertEquals(0, keyboard.hides)
+    }
+
+    @Test
+    fun aLongPressCopiesInsteadOfPressingAMouseButton() = withTerminal(mouseApp = true) { main, shell, session, _ ->
+        compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { longClick(center) }
+        compose.waitForIdle()
+        assertEquals("", shell.writtenText())
+        assertNotNull("the long press opens the copy sheet", withContext(main) { session.copyDialogKind })
+    }
+
+    @Test
+    fun withTheOptInATapIsOneClickAndStillShowsTheKeyboard() = withTerminal(mouseApp = true, tapClicks = true) { _, shell, session, keyboard ->
+        keyboard.reset()
+        compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { click(center) }
+        compose.waitForIdle()
+        val sent = shell.writtenText()
+        assertEquals("one press and one release: ${visible(sent)}", 1, PRESS.findAll(sent).count())
+        assertEquals("one press and one release: ${visible(sent)}", 1, RELEASE.findAll(sent).count())
+        assertTrue("the keyboard still comes up", keyboard.shows > 0)
+        assertEquals(0, keyboard.hides)
+    }
+
+    @Test
+    fun aRealMouseStillClicksInAMouseApp() = withTerminal(mouseApp = true) { _, shell, session, _ ->
+        compose.onNodeWithTag("terminal.canvas.${session.id}").performMouseInput { click(center) }
+        compose.waitForIdle()
+        val sent = shell.writtenText()
+        assertEquals("a mouse click is forwarded: ${visible(sent)}", 1, PRESS.findAll(sent).count())
+        assertEquals(1, RELEASE.findAll(sent).count())
+    }
+
+    @Test
+    fun aPlainShellTapAlsoShowsTheKeyboardAndSendsNothing() = withTerminal(mouseApp = false) { _, shell, session, keyboard ->
+        keyboard.reset()
+        compose.onNodeWithTag("terminal.canvas.${session.id}").performTouchInput { click(center) }
+        compose.waitForIdle()
+        assertEquals("", shell.writtenText())
+        assertTrue(keyboard.shows > 0)
+        assertEquals(0, keyboard.hides)
+    }
+
+    private class CountingKeyboard : SoftwareKeyboardController {
+        @Volatile var shows = 0
+        @Volatile var hides = 0
+        override fun show() { shows++ }
+        override fun hide() { hides++ }
+        fun reset() { shows = 0; hides = 0 }
+    }
+
+    private fun withTerminal(
+        mouseApp: Boolean,
+        tapClicks: Boolean = false,
+        body: suspend (CoroutineDispatcher, RecordedShell, ShellSession, CountingKeyboard) -> Unit,
+    ) = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val transport = RecordingShellTransport()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        try {
+            TerminalSessionManager.clearAll()
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repo = AppRepository(db)
+            val id = repo.insertServer(ServerEntity(name = "gestures", host = "gestures.invalid", username = "fixture")).toInt()
+            val model = withContext(main) { AppViewModel(application, transport) }
+            store.put("gestures", model)
+            waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id } }
+            withContext(main) {
+                if (tapClicks) model.saveTerminalTouchSendsMouseClicks(true)
+                model.selectedServerId = id
+                model.connectTerminal()
+            }
+            val (_, shell) = withTimeout(10_000) { transport.shells.receive() }
+            withTimeout(10_000) { shell.reading.await() }
+            val session = withTimeout(10_000) {
+                var found: ShellSession? = null
+                while (found == null) {
+                    found = withContext(main) { model.currentSession?.takeIf { it.isConnected } }
+                    if (found == null) kotlinx.coroutines.delay(10)
+                }
+                found
+            }
+            // A prompt, then (for a mouse app) what tmux with mouse on asks of its terminal:
+            // button-event tracking with SGR reports.
+            shell.print("fixture$ ")
+            if (mouseApp) {
+                shell.print("\u001B[?1000h\u001B[?1002h\u001B[?1006h")
+                waitWhileOnMain(main, 10_000) { !model.terminalMouseReportsFor(session) }
+            }
+            val keyboard = CountingKeyboard()
+            compose.setContent {
+                MyApplicationTheme {
+                    CompositionLocalProvider(
+                        LocalLifecycleOwner provides AnyThreadLifecycle,
+                        LocalSoftwareKeyboardController provides keyboard,
+                    ) { ShellScreen(model) }
+                }
+            }
+            compose.waitUntil(10_000) {
+                runCatching { compose.onNodeWithTag("terminal.canvas.${session.id}").fetchSemanticsNode() }.isSuccess
+            }
+            compose.waitForIdle()
+            shell.writes.clear()
+            body(main, shell, session, keyboard)
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    private fun visible(text: String) = text.replace("\u001B", "ESC")
+
+    private companion object {
+        /** An SGR left-button press or release (0), or a button drag (32). */
+        val BUTTON_OR_DRAG = Regex("\u001B\\[<(0|32);\\d+;\\d+[Mm]")
+        val PRESS = Regex("\u001B\\[<0;\\d+;\\d+M")
+        val RELEASE = Regex("\u001B\\[<0;\\d+;\\d+m")
+        val WHEEL = Regex("\u001B\\[<6[45];\\d+;\\d+M")
+    }
+}

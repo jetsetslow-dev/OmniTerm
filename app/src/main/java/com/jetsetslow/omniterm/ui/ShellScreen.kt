@@ -2626,6 +2626,9 @@ private fun PaneTerminalContent(
             // mouse-reporting gestures their real cell coordinates — the scrollable callback
             // itself only receives a pixel delta.
             var lastPointerPosition by remember(currentSession.id) { mutableStateOf(Offset.Zero) }
+            // What made that last pointer event: only a real mouse's buttons and motion go to an
+            // app that tracks the mouse (see [forwardsPointerToMouseApp]); a finger never does.
+            var lastPointerType by remember(currentSession.id) { mutableStateOf(PointerType.Touch) }
             // Drag state (button held, its identity, dedup) lives on the session, owned by the
             // ViewModel's mouse dispatch (round-2 N6–N8) — not here — so lock/reconnect/cleanup
             // can release and reset it even with no gesture in flight.
@@ -2689,9 +2692,13 @@ private fun PaneTerminalContent(
                 // whichever pane happens to hold keyboard focus.
                 val remoteOwnsGesture = !currentSession.inputLocked &&
                     viewModel.terminalScrollForwardsToRemoteFor(currentSession)
-                if (remoteOwnsGesture && viewModel.terminalMouseButtonTrackingFor(currentSession)) {
-                    // ?1002/?1003: drags are button-motion events, sent by the Initial-pass
-                    // tracker — converting them to wheel ticks here would double-report.
+                if (remoteOwnsGesture && viewModel.terminalMouseButtonTrackingFor(currentSession) &&
+                    currentSession.mouseButtonDown
+                ) {
+                    // ?1002/?1003 with a mouse button held: the drag is button-motion events,
+                    // sent by the Initial-pass tracker — converting them to wheel ticks here
+                    // would double-report. A finger never holds a button there (touch is not
+                    // forwarded), so a touch drag scrolls as wheel ticks below, never selects.
                     deltaPx
                 } else if (remoteOwnsGesture) {
                     mouseWheelRemainderPx += deltaPx
@@ -2784,6 +2791,7 @@ private fun PaneTerminalContent(
                 scrollOffsetPx = viewport.scrollOffsetPx,
                 modifier = Modifier
                     .fillMaxSize()
+                    .testTag("terminal.canvas.${currentSession.id}")
                     .semantics {
                         contentDescription = terminalContentDescription
                         customActions = listOf(
@@ -2823,6 +2831,7 @@ private fun PaneTerminalContent(
                                     val event = awaitPointerEvent(PointerEventPass.Initial)
                                     val change = event.changes.firstOrNull() ?: continue
                                     lastPointerPosition = change.position
+                                    lastPointerType = change.type
                                     val col = ((change.position.x / cellWidth).toInt() + 1)
                                         .coerceIn(1, latestCols.coerceAtLeast(1))
                                     val row = (((change.position.y + viewport.scrollOffsetPx) / cellHeight).toInt() + 1)
@@ -2838,6 +2847,13 @@ private fun PaneTerminalContent(
                                         }
                                         continue
                                     }
+                                    // Touch keeps the phone's own gestures, whatever the app
+                                    // tracks: a tap shows the keyboard, a drag scrolls, a long
+                                    // press copies (owner, 2026-12-14: a tap that moved the cursor
+                                    // "defeats the purpose of a terminal", a drag selected text).
+                                    // Only a real mouse's press, drag and hover reach the app;
+                                    // a tap can opt in as a click (onTap below).
+                                    if (!forwardsPointerToMouseApp(change.type)) continue
                                     // Real button identity (N7): this Compose version carries
                                     // the held-button set on the event (no per-change button);
                                     // a press event's set already names its button (right =
@@ -2898,11 +2914,26 @@ private fun PaneTerminalContent(
                     .pointerInput(isFocused, cellWidth, cellHeight) {
                         detectTapGestures(
                             onTap = { offset ->
-                                // An app that tracks the mouse owns the tap: its press/release
-                                // already went out from the Initial-pass tracker, so it must not
-                                // also open a link or summon the keyboard here.
-                                if (viewModel.terminalMouseReportsFor(currentSession)) {
+                                val mouseApp = viewModel.terminalMouseReportsFor(currentSession)
+                                // A real mouse's click on an app that tracks the mouse already
+                                // went out from the Initial-pass tracker: it must not also open
+                                // a link or summon the keyboard here.
+                                if (mouseApp && forwardsPointerToMouseApp(lastPointerType)) {
                                     if (!isFocused) onRequestFocus()
+                                    return@detectTapGestures
+                                }
+                                // A finger's tap reaches such an app only when the user opted in
+                                // (Settings, off by default), as one click at the tapped cell —
+                                // and it still brings up the keyboard: a tap never takes it away.
+                                if (mouseApp && viewModel.terminalTouchSendsMouseClicks && isFocused && !currentSession.inputLocked) {
+                                    val clickCol = ((offset.x / cellWidth).toInt() + 1).coerceIn(1, latestCols.coerceAtLeast(1))
+                                    val clickRow = (((offset.y + viewport.scrollOffsetPx) / cellHeight).toInt() + 1)
+                                        .coerceIn(1, latestVisibleRows.coerceAtLeast(1))
+                                    if (viewModel.terminalMouseButtonFor(currentSession, pressed = true, clickCol, clickRow)) {
+                                        viewModel.terminalMouseButtonFor(currentSession, pressed = false, clickCol, clickRow)
+                                    }
+                                    focusRequester.requestFocus()
+                                    keyboard?.show()
                                     return@detectTapGestures
                                 }
                                 // A tap on a URL opens it; anywhere else keeps the old behavior
@@ -2941,9 +2972,11 @@ private fun PaneTerminalContent(
                             },
                             onLongPress = {
                                 if (!isFocused) onRequestFocus()
-                                // A mouse-tracking app owns the long press too (its press is
-                                // already down); the copy dialog is for local panes.
-                                if (viewModel.terminalMouseReportsFor(currentSession)) return@detectTapGestures
+                                // A mouse-tracking app owns a real mouse's long press (its
+                                // press is already down); a finger's long press always copies.
+                                if (forwardsPointerToMouseApp(lastPointerType) &&
+                                    viewModel.terminalMouseReportsFor(currentSession)
+                                ) return@detectTapGestures
                                 val liveSnapshot = currentSession.terminalScreen
                                 val start = viewport.firstVisibleRow.coerceIn(0, liveSnapshot.totalRows)
                                 currentSession.copyCaptureError = null
@@ -4771,6 +4804,13 @@ private fun KeyCap(
         }
     }
 }
+
+/**
+ * Whether a pointer of [type] goes to a terminal app that tracks the mouse as mouse buttons and
+ * motion. Only a real mouse (a touchpad reports as one): a finger, stylus or eraser keeps the
+ * terminal's own gestures (tap: keyboard, drag: scroll, long press: copy), as v0.9.319 did.
+ */
+internal fun forwardsPointerToMouseApp(type: PointerType): Boolean = type == PointerType.Mouse
 
 // ── Terminal hyperlink detection ──
 // Matched on tap only (never per draw frame): the tapped row's text is assembled from its spans

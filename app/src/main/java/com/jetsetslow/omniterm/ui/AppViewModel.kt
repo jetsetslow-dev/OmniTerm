@@ -4702,6 +4702,18 @@ class AppViewModel @JvmOverloads constructor(
         saveSetting("terminal_link_detection", enabled.toString())
     }
 
+    // A finger's tap on an app that tracks the mouse (tmux with mouse on, vim, many TUIs) goes to
+    // it as one mouse click only when the user turns this on. Off by default (owner, 2026-12-14:
+    // a tap that moves the cursor "defeats the purpose of a terminal"): a tap brings up the
+    // keyboard, a drag scrolls and a long press copies. On or off, a tap still shows the keyboard.
+    var terminalTouchSendsMouseClicks by mutableStateOf(false)
+        private set
+
+    fun saveTerminalTouchSendsMouseClicks(enabled: Boolean) {
+        terminalTouchSendsMouseClicks = enabled
+        saveSetting("terminal_touch_mouse_clicks", enabled.toString())
+    }
+
     // OSC 52 clipboard sync from the host: a remote program may copy text to this phone's
     // clipboard (the feature the owner asked for), so it is ON by default and this toggle
     // is the opt-out. When off, no session emulator carries a clipboard responder and
@@ -5378,6 +5390,9 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 list.find { it.key == "terminal_link_detection" }?.value?.let {
                     terminalLinkDetection = it == "true"
+                }
+                list.find { it.key == "terminal_touch_mouse_clicks" }?.value?.let {
+                    terminalTouchSendsMouseClicks = it == "true"
                 }
                 list.find { it.key == "clipboard_sync_from_host" }?.value?.let {
                     val enabled = it == "true"
