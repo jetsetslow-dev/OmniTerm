@@ -385,6 +385,53 @@ class ContainerHostScopeRobolectricTest {
     }
 
     /**
+     * U4-13: Apply applies the plan Plan saved, never a fresh re-plan. Plan writes its plan
+     * to a file in the state dir; Apply sends `terraform apply <that file>` (no
+     * `-auto-approve` re-plan) and refuses, sending no apply at all, when no saved plan
+     * for the current config is there.
+     */
+    @Test
+    fun applyAppliesTheSavedPlanAndRefusesWithoutOne() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val configId = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "t", controlHostId = a, mainTf = "terraform {}\n", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        transport.pwdHome = "/home/fixture"
+        transport.terraformInitGate = CompletableDeferred()
+
+        suspend fun runUntilDone(start: () -> Unit) {
+            val before = transport.streamed.size
+            withContext(main) { start() }
+            withTimeout(10_000) { while (transport.streamed.size <= before) delay(10) }
+            transport.terraformInitGate?.complete(Unit)
+            waitWhileOnMain(main, 10_000) { model.automationBusy }
+        }
+
+        runUntilDone { model.runTerraformPlanNow(configId) }
+        val planCmd = transport.streamed.map { it.second }.single { "terraform plan" in it }
+        assertTrue("plan saves its output to a plan file: $planCmd", "-out=" in planCmd && ".tfplan" in planCmd)
+
+        transport.planFilePresent = true
+        runUntilDone { model.applyTerraformNow(configId) }
+        val applyCmds = transport.streamed.map { it.second }.filter { "terraform apply" in it }
+        assertTrue(
+            "apply applies the saved plan file, not a re-plan: $applyCmds",
+            applyCmds.any { ".tfplan" in it && "-auto-approve" !in it },
+        )
+
+        transport.planFilePresent = false
+        val appliesBefore = transport.streamed.count { "terraform apply" in it.second }
+        runUntilDone { model.applyTerraformNow(configId) }
+        assertEquals(
+            "no apply is sent without a saved plan",
+            appliesBefore,
+            transport.streamed.count { "terraform apply" in it.second },
+        )
+        val output = withContext(main) { model.automationOutput }
+        assertTrue("the refusal is shown: $output", "No saved plan" in output)
+    }
+
+    /**
      * A deploy whose `OMNITERM_DEPLOY_OK` sentinel never arrives (lost with the connection)
      * is not a flat failure when the project is in fact running: the read-back finds it and
      * the outcome says so, unconfirmed. A real remote failure (non-zero exit) still reports
@@ -1180,6 +1227,8 @@ class ContainerHostScopeRobolectricTest {
         @Volatile var pwdHome = ""
         /** What a `terraform destroy` answers (the delete dialog's Destroy first). */
         @Volatile var destroyOutput = ""
+        /** Whether the saved-plan probe (`OMNITERM_PLAN_OK`) finds a plan file on the host. */
+        @Volatile var planFilePresent = false
         /** What `DOCKER_PS` answers, for the deploy read-back. */
         @Volatile var psOutput = ""
         /** What the deploy script answers (its command carries the success sentinel's name). */
@@ -1222,6 +1271,7 @@ class ContainerHostScopeRobolectricTest {
             }
             if (command == "pwd") return pwdHome
             if ("terraform destroy" in command) return destroyOutput
+            if ("OMNITERM_PLAN_OK" in command) return if (planFilePresent) "OMNITERM_PLAN_OK\n" else "OMNITERM_PLAN_MISSING\n"
             if ("config --profiles" in command) {
                 profileExecs.incrementAndGet()
                 profilesStarted.complete(Unit)

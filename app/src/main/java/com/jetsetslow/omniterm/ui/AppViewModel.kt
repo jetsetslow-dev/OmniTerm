@@ -16406,7 +16406,10 @@ class AppViewModel @JvmOverloads constructor(
     /** Plan [configId] on its control host (sync, init, plan); output streamed to [automationOutput]. */
     suspend fun runTerraformPlan(configId: Int): String = runTerraform(configId, apply = false)
 
-    /** Apply [configId] on its control host after re-syncing; the UI confirms before calling this. */
+    /**
+     * Apply the plan [runTerraformPlan] saved for [configId] on its control host; refuses
+     * when there is none for the current config. The UI confirms before calling this.
+     */
     suspend fun applyTerraform(configId: Int): String = runTerraform(configId, apply = true)
 
     /**
@@ -16429,6 +16432,15 @@ class AppViewModel @JvmOverloads constructor(
             automationRunTitle = "Terraform ${if (apply) "apply" else "plan"}: ${config.name}"
             val control = servers.value.find { it.id == config.controlHostId }
                 ?: error("Its control host no longer exists. Pick another in the editor.")
+            // The plan Plan saved, named by a hash of the synced files: Apply applies
+            // exactly that file, so what runs is what was reviewed (U4-13). A config edit
+            // changes the name, and Apply then finds no saved plan and refuses instead of
+            // applying a plan made from different files; Terraform itself likewise refuses
+            // a saved plan whose state has moved since it was made.
+            val planFile = "omniterm-" + MessageDigest.getInstance("SHA-256")
+                .digest((config.mainTf + "\u0000" + config.variablesTf).toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+                .take(16) + ".tfplan"
             // No sweep of other configs' dirs, ever (U4-2): Terraform state is never
             // auto-deleted, so a dir abandoned by a control-host move stays on its host
             // until the user destroys from there or cleans it up by hand.
@@ -16458,9 +16470,22 @@ class AppViewModel @JvmOverloads constructor(
                 check(servers.value.any { it.id == control.id }) {
                     "Its control host no longer exists. Pick another in the editor."
                 }
-                val verb = if (apply) "apply -auto-approve" else "plan"
+                if (apply) {
+                    val probe = executeSshCommand(
+                        control,
+                        "test -f ${RemoteCommands.shellQuote("$base/$planFile")} && echo OMNITERM_PLAN_OK || echo OMNITERM_PLAN_MISSING",
+                    )
+                    check("OMNITERM_PLAN_OK" in probe) {
+                        "No saved plan for the current config on ${control.name}. Run Plan first, then Apply."
+                    }
+                }
+                val verb = if (apply) {
+                    "apply -input=false -no-color ${RemoteCommands.shellQuote(planFile)}"
+                } else {
+                    "plan -input=false -no-color -out=${RemoteCommands.shellQuote(planFile)}"
+                }
                 val command = "cd ${RemoteCommands.shellQuote(base)} && " +
-                    "terraform $verb -input=false -no-color; echo OMNITERM_RC=\$?"
+                    "terraform $verb; echo OMNITERM_RC=\$?"
                 val (output, code) = automationExit(execStreamToAutomation(control, command))
                 replaceAutomationOutput(output)
                 if (code != null && code != 0) {
@@ -16474,7 +16499,8 @@ class AppViewModel @JvmOverloads constructor(
                         executeSshCommand(
                             control,
                             "chmod 600 ${RemoteCommands.shellQuote("$b/terraform.tfstate")} " +
-                                "${RemoteCommands.shellQuote("$b/terraform.tfstate.backup")} 2>/dev/null; true",
+                                "${RemoteCommands.shellQuote("$b/terraform.tfstate.backup")} " +
+                                "${RemoteCommands.shellQuote("$b/$planFile")} 2>/dev/null; true",
                         )
                     }
                 }
