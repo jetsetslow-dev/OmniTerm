@@ -30,6 +30,7 @@ RELEASE="$ROOT/.github/workflows/android-release.yml"
 REVIEW="$ROOT/.github/workflows/dependency-review.yml"
 PR_CHECK="$ROOT/.github/workflows/android-pr-check.yml"
 FIXUP="$ROOT/.github/workflows/dependabot-verification-metadata.yml"
+DOCS="$ROOT/.github/workflows/deploy-docs.yml"
 LOCAL_GATE="$ROOT/scripts/local-pr-check.sh"
 
 check() {
@@ -467,9 +468,60 @@ sys.exit(1 if problems else 0)
 PY
 }
 
+# check_docs <deploy-docs.yml>: upload and deploy are separate jobs (U7-3). In one
+# job deploy-pages runs ~0.5s after the upload finalises, before the run's artifact
+# listing catches up ("No artifacts named github-pages were found"), and a rerun
+# uploads a second artifact that deploy-pages then rejects as a duplicate. The job
+# boundary gives the listing time to settle, and re-running failed jobs reruns only
+# deploy, with no second upload -- so no overwrite either.
+check_docs() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+jobs, current = {}, None
+for l in lines[lines.index("jobs:") + 1:]:
+    m = re.match(r"^  ([\w-]+):\s*$", l)
+    if m:
+        current = m.group(1)
+        jobs[current] = []
+    elif l.strip() and not l.startswith(" "):
+        current = None
+    elif current:
+        jobs[current].append(l)
+problems = []
+if "build" not in jobs:
+    problems.append("deploy-docs.yml has no build job")
+if "deploy" not in jobs:
+    problems.append("deploy-docs.yml has no deploy job")
+if "build" in jobs and "deploy" in jobs:
+    build, deploy = "\n".join(jobs["build"]), "\n".join(jobs["deploy"])
+    if "upload-artifact@" not in build:
+        problems.append("the build job does not upload the docs artifact")
+    if "deploy-pages@" in build:
+        problems.append("the build job also deploys, in the same job as the upload (U7-3)")
+    if not re.search(r"^    needs: build\s*$", build + "\n" + deploy, re.M) or "needs: build" not in deploy:
+        problems.append("the deploy job does not need the build job")
+    if "deploy-pages@" not in deploy:
+        problems.append("the deploy job has no deploy-pages step")
+    if "upload-artifact@" in deploy:
+        problems.append("the deploy job uploads again, so a rerun of failed jobs duplicates the artifact")
+    if not re.search(r"^    environment:\n      name: github-pages\s*$", deploy, re.M):
+        problems.append("the deploy job does not hold the github-pages environment")
+text = "\n".join(l for l in lines if not l.lstrip().startswith("#"))
+if re.search(r"^\s+overwrite:\s*true\s*$", text, re.M):
+    problems.append("deploy-docs.yml still sets overwrite on the upload (U7-3)")
+if "group: pages" not in text:
+    problems.append("deploy-docs.yml no longer serialises Pages deployments")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+}
+
 check "$WORKFLOW"
 for workflow in "$ROOT"/.github/workflows/*.yml; do check_offline_fallback "$workflow"; done
 check_rekor_attest "$RELEASE"
+check_docs "$DOCS"
 check_repeats "$PR_CHECK"
 check_triggers "$FIXUP" "$ROOT"/.github/workflows/*.yml
 check_release "$RELEASE"
@@ -494,6 +546,7 @@ expect_failure() {
     --screens-gate) checker=check_screenshots source="$LOCAL_GATE"; shift ;;
     --offline-fallback) checker=check_offline_fallback source="$PR_CHECK"; shift ;;
     --release-attest) checker=check_rekor_attest source="$RELEASE"; shift ;;
+    --docs) checker=check_docs source="$DOCS"; shift ;;
   esac
   local name="$1" broken="$work/$1.yml"
   python3 -I -c "$2" "$source" "$broken"
@@ -732,5 +785,19 @@ s = open(sys.argv[1]).read()
 old = '        id: attest-provenance\n'
 assert s.count(old) == 1, 'the first attestation step changed; update this test'
 open(sys.argv[2], 'w').write(s.replace(old, ''))"
+
+# Docs deploy merged back into one job, and the overwrite back on the upload (U7-3).
+expect_failure --docs deploy-without-build-need "
+import sys
+s = open(sys.argv[1]).read()
+old = '    needs: build\n'
+assert s.count(old) == 1, 'the deploy job changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, ''))"
+expect_failure --docs docs-overwrite-back "
+import sys
+s = open(sys.argv[1]).read()
+old = '          if-no-files-found: error\n'
+assert s.count(old) == 1, 'the upload step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, old + '          overwrite: true\n'))"
 
 echo "test-workflow-guards: workflow wiring checks passed"
