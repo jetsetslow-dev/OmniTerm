@@ -144,6 +144,24 @@ APP=com.jetsetslow.omniterm.app.oss
 RUNNER=$APP.test/androidx.test.runner.AndroidJUnitRunner
 
 compose() { docker compose -f "$COMPOSE_FILE" "$@"; }
+
+# The fleet is shared by every worktree on this machine: refuse to remove or recreate it
+# while another owner holds the machine lock (the gate's protocol, via OMNITERM_MACHINE_LOCK;
+# its status's first line reads "held by <owner> for ...").
+refuse_if_locked_out() {
+  local lock="${OMNITERM_MACHINE_LOCK:-}" status holder
+  [ -n "$lock" ] || return 0
+  status="$("$lock" status 2>/dev/null | head -n 1)"
+  case "$status" in
+    "held by "*)
+      holder="${status#held by }"; holder="${holder%% *}"
+      if [ "$holder" != "${OMNITERM_MACHINE_LOCK_OWNER:-}" ]; then
+        echo "refusing to $1 while the machine lock is held by $holder" >&2
+        exit 1
+      fi
+      ;;
+  esac
+}
 ssh_opts=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10)
 
 require_docker() {
@@ -559,11 +577,17 @@ case "${1:-}" in
     # after its Dockerfile changed. Its host key changes, so trust it again in the app.
     require_docker
     [ -n "${2:-}" ] || { echo "usage: $0 rebuild <service>" >&2; exit 1; }
+    refuse_if_locked_out "rebuild $2"
+    echo "recreating fixture service $2 (its host key changes; trust it again in the app)"
     compose up -d --build --no-deps --force-recreate "$2"
     ;;
 
   down)
     require_docker
+    refuse_if_locked_out "remove the test fleet"
+    echo "removing the test fleet containers:"
+    docker ps -a --filter "name=omniterm-test" --format '  {{.Names}}'
+    echo "and its named volumes; --remove-orphans also drops containers this checkout does not know"
     compose --profile tailnet --profile registry --profile snmp --profile proxmox down -v --remove-orphans
     echo "test fleet removed"
     ;;

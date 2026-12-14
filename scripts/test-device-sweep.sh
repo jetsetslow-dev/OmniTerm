@@ -370,6 +370,26 @@ grep -q 'fetch "https://get.k3s.io"' "$ROOT/scripts/os-lab/os-lab.sh" ||
 grep -q 'curl -sfL https://get.k3s.io |' "$ROOT/scripts/os-lab/os-lab.sh" &&
   fail "os-lab pipes a network installer into sh inside the VM"
 
+# OC-U7-ci-tests-29: down/rebuild refuse while another owner holds the machine lock, and
+# print what they are about to remove either way.
+cat >"$WORK/stubbin/machine-lock" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in status) echo "${STUB_LOCK_LINE:-free}" ;; esac
+exit 0
+EOF
+chmod +x "$WORK/stubbin/machine-lock"
+: >"$LOG"
+rc=0; out="$(cd "$TH" && PATH="$WORK/stubbin:$PATH" CALLS="$LOG" OMNITERM_MACHINE_LOCK="$WORK/stubbin/machine-lock" \
+  OMNITERM_MACHINE_LOCK_OWNER=me STUB_LOCK_LINE='held by other-agent for 1h' ./scripts/test-hosts.sh down 2>&1)" || rc=$?
+[[ $rc -eq 1 && "$out" == *"refusing"* && "$out" == *"held by other-agent"* ]] ||
+  fail "down ran while another owner held the machine lock (exit $rc): $out"
+grep -q '^compose' "$LOG" && fail "down removed the shared fleet while another owner held the lock"
+rc=0; out="$(cd "$TH" && PATH="$WORK/stubbin:$PATH" CALLS="$LOG" OMNITERM_MACHINE_LOCK="$WORK/stubbin/machine-lock" \
+  OMNITERM_MACHINE_LOCK_OWNER=other-agent STUB_LOCK_LINE='held by other-agent for 1h' ./scripts/test-hosts.sh down 2>&1)" || rc=$?
+[[ $rc -eq 0 && "$out" == *"removing the test fleet"* ]] ||
+  fail "down under the caller's own lock did not proceed (exit $rc): $out"
+grep -q '^compose .* down ' "$LOG" || fail "down under the caller's own lock did not run compose down"
+
 # --list and --prepare need no table; --prepare still refuses an unpinned run.
 ANDROID_SERIAL=emulator-5582 sweep --area tunnels --list | grep -q '^access' || fail "--list"
 rc=0; (unset ANDROID_SERIAL; sweep --prepare >/dev/null 2>&1) || rc=$?
