@@ -584,6 +584,33 @@ class EditorTruncationCommitRecoveryRobolectricTest {
         }
     }
 
+    @Test
+    fun sftpEditorSaveRefusesWhenTheSelectedHostChangedSinceTheFileWasOpened() = withModel(mockSftp = true) { model, main, repository ->
+        // The editor pins its path at open; it must also pin the host. With another host
+        // selected at save time, the opened host's content must not be written anywhere.
+        val content = "edited\n"
+        val dest = "/f/deploy.sh"
+        coEvery { anyConstructed<JschSftp>().readText(any(), any()) } returns "old"
+        coEvery { anyConstructed<JschSftp>().lstatAttrs(dest) } returns
+            SftpAttrsInfo(0x8000 or 0b111101101, uid = 1000, isLink = false, isDir = false, isReg = true)
+        coEvery { anyConstructed<JschSftp>().writeText(any(), any()) } returns content.toByteArray().size.toLong()
+        stubSaveTransport(content, listOf(SftpFile("deploy.sh", false, content.length.toLong(), "")))
+        val editingFile = openFixtureEditor(model, main, repository, "deploy.sh")
+        val otherId = repository.insertServer(
+            ServerEntity(name = "Other", host = "127.0.0.2", port = 1, username = "fixture"),
+        ).toInt()
+        waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == otherId } }
+        withContext(main) { model.selectedServerId = otherId }
+        var saved = false
+        withContext(main) { model.sftpSaveText(editingFile, content) { saved = true } }
+        waitWhileOnMain(main, 10_000) { !saved && model.sftpError == null }
+        withContext(main) {
+            assertThat(saved).isFalse()
+            assertThat(model.sftpError).contains("wrong host")
+        }
+        coVerify(exactly = 0) { anyConstructed<JschSftp>().writeText(dest, content) }
+    }
+
     private fun withModel(
         mockSftp: Boolean = false,
         execHook: ((String) -> String?)? = null,

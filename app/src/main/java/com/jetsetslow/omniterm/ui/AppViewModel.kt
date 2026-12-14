@@ -2967,6 +2967,8 @@ class AppViewModel @JvmOverloads constructor(
     }
     var edittingSftpFile by mutableStateOf<SftpFile?>(null)
     var edittingSftpFilePath by mutableStateOf("")
+    /** Host [edittingSftpFile] was opened from; a save refuses when the selection has moved. */
+    private var editingSftpServerId: Int? = null
     /** The open SFTP editor's unsaved text, kept here so locking or a rotation cannot lose it. */
     val sftpEditorDraft = EditorDraftSlot()
     var networkShareScanRunning by mutableStateOf(false); private set
@@ -22592,6 +22594,7 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 textEditorOpenRefusal(text)?.let { sftpError = it; return@launch }
                 edittingSftpFilePath = path
+                editingSftpServerId = srv.id
                 edittingSftpFile = file.copy(content = text)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { sftpError = e.message }
@@ -23632,9 +23635,13 @@ class AppViewModel @JvmOverloads constructor(
      */
     fun sftpSaveText(file: SftpFile, content: String, onSaved: () -> Unit = {}) {
         val srv = selectedServer
+        if (editingSftpServerId != null && srv?.id != editingSftpServerId) {
+            sftpError = "Host changed since ${file.name} was opened — save cancelled so it cannot land on the wrong host."
+            return
+        }
         val sudo = sftpSudo
         safeScope.launch {
-            val client = sftpClientOrNull() ?: return@launch
+            val client = srv?.let { sftpClientFor(it) } ?: return@launch
             sftpSaving = true
             sftpError = null
             try {
