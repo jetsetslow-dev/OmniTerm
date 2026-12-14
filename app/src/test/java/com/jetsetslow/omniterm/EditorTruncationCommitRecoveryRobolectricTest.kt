@@ -9,6 +9,7 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.SftpFile
 import com.jetsetslow.omniterm.data.shares.RemoteFsClient
+import com.jetsetslow.omniterm.data.shares.decodeWebDavSegment
 import com.jetsetslow.omniterm.data.ssh.JschSftp
 import com.jetsetslow.omniterm.ui.AppViewModel
 import io.mockk.coEvery
@@ -45,6 +46,8 @@ class EditorTruncationCommitRecoveryRobolectricTest {
     private class CommitFake(val files: MutableMap<String, ByteArray>) : RemoteFsClient {
         var failInstall = false
         var failRestore = false
+        /** Listings in WebDAV shape: decoded display name plus the raw encoded segment. */
+        var webDavEncodedListings = false
         /** Paths whose delete fails; [onDelete] runs first (the sweep-race seam). */
         var failDeletePaths = mutableSetOf<String>()
         var onDelete: ((String) -> Unit)? = null
@@ -55,7 +58,11 @@ class EditorTruncationCommitRecoveryRobolectricTest {
             return files.keys.mapNotNull { key ->
                 val rest = key.removePrefix(prefix)
                 if (key.startsWith(prefix) && rest.isNotEmpty() && '/' !in rest) {
-                    SftpFile(rest, false, files[key]!!.size.toLong(), "")
+                    if (webDavEncodedListings) {
+                        SftpFile(decodeWebDavSegment(rest), false, files[key]!!.size.toLong(), "", encodedName = rest)
+                    } else {
+                        SftpFile(rest, false, files[key]!!.size.toLong(), "")
+                    }
                 } else {
                     null
                 }
@@ -226,6 +233,61 @@ class EditorTruncationCommitRecoveryRobolectricTest {
         assertThat(missingFailure).isInstanceOf(IOException::class.java)
         assertThat(missingFailure!!.message).contains("was not found at the destination before commit")
     }
+
+    /**
+     * U2-3: a WebDAV staged sibling's operation path ends in the ENCODED segment
+     * (`.my%20notes.txt.omniterm-part-…`) while its listing entry's name is decoded, so the
+     * pre-commit size verification must match either form or every save of a name needing
+     * encoding fails as "not found". A short encoded staged copy still refuses on size.
+     */
+    @Test
+    fun stagedSizePreVerifyFindsAnEncodedStagedFile() = withModel { model, _, _ ->
+        val encodedStaged = "/f/.my%20notes.txt.omniterm-part-staged"
+        val exact = CommitFake(mutableMapOf(encodedStaged to "abcde".toByteArray())).apply { webDavEncodedListings = true }
+        model.verifyStagedSize(exact, encodedStaged, expectedBytes = 5L)
+
+        val short = CommitFake(mutableMapOf(encodedStaged to "abc".toByteArray())).apply { webDavEncodedListings = true }
+        val shortFailure = runCatching { model.verifyStagedSize(short, encodedStaged, expectedBytes = 5L) }.exceptionOrNull()
+        assertThat(shortFailure).isInstanceOf(IOException::class.java)
+        assertThat(shortFailure!!.message).contains("Staged copy shows 3 bytes, expected 5")
+    }
+
+    /** U2-5: the known-staged sweep must find and delete a pending file listed by decoded name. */
+    @Test
+    fun knownStagedSweepDeletesAnEncodedPendingStagingFile() = withModel { model, _, _ ->
+        val encodedKnown = "/f/.my%20notes.txt.omniterm-part-known"
+        val fake = CommitFake(mutableMapOf(encodedKnown to "x".toByteArray())).apply { webDavEncodedListings = true }
+        val pending = pendingCleanups(model)
+        pending.add(encodedKnown)
+
+        val after = model.sweepKnownStagedFiles(fake, "/f", fake.list("/f"))
+        assertThat(after.map { it.name }).isEmpty()
+        assertThat(fake.files.keys).isEmpty()
+        assertThat(pending).doesNotContain(encodedKnown)
+    }
+
+    /**
+     * U2-5, the leak half: when the sweep's delete FAILS, the pending path must stay pending
+     * (the file is still listed, under its decoded name) so the background retry still owns it.
+     */
+    @Test
+    fun knownStagedSweepKeepsAnEncodedPendingPathWhoseDeleteFails() = withModel { model, _, _ ->
+        val encodedKnown = "/f/.my%20notes.txt.omniterm-part-known"
+        val fake = CommitFake(mutableMapOf(encodedKnown to "x".toByteArray())).apply { webDavEncodedListings = true }
+        fake.failDeletePaths.add(encodedKnown)
+        val pending = pendingCleanups(model)
+        pending.add(encodedKnown)
+
+        val after = model.sweepKnownStagedFiles(fake, "/f", fake.list("/f"))
+        assertThat(pending).contains(encodedKnown)
+        assertThat(after.map { it.name }).containsExactly(".my notes.txt.omniterm-part-known")
+        assertThat(fake.files.keys).containsExactly(encodedKnown)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun pendingCleanups(model: AppViewModel): MutableSet<String> =
+        AppViewModel::class.java.getDeclaredField("pendingStagedCleanups")
+            .apply { isAccessible = true }.get(model) as MutableSet<String>
 
     /**
      * The known-staged sweep must only drop pending paths that were pending BEFORE its

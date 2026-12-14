@@ -88,6 +88,7 @@ import com.jetsetslow.omniterm.data.shares.decodeUtf8Strict
 import com.jetsetslow.omniterm.data.shares.editorOpenRefusal
 import com.jetsetslow.omniterm.data.shares.downloadTextForEditor
 import com.jetsetslow.omniterm.data.shares.knownStagedFilePaths
+import com.jetsetslow.omniterm.data.shares.matchesSegment
 import com.jetsetslow.omniterm.data.shares.orphanCommitBackupPaths
 import com.jetsetslow.omniterm.data.shares.removeStagedFile
 import com.jetsetslow.omniterm.data.shares.stagedSiblingName
@@ -20703,7 +20704,7 @@ class AppViewModel @JvmOverloads constructor(
                     // name is decoded, so match either form (a%2Fb.txt vs a/b.txt).
                     runCatching {
                         browserClient(share).list(parent)
-                            .firstOrNull { it.name == destName || it.encodedName == destName }
+                            .firstOrNull { it.matchesSegment(destName) }
                     }.getOrNull()
                 }
                 if (landed == null) {
@@ -21135,7 +21136,7 @@ class AppViewModel @JvmOverloads constructor(
             // download leg to it when it reports one.
             val srcParent = srcPath.substringBeforeLast('/', "").ifBlank { "/" }
             val srcSize = try {
-                src.list(srcParent).firstOrNull { it.name == srcPath.substringAfterLast('/') }?.size
+                src.list(srcParent).firstOrNull { it.matchesSegment(srcPath.substringAfterLast('/')) }?.size
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -21152,7 +21153,7 @@ class AppViewModel @JvmOverloads constructor(
         // not report sizes after an upload either, and the checks above are the only evidence.
         val destParent = destPath.substringBeforeLast('/', "").ifBlank { "/" }
         val destSize = try {
-            dest.list(destParent).firstOrNull { it.name == destPath.substringAfterLast('/') }?.size
+            dest.list(destParent).firstOrNull { it.matchesSegment(destPath.substringAfterLast('/')) }?.size
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -21190,7 +21191,7 @@ class AppViewModel @JvmOverloads constructor(
     internal suspend fun verifyStagedSize(client: RemoteFsClient, stagedPath: String, expectedBytes: Long) {
         val parent = stagedPath.substringBeforeLast('/', "").ifBlank { "/" }
         val stagedName = stagedPath.substringAfterLast('/')
-        val staged = client.list(parent).firstOrNull { it.name == stagedName }
+        val staged = client.list(parent).firstOrNull { it.matchesSegment(stagedName) }
             ?: throw java.io.IOException("Staged copy \"$stagedName\" was not found at the destination before commit — nothing was committed.")
         if (expectedBytes > 0L && staged.size == 0L) {
             throw java.io.IOException(
@@ -21230,7 +21231,7 @@ class AppViewModel @JvmOverloads constructor(
         val parent = destPath.substringBeforeLast('/', "").ifBlank { "/" }
         val destName = destPath.substringAfterLast('/')
         val listing = client.list(parent)
-        var exists = listing.any { (it.name == destName || it.encodedName == destName) && !it.isDirectory }
+        var exists = listing.any { it.matchesSegment(destName) && !it.isDirectory }
         try {
             if (!exists) {
                 // A long destination's backup embeds a TRUNCATED name: match it by prefix too
@@ -21307,7 +21308,7 @@ class AppViewModel @JvmOverloads constructor(
                 // the listing/filtering below speaks in decoded entry names.
                 val segment = orphanPath.substringAfterLast('/')
                 removedOrphans += segment
-                entries.firstOrNull { (it.encodedName ?: it.name) == segment }?.let { removedOrphans += it.name }
+                entries.firstOrNull { it.matchesSegment(segment) }?.let { removedOrphans += it.name }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -21372,7 +21373,7 @@ class AppViewModel @JvmOverloads constructor(
             val parent = destPath.substringBeforeLast('/', "").ifBlank { "/" }
             val name = destPath.substringAfterLast('/')
             val existing = try {
-                dest.list(parent).firstOrNull { it.name == name }
+                dest.list(parent).firstOrNull { it.matchesSegment(name) }
             } catch (listError: CancellationException) {
                 throw listError
             } catch (listError: Exception) {
@@ -23448,11 +23449,14 @@ class AppViewModel @JvmOverloads constructor(
         // the sweep adds its path to the pending set after the listing was taken, and dropping
         // that newer path here (absent from the stale listing) would lose the only record of
         // a staging file that still needs its retry.
-        val presentNames = entries.mapTo(HashSet()) { it.name }
         pendingStagedCleanups.removeAll { path ->
-            path in pendingBeforeSweep && path.substringAfterLast('/') !in presentNames
+            path in pendingBeforeSweep && entries.none { it.matchesSegment(path.substringAfterLast('/')) }
         }
-        return if (deletedNames.isEmpty()) entries else entries.filterNot { it.name in deletedNames }
+        return if (deletedNames.isEmpty()) {
+            entries
+        } else {
+            entries.filterNot { entry -> deletedNames.any { entry.matchesSegment(it) } }
+        }
     }
 
     /**

@@ -248,6 +248,55 @@ class ShareIntegrityRobolectricTest {
         assertTrue("nothing skipped: $skipped", skipped.isEmpty())
     }
 
+    /** U2-5: the unknown-size source re-state must find a WebDAV-shaped (encoded-name) entry. */
+    @Test
+    fun streamCopyWithUnknownSizeFailsWhenTheSourceEndsEarlyWithAnEncodedName() = withModel { model, _, _ ->
+        val src = FakeFsClient(
+            files = mutableMapOf("/src/a%20b.txt" to "hello".toByteArray()),
+            dirs = mutableSetOf("/", "/src"),
+        )
+        src.webDavEncodedListings = true
+        src.truncateDownloadsTo = 3
+        val dest = FakeFsClient(dirs = mutableSetOf("/", "/dest"))
+
+        val failure = runCatching {
+            model.streamCopyBetween(src, "/src/a%20b.txt", dest, "/dest/.a%20b.omniterm-part-test", expectedSize = 0L, transferId = "integrity-encoded-src")
+        }.exceptionOrNull()
+        assertTrue("expected an ended-early failure, got $failure", failure is IOException)
+        assertTrue("failure: ${failure?.message}", failure?.message.orEmpty().contains("ended early"))
+    }
+
+    /** U2-5: the destination-size check must find a staged file listed under its decoded name. */
+    @Test
+    fun streamCopyFailsWhenTheDestinationLandsShortUnderAnEncodedName() = withModel { model, _, _ ->
+        val src = FakeFsClient(
+            files = mutableMapOf("/src/note.txt" to "hello".toByteArray()),
+            dirs = mutableSetOf("/", "/src"),
+        )
+        val dest = FakeFsClient(dirs = mutableSetOf("/", "/dest"))
+        dest.webDavEncodedListings = true
+        dest.truncateUploadsTo = 3
+
+        val failure = runCatching {
+            model.streamCopyBetween(src, "/src/note.txt", dest, "/dest/.a%20b.omniterm-part-test", expectedSize = 5L, transferId = "integrity-encoded-dest")
+        }.exceptionOrNull()
+        assertTrue("expected a short-at-destination failure, got $failure", failure is IOException)
+        assertTrue("failure: ${failure?.message}", failure?.message.orEmpty().contains("short at the destination"))
+    }
+
+    /** U2-5: merging into an existing WebDAV folder named with an encoded segment must succeed. */
+    @Test
+    fun folderCopyMergesIntoAnExistingEncodedDestinationFolder() = withModel { model, _, _ ->
+        val src = FakeFsClient(dirs = mutableSetOf("/", "/src"))
+        val dest = FakeFsClient(dirs = mutableSetOf("/", "/My%20Folder"))
+        dest.webDavEncodedListings = true
+        // MKCOL on an existing collection is refused (405-style), as real WebDAV servers do.
+        dest.failMkdirPaths = setOf("/My%20Folder")
+
+        val copied = model.copyTreeBetween(src, "/src", dest, "/My%20Folder", "src", "My Folder", isMove = false)
+        assertEquals(0, copied)
+    }
+
     @Test
     fun deleteTreeReportsTheEntriesItCouldNotDelete() = withModel { model, _, _ ->
         val src = FakeFsClient(
