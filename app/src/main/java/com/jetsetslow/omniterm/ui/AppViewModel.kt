@@ -23684,6 +23684,9 @@ class AppViewModel @JvmOverloads constructor(
                             "printf '\\n%s\\n' '$SUDO_SAVE_B64_END'; fi"
                         val out = executeSshCommand(srv, RemoteCommands.sudoShWrap(script, srv.sudoPassword), stdin = RemoteCommands.sudoStdin(srv.sudoPassword)).trim()
                         if (RemoteCommands.sudoPushedPath(out) == null) {
+                            if (RemoteCommands.sudoPushUnresolvedLink(out) != null) {
+                                throw java.io.IOException(app.getString(R.string.sftp_save_sudo_link_unresolved, file.name))
+                            }
                             throw java.io.IOException(
                                 RemoteCommands.sudoRefusal(out) ?: sftpExecError(out)
                                     ?: out.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }?.removePrefix("SSH Error:")?.trim()
@@ -24785,6 +24788,7 @@ class AppViewModel @JvmOverloads constructor(
                 dest = RemoteCommands.sudoPushedPath(out) ?: throw java.io.IOException(
                     RemoteCommands.sudoRefusal(out)?.let { app.getString(R.string.broadcast_sudo_refused, it) }
                         ?: RemoteCommands.sudoPushMissingFolder(out)?.let { app.getString(R.string.fleet_push_no_folder, it) }
+                        ?: RemoteCommands.sudoPushUnresolvedLink(out)?.let { app.getString(R.string.sftp_save_sudo_link_unresolved, it) }
                         ?: out.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }?.removePrefix("SSH Error:")?.trim()
                         ?: app.getString(R.string.fleet_push_failed),
                 )

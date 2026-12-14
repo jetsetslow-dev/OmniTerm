@@ -1158,12 +1158,15 @@ object RemoteCommands {
     /** Starts the line a [sudoInstallFile] script prints once the file is in place, before its path. */
     const val SUDO_PUSHED_MARKER = "omniterm_pushed"
     private const val SUDO_PUSH_NO_FOLDER = "omniterm_push_no_folder"
+    private const val SUDO_PUSH_UNRESOLVED_LINK = "omniterm_push_unresolved_link"
 
     /**
      * The script, for [sudoShWrap], that puts a file the login uploaded to [stage] at [dest] as
      * root: a Fleet push to a folder the login may not write to. A [dest] that is a folder gets the
      * file inside it as [fileName]. A [dest] that is a symlink is resolved to its target first,
-     * so the target is replaced and the link stays. The file is completed beside its destination
+     * so the target is replaced and the link stays; a link the host cannot resolve (readlink -f
+     * missing or failing) is refused with [sudoPushUnresolvedLink]'s marker and exit 5, never
+     * replaced by a regular file. The file is completed beside its destination
      * and moved over it in one step, so a failure never leaves half a file, and it takes the
      * owner and permissions of the file it replaces. [stage] is removed either way. The
      * beside-destination temp carries the
@@ -1174,7 +1177,8 @@ object RemoteCommands {
     fun sudoInstallFile(stage: String, dest: String, fileName: String): String =
         "s=${shellQuote(stage)}; d=${shellQuote(dest)}; trap 'rm -f -- \"\$s\"' EXIT; " +
             "if [ -d \"\$d\" ]; then d=\"\${d%/}/\"${shellQuote(fileName)}; fi; " +
-            "if [ -L \"\$d\" ]; then r=\$(readlink -f -- \"\$d\" 2>/dev/null); [ -n \"\$r\" ] && d=\"\$r\"; fi; " +
+            "if [ -L \"\$d\" ]; then r=\$(readlink -f -- \"\$d\" 2>/dev/null); " +
+            "[ -n \"\$r\" ] || { echo \"$SUDO_PUSH_UNRESOLVED_LINK \$d\"; exit 5; }; d=\"\$r\"; fi; " +
             "p=\$(dirname \"\$d\"); " +
             "[ -d \"\$p\" ] || { echo \"$SUDO_PUSH_NO_FOLDER \$p\"; exit 3; }; " +
             "t=\"\$p/.omniterm-push-\$\$.omniterm-part-\$\$.part\"; " +
@@ -1185,6 +1189,10 @@ object RemoteCommands {
     /** Where a [sudoInstallFile] script put the file, from its [output]; null when it did not. */
     fun sudoPushedPath(output: String): String? =
         output.lineSequence().firstOrNull { it.startsWith("$SUDO_PUSHED_MARKER ") }?.removePrefix("$SUDO_PUSHED_MARKER ")?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** The symlink a [sudoInstallFile] script could not resolve and so left alone, from its [output]. */
+    fun sudoPushUnresolvedLink(output: String): String? =
+        output.lineSequence().firstOrNull { it.startsWith("$SUDO_PUSH_UNRESOLVED_LINK ") }?.removePrefix("$SUDO_PUSH_UNRESOLVED_LINK ")?.trim()
 
     /** The folder a [sudoInstallFile] script found missing, from its [output]; null when it was there. */
     fun sudoPushMissingFolder(output: String): String? =

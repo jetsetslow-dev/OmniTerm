@@ -437,4 +437,40 @@ class Round2FilesFixesTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun sudoInstallRefusesASymlinkItCannotResolve() {
+        // A host whose readlink cannot follow links (macOS before 12.3, minimal hosts) must not
+        // get its link replaced by a regular file: the install refuses and changes nothing.
+        assumeTrue("needs sh", shAvailable())
+        val dir = Files.createTempDirectory("sudounresolved").toFile()
+        val shim = Files.createTempDirectory("readlinkshim").toFile()
+        try {
+            val fakeReadlink = File(shim, "readlink")
+            fakeReadlink.writeText("#!/bin/sh\nexit 1\n")
+            assertTrue(fakeReadlink.setExecutable(true))
+            val real = File(dir, "real.conf")
+            real.writeText("old\n")
+            val link = File(dir, "link.conf")
+            Files.createSymbolicLink(link.toPath(), real.toPath())
+            val stage = File(dir, "stage.txt")
+            stage.writeText("new\n")
+
+            val script = "PATH='${shim.absolutePath}':\"\$PATH\"; " +
+                RemoteCommands.sudoInstallFile(stage.absolutePath, link.absolutePath, "link.conf")
+            val (exit, out) = runSh(script, dir)
+            assertTrue("the install must refuse: $out", exit != 0)
+            assertEquals(link.absolutePath, RemoteCommands.sudoPushUnresolvedLink(out))
+            assertTrue("the link itself stays a link", Files.isSymbolicLink(link.toPath()))
+            assertEquals("the target keeps its content", "old\n", real.readText())
+            assertEquals(
+                "no staging file is left behind",
+                emptyList<String>(),
+                dir.list().orEmpty().filter { it.contains(".omniterm-part-") },
+            )
+        } finally {
+            dir.deleteRecursively()
+            shim.deleteRecursively()
+        }
+    }
 }
