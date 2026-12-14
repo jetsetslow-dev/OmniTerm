@@ -77,6 +77,25 @@ with tempfile.TemporaryDirectory() as tmp:
     (check.ROOT / "tunnel/build/omnitunnel.aar").write_bytes(files["seam-class.aar"])
     expect("the fixture library at the production path", run("--built"), 1)
 
+    # An .xcframework is a directory bundle, not an archive: each slice's library is searched.
+    bundle = root / "OmniTunnel.xcframework"
+    (bundle / "ios-arm64").mkdir(parents=True)
+    (bundle / "ios-arm64" / "libgo.a").write_bytes(b"omnitunnel.StartNebula")
+    expect("a clean xcframework directory", run(str(bundle)), 0)
+    (bundle / "ios-arm64-simulator").mkdir()
+    (bundle / "ios-arm64-simulator" / "libgo.a").write_bytes(b"omnitunnel.CloudflareFixture")
+    expect("the seam in an xcframework slice", run(str(bundle)), 1)
+
+# build-tunnel-ios.sh: slices anchored to the exact plist identifier, every requested target
+# checked, the seam checked on the output, and the temp bundle cleaned up on any failure.
+ios = (HERE / "build-tunnel-ios.sh").read_text()
+if '<string>$1</string>' not in ios:
+    failures.append("build-tunnel-ios: the slice grep is not anchored to <string>identifier</string>")
+if "check-tunnel-seam.py" not in ios or ios.index("check-tunnel-seam.py") > ios.index('mv "$tmp"'):
+    failures.append("build-tunnel-ios: the output is not seam-checked before it takes its place")
+if "trap 'rm -rf \"$tmp\"' EXIT" not in ios:
+    failures.append("build-tunnel-ios: a failed bind leaves the temp xcframework behind")
+
 if failures:
     print("test-check-tunnel-seam: failed:\n  " + "\n  ".join(failures), file=sys.stderr)
     sys.exit(1)
