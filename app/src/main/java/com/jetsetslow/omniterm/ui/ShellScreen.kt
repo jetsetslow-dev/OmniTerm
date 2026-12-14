@@ -139,6 +139,7 @@ import com.jetsetslow.omniterm.data.term.TermRow
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.data.term.TerminalSnapshot
 import com.jetsetslow.omniterm.ui.theme.OmniShapes
+import com.jetsetslow.omniterm.ui.theme.OmniSpace
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -4479,7 +4480,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     viewModel.isFunctionSetVisible = true
                 }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(OmniSpace.xs))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                 listOf("\$", "&", "*", "(", ")", "[", "]", "{", "}", "!").forEach { symbol ->
                     KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
@@ -4518,7 +4519,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("DEL", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DELETE) }
                 KeyCap("FN", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = true }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(OmniSpace.xs))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                 KeyCap("TAB", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.TAB) }
                 ModifierKeyCap("ALT", Modifier.weight(1f), StickyModifier.ALT, viewModel)
@@ -4546,7 +4547,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
                 KeyCap("NAV", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = false }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(OmniSpace.xs))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                 KeyCap("F7", Modifier.weight(1f)) { viewModel.sendKey(TermKey.F7) }
                 KeyCap("F8", Modifier.weight(1f)) { viewModel.sendKey(TermKey.F8) }
@@ -4692,12 +4693,13 @@ private fun KeyCap(
     val latchedCd = stringResource(R.string.key_latched)
     val armedCd = stringResource(R.string.key_armed)
     val latchHoldCd = stringResource(R.string.latch_hold_action)
-    // Measured (see OmniActionButton): minimumInteractiveComponentSize does not enlarge
-    // layout bounds, so the 48.dp floor is real layout here — this outer box is the
-    // clickable, and the drawn 34.dp cap sits centred inside it (below).
+    // The clickable is the drawn 34.dp cap itself. Its touch target is still 48.dp: Compose
+    // extends a pointer-input node smaller than the minimum touch target (48.dp) for touch,
+    // and between two caps the nearer one wins — without adding layout space. A 48.dp layout
+    // floor put 7.dp of blank above and below every cap, 18.dp between the two rows (owner,
+    // 2026-12-14: "a huge gap between the mini keyboard lines"); the rows are OmniSpace.xs apart.
     Box(
         modifier = modifier
-            .heightIn(min = 48.dp)
             .padding(horizontal = 2.dp)
             .then(
                 if (repeatable) {
@@ -4764,7 +4766,7 @@ private fun KeyCap(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        // The drawn cap: 34.dp visual height, centred in the 48.dp clickable above.
+        // The drawn cap: 34.dp visual height, the whole clickable above.
         Box(
             Modifier
                 .fillMaxWidth()

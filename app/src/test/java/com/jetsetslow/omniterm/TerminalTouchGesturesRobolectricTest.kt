@@ -4,7 +4,9 @@ import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
@@ -24,6 +26,7 @@ import com.jetsetslow.omniterm.ui.ShellScreen
 import com.jetsetslow.omniterm.ui.ShellSession
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import com.jetsetslow.omniterm.ui.theme.OmniSpace
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -147,6 +150,22 @@ class TerminalTouchGesturesRobolectricTest {
         compose.onNodeWithText("↑").performClick()
         compose.waitForIdle()
         assertEquals("\u001B[A", shell.writtenText().substring(before))
+    }
+
+    /**
+     * The two extra-key rows sit OmniSpace.xs apart, cap to cap, and every cap still takes a 48 dp
+     * touch (owner, 2026-12-14: "a huge gap between the mini keyboard lines"). A 48 dp layout
+     * floor around each 34 dp cap had put 18 dp of blank between the rows.
+     */
+    @Test
+    fun theKeyRowsAreCompactAndEveryKeyKeepsA48dpTouch() = withTerminal(mouseApp = false) { _, _, _, _ ->
+        val up = compose.onNodeWithText("↑").getUnclippedBoundsInRoot()
+        val down = compose.onNodeWithText("↓").getUnclippedBoundsInRoot()
+        assertEquals("the drawn cap is the key: 34 dp tall", 34f, (up.bottom - up.top).value, 0.5f)
+        assertEquals("one row's caps start OmniSpace.xs under the other's", 34f + OmniSpace.xs.value, (down.top - up.top).value, 0.5f)
+        for (label in listOf("↑", "↓", "ESC", "TAB", "SYM")) {
+            compose.onNodeWithText(label).assertTouchHeightIsEqualTo(OmniSpace.minTouch)
+        }
     }
 
     private class CountingKeyboard : SoftwareKeyboardController {
