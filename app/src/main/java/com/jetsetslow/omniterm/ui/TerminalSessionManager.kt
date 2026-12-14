@@ -70,7 +70,7 @@ object TerminalSessionManager {
         if (!enabled) {
             null
         } else {
-            { text -> scope.launch { hostClipboardWriter(text) } }
+            { text -> scope.launch(Dispatchers.Main) { hostClipboardWriter(text) } }
         }
 
     /** Applies the clipboard-sync gate to every live session's emulator at once. */
@@ -81,11 +81,10 @@ object TerminalSessionManager {
 
     /**
      * Writes [text] with the application-context ClipboardManager and toasts only after
-     * the write lands. Platform restriction, stated plainly: since Android 10 clipboard
-     * access is restricted to the foreground app (and the default IME), so a set arriving
-     * while OmniTerm is backgrounded may be refused by the clipboard service — or, on
-     * some builds, dropped without an exception. A refusal is logged here, never
-     * swallowed silently; the attempt itself never depends on a composition being alive.
+     * the write lands. It runs on Main (the responder launches it there), because Toast
+     * needs a Looper thread. Since Android 10 only clipboard reads are focus-gated, so a
+     * backgrounded session's set still lands; a refusal is logged here, never swallowed
+     * silently, and the attempt itself never depends on a composition being alive.
      * The application-context toast may likewise be suppressed without a foreground
      * activity; that failure is logged separately and does not undo a landed write.
      */
