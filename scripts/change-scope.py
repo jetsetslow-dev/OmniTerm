@@ -236,7 +236,9 @@ def credential_end(entry):
             name, _, value = line.partition("=")
             if name.strip() == where and value.strip().isdigit():
                 return int(value.strip())
-        return int(env.stat().st_mtime) + 3600 * entry["fallback_hours"] if "fallback_hours" in entry else None
+        # No recorded end counts as missing, never as the file's age: set_env rewrites .env
+        # after minting, so mtime + lifetime can outlive the real key.
+        return None
     if kind == "nebula":
         config = ROOT / where
         if not config.exists():

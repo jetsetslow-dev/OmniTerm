@@ -45,14 +45,13 @@ setup_failures = [
 # does not run a suite that takes `arg` when the credential ends before the sweep could finish (the
 # suites' `seconds` and a build margin from now): the table says "not run: fixture credentials
 # expired" with that command, never an app failure. When it ends is read, never guessed from the
-# app's output: `env:<NAME>` is a time scripts/test-hosts/.env records (Unix seconds; without it,
-# the file's age against `fallback_hours`), `nebula:<file>` the earliest NotAfter of the CA and
-# certificate in that Nebula configuration.
+# app's output: `env:<NAME>` is a time scripts/test-hosts/.env records (Unix seconds; with no
+# recorded end the credential counts as missing, never guessed from the file's age),
+# `nebula:<file>` the earliest NotAfter of the CA and certificate in that Nebula configuration.
 [[short_lived]]
 # The phone's Headscale key: minted for 24 hours (test-hosts.sh, TS_KEY_HOURS).
 arg = "ts_key"
 expires = "env:OMNITERM_TEST_TS_PHONE_KEY_EXPIRES"
-fallback_hours = 24
 renew = "./scripts/test-hosts.sh tailnet-phone"
 
 [[short_lived]]

@@ -238,10 +238,9 @@ with tempfile.TemporaryDirectory() as tmp:
     env.write_text(f"OMNITERM_TEST_TS_PHONE_KEY_EXPIRES={NOW - 1}\n")
     expect(expired(root, ["tailscale", "proxmox-tailnet"], NOW), [KEY], "an expired tailnet key")
     env.write_text("OMNITERM_TEST_TS_PHONE_KEY=x\n")
-    os.utime(env, (NOW - 25 * 3600, NOW - 25 * 3600))
-    expect(expired(root, ["tailscale"], NOW), [KEY], "a key minted before its end was recorded, by the file's age")
     os.utime(env, (NOW - 3600, NOW - 3600))
-    expect(expired(root, ["tailscale"], NOW), [], "a key minted an hour ago, by the file's age")
+    expect(expired(root, ["tailscale"], NOW), [KEY],
+           "a tailnet key with no recorded end counts as expired, whatever the file's age")
 
 with tempfile.TemporaryDirectory() as tmp:
     text = (HERE.parent / ".github/dependabot.yml").read_text()
