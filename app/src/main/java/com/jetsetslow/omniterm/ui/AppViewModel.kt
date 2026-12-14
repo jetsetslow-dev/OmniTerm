@@ -13596,6 +13596,23 @@ class AppViewModel @JvmOverloads constructor(
     var tmuxRenameBusy by mutableStateOf(false)
         private set
 
+    /**
+     * A rename this ViewModel sent whose outcome is not yet proven either way (U1-6:
+     * set before the rename exec, kept only while every answer since has been unreadable).
+     * A later call may reconcile onto the new name ONLY when this record matches it exactly;
+     * "old gone + new present" on its own is also what a foreign session looks like after
+     * the old one ended elsewhere, and re-keying onto that steals the other session's row.
+     * Cleared when the rename is confirmed, or when a readable listing / presence answer
+     * proves it did not land. Serialized by [tmuxRenameBusy], like the rename itself.
+     */
+    private data class PendingTmuxRename(val serverId: Int, val oldName: String, val newName: String)
+
+    private var pendingTmuxRename: PendingTmuxRename? = null
+
+    private fun clearPendingTmuxRename(pending: PendingTmuxRename) {
+        if (pendingTmuxRename == pending) pendingTmuxRename = null
+    }
+
     fun checkTmuxNameAvailable(srv: ServerEntity, rawName: String, onResult: (TmuxNameAvailability) -> Unit) {
         val valid = when (val v = RemoteCommands.validateTmuxSessionName(rawName)) {
             is RemoteCommands.TmuxSessionNameValidation.Valid -> v.name
@@ -13659,20 +13676,46 @@ class AppViewModel @JvmOverloads constructor(
             val result: TmuxRenameResult = try {
                 joinInFlightTmuxKill(server.id, oldName)
                 val creds = buildCredentials(server)
-                // Collision first: never rename onto a name the host already uses — unless the old
-                // name is already gone from the host, which means an earlier attempt whose answer
-                // was lost (a timeout after the rename landed) did rename it; listing then
-                // reconciles instead of dead-ending every retry on NameTaken.
+                val pending = PendingTmuxRename(server.id, oldName, validNew)
+                val hasPending = pendingTmuxRename == pending
+                // Collision first: never rename onto a name the host already uses. The one
+                // exception is this VM's own earlier rename of exactly (old, new) whose answer
+                // was lost (pendingTmuxRename, set before that exec): listing then reconciles
+                // instead of dead-ending the retry on NameTaken. Old-gone + new-present with
+                // NO such record is just somebody else's session now — NameTaken, and locals
+                // are never re-keyed onto it (U1-6).
                 val taken = withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, validNew) }
                 when {
                     taken == true -> when (withContext(Dispatchers.IO) {
                         remoteTmuxSessionExists(creds, oldName)
                     }) {
-                        true -> TmuxRenameResult.NameTaken
-                        else -> reconcileRenamedSession(creds, server.id, oldName, validNew)
+                        true -> {
+                            // The old session is still there: any pending rename of it
+                            // provably did not land.
+                            clearPendingTmuxRename(pending)
+                            TmuxRenameResult.NameTaken
+                        }
+                        false -> if (hasPending) {
+                            reconcileRenamedSession(creds, server.id, oldName, validNew)
+                        } else {
+                            TmuxRenameResult.NameTaken
+                        }
+                        null -> if (hasPending) {
+                            reconcileRenamedSession(creds, server.id, oldName, validNew)
+                        } else {
+                            TmuxRenameResult.NotConfirmed(null)
+                        }
                     }
-                    taken == null -> reconcileRenamedSession(creds, server.id, oldName, validNew)
+                    taken == null -> if (hasPending) {
+                        reconcileRenamedSession(creds, server.id, oldName, validNew)
+                    } else {
+                        TmuxRenameResult.NotConfirmed(null)
+                    }
                     else -> {
+                        // Recorded BEFORE the exec: if this answer is lost (a timeout after
+                        // the rename landed, say), the reconcile below — or a retry — may
+                        // trust a listing for exactly this (old, new) and no other.
+                        pendingTmuxRename = pending
                         val reply = withContext(Dispatchers.IO) {
                             sshTransport.exec(creds, RemoteCommands.tmuxRenameSessionCommand(oldName, validNew))
                         }.trim()
@@ -13682,6 +13725,7 @@ class AppViewModel @JvmOverloads constructor(
                             withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, validNew) == true } &&
                             withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, oldName) == false }
                         if (confirmed) {
+                            clearPendingTmuxRename(pending)
                             rekeyRenamedTmuxSession(server.id, oldName, validNew)
                             TmuxRenameResult.Renamed
                         } else {
@@ -13708,11 +13752,15 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Settles a rename whose own answer was lost (a timeout after the rename landed, an unreadable
-     * presence reply) by listing the host's sessions: old gone + new present means the rename DID
-     * land, so locals re-key onto it; old present + new absent means it genuinely did not, and the
-     * failure is reported as such. Both or neither present is ambiguity the host must resolve —
-     * surfaced as not-confirmed with no local change, never guessed.
+     * Settles a rename this VM sent whose own answer was lost (a timeout after the rename
+     * landed, an unreadable presence reply) by listing the host's sessions: old gone + new
+     * present means the rename DID land, so locals re-key onto it. Callers reach this only
+     * with a matching [pendingTmuxRename] record — never on the listing alone (U1-6).
+     *
+     * A readable listing settles the record either way: re-keyed above, or cleared when it
+     * proves the rename did not land (old present, both, or neither — the old session ended
+     * for its own reasons and the new name, if any, is somebody else's). An unreadable
+     * listing (SSH error, no tmux) keeps the record for a later retry and changes nothing.
      */
     private suspend fun reconcileRenamedSession(
         creds: SshCredentials,
@@ -13727,12 +13775,13 @@ class AppViewModel @JvmOverloads constructor(
         if (listing.startsWith("SSH Error")) return TmuxRenameResult.NotConfirmed(listing.trim())
         val names = RemoteParsers.parseTmuxSessions(listing)?.map { it.name }?.toSet()
             ?: return TmuxRenameResult.NotConfirmed(reasonHint)
-        // Old present + new absent (genuinely not renamed), both, and neither (ambiguity) all
-        // surface the same honest not-confirmed with no local change.
+        val pending = PendingTmuxRename(serverId, oldName, newName)
         return if (oldName !in names && newName in names) {
+            clearPendingTmuxRename(pending)
             rekeyRenamedTmuxSession(serverId, oldName, newName)
             TmuxRenameResult.Renamed
         } else {
+            clearPendingTmuxRename(pending)
             TmuxRenameResult.NotConfirmed(reasonHint)
         }
     }

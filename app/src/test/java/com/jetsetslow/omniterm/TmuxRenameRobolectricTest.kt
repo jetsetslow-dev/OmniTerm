@@ -131,6 +131,84 @@ class TmuxRenameRobolectricTest {
         assertEquals(listOf("job1"), repository.getPersistentSessions().map { it.tmuxName })
     }
 
+    /**
+     * U1-6: the new name taken and the old session gone, with NO rename this VM ever sent,
+     * is a name the user picked that belongs to somebody else — NameTaken, and nothing
+     * local may be re-keyed onto it (the real `play` row must survive).
+     */
+    @Test
+    fun takenNameWithOldSessionGoneAndNoPriorAttemptIsNotRekeyed() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        repository.upsertPersistentSession(PersistentSessionEntity("work", a, "a", adopted = true))
+        repository.upsertPersistentSession(PersistentSessionEntity("play", a, "a", adopted = true))
+        // "work" ended on the host for unrelated reasons; "play" is another client's session.
+        transport.sessionsOnHost += "play"
+        transport.execCommands.clear()
+
+        assertEquals(TmuxRenameResult.NameTaken, rename(model, a, "work", "play"))
+
+        assertFalse(
+            "no rename may reach the host: ${transport.execCommands}",
+            transport.execCommands.any { it.contains("rename-session") },
+        )
+        assertEquals("main", live.tmuxName)
+        assertEquals(
+            setOf("main", "work", "play"),
+            repository.getPersistentSessions().map { it.tmuxName }.toSet(),
+        )
+        assertTrue(transport.sessionsOnHost.containsAll(listOf("main", "play")))
+    }
+
+    /**
+     * U1-6: an earlier attempt that provably did not land (the old name still there, listed)
+     * spends the pending record — if the old session then ends and the new name appears as
+     * somebody else's, a retry must not re-key onto it.
+     */
+    @Test
+    fun renameThatProvablyDidNotLandDoesNotReconcileOnARetry() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        transport.renameBehavior = RenameTransport.Behavior.SilentNoOp
+        assertTrue(rename(model, a, "main", "job1") is TmuxRenameResult.NotConfirmed)
+        assertEquals("main", live.tmuxName)
+
+        transport.sessionsOnHost.remove("main")
+        transport.sessionsOnHost += "job1"
+        transport.execCommands.clear()
+        assertEquals(TmuxRenameResult.NameTaken, rename(model, a, "main", "job1"))
+
+        assertFalse(
+            "no rename may reach the host on the retry: ${transport.execCommands}",
+            transport.execCommands.any { it.contains("rename-session") },
+        )
+        assertEquals("main", live.tmuxName)
+        assertEquals(listOf("main"), repository.getPersistentSessions().map { it.tmuxName })
+    }
+
+    /**
+     * U1-6's legitimate reconcile, across calls: the rename landed but its answer and the
+     * first listing were both lost, so the retry reconciles from the pending record this VM
+     * set before sending that exact rename — without sending a second rename.
+     */
+    @Test
+    fun aLostAnswerReconcilesOnRetryFromThePendingRename() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        transport.renameBehavior = RenameTransport.Behavior.TimedOutAfterLanding
+        transport.listSessionsFails = true
+        assertTrue(rename(model, a, "main", "job1") is TmuxRenameResult.NotConfirmed)
+        assertEquals("main", live.tmuxName)
+
+        transport.listSessionsFails = false
+        transport.execCommands.clear()
+        assertEquals(TmuxRenameResult.Renamed, rename(model, a, "main", "job1"))
+
+        assertFalse(
+            "the retry reconciles, it must not rename again: ${transport.execCommands}",
+            transport.execCommands.any { it.contains("rename-session") },
+        )
+        assertEquals("job1", live.tmuxName)
+        assertEquals(listOf("job1"), repository.getPersistentSessions().map { it.tmuxName })
+    }
+
     /** A stale saved row for the new name must lose to the confirmed rename, not block it. */
     @Test
     fun renameOntoAStaleSavedRowSucceedsWithExactlyOneRow() = withHost { model, repository, transport, a ->
@@ -339,6 +417,8 @@ class TmuxRenameRobolectricTest {
         enum class Behavior { Lands, SilentNoOp, SshError, TimedOutAfterLanding }
 
         val sessionsOnHost = mutableSetOf("main", "taken")
+        /** When true, TMUX_LIST_SESSIONS answers like a lost reply (U1-6 retry test). */
+        @Volatile var listSessionsFails = false
         @Volatile var renameBehavior = Behavior.Lands
         val execCommands = CopyOnWriteArrayList<String>()
         val shell = RecordingShell()
@@ -352,7 +432,7 @@ class TmuxRenameRobolectricTest {
         val renameStarted = CompletableDeferred<Unit>()
         val killStarted = CompletableDeferred<Unit>()
 
-        private val knownNames = listOf("main", "job1", "taken", "work")
+        private val knownNames = listOf("main", "job1", "taken", "work", "play")
 
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             execCommands += command
@@ -360,7 +440,8 @@ class TmuxRenameRobolectricTest {
                 command == RemoteCommands.OS_PROBE -> "Linux"
                 command == RemoteCommands.TMUX_CHECK -> "yes"
                 command == RemoteCommands.TMUX_LIST_SESSIONS ->
-                    sessionsOnHost.joinToString("\n") { "1700000000 0 1 $it" }
+                    if (listSessionsFails) "SSH Error: list timed out"
+                    else sessionsOnHost.joinToString("\n") { "1700000000 0 1 $it" }
                 command == RemoteCommands.tmuxRenameSessionCommand("main", "job1") -> {
                     renameStarted.complete(Unit)
                     renameGate?.let { withContext(NonCancellable) { it.await() } }
