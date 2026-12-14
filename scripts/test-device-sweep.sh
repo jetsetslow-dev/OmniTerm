@@ -372,5 +372,15 @@ for script in ("device-sweep.sh", "crash-smoke.sh"):
 sweep = (root / "scripts/device-sweep.sh").read_text()
 if "dev root" in sweep or "ensure_root" not in sweep:
     fail("device-sweep still roots adbd itself in prepare instead of once through be_root (U7-9)")
+# U7-13: no echo stubs for ansible/terraform, in the fixture or the suites that ran on them.
+start = (root / "scripts/test-hosts/fixtures/runtime-host/start.sh").read_text()
+if "E2E-STUB" in start:
+    fail("the runtime fixture still installs E2E-STUB ansible/terraform stubs (U7-13)")
+if "fixture has no ansible-playbook" not in start or "fixture has no terraform" not in start:
+    fail("the runtime fixture does not fail loudly when ansible-playbook/terraform is missing (U7-13)")
+for name in ("E2eAnsiblePlaybookTest.kt", "E2eTerraformRunTest.kt"):
+    text = (root / f"app/src/androidTest/java/com/jetsetslow/omniterm/{name}").read_text()
+    if "E2E-STUB" in text or "stubbed" in text:
+        fail(f"{name} still accepts start.sh stub output as a pass (U7-13)")
 PY
 echo "test-device-sweep: device sweep checks passed"

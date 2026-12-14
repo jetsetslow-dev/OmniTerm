@@ -18,8 +18,8 @@ import org.junit.Test
 
 /**
  * Runs a saved playbook end to end against the repository's runtime fixture: the playbook
- * and a generated inventory sync to the control host (the stub `ansible-playbook` there
- * echoes its args and the synced files), and the streamed output comes back.
+ * and a generated inventory sync to the control host, where the real `ansible-playbook`
+ * runs it, and the streamed output comes back.
  *
  * Run with `./scripts/test-hosts.sh suite E2eAnsiblePlaybookTest
  * omniterm_e2e_ansible=yes host port user pass`.
@@ -60,16 +60,11 @@ class E2eAnsiblePlaybookTest {
             val pid = repository.insertAnsiblePlaybook(playbook).toInt()
             id = pid
             val output = vm.runAnsiblePlaybook(pid, checkMode = false)
-            // The docker fixture carries real ansible-core; the stub (start.sh) echoes the
-            // synced files instead when no real binary is installed. Either way the run must
-            // reach ansible-playbook with our playbook and pass its shell task.
-            val stubbed = output.contains("E2E-STUB ansible-playbook")
-            assertTrue("ansible ran: $output", stubbed || output.contains("PLAY [E2E Playbook]"))
+            assertTrue("ansible ran: $output", output.contains("PLAY [E2E Playbook]"))
             assertTrue("playbook task ran: $output", output.contains("Say hello"))
             assertTrue(
                 "inventory reached ansible: $output",
-                stubbed && output.contains("ansible_connection: local") ||
-                    output.contains("E2E_Ansible_Control") && output.contains("failed=0"),
+                output.contains("E2E_Ansible_Control") && output.contains("failed=0"),
             )
         } finally {
             id?.let { pid -> repository.getAnsiblePlaybook(pid)?.let { repository.deleteAnsiblePlaybook(it) } }
