@@ -3024,6 +3024,9 @@ red test first. Validation per finding: targeted JVM/Robolectric classes via `oc
   deploys enable no profile by default; only existing-container verbs carry the declared
   profiles. Test `updateAndUpDoNotEnableEveryDeclaredProfile` red-then-green; ContainerHostScope
   32/32, ComposeCommand 30/30, ComposeStackUpdateStreaming 8/8 (OpenSource).
+- U4-6 FIXED: an identity move deletes the host's persisted stack registry rows (and cached
+  profiles), so the old machine's stacks no longer resurface as downed on the new one. Test
+  red-then-green; ContainerHostScope 35/35.
 - U4-3 FIXED: Ansible inventory now sends `ansible_become_password` even when it equals the
   login password (Ansible never falls back to `ansible_password` for become). New
   AnsibleInventoryRobolectricTest captures the synced inventory; red-then-green, AutomationGen

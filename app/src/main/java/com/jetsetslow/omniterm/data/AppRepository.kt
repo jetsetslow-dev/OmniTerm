@@ -669,6 +669,7 @@ class AppRepository(private val db: AppDatabase) {
     suspend fun getStacksForServer(serverId: Int): List<StackRegistryEntity> = db.stackRegistryDao().getForServer(serverId)
     suspend fun upsertStacks(stacks: List<StackRegistryEntity>) = db.stackRegistryDao().upsertAll(stacks)
     suspend fun deleteStack(serverId: Int, runtime: String, project: String) = db.stackRegistryDao().delete(serverId, runtime, project)
+    suspend fun deleteStacksForServer(serverId: Int) = db.stackRegistryDao().deleteForServer(serverId)
 
     // Network share functions
     val networkSharesFlow: Flow<List<NetworkShareEntity>> =

@@ -9008,6 +9008,10 @@ class AppViewModel @JvmOverloads constructor(
                 // Kubernetes tab state under the host key (a saved-cluster key is another
                 // cluster's state and stays). The next load/visit refetches fresh.
                 if (server.id == selectedServerId) clearContainerHostData()
+                // The persisted stack registry is the old machine's too (U4-6): without this
+                // the next loadDocker re-lists its stacks as downed here, Bring up and all.
+                repository.deleteStacksForServer(server.id)
+                invalidateAllStackProfiles(server.id)
                 composeDrafts.remove(server.id)
                 val kubeHostKey = kubeKey(server.id)
                 kubeJobs.remove(kubeHostKey)?.cancel()

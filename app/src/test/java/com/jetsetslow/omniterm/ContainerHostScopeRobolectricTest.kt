@@ -817,6 +817,41 @@ class ContainerHostScopeRobolectricTest {
         assertSeeded()
     }
 
+    /**
+     * U4-6: an identity move also clears the persisted stack registry, not only the in-memory
+     * downed list. Otherwise the next loadDocker re-lists the old machine's stacks as downed
+     * on the new machine, with a one-tap Bring up that can run `compose up` for the old
+     * machine's project there. A name-only edit keeps the registry.
+     */
+    @Test
+    fun anIdentityMoveClearsTheStackRegistrySoOldStacksDoNotResurface() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        transport.psOutput = "docker\tc0ffee000001\tweb-1\tnginx\tUp 1 minute\t—\tweb\tweb\t/srv/web\tdocker-compose.yml\t2026-12-12"
+
+        repository.upsertStacks(
+            listOf(StackRegistryEntity(serverId = a, runtime = "docker", project = "gone", workingDir = "/srv/gone", configFiles = "docker-compose.yml", lastSeenAt = 1L)),
+        )
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerLoading || model.downedStacks.none { it.project == "gone" } }
+        assertTrue("seeded downed", withContext(main) { model.downedStacks.any { it.project == "gone" } })
+
+        val saved = CompletableDeferred<String?>()
+        val server = checkNotNull(repository.getServerById(a))
+        withContext(main) { model.updateServer(server.copy(host = "moved.invalid", name = "Moved registry fixture")) { saved.complete(it) } }
+        assertEquals(null, withTimeout(10_000) { saved.await() })
+
+        assertTrue(
+            "the registry rows for the old identity are gone",
+            repository.getStacksForServer(a).none { it.project == "gone" },
+        )
+        withContext(main) { model.loadDocker() }
+        waitWhileOnMain(main, 10_000) { model.dockerLoading }
+        assertTrue(
+            "the old machine's stack does not resurface as downed on the new one",
+            withContext(main) { model.downedStacks.none { it.project == "gone" } },
+        )
+    }
+
     /** N3: an external compose edit is picked up after a container reload re-resolves profiles. */
     @Test
     fun profilesReResolveAfterAReloadWhenTheHostFileChanges() = withHosts { model, transport, a, _ ->
