@@ -14735,33 +14735,64 @@ class AppViewModel @JvmOverloads constructor(
      * the transport truncated from the front is refused, not copied short), and the result must
      * fit [TERMINAL_FULL_CAPTURE_MAX_BYTES]; over that is a named failure, never a partial copy.
      */
+    private fun remoteClipboardTooLargeMessage(bytes: Long): String =
+        "That clipboard text is $bytes bytes, over the $TERMINAL_FULL_CAPTURE_MAX_BYTES-byte " +
+            "limit. Copy a smaller selection on the host and try again."
+
     private suspend fun fetchRemoteClipboard(creds: SshCredentials, session: ShellSession): String {
-        val raw = withContext(Dispatchers.IO) {
-            if (session.persistent) {
-                sshTransport.exec(creds, RemoteCommands.tmuxShowBufferCommand(session.tmuxName))
-            } else {
-                sshTransport.exec(creds, RemoteCommands.hostClipboardReadCommand())
+        val command = if (session.persistent) {
+            RemoteCommands.tmuxShowBufferCommand(session.tmuxName)
+        } else {
+            RemoteCommands.hostClipboardReadCommand()
+        }
+        // Streamed, with a byte budget: exec's 240K tail cap would eat the begin marker
+        // of any larger read (and the designed 900K limit could never be reached).
+        // Chunks arrive uncapped; storage stops a little past the remote cap so a
+        // hostile or broken reply cannot grow this without bound.
+        val streamed = StringBuilder()
+        var streamedBytes = 0L
+        val storageCapChars = RemoteCommands.REMOTE_CLIPBOARD_READ_CAP_BYTES + 4096
+        val result = withContext(Dispatchers.IO) {
+            sshTransport.execStream(creds, command) { chunk ->
+                streamedBytes += chunk.toByteArray(Charsets.UTF_8).size
+                if (streamed.length <= storageCapChars) streamed.append(chunk)
             }
         }
+        if (result.startsWith("SSH Error")) {
+            val detail = sshCommandOutput(result).trim().take(200)
+                .ifBlank { result.removePrefix("SSH Error:").trim().take(200) }
+            throw RemoteClipboardFailure(
+                (if (session.persistent) "Could not read the tmux buffer: " else "Could not read the host clipboard: ") +
+                    detail.ifBlank { "the host command failed" },
+            )
+        }
+        val raw = streamed.toString()
+        val overLimit = streamedBytes > RemoteCommands.REMOTE_CLIPBOARD_READ_CAP_BYTES + 4096
         val text = if (session.persistent) {
             RemoteParsers.parseTmuxShowBuffer(raw) ?: throw RemoteClipboardFailure(
-                "Could not read the tmux buffer: " +
-                    sshCommandOutput(raw).trim().ifBlank {
-                        "the host sent no framed buffer (tmux missing, or the reply was truncated)"
-                    },
+                if (overLimit) {
+                    remoteClipboardTooLargeMessage(streamedBytes)
+                } else {
+                    // Never quote the raw reply here: it can be the clipboard itself.
+                    "Could not read the tmux buffer: the host sent no framed buffer " +
+                        "(tmux missing, or the reply was truncated)"
+                },
             )
         } else {
             val read = RemoteParsers.parseHostClipboard(raw)
             if (!read.available) throw RemoteClipboardFailure(
-                "No host clipboard tool answered on this host. Install wl-paste, xclip or xsel " +
-                    "there, or copy from a tmux session instead.",
+                if (overLimit) {
+                    remoteClipboardTooLargeMessage(streamedBytes)
+                } else {
+                    "No host clipboard tool answered on this host. Install wl-paste, xclip or xsel " +
+                        "there, or copy from a tmux session instead."
+                },
             )
             read.text
         }
         val bytes = text.toByteArray(Charsets.UTF_8).size
         if (bytes > TERMINAL_FULL_CAPTURE_MAX_BYTES) throw RemoteClipboardFailure(
-            "That clipboard text is $bytes bytes, over the $TERMINAL_FULL_CAPTURE_MAX_BYTES-byte " +
-                "limit. Copy a smaller selection on the host and try again.",
+            remoteClipboardTooLargeMessage(bytes.toLong()),
         )
         return text
     }
