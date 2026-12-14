@@ -374,6 +374,25 @@ sys.exit(1 if problems else 0)
 PY
 }
 
+# check_migration_results <codeql.yml>: main's Room migration matrix runs the same
+# connected-results check as PR Check's (U7-11), so a filtered run that executed
+# nothing cannot pass the prerelease gate on Gradle's exit code alone.
+check_migration_results() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+m = re.search(r"\n      - name: Validate Room migration matrix\n(.*?)(?=\n      - name: |\n  [\w-]+:\n|\Z)", text, re.S)
+problems = []
+if m is None:
+    problems.append("codeql.yml: no 'Validate Room migration matrix' step")
+elif "check-connected-test-results.sh" not in m.group(1):
+    problems.append("codeql.yml 'Validate Room migration matrix': no connected-results check (U7-11)")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+}
+
 # check_offline_fallback <workflow>: the offline fallback never wraps a test task
 # (U7-1): a failing test rerun with --offline could come back green. The wrapper
 # itself also refuses test tasks; this keeps workflows from asking it to.
@@ -528,6 +547,7 @@ check_release "$RELEASE"
 check_release_scan "$RELEASE"
 check_scans "$REVIEW" "$PR_CHECK"
 check_screenshots "$PR_CHECK" "$LOCAL_GATE"
+check_migration_results "$WORKFLOW"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -547,6 +567,7 @@ expect_failure() {
     --offline-fallback) checker=check_offline_fallback source="$PR_CHECK"; shift ;;
     --release-attest) checker=check_rekor_attest source="$RELEASE"; shift ;;
     --docs) checker=check_docs source="$DOCS"; shift ;;
+    --migration-results) checker=check_migration_results source="$WORKFLOW"; shift ;;
   esac
   local name="$1" broken="$work/$1.yml"
   python3 -I -c "$2" "$source" "$broken"
@@ -799,5 +820,13 @@ s = open(sys.argv[1]).read()
 old = '          if-no-files-found: error\n'
 assert s.count(old) == 1, 'the upload step changed; update this test'
 open(sys.argv[2], 'w').write(s.replace(old, old + '          overwrite: true\n'))"
+
+# CodeQL's migration matrix without the connected-results check (U7-11).
+expect_failure --migration-results migration-results-dropped "
+import sys
+s = open(sys.argv[1]).read()
+old = './scripts/check-connected-test-results.sh'
+assert s.count(old) == 1, 'the migration step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, 'true'))"
 
 echo "test-workflow-guards: workflow wiring checks passed"

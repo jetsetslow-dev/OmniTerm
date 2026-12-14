@@ -173,10 +173,9 @@ jobs:
           emulator-boot-timeout: 900
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics
-          script: >-
-            ./gradlew connectedOpenSourceDebugAndroidTest --no-daemon
-            -Domniterm.publishScan=true
-            -Pandroid.testInstrumentationRunnerArguments.package=com.jetsetslow.omniterm.data
+          script: |
+            ./gradlew connectedOpenSourceDebugAndroidTest --no-daemon -Domniterm.publishScan=true -Pandroid.testInstrumentationRunnerArguments.package=com.jetsetslow.omniterm.data
+            ./scripts/check-connected-test-results.sh app/build/outputs/androidTest-results/connected
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

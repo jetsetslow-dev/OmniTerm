@@ -21,6 +21,7 @@ COMMON_ARGS=(
   "-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8"
   -Pkotlin.daemon.jvmargs=-Xmx4g
   -Domniterm.publishScan=true
+  -Proborazzi.test.verify=true
 )
 
 run_gradle() {
