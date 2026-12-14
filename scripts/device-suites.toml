@@ -257,6 +257,13 @@ lab_host = true
 tunnel_library = "access-fixture"
 seconds = 130
 
+[suite.crash-capture]
+run = "E2eCrashCaptureStressTest"
+args = ["omniterm_e2e_crash_capture=yes"]
+fixtures = []
+lab_host = false
+seconds = 60
+
 [suite.crash-smoke]
 # The crash sweep's smoke: fixed monkey seeds, the surface stress, predictive back, rotation, font
 # scale and process death, in at most 10 minutes; it fails on any FATAL exception or ANR. Every
@@ -728,7 +735,7 @@ suites = ["alert-pause", "crash-smoke", "alert-forwarding", "alert-lifecycle-str
 suites = ["auto-refresh", "host-sort", "bulk-host-edit", "crash-smoke", "host-checks", "network-tools", "phone-checks", "pull-to-refresh-strand", "settings-state-stress"]
 
 [area.smoke]
-suites = ["app-surfaces", "crash-smoke", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
+suites = ["app-surfaces", "crash-smoke", "crash-capture", "foreground-service-proof", "kotlin-connection-fixes", "predictive-back-popup"]
 
 [area.containers]
 suites = ["compose-builder-ui-stress", "compose-builder-back-navigation", "compose-builder-state-sync", "compose-deploy-stress", "container-action-without-compose", "image-tags", "image-updates", "crash-smoke", "ansible-playbook", "terraform-plan", "automation-editors"]

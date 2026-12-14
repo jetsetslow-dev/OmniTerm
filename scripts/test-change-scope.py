@@ -79,6 +79,10 @@ expect("script-check" in suites([APP + "data/ScriptChecks.kt"]), True, "ScriptCh
 expect("remote-files-stress" in suites([APP + "ui/SftpScreen.kt"]), True, "SftpScreen selects a shares suite")
 expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eShareTunnelTest.kt"]),
        ["share-wireguard", "share-tailscale", "share-nebula"], "every suite that runs a changed class")
+# OC-U7-ci-tests-15: the crash-capture suite is selected by its own class and by CrashLog.
+expect(suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eCrashCaptureStressTest.kt"]),
+       ["crash-capture"], "a changed crash-capture class")
+expect("crash-capture" in suites([APP + "data/CrashLog.kt"]), True, "CrashLog selects crash-capture")
 # Libraries from the version catalog: a runtime library runs its feature's suites, a tool none, and
 # anything unknown (the Android Gradle Plugin included) the smoke set.
 expect(suites([], ["com.hierynomus:smbj"]), SHARES + ["crash-smoke"], "SMB library")
@@ -143,6 +147,15 @@ expect(any("no [area.smoke]" in p for p in broken(lambda c: c["area"].pop("smoke
 expect(any("matches no tracked file" in p
            for p in broken(lambda c: c["rule"].append({"paths": ["no/such/file.kt"], "areas": ["smoke"]}))), True,
        "a rule pattern matching no tracked file")
+
+
+def drop_crash_capture(c):
+    c["suite"].pop("crash-capture", None)
+    c["area"]["smoke"]["suites"] = [s for s in c["area"]["smoke"]["suites"] if s != "crash-capture"]
+
+
+expect(any("E2eCrashCaptureStressTest" in p and "no suite runs" in p for p in broken(drop_crash_capture)), True,
+       "an E2e test class no suite runs")
 expect(any("short_lived ts_key" in p for p in broken(lambda c: c["short_lived"][0].update(renew="rm -rf state"))),
        True, "a short-lived credential renewed other than by test-hosts.sh")
 expect(any("short_lived nebula_config" in p for p in broken(lambda c: c["short_lived"][1].update(expires="age:3"))),

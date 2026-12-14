@@ -59,6 +59,9 @@ BUILD_LOGIC = [
     "gradle/**", "*.gradle.kts", "**/*.gradle.kts", "gradle.properties", "gradlew", "gradlew.bat",
     "app/proguard-rules.pro", "tunnel/go.mod", "tunnel/go.sum",
 ]
+# E2e*Test classes no suite runs, on purpose: E2eLabSeedTest seeds a physical lab by hand, and
+# E2eBackupRestoreSettingsTest is a documented multi-step procedure the sweep cannot express.
+UNMAPPED_E2E_TESTS = {"E2eBackupRestoreSettingsTest", "E2eLabSeedTest"}
 
 
 def git(*args, check=True):
@@ -481,6 +484,10 @@ def map_problems(config, dependabot=None):
                 problems.append(f"suite {name}: {cls} never reads {key}")
             if not value and key not in known:
                 problems.append(f"suite {name}: test-hosts.sh suite does not fill in {key}")
+    runs = {s["run"].split("#")[0] for s in config["suite"].values() if "run" in s}
+    for source in sorted((ROOT / ANDROID_TEST).glob("E2e*Test.*")):
+        if source.suffix in (".kt", ".java") and source.stem not in runs and source.stem not in UNMAPPED_E2E_TESTS:
+            problems.append(f"{source.stem}: an E2e test class no suite runs (add a suite, or allowlist it in change-scope.py)")
     for area, entry in config["area"].items():
         problems += [f"area {area}: no suite {s}" for s in entry["suites"] if s not in config["suite"]]
     for rule in config["rule"] + config["library"]:
