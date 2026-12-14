@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.data.AppDatabase
 import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.MetricHistoryEntity
 import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
@@ -64,9 +65,50 @@ class TelemetryReliabilityRobolectricTest {
         assertTrue("Historical readings must still be retained", repo.getMetricsForServer(id).isNotEmpty())
     }
 
+    @Test
+    fun theFirstPruneUsesTheStoredRetentionNotTheStartupDefault(): Unit {
+        val oldTimestamp = System.currentTimeMillis() - 10 * 24 * 60 * 60 * 1000L
+        checkTelemetry(
+            initialReply = validMetrics,
+            telemetryIntervalSeconds = 5,
+            seed = { repo, id ->
+                repo.insertSetting("metrics_retention", "30")
+                repo.insertMetric(
+                    MetricHistoryEntity(
+                        serverId = id,
+                        timestamp = oldTimestamp,
+                        cpuUsage = 10f,
+                        ramUsage = 20f,
+                        diskUsage = 30f,
+                        latency = 5,
+                        networkIn = 0f,
+                        networkOut = 0f,
+                    ),
+                )
+            },
+        ) { model, repo, id, _ ->
+            try {
+                // The first sampled (in-memory) probe means the first cycle, prune included, has run.
+                withTimeout(10_000) { while (model.hostMetricsById[id] == null) delay(20) }
+                delay(500)
+                assertTrue(
+                    "10-day-old history survives a 30-day retention",
+                    repo.getMetricsForServer(id).any { it.timestamp == oldTimestamp },
+                )
+            } finally {
+                // The shared database keeps this fixture host for later tests in the class
+                // (their probes key on its host name): take this test's row and retention out.
+                model.setTelemetryProbingStopped(true)
+                repo.deleteServerAndDependents(id)
+                repo.deleteSetting("metrics_retention")
+            }
+        }
+    }
+
     private fun checkTelemetry(
         initialReply: String,
         telemetryIntervalSeconds: Int? = null,
+        seed: suspend (AppRepository, Int) -> Unit = { _, _ -> },
         check: suspend (AppViewModel, AppRepository, Int, MetricsTransport) -> Unit,
     ) = runBlocking {
         // Production database and probes use IO; keep these integration checks in bounded real time.
@@ -86,6 +128,7 @@ class TelemetryReliabilityRobolectricTest {
             if (telemetryIntervalSeconds != null) {
                 repository.insertSetting("telemetry_interval", telemetryIntervalSeconds.toString())
             }
+            seed(repository, id)
             val transport = MetricsTransport(initialReply)
             val model = withContext(main) { AppViewModel(application, transport) }
             store.put("test", model)
