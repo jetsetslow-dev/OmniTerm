@@ -9,26 +9,28 @@ env:
 
 # Dependabot bumps dependency versions but has no way to know gradle/verification-metadata.xml
 # needs new checksums for them, so every Gradle Dependabot PR can fail the "Validate release SBOM
-# generation" required check with no path to green. This workflow regenerates the file and opens
-# a follow-up PR with the fix.
+# generation" required check with no path to green. This workflow regenerates the file, checks
+# every checksum it adds against the bytes Google Maven, Maven Central or the Gradle Plugin Portal
+# serve (scripts/verify-new-checksums.py), and uploads the result as the short-lived artifact
+# verification-metadata-<PR head SHA>. It writes nothing to the repository: the maintainers'
+# dependabot keeper (a scheduled job outside GitHub) takes the artifact for the PR's exact head,
+# checks it again, and pushes one signed commit onto Dependabot's branch as a maintainer, so CI
+# runs on it. Until December 2026 this workflow opened a separate chore PR instead (the last were
+# #207 and #211): GitHub runs no CI on a PR the workflow token opens, it needed a manual merge, and
+# it went stale whenever Dependabot recreated its own PR (#207 was merged into a closed one).
 #
 # It runs on `pull_request`, not `pull_request_target`: GitHub blocks pull_request_target in public
 # repositories by default since 2026-12-02 (the run on #164 ended in startup_failure with no job), and
 # recommends `pull_request` instead. A run Dependabot triggers gets a read-only token and only
-# Dependabot secrets (this job uses none); the job's `permissions:` raises the token to what it needs,
-# which GitHub allows for Dependabot's runs. The job runs only for Dependabot's own Gradle branches
-# in this repository; for anyone else's pull request it is skipped and gets no write token at all.
+# Dependabot secrets (this job uses none), and the job asks for nothing more. The job runs only for
+# Dependabot's own Gradle branches in this repository; for anyone else's pull request it is skipped.
 #
 # It never trusts the pull request's files: it never checks out Dependabot's branch or ref. It reads
 # only gradle/libs.versions.toml from the PR head via the read-only Contents API, applies that file
-# on top of a fresh checkout of main, regenerates checksums there, and commits the result to a
-# brand-new branch + PR, so no PR-supplied executable code or checksum assertions are ever trusted
-# when ./gradlew runs. scripts/test-workflow-guards.sh keeps all of that, and fails on any workflow
-# that triggers on pull_request_target.
-#
-# The commit is made through the Git Data API, not `git push`: GitHub signs a commit the workflow
-# token creates there, and main requires signed commits. A runner-side `git commit` is unsigned,
-# and merging one into a PR's branch blocks that PR from ever merging (#126 into #128).
+# on top of a fresh checkout of main and regenerates checksums there, so no PR-supplied executable
+# code or checksum assertions are ever trusted when ./gradlew runs. scripts/test-workflow-guards.sh
+# keeps all of that, keeps the job read-only, keeps the checksum check between regenerating and
+# uploading, and fails on any workflow that triggers on pull_request_target.
 on:
   pull_request:
     branches:
@@ -52,9 +54,6 @@ jobs:
       startsWith(github.event.pull_request.head.ref, 'dependabot/gradle/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions:
-      contents: write
-      pull-requests: write
     steps:
       - name: Check out main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,58 +92,26 @@ jobs:
         if: always()
         run: rm -f debug.keystore
 
-      - name: Open a follow-up PR with the regenerated metadata
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      # Only added checksums are accepted (nothing removed, no setting changed), and each one must
+      # match the file a public repository serves. A mismatch fails the job and uploads nothing.
+      - name: Check every new checksum against the public repositories
+        id: check
         run: |
           set -euo pipefail
           if git diff --quiet -- gradle/verification-metadata.xml; then
-            echo "verification-metadata.xml already covers this PR's dependencies; nothing to open."
+            echo "verification-metadata.xml already covers this PR's dependencies; nothing to upload."
             exit 0
           fi
+          git show HEAD:gradle/verification-metadata.xml > "$RUNNER_TEMP/main-verification-metadata.xml"
+          python3 -I scripts/verify-new-checksums.py --additions-only \
+            "$RUNNER_TEMP/main-verification-metadata.xml" gradle/verification-metadata.xml
+          echo "changed=true" >> "$GITHUB_OUTPUT"
 
-          fixup_branch="dependabot-verification-metadata/pr-${PR_NUMBER}"
-          repo="repos/${GITHUB_REPOSITORY}"
-          blob() {
-            jq -n --rawfile content <(base64 -w0 "$1") '{content: $content, encoding: "base64"}' |
-              gh api "$repo/git/blobs" --input - --jq '.sha'
-          }
-          catalog="$(blob gradle/libs.versions.toml)"
-          metadata="$(blob gradle/verification-metadata.xml)"
-          tree="$(
-            jq -n --arg base "$(git rev-parse 'HEAD^{tree}')" --arg catalog "$catalog" \
-              --arg metadata "$metadata" '{base_tree: $base, tree: [
-                {path: "gradle/libs.versions.toml", mode: "100644", type: "blob", sha: $catalog},
-                {path: "gradle/verification-metadata.xml", mode: "100644", type: "blob", sha: $metadata}
-              ]}' | gh api "$repo/git/trees" --input - --jq '.sha'
-          )"
-          # No author or committer: GitHub signs only a commit it attributes to the token itself.
-          commit="$(
-            jq -n --arg tree "$tree" --arg parent "$(git rev-parse HEAD)" \
-              --arg message "chore: regenerate verification-metadata.xml for dependency bump (#${PR_NUMBER})" \
-              '{message: $message, tree: $tree, parents: [$parent]}' |
-              gh api "$repo/git/commits" --input - --jq '.sha'
-          )"
-          if [ "$(gh api "$repo/git/commits/$commit" --jq '.verification.verified')" != "true" ]; then
-            echo "::error::GitHub did not sign fixup commit $commit, so it was not published."
-            exit 1
-          fi
-          if gh api "$repo/git/ref/heads/$fixup_branch" >/dev/null 2>&1; then
-            gh api -X PATCH "$repo/git/refs/heads/$fixup_branch" -f sha="$commit" -F force=true >/dev/null
-          else
-            gh api "$repo/git/refs" -f ref="refs/heads/$fixup_branch" -f sha="$commit" >/dev/null
-          fi
-
-          existing="$(gh pr list --head "$fixup_branch" --json number --jq '.[0].number' || true)"
-          if [ -n "$existing" ]; then
-            echo "Follow-up PR #$existing already open for $fixup_branch; pushed an update."
-            exit 0
-          fi
-
-          gh pr create \
-            --base "$PR_HEAD_REF" \
-            --head "$fixup_branch" \
-            --title "chore: regenerate verification-metadata.xml for #${PR_NUMBER}" \
-            --body "Adds the checksums Dependabot PR #${PR_NUMBER} needs to pass the required \"Validate release SBOM generation\" check. Generated by regenerating against main plus this PR's version-catalog changes — no other file from the PR was read or executed. Merge this into #${PR_NUMBER}'s branch, or merge #${PR_NUMBER} directly if it prefers to carry this diff itself."
+      - name: Upload the regenerated metadata for the dependabot keeper
+        if: steps.check.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-metadata-${{ github.event.pull_request.head.sha }}
+          path: gradle/verification-metadata.xml
+          if-no-files-found: error
+          retention-days: 7

@@ -1,3 +1,33 @@
+# Dependabot checksums without chore pull requests (process lane, 2026-12-14)
+
+Branch `process-dependabot-keeper` from main `308dfcac` (Lane: dependency/tooling process). Owner
+ask (Dec 14): "can't this be automated and ensure it never goes out of sync".
+
+## What changed
+
+- `.github/workflows/dependabot-verification-metadata.yml` no longer opens a chore pull request and
+  holds no write permission. After regenerating it runs `scripts/verify-new-checksums.py
+  --additions-only` (fails on a removed checksum, a changed setting, or a checksum that does not
+  match the file Google Maven, Maven Central or the Gradle Plugin Portal serves) and uploads the
+  file as the 7-day artifact `verification-metadata-<head SHA>`.
+- `scripts/verify-new-checksums.py` (stdlib only, `python3 -I`) with its offline self-test
+  `scripts/test-verify-new-checksums.py`, run by the gate's scripts step.
+- `scripts/test-workflow-guards.sh`: the fixup stays read-only, opens no pull request, and checks
+  every new checksum between regenerating and uploading; each rule shown failing.
+- `AGENTS.md`: the Dependabot checksum flow and the maintainers' keeper that pushes the checked
+  file onto Dependabot's branch.
+
+## Validation
+
+- Verifier on #210's real change: 544 new checksums for 272 files, all matched (196 direct,
+  76 through `.module`).
+- `scripts/test-verify-new-checksums.py`: 12 cases; `scripts/test-workflow-guards.sh` passed.
+- Lean gate and CI: see the pull request.
+
+## Open
+
+- The first Gradle Dependabot pull request after the merge exercises the artifact path end to end.
+
 # Hardening rounds, OSC 52, the tmux lifecycle and the iOS groundwork (PR #205, app lane, 2026-12-14)
 
 Branch `next-plan-items` from main `609da761` (Lane: app): the audited fix rounds (final-audit

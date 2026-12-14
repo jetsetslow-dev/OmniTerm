@@ -18,7 +18,8 @@
 # triggers on pull_request_target, which GitHub blocks in public repositories by default since
 # 2026-12-02 (startup_failure: no job and no check, as on #164). The Dependabot checksum fixup runs on
 # pull_request for Dependabot's own Gradle branches only, checks out main and never the pull
-# request's ref. PR Check's unit tests, their one-processor repeats and the
+# request's ref, holds no write permission and opens no pull request, and checks every checksum it
+# adds (scripts/verify-new-checksums.py --additions-only) after regenerating and before uploading. PR Check's unit tests, their one-processor repeats and the
 # local gate run screenshot tests in Roborazzi's verify mode: without it a screenshot test draws
 # and compares nothing. Each rule is also shown failing on a copy of the workflow broken the way
 # it guards against.
@@ -339,6 +340,13 @@ if refs != ["main"] or "actions/checkout@" not in body:
 if re.search(r"github\.event\.pull_request\.head\.(ref|sha)\b[^\n]*\n?[^\n]*\bgit (fetch|checkout|switch)", body) or \
         re.search(r"git (fetch|checkout|switch)[^\n]*(HEAD_SHA|PR_HEAD_REF|pull_request\.head)", body):
     problems.append("the checksum fixup fetches or checks out the pull request's code")
+if re.search(r"^\s+[\w-]+:\s*write\b", body, re.M) or re.search(r"gh pr (create|merge)|git/refs|\bgit push\b", body):
+    problems.append("the checksum fixup can write to the repository; it only uploads an artifact for the keeper")
+regenerate = body.find("refresh-verification-metadata.sh --write")
+check = body.find("scripts/verify-new-checksums.py --additions-only")
+upload = body.find("actions/upload-artifact@")
+if check < 0 or upload < 0 or not regenerate < check < upload:
+    problems.append("the checksum fixup does not check every new checksum between regenerating and uploading")
 for p in problems:
     print(f"workflow triggers: {p}")
 sys.exit(1 if problems else 0)
@@ -588,6 +596,16 @@ NEW = '          ref: \${{ github.event.pull_request.head.sha }}\n'
 $TRIGGER_EDIT"
 expect_failure --triggers fetch-pr-head "OLD = '          set -euo pipefail\n          gh api'
 NEW = '          set -euo pipefail\n          git fetch origin \"\$HEAD_SHA\" && git checkout FETCH_HEAD -- gradle\n          gh api'
+$TRIGGER_EDIT"
+# Writing again (a write permission or a pull request), or uploading checksums nobody checked.
+expect_failure --triggers write-permission "OLD = 'permissions:\n  contents: read\n'
+NEW = 'permissions:\n  contents: read\n  pull-requests: write\n'
+$TRIGGER_EDIT"
+expect_failure --triggers opens-a-pull-request "OLD = '          retention-days: 7\n'
+NEW = '          retention-days: 7\n\n      - name: Open a pull request\n        run: gh pr create --fill\n'
+$TRIGGER_EDIT"
+expect_failure --triggers checksums-unchecked "OLD = 'scripts/verify-new-checksums.py --additions-only'
+NEW = 'scripts/verify-new-checksums.py --offline'
 $TRIGGER_EDIT"
 
 # Screenshot tests that verify nothing: the flag dropped from PR Check's unit tests, from the
