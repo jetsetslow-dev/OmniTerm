@@ -371,6 +371,16 @@ class AlertForwardingRobolectricTest {
             gate.countDown()
             withTimeout(10_000) { while (arrivals.size < 2) delay(50) }
             waitWhileOnMain(main) { model.alertForwardStatus?.second?.ok != true }
+            // That status can be the first delivery's: it is set before the second POST even
+            // starts, so the second delivery's own clear may still be on its way (a 1-CPU
+            // repeat read its just-persisted entry here). Await that clear, bounded; a slot
+            // that is never cleared, the defect this test exists for, still fails below.
+            val clearDeadline = System.nanoTime() + 5_000L * 1_000_000
+            while (!repository.getSetting(com.jetsetslow.omniterm.ui.FORWARD_PENDING_SETTING).isNullOrEmpty() &&
+                System.nanoTime() < clearDeadline
+            ) {
+                delay(20)
+            }
             assertEquals(
                 "the pending slot is cleared once both deliveries land",
                 "",
