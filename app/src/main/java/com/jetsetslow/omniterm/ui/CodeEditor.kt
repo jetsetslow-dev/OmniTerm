@@ -78,7 +78,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.res.stringResource
 import com.jetsetslow.omniterm.R
@@ -1235,14 +1235,12 @@ internal suspend fun computeCodeFindMatches(
         findMatches(text, query, caseSensitive, useRegex)
     }) ?: return null
     try {
+        // runInterruptible, not withContext: future.get() blocks its thread, and a coroutine's
+        // timeout or cancellation cannot end a blocking call on its own. Under withContext the
+        // wait lasted until the regex finished (a catastrophic pattern's whole run), so neither
+        // this bound nor a cancelled find took effect; interrupting the waiting thread ends it.
         val matches = withTimeoutOrNull(timeoutMs) {
-            withContext(Dispatchers.IO) {
-                try {
-                    future.get()
-                } catch (e: InterruptedException) {
-                    throw CancellationException("find interrupted")
-                }
-            }
+            runInterruptible(Dispatchers.IO) { future.get() }
         }
         if (matches == null) {
             CodeFindWorker.find.abandon(future)
@@ -1295,14 +1293,9 @@ internal suspend fun computeCodeReplaceAll(
         replaceAllMatches(text, query, replacement, caseSensitive, useRegex)
     }) ?: return null
     try {
+        // Interruptible for the same reason as computeCodeFindMatches' wait.
         val replaced = withTimeoutOrNull(timeoutMs) {
-            withContext(Dispatchers.IO) {
-                try {
-                    future.get()
-                } catch (e: InterruptedException) {
-                    throw CancellationException("replace-all interrupted")
-                }
-            }
+            runInterruptible(Dispatchers.IO) { future.get() }
         }
         if (replaced == null) CodeFindWorker.replace.abandon(future)
         return replaced

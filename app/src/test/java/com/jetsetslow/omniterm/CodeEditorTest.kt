@@ -37,6 +37,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.After
 import org.junit.Test
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -46,6 +47,27 @@ import kotlin.concurrent.thread
 
 /** Pure-logic tests for the shared CodeEditor's find and go-to-line helpers. */
 class CodeEditorTest {
+    /**
+     * A timed-out catastrophic regex keeps running on its written-off thread after its test
+     * returns. Wait for it here so it neither spends a later test's processor time nor holds a
+     * lane's replacement budget; one that never ends fails the test that left it.
+     */
+    @After
+    fun noWrittenOffThreadOutlivesItsTest() = runBlocking { awaitCodeLanesIdle() }
+
+    /** Waits until neither lane has a computation still running, written off or not. */
+    private suspend fun awaitCodeLanesIdle() {
+        val lanes = listOf(CodeFindWorker.find, CodeFindWorker.replace)
+        val deadline = System.nanoTime() + 60_000L * 1_000_000
+        while (lanes.any { it.abandonedCount() != 0 || it.gate.availablePermits() != 1 } && System.nanoTime() < deadline) {
+            delay(10)
+        }
+        lanes.forEach {
+            assertEquals("written-off threads still running", 0, it.abandonedCount())
+            assertEquals("lane still busy", 1, it.gate.availablePermits())
+        }
+    }
+
 
     @Test
     fun findMatchesPlainCaseInsensitive() {
@@ -273,6 +295,15 @@ class CodeEditorTest {
         assertNull("catastrophic pattern must time out, not complete", result)
         assertTrue("bounded by the timeout, took ${elapsedMs}ms", elapsedMs < 10_000)
         assertTrue(!acceptCodeFindResult(latestGeneration = 2, result))
+        // The bound is the timeout, not the regex: the call came back while its written-off
+        // thread still ran. (A wait the timeout could not interrupt came back only when the
+        // regex ended, which on a loaded processor passed the bound above.)
+        awaitCodeLanesIdle()
+        val regexEndedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(
+            "returned at its timeout while the regex still ran: returned at ${elapsedMs}ms, regex ended at ${regexEndedMs}ms",
+            regexEndedMs > elapsedMs + 500,
+        )
     }
 
     // Stale-replace: matches computed from older text must never splice into new text.
@@ -444,6 +475,7 @@ class CodeEditorTest {
             )
             assertTrue("completed at once, took ${replaceElapsedMs}ms", replaceElapsedMs < 5_000)
 
+            val cancelled = System.nanoTime()
             queued.cancel()
             try {
                 queued.await()
@@ -451,6 +483,9 @@ class CodeEditorTest {
             } catch (expected: CancellationException) {
                 // expected
             }
+            // Cancelling ends the wait itself; it used to last until the latch task gave up.
+            val cancelElapsedMs = (System.nanoTime() - cancelled) / 1_000_000
+            assertTrue("a cancelled find stops waiting at once, took ${cancelElapsedMs}ms", cancelElapsedMs < 5_000)
             // Await the permit itself, not a fixed instant: on a loaded 1-CPU runner the
             // cancelling thread can be starved past the awaited child's completion, with
             // done()'s release landing just after (PR #205 repeat job: expected:<1> but
