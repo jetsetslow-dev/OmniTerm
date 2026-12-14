@@ -27534,11 +27534,20 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Export a selective backup. Sensitive selections are always encrypted. */
-    fun exportBackup(uri: android.net.Uri, passphrase: String, context: android.content.Context, selection: BackupSelection, onResult: (Boolean, String) -> Unit) {
+    /**
+     * Export a selective backup. Sensitive selections are always encrypted.
+     * [sensitiveActionAuthenticated] must be true only when the caller has just passed
+     * App Lock or the device lock: while App Lock is on, an unauthenticated export is
+     * refused before anything is written, since the file holds keys and passwords.
+     */
+    fun exportBackup(uri: android.net.Uri, passphrase: String, context: android.content.Context, selection: BackupSelection, sensitiveActionAuthenticated: Boolean = false, onResult: (Boolean, String) -> Unit) {
         val closedSelection = selection.withReferentialClosure()
         if (closedSelection.hasSensitiveData() && passphrase.length < BACKUP_PASSPHRASE_MIN_LENGTH) {
             onResult(false, "Passphrase must be at least $BACKUP_PASSPHRASE_MIN_LENGTH characters for backups.")
+            return
+        }
+        if (isAppLockEnabled && hasUsablePin && !sensitiveActionAuthenticated) {
+            onResult(false, "Authenticate with App Lock before exporting a backup.")
             return
         }
         // Fail fast, through the callback: returning silently here stranded the caller's
@@ -27671,8 +27680,8 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Export an encrypted backup to [uri]. [onResult] gets (success, message). */
-    fun exportEncryptedBackup(uri: android.net.Uri, passphrase: String, context: android.content.Context, onResult: (Boolean, String) -> Unit) {
-        exportBackup(uri, passphrase, context, BackupSelection(), onResult)
+    fun exportEncryptedBackup(uri: android.net.Uri, passphrase: String, context: android.content.Context, sensitiveActionAuthenticated: Boolean = false, onResult: (Boolean, String) -> Unit) {
+        exportBackup(uri, passphrase, context, BackupSelection(), sensitiveActionAuthenticated, onResult)
     }
 
     /**
@@ -29010,12 +29019,21 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Restore from encrypted backup text. [onResult] gets (success, message). */
+    /**
+     * Restore from encrypted backup text. [onResult] gets (success, message).
+     * [sensitiveActionAuthenticated] must be true only when the caller has just passed
+     * App Lock (the PIN/biometric check): when this phone has a usable PIN and the backup
+     * would replace it with a different one, an unauthenticated restore is refused and
+     * rolled back whole, so restoring can never become a second way to take the lock over
+     * (U3-1, the sibling path `savePinConfiguration`'s current-PIN check already guards).
+     * A backup carrying this phone's own PIN, or no PIN, needs no authentication.
+     */
     fun restoreEncryptedBackup(
         envelopeText: String,
         passphrase: String,
         selection: BackupSelection = BackupSelection(),
         selectedBackupServerIds: Set<Int>? = null,
+        sensitiveActionAuthenticated: Boolean = false,
         onResult: (Boolean, String) -> Unit,
     ) {
         val closedSelection = selection.withReferentialClosure()
@@ -29079,7 +29097,20 @@ class AppViewModel @JvmOverloads constructor(
                         // itself (Mutex is not reentrant).
                         alertStateMutex.withLock {
                         val txnResult = repository.inTransaction {
-                        restoreBackupInTransaction(root, closedSelection, txnState, crashLogsBefore)
+                        val restored = restoreBackupInTransaction(root, closedSelection, txnState, crashLogsBefore)
+                        // U3-1: refusing here, still inside the transaction, rolls the whole
+                        // restore back — no section of an unauthenticated PIN takeover lands.
+                        // savedPin is still this phone's PIN at this point (a restored lock
+                        // engages only after the commit), and an unreadable stored PIN keeps
+                        // its existing repair path: there is no usable PIN to protect.
+                        val restoredPin = txnState.restoredLock["app_pin"]
+                        if (restoredPin != null && hasUsablePin && !sensitiveActionAuthenticated && restoredPin != savedPin) {
+                            throw IllegalStateException(
+                                "This backup would replace your App Lock PIN. " +
+                                    "Authenticate with App Lock, then restore again.",
+                            )
+                        }
+                        restored
                         }
                         pendingKnownHosts = txnState.pendingKnownHosts
                         pendingCrashLogs = txnState.pendingCrashLogs

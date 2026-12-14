@@ -550,6 +550,9 @@
     <string name="tap_backup_to_choose_export_sections">"Tap Backup to choose export sections. Restore shows available sections after the selected file is read."</string>
     <string name="backup">"Backup"</string>
     <string name="backup_sections">"Backup sections"</string>
+    <string name="backup_export_auth_title">"Authenticate to export a backup"</string>
+    <string name="backup_export_auth_question">"Exporting a backup writes your hosts, keys and passwords to a file. Authenticate to continue?"</string>
+    <string name="backup_export_no_screen_lock">"This phone has no screen lock, so OmniTerm cannot check it is you. Anyone holding the phone could export a backup with your keys and passwords."</string>
     <string name="continue_label">"Continue"</string>
     <string name="encrypt_backup">"Encrypt Backup"</string>
     <string name="sensitive_backup_sections_require_encryption_cho">"Sensitive backup sections require encryption. Choose a passphrase you'll need for restore."</string>
