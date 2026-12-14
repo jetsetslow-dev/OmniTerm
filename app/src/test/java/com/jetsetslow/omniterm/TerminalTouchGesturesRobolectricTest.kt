@@ -142,14 +142,14 @@ class TerminalTouchGesturesRobolectricTest {
             val before = shell.writtenText().length
             compose.onNodeWithText(label).performTouchInput { click(center) }
             compose.waitForIdle()
-            val sent = shell.writtenText().substring(before)
+            val sent = settled { shell.writtenText() }.substring(before)
             assertEquals("one $label per tap: ${visible(sent)}", sequence, sent)
         }
         // TalkBack's click (the semantics action) sends it once too.
         val before = shell.writtenText().length
         compose.onNodeWithText("↑").performClick()
         compose.waitForIdle()
-        assertEquals("\u001B[A", shell.writtenText().substring(before))
+        assertEquals("\u001B[A", settled { shell.writtenText() }.substring(before))
     }
 
     /**
@@ -166,6 +166,44 @@ class TerminalTouchGesturesRobolectricTest {
         for (label in listOf("↑", "↓", "ESC", "TAB", "SYM")) {
             compose.onNodeWithText(label).assertTouchHeightIsEqualTo(OmniSpace.minTouch)
         }
+    }
+
+    /**
+     * Holding an extra key repeats it only after 400 ms, so a slow tap on ↓ in a TUI list (Claude
+     * Code's options) still moves one row; held past the delay it repeats, and stops on release.
+     */
+    @Test
+    fun holdingAnExtraKeyRepeatsOnlyAfterItsDelay() = withTerminal(mouseApp = false) { _, shell, _, _ ->
+        val down = "\u001B[B"
+        fun downs() = shell.writtenText().windowed(down.length).count { it == down }
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithText("↓").performTouchInput { down(center) }
+            compose.mainClock.advanceTimeBy(350)
+            assertEquals("held 350 ms: one ↓, no repeat yet", 1, settled(::downs))
+            compose.mainClock.advanceTimeBy(250)
+            val held = settled(::downs)
+            assertTrue("held 600 ms: it repeats ($held)", held >= 3)
+            compose.onNodeWithText("↓").performTouchInput { up() }
+            compose.mainClock.advanceTimeBy(500)
+            assertEquals("released: no more", held, settled(::downs))
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    /** [read] once it has stopped changing for 300 ms (the writes land off the main thread). */
+    private fun <T> settled(read: () -> T): T {
+        var last = read()
+        var stableSince = System.currentTimeMillis()
+        val deadline = stableSince + 5_000
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(50)
+            val now = read()
+            if (now != last) { last = now; stableSince = System.currentTimeMillis() }
+            else if (System.currentTimeMillis() - stableSince >= 300) break
+        }
+        return last
     }
 
     private class CountingKeyboard : SoftwareKeyboardController {
