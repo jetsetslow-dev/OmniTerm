@@ -5042,9 +5042,14 @@ class AppViewModel @JvmOverloads constructor(
             pendingMetricInserts.toList().also { pendingMetricInserts.clear() }
         }
         if (batch.isEmpty()) return
-        repository.insertMetrics(batch)
-        withContext(Dispatchers.Main) {
-            batch.map { it.serverId }.distinct().forEach { noteMetricHistoryChanged(it) }
+        // NonCancellable is load-bearing: the buffer is already cleared, and stopping probing
+        // cancels every active probe, so a probe cancelled inside this insert would drop the
+        // batch while the stop's own flush finds nothing left to store.
+        withContext(NonCancellable) {
+            repository.insertMetrics(batch)
+            withContext(Dispatchers.Main) {
+                batch.map { it.serverId }.distinct().forEach { noteMetricHistoryChanged(it) }
+            }
         }
     }
 
