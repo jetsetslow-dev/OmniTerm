@@ -2754,9 +2754,11 @@ private fun PaneTerminalContent(
                 }
             }
 
-            val visibleFindMatches = remember(currentSession.find.matches, snapshot.firstRow, snapshot.rows.size) {
+            val visibleFindMatches = remember(currentSession.find.matches, snapshot.firstRow, snapshot.rows.size, snapshot.rowAbove != null) {
+                // From the row above the window too: a drag toward older rows draws it.
+                val top = snapshot.firstRow - (if (snapshot.rowAbove != null) 1 else 0)
                 val last = snapshot.firstRow + snapshot.rows.size
-                currentSession.find.matches.filter { it.endRow >= snapshot.firstRow && it.row < last }
+                currentSession.find.matches.filter { it.endRow >= top && it.row < last }
             }
             // Memoized on the snapshot's row list: recompositions that keep the same published
             // snapshot (focus, font, cursor) skip the join; a new published snapshot rebuilds it,
@@ -4186,6 +4188,9 @@ private fun TerminalCanvas(
         val rowsToDraw = ceil(size.height / cellHeightPx).toInt()
             .plus(if (scrollOffsetPx != 0f) 1 else 0).coerceAtLeast(1)
         val end = rowsToDraw.coerceAtMost(snapshot.rows.size)
+        // A drag toward older rows (negative offset) moves the content down and exposes the top
+        // edge instead: the published row above the window fills it, drawn at row -1.
+        val start = if (scrollOffsetPx < 0f && snapshot.rowAbove != null) -1 else 0
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
             // CENTER alignment so each glyph can be pinned to the centre of its grid cell (see the
@@ -4196,9 +4201,9 @@ private fun TerminalCanvas(
             native.save()
             native.translate(0f, -scrollOffsetPx)
 
-            for (rowIndex in 0 until end) {
+            for (rowIndex in start until end) {
                 val absoluteRow = snapshot.firstRow + rowIndex
-                val row = snapshot.rows[rowIndex]
+                val row = if (rowIndex < 0) snapshot.rowAbove ?: continue else snapshot.rows[rowIndex]
                 val yTop = rowIndex * cellHeightPx
                 bgPaint.color = backgroundArgb
                 native.drawRect(0f, yTop, size.width, yTop + cellHeightPx, bgPaint)

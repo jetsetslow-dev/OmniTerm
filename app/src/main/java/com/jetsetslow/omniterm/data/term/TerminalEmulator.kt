@@ -1750,6 +1750,11 @@ data class TerminalSnapshot(
     val trimmedRows: Long = 0L,
     /** Wholesale row-space rebuilds (see [TerminalEmulator.generation]); delta consumers rescan fully on a change. */
     val generation: Long = 0L,
+    /**
+     * The row just above [firstRow] in a published window (null at the oldest row): a drag toward
+     * older rows moves the content down, and the canvas draws this row in the exposed top edge.
+     */
+    val rowAbove: TermRow? = null,
 ) {
     companion object {
         val EMPTY = TerminalSnapshot(emptyList(), 0, 0, true, 80, 0, 0)

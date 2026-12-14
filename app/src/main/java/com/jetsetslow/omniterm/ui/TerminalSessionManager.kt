@@ -288,7 +288,9 @@ object TerminalSessionManager {
             // One row past the visible window (first stays anchored on it): during a
             // fractional drag the canvas translates rows, and the exposed edge then
             // draws this adjacent row instead of a background strip.
-            generation to session.emulator.snapshotRange(first, count + 1)
+            // And the row above it, for a drag toward older rows (the top edge then shows).
+            val above = if (first > 0) session.emulator.snapshotRange(first - 1, 1).rows.firstOrNull() else null
+            generation to session.emulator.snapshotRange(first, count + 1).copy(rowAbove = above)
         }
         // Mutation of SnapshotState must happen on Main thread.
         scope.launch(Dispatchers.Main.immediate) {
