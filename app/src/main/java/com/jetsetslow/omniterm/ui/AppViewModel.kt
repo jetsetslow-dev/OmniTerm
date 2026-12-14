@@ -248,6 +248,13 @@ private const val MAX_TMUX_WHEEL_UNDO = 2_000
  */
 internal const val PANE_ALT_GESTURE_CACHE_MS = 500L
 
+/**
+ * How often a persistent session asks its pane `#{pane_dead}`: with `remain-on-exit failed`
+ * a crashed pane stays attached, so no channel EOF (and, in control mode, no notification —
+ * verified on tmux 3.6) ever marks it ended; this side-channel poll is the only signal.
+ */
+private const val TMUX_PANE_DEAD_POLL_MS = 10_000L
+
 /** Where a PageUp/PageDown press on a regular tmux shell goes: the local viewport or the app. */
 internal enum class LocalPageDecision { LOCAL, REMOTE }
 
@@ -13152,8 +13159,9 @@ class AppViewModel @JvmOverloads constructor(
             //
             //   • cleanExit (remote `exit`): end the session, keeping its terminal and scrollback on
             //     screen until the user dismisses it. For a persistent session this means the user
-            //     fully exited tmux (inner shell → `exec tmux attach` → login shell all ended), so the
-            //     tmux server is gone — do NOT reconnect, or it loops into a fresh session.
+            //     fully exited tmux (inner shell → `exec tmux attach` → login shell all ended; with
+            //     `remain-on-exit failed` a status-0 exit ends the tmux session itself, while the
+            //     keepalive may keep the server) — do NOT reconnect, or it loops into a fresh session.
             //   • not cleanExit + creds + not user-closed (a drop): auto-reconnect (re-attaching tmux
             //     for a persistent session).
             //   • user-initiated close: tear down.
@@ -13200,6 +13208,54 @@ class AppViewModel @JvmOverloads constructor(
                     rememberRestorablePersistentSession(shellSession)
                     cleanupSession(shellSession)
                 }
+            }
+        }
+
+        // Dead-pane watch (U1-1): a crashed pane kept by `remain-on-exit failed` never ends
+        // the channel, so this poll is what moves the session to the same ended state a clean
+        // exit reaches through the teardown above. One watch per transport generation.
+        shellSession.tmuxDeadPaneWatchJob?.cancel()
+        shellSession.tmuxDeadPaneWatchJob = if (shellSession.persistent && shellSession.creds != null) {
+            TerminalSessionManager.scope.launch(Dispatchers.IO) {
+                while (true) {
+                    delay(TMUX_PANE_DEAD_POLL_MS)
+                    if (!shellSession.isConnected || shellSession.userClosed ||
+                        shellSession.endedExitStatus != null) break
+                    if (endTmuxSessionIfPaneDead(shellSession)) break
+                }
+            }
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Asks [shellSession]'s pane whether it is dead-kept-visible and, when it is, ends the
+     * session exactly as a clean remote exit does: the recovery entry is forgotten and the
+     * terminal stays with its scrollback showing "Session ended (exit N)", instead of a
+     * "Connected" header over a pane typing can no longer reach. The answer is applied only
+     * if still on the same transport, tmux name and live state it was asked about — a rename,
+     * reconnect or close during the round trip makes it stale. Returns true only when this
+     * call ended the session.
+     */
+    internal suspend fun endTmuxSessionIfPaneDead(shellSession: ShellSession): Boolean {
+        if (!shellSession.persistent || shellSession.userClosed || shellSession.tmuxSessionMissing ||
+            shellSession.endedExitStatus != null || !shellSession.isConnected) return false
+        val creds = shellSession.creds ?: return false
+        val expectedSession = shellSession.session
+        val tmuxName = shellSession.tmuxName
+        val reply = withContext(Dispatchers.IO) {
+            runCatching { sshTransport.exec(creds, RemoteCommands.tmuxPaneDeadQuery(tmuxName)) }.getOrNull()
+        } ?: return false
+        val status = RemoteParsers.parseTmuxPaneDead(reply) ?: return false
+        return withContext(Dispatchers.Main) {
+            if (shellSession.session !== expectedSession || shellSession.tmuxName != tmuxName ||
+                shellSession.userClosed || !shellSession.isConnected || shellSession.endedExitStatus != null) {
+                false
+            } else {
+                forgetPersistentSession(shellSession.serverId, tmuxName)
+                TerminalSessionManager.endSessionKeepingScrollback(shellSession, status)
+                true
             }
         }
     }

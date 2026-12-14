@@ -244,6 +244,33 @@ class TmuxRenameRobolectricTest {
 
     private suspend fun onMain(block: () -> Unit) = withContext(main) { block() }
 
+    /** U1-1: a live pane is left connected; only a dead-kept-visible pane ends its session. */
+    @Test
+    fun aLivePaneIsLeftConnectedByTheDeadPaneCheck() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        assertFalse(model.endTmuxSessionIfPaneDead(live))
+        assertTrue(live.isConnected)
+        assertEquals(listOf("main"), repository.getPersistentSessions().map { it.tmuxName })
+    }
+
+    /** U1-1: a crashed pane (status 3) ends the session with that status and forgets its row. */
+    @Test
+    fun aDeadCrashedPaneEndsTheSessionWithItsStatus() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        transport.deadPaneStatus["main"] = 3
+        assertTrue(model.endTmuxSessionIfPaneDead(live))
+
+        assertFalse(live.isConnected)
+        assertEquals(3, live.endedExitStatus)
+        assertTrue(
+            "the recovery row is forgotten, so Resume cannot reattach to the dead pane",
+            repository.getPersistentSessions().none { it.tmuxName == "main" },
+        )
+        transport.shellOpened = false
+        onMain { model.retrySession(live.id) }
+        assertFalse("an ended session is never reopened", transport.shellOpened)
+    }
+
     private suspend fun awaitTrue(condition: suspend () -> Boolean) = withTimeout(10_000) {
         while (!condition()) delay(10)
     }
@@ -318,6 +345,8 @@ class TmuxRenameRobolectricTest {
         @Volatile var shellOpened = false
         /** When set, the next presence check for "work" answers "no" but grabs it host-side. */
         @Volatile var grabWorkOnPresenceCheck = false
+        /** Pane-dead answer per session name (U1-1): absent means the pane lives. */
+        val deadPaneStatus = mutableMapOf<String, Int>()
         @Volatile var renameGate: CompletableDeferred<Unit>? = null
         @Volatile var killGate: CompletableDeferred<Unit>? = null
         val renameStarted = CompletableDeferred<Unit>()
@@ -365,6 +394,10 @@ class TmuxRenameRobolectricTest {
                         sessionsOnHost += "work"
                         RemoteCommands.TMUX_SESSION_CREATED_MARKER
                     }
+                command.contains("#{pane_dead}") -> knownNames
+                    .firstOrNull { command == RemoteCommands.tmuxPaneDeadQuery(it) }
+                    ?.let { name -> deadPaneStatus[name]?.let { status -> "1 $status" } ?: "0 " }
+                    ?: ""
                 else -> knownNames
                     .firstOrNull { command == RemoteCommands.tmuxHasSessionCommand(it) }
                     ?.let { name ->

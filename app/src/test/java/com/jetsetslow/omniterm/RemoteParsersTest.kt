@@ -458,8 +458,8 @@ class RemoteParsersTest {
         val own = c.tmuxAttachCommand("omniterm-own")
         assertTrue(own.contains("mouse off"))
         assertTrue(
-            "an OmniTerm-owned resume gains remain-on-exit: $own",
-            own.contains("(tmux set-window-option -t omniterm-own remain-on-exit on >/dev/null 2>&1 || true)"),
+            "an OmniTerm-owned resume gains the version-gated remain-on-exit: $own",
+            own.contains(remainOnExitSegment("omniterm-own")),
         )
     }
 
@@ -509,17 +509,18 @@ class RemoteParsersTest {
             c.TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " +
                 "tmux start-server \\; set-option -g history-limit 5000 \\; new-session -d -s work && " +
                 "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
-                "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
+                remainOnExitSegment("work") +
                 "(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && " +
                 "echo ${c.TMUX_SESSION_CREATED_MARKER}",
             c.tmuxCreateSessionCommand("work", 5_000),
         )
-        // The create-attach compound shares the same core: mouse off, remain-on-exit on the new
-        // session only (never on the keepalive pane), keepalive ensured, then exec.
+        // The create-attach compound shares the same core: mouse off, the version-gated
+        // remain-on-exit on the new session only (never on the keepalive pane), keepalive
+        // ensured, then exec.
         assertTrue(
             c.tmuxCreateAttachCommand("work", 5_000).endsWith(
                 "&& (tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
-                    "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
+                    remainOnExitSegment("work") +
                     "(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && " +
                     "exec tmux attach-session -t work\n",
             ),
@@ -532,6 +533,54 @@ class RemoteParsersTest {
             "remain-on-exit is per-session, never global: other clients' panes must not change",
             c.tmuxCreateAttachCommand("work", 5_000).contains("set-window-option -g"),
         )
+    }
+
+    /** The exact U1-1 version-gated segment [RemoteCommands] must emit for a safe session name. */
+    private fun remainOnExitSegment(safe: String): String =
+        "(v=\$(tmux -V 2>/dev/null | sed -n 's/.*tmux [^0-9]*\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\).*/\\1 \\2/p'); " +
+            "set -- \$v; " +
+            "if [ \"\${1:-0}\" -gt 3 ] || { [ \"\${1:-0}\" = 3 ] && [ \"\${2:-0}\" -ge 2 ]; }; then " +
+            "tmux set-window-option -t $safe remain-on-exit failed >/dev/null 2>&1; " +
+            "else tmux set-window-option -t $safe remain-on-exit off >/dev/null 2>&1; fi || true) && "
+
+    /**
+     * U1-1: `remain-on-exit on` meant a clean `exit` never ended an app session. The bootstrap
+     * must instead check the host's tmux version in the same command and use
+     * `remain-on-exit failed` only on tmux >= 3.2, leaving it off on older tmux.
+     */
+    @Test
+    fun remainOnExitIsFailedOnlyOnTmux32AndOffOnOlder() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        val owned = listOf(
+            c.tmuxAttachCommand("work", 5_000),
+            c.tmuxControlAttachCommand("work", 5_000),
+            c.tmuxCreateSessionCommand("work", 5_000),
+            c.tmuxCreateAttachCommand("work", 5_000),
+            c.tmuxControlCreateAttachCommand("work", 5_000),
+        )
+        for (cmd in owned) {
+            assertTrue("version checked in the same command: $cmd", cmd.contains("tmux -V"))
+            assertTrue("tmux >= 3.2 keeps only failed panes: $cmd", cmd.contains("remain-on-exit failed"))
+            assertTrue("older tmux leaves it off: $cmd", cmd.contains("remain-on-exit off"))
+            assertFalse("a clean exit must end the session: $cmd", cmd.contains("remain-on-exit on"))
+            assertFalse("never global: $cmd", cmd.contains("set-window-option -g"))
+        }
+    }
+
+    /** U1-1: the dead-pane query and its parser, including unreadable replies reading as alive. */
+    @Test
+    fun tmuxPaneDeadQueryAndParser() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        assertEquals(
+            c.TMUX_PATH + "tmux display-message -p -t ='main': '#{pane_dead} #{pane_dead_status}' 2>/dev/null || true",
+            c.tmuxPaneDeadQuery("main"),
+        )
+        assertEquals(3, RemoteParsers.parseTmuxPaneDead("1 3"))
+        assertEquals(1, RemoteParsers.parseTmuxPaneDead("1 "))
+        assertEquals(137, RemoteParsers.parseTmuxPaneDead("1 137\n"))
+        assertNull(RemoteParsers.parseTmuxPaneDead("0 "))
+        assertNull(RemoteParsers.parseTmuxPaneDead(""))
+        assertNull(RemoteParsers.parseTmuxPaneDead("SSH Error: boom"))
     }
 
     /** The keepalive name is plain letters and a dash, so the sanitiser passes it through unchanged. */
@@ -557,7 +606,7 @@ class RemoteParsersTest {
         assertEquals(
             prefix + "(tmux set-option -t work history-limit 5000 >/dev/null 2>&1 || true) && " +
                 "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
-                "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
+                remainOnExitSegment("work") +
                 "exec tmux attach-session -t work\n",
             c.tmuxAttachCommand("work", 5_000),
         )
@@ -630,6 +679,7 @@ class RemoteParsersTest {
             c.tmuxActivePaneQuery("x"), c.tmuxCursorQuery("x"), c.tmuxAlternateOnQuery("x"),
             c.tmuxPaneCursorQuery("%1"), c.tmuxCaptureScreenCommand("x"), c.tmuxCaptureScreenIfNoTuiCommand("x"),
             c.tmuxCapturePaneScreenCommand("%1"), c.tmuxHasSessionCommand("x"), c.tmuxKillCommand("x"),
+            c.tmuxPaneDeadQuery("x"),
             c.tmuxRenameSessionCommand("x", "y"), c.tmuxCreateSessionCommand("x"),
             c.tmuxClearHistoryCommand("x"), c.tmuxCaptureHistoryCommand("x", 5_000), c.tmuxExitCopyModeCommand("x"),
         )

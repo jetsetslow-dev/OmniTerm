@@ -184,6 +184,7 @@ object TerminalSessionManager {
         // which on a dead/changed network would freeze the UI and trap the user in a stuck session.
         scope.launch(Dispatchers.IO) { try { closing.close() } catch (_: Exception) {} }
         s.terminalOutputJob?.cancel()
+        s.tmuxDeadPaneWatchJob?.cancel()
         s.terminalInputJob?.cancel()
         s.terminalInputQueue?.close()
         s.resizeJob?.cancel()

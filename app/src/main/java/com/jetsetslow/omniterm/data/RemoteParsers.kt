@@ -384,6 +384,22 @@ object RemoteCommands {
      * but the keepalive ensure runs regardless, before that branch, because resuming (or adopting
      * a reconnect of) a pre-keepalive session is exactly when the server can be left empty.
      */
+    /**
+     * Per-session `remain-on-exit`, version-gated in this same command (no extra round trip):
+     * tmux >= 3.2 gets `failed`, so a clean `exit` (status 0) ends the pane and its session
+     * exactly as before, and only a crashed process (non-zero) leaves a dead pane visible;
+     * older tmux gets `off` explicitly, since `failed` does not exist there and a session this
+     * bootstrap previously configured with `on` must not keep it. The version is read from
+     * `tmux -V` (`tmux 3.3a`, `tmux next-3.7`, …): a missing/unparseable version falls to the
+     * `off` branch. Always succeeds (`|| true`), like every other configure segment.
+     */
+    private fun tmuxRemainOnExitSegment(safe: String): String =
+        "(v=\$(tmux -V 2>/dev/null | sed -n 's/.*tmux [^0-9]*\\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\).*/\\1 \\2/p'); " +
+            "set -- \$v; " +
+            "if [ \"\${1:-0}\" -gt 3 ] || { [ \"\${1:-0}\" = 3 ] && [ \"\${2:-0}\" -ge 2 ]; }; then " +
+            "tmux set-window-option -t $safe remain-on-exit failed >/dev/null 2>&1; " +
+            "else tmux set-window-option -t $safe remain-on-exit off >/dev/null 2>&1; fi || true) && "
+
     private fun tmuxExistingBootstrap(safe: String, historyLimit: Int, configure: Boolean = true): String {
         val limit = historyLimit.coerceIn(1_000, 50_000)
         val bootstrap = TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " + tmuxExactSession(safe) + " && " +
@@ -394,9 +410,7 @@ object RemoteCommands {
             // Touch scrolling is handled locally by the app. Keep tmux mouse mode off so normal
             // drags don't get captured by tmux copy-mode or terminal apps in surprising ways.
             "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && " +
-            // Per-session (not global), so an app-created pane stays visible after its shell
-            // exits instead of the window vanishing — without changing other clients' panes.
-            "(tmux set-window-option -t $safe remain-on-exit on >/dev/null 2>&1 || true) && "
+            tmuxRemainOnExitSegment(safe)
     }
 
     /** Printed by [tmuxCreateSessionCommand] only when `new-session` actually created the session. */
@@ -404,7 +418,7 @@ object RemoteCommands {
 
     /**
      * Creates a brand-new detached session named [safe] (history-limit applied to its first pane,
-     * mouse off, remain-on-exit on, keepalive ensured), stopping at the creation: an existing
+     * mouse off, remain-on-exit failed on tmux >= 3.2 else off, keepalive ensured), stopping at the creation: an existing
      * same-name session is an error, never an attach. One tmux invocation starts the server, sets
      * the global default, and creates the session; `new-session` fails rather than attaching if
      * another client already owns the name.
@@ -419,11 +433,10 @@ object RemoteCommands {
             // rather than attaching if another client somehow already owns this high-entropy name.
             "tmux start-server \\; set-option -g history-limit $limit \\; new-session -d -s $safe && " +
             "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && " +
-            // Per-session remain-on-exit (never -g): the new pane stays visible when its shell
-            // exits, without marking other clients' panes on a shared host server. The keepalive
-            // pane deliberately gets no such option — its shell exiting should end it, and the
-            // next bootstrap recreates it.
-            "(tmux set-window-option -t $safe remain-on-exit on >/dev/null 2>&1 || true) && " +
+            // Per-session remain-on-exit (never -g), version-gated: only a crashed pane stays
+            // visible (see tmuxRemainOnExitSegment). The keepalive pane deliberately gets no
+            // such option — its shell exiting should end it, and the next bootstrap recreates it.
+            tmuxRemainOnExitSegment(safe) +
             tmuxKeepaliveSegment()
     }
 
@@ -497,6 +510,15 @@ object RemoteCommands {
      */
     fun tmuxAlternateOnQuery(name: String): String =
         TMUX_PATH + "tmux display-message -p -t ${tmuxPane(tmuxSafeName(name))} '#{alternate_on} #{pane_current_command}' 2>/dev/null || true"
+
+    /**
+     * `#{pane_dead} #{pane_dead_status}` for [name]'s active pane, e.g. `1 3` when the pane's
+     * process crashed (kept visible by `remain-on-exit failed`) or `0 ` while it lives; see
+     * [RemoteParsers.parseTmuxPaneDead]. The exact `=name` target keeps a same-prefix session
+     * out of the answer, and the raw name is quoted, never sanitised.
+     */
+    fun tmuxPaneDeadQuery(name: String): String =
+        TMUX_PATH + "tmux display-message -p -t =${shellQuote(name)}: '#{pane_dead} #{pane_dead_status}' 2>/dev/null || true"
 
     /** Cursor position for an exact pane id, avoiding an active-pane change between side queries. */
     fun tmuxPaneCursorQuery(paneId: String): String {
@@ -3214,6 +3236,18 @@ object RemoteParsers {
     fun hasAnyTmuxSession(output: String): Boolean {
         if (output.contains(RemoteCommands.TMUX_MISSING_MARKER)) return false
         return parseTmuxSessionLines(output, includeKeepalive = true).isNotEmpty()
+    }
+
+    /**
+     * The exit status a dead pane died with, from [RemoteCommands.tmuxPaneDeadQuery]'s reply
+     * (`1 3`), or null when the pane lives (`0 `) or the reply is unreadable (empty, an SSH
+     * error, a tmux too old for the format). A dead pane whose status does not parse reports
+     * the generic failure status 1 rather than pretending it exited cleanly.
+     */
+    fun parseTmuxPaneDead(output: String): Int? {
+        val tokens = output.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (tokens.firstOrNull() != "1") return null
+        return tokens.getOrNull(1)?.toIntOrNull() ?: 1
     }
 
     private fun parseTmuxSessionLines(output: String, includeKeepalive: Boolean): List<RemoteTmuxSession> =
