@@ -1735,7 +1735,7 @@ object RemoteCommands {
             "forceRecreate" -> "$c up -d --force-recreate$orphansFlag"
             "restart" -> "$c restart"
             "logs" -> "$c logs --tail 200"
-            "followLogs" -> "$c logs -f --tail 100"
+            "followLogs" -> "$c logs -f --tail 100$svcArg"
             "config" -> "$c config"
             "ps" -> "$c ps"
             "serviceLogs" -> "$c logs --tail 200 $svc"

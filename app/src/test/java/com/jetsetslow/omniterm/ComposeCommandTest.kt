@@ -233,6 +233,19 @@ class ComposeCommandTest {
     }
 
     /**
+     * Follow logs names the service it was asked for; the stack-wide follow names none, and
+     * must not pass an empty quoted service.
+     */
+    @Test
+    fun follow_logs_names_only_the_service_it_was_asked_for() {
+        val service = RemoteCommands.dockerComposeAction("p", "/srv/p", "compose.yml", "followLogs", service = "worker")
+        assertTrue(service, service.contains("logs -f --tail 100 ${RemoteCommands.shellQuote("worker")}"))
+        val stack = RemoteCommands.dockerComposeAction("p", "/srv/p", "compose.yml", "followLogs")
+        assertTrue(stack, stack.contains("logs -f --tail 100"))
+        assertTrue(stack, !stack.contains("''"))
+    }
+
+    /**
      * A podman-compose host: `up` creates every container of the stack each time, reports those
      * that already exist as "already in use", starts them anyway and exits 125, as 1.4 does. With
      * [scales] false it ignores `--scale`, as every release before 1.4 does. Containers live in a
