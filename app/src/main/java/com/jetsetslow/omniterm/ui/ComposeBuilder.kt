@@ -639,11 +639,12 @@ fun validateComposeDraft(draft: ComposeStackDraft, baseline: ComposeStackDraft? 
     ) {
         issues += "Pod name has invalid characters. Use letters, numbers, dots, dashes, or underscores."
     }
-    // Compose project and stack names are lowercase-led words; an existing file's project name
-    // (usually its directory's) is left alone, but a new stack's is chosen here, so it must fit.
+    // Compose project and stack names are lowercase-led words; an existing file's names
+    // (its name: and usually its directory's) are left alone, but a new stack's are chosen
+    // here, so they must fit.
     val composeProjectName = Regex("""^[a-z0-9][a-z0-9_-]*$""")
     val stackName = draft.stackName.trim()
-    if (stackName.isNotEmpty() && !composeProjectName.matches(stackName)) {
+    if (baseline == null && stackName.isNotEmpty() && !composeProjectName.matches(stackName)) {
         issues += "Stack name $stackName is invalid. Use lowercase letters, numbers, dashes, or underscores, starting with a letter or number."
     }
     if (baseline == null) {

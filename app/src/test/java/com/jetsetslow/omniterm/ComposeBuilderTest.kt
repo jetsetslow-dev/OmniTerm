@@ -464,6 +464,23 @@ class ComposeBuilderTest {
     }
 
     @Test
+    fun anExistingStacksNameIsNotHeldToTheNewStackRule() {
+        val yaml = """
+            name: MyStack
+            services:
+              app:
+                image: busybox
+        """.trimIndent()
+        val baseline = parseDockerComposeYaml(yaml, "mystack")
+        assertEquals("MyStack", baseline.stackName)
+        // Compose normalises an existing project name; refusing it would block a visual deploy
+        // of a file the user did not rename.
+        assertTrue(validateComposeDraft(baseline.copy(), baseline).none { "Stack name" in it })
+        // A new stack still follows the lowercase rule.
+        assertTrue(validateComposeDraft(baseline.copy(stackName = "MyStack")).any { "Stack name" in it })
+    }
+
+    @Test
     fun flowStyleModeledKeysAreNotRewrittenAsASecondBlock() {
         val yaml = """
             services:
