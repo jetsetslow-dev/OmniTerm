@@ -395,8 +395,81 @@ sys.exit(1 if problems else 0)
 PY
 }
 
+# check_rekor_attest <android-release.yml>: the wait/retry behind each attestation is
+# keyed on the first attempt's outcome (U7-2). A step failing under continue-on-error
+# has outcome failure but conclusion success, so failure() never fires for it: gating
+# a later step on failure() to react to such a step means the later step never runs.
+check_rekor_attest() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+start = next((i for i, l in enumerate(lines) if l == "  release:"), None)
+if start is None:
+    sys.exit("android-release.yml has no release job")
+end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [\w-]+:\s*$", lines[i])), len(lines))
+steps = []  # [name, condition, id, continue_on_error, body]
+for l in lines[start:end]:
+    m = re.match(r"^      - name: (.+)$", l)
+    if m:
+        steps.append([m.group(1), None, None, False, []])
+    elif steps and not l.lstrip().startswith("#"):
+        c = re.match(r"^        if: (.+)$", l)
+        if c:
+            steps[-1][1] = c.group(1)
+        i = re.match(r"^        id: (.+)$", l)
+        if i:
+            steps[-1][2] = i.group(1)
+        if re.match(r"^        continue-on-error: true\s*$", l):
+            steps[-1][3] = True
+        steps[-1][4].append(l)
+def step(name):
+    return next((s for s in steps if s[0] == name), None)
+problems = []
+for i, s in enumerate(steps):
+    if s[1] and "failure()" in s[1] and any(p[3] for p in steps[:i]):
+        problems.append(f"'{s[0]}' is gated on failure() to react to a continue-on-error step, which never puts the job in the failed state (U7-2)")
+TRIPLES = [
+    ("Attest release artifact provenance", "Wait for Rekor transparency log (provenance retry)",
+     "Retry attestation of release artifact provenance", "attest-provenance", "attest-provenance-retry"),
+    ("Attest AAB dependency SBOM", "Wait for Rekor transparency log (AAB SBOM retry)",
+     "Retry attestation of AAB dependency SBOM", "attest-sbom-aab", "attest-sbom-aab-retry"),
+    ("Attest source-available APK dependency SBOM", "Wait for Rekor transparency log (APK SBOM retry)",
+     "Retry attestation of source-available APK dependency SBOM", "attest-sbom-apk", "attest-sbom-apk-retry"),
+]
+for first_name, wait_name, retry_name, first_id, retry_id in TRIPLES:
+    first, wait, retry = step(first_name), step(wait_name), step(retry_name)
+    if first is None or wait is None or retry is None:
+        problems.append(f"attestation triple {first_name!r} is incomplete")
+        continue
+    if first[2] != first_id:
+        problems.append(f"'{first_name}' has no id {first_id}, so its outcome cannot gate the retry")
+    if not first[3]:
+        problems.append(f"'{first_name}' does not continue on error, so a Rekor outage fails the release")
+    for follower, label in ((wait, "wait"), (retry, "retry")):
+        cond = follower[1] or ""
+        if f"steps.{first_id}.outcome == 'failure'" not in cond:
+            problems.append(f"'{follower[0]}' ({label}) is not gated on steps.{first_id}.outcome == 'failure'")
+        if "failure()" in cond:
+            problems.append(f"'{follower[0]}' ({label}) uses failure(), which a continue-on-error step never triggers")
+    if retry[2] != retry_id:
+        problems.append(f"'{retry_name}' has no id {retry_id}")
+note = step("Note any skipped attestations")
+if note is None:
+    problems.append("no 'Note any skipped attestations' step")
+else:
+    body = "\n".join(note[4])
+    for _, _, _, first_id, retry_id in TRIPLES:
+        if f"steps.{first_id}.outcome" not in body or f"steps.{retry_id}.outcome" not in body or '!= "success"' not in body:
+            problems.append(f"the note step does not warn when {first_id} failed and {retry_id} did not succeed")
+for p in problems:
+    print(f"android-release.yml release: {p}")
+sys.exit(1 if problems else 0)
+PY
+}
+
 check "$WORKFLOW"
 for workflow in "$ROOT"/.github/workflows/*.yml; do check_offline_fallback "$workflow"; done
+check_rekor_attest "$RELEASE"
 check_repeats "$PR_CHECK"
 check_triggers "$FIXUP" "$ROOT"/.github/workflows/*.yml
 check_release "$RELEASE"
@@ -420,6 +493,7 @@ expect_failure() {
     --screens) checker=check_screenshots source="$PR_CHECK"; shift ;;
     --screens-gate) checker=check_screenshots source="$LOCAL_GATE"; shift ;;
     --offline-fallback) checker=check_offline_fallback source="$PR_CHECK"; shift ;;
+    --release-attest) checker=check_rekor_attest source="$RELEASE"; shift ;;
   esac
   local name="$1" broken="$work/$1.yml"
   python3 -I -c "$2" "$source" "$broken"
@@ -643,5 +717,20 @@ s = open(sys.argv[1]).read()
 old = '          ./gradlew\n          testOpenSourceDebugUnitTest'
 assert s.count(old) == 1, 'the unit test step changed; update this test'
 open(sys.argv[2], 'w').write(s.replace(old, '          ./scripts/gradle-with-offline-fallback.sh\n          testOpenSourceDebugUnitTest'))"
+
+# The Rekor retry gated on failure() again (U7-2), and a first attempt with no id
+# for its outcome to be read from.
+expect_failure --release-attest attest-retry-on-failure "
+import sys
+s = open(sys.argv[1]).read()
+old = \"steps.attest-provenance.outcome == 'failure'\"
+assert s.count(old) >= 1, 'the attestation gating changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, 'failure()', 1))"
+expect_failure --release-attest attest-first-without-id "
+import sys
+s = open(sys.argv[1]).read()
+old = '        id: attest-provenance\n'
+assert s.count(old) == 1, 'the first attestation step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, ''))"
 
 echo "test-workflow-guards: workflow wiring checks passed"
