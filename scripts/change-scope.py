@@ -492,6 +492,10 @@ def map_problems(config, dependabot=None):
         problems += [f"area {area}: no suite {s}" for s in entry["suites"] if s not in config["suite"]]
     for rule in config["rule"] + config["library"]:
         problems += [f"a rule names no such area {a}" for a in rule["areas"] if a not in config["area"]]
+    named = {a for rule in config["rule"] + config["library"] for a in rule["areas"]}
+    for area in config["area"]:
+        if area != "smoke" and area not in named:
+            problems.append(f"area {area}: no rule or library names it, so only --area reaches it")
     tracked = set(git("ls-files").splitlines()) - set(git("ls-files", "-d").splitlines())
     tracked |= set(git("ls-files", "--others", "--exclude-standard").splitlines())
     for rule in config["rule"]:

@@ -87,6 +87,10 @@ expect("crash-capture" in suites([APP + "data/CrashLog.kt"]), True, "CrashLog se
 COMPOSE_SUITES = suites(["scripts/test-hosts/docker-compose.yml"])
 for expected_suite in ("vpn", "remote-files-stress", "snmp", "proxmox"):
     expect(expected_suite in COMPOSE_SUITES, True, f"docker-compose.yml selects {expected_suite}")
+# OC-U7-ci-tests-17: the screenshots area is reachable from theme code and its own sources.
+expect("docs-screenshots" in suites([APP + "ui/theme/Theme.kt"]), True, "theme code selects screenshots")
+expect("docs-screenshots" in suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eScreenshots.kt"]), True,
+       "the screenshot helper selects screenshots")
 # Libraries from the version catalog: a runtime library runs its feature's suites, a tool none, and
 # anything unknown (the Android Gradle Plugin included) the smoke set.
 expect(suites([], ["com.hierynomus:smbj"]), SHARES + ["crash-smoke"], "SMB library")
@@ -160,6 +164,16 @@ def drop_crash_capture(c):
 
 expect(any("E2eCrashCaptureStressTest" in p and "no suite runs" in p for p in broken(drop_crash_capture)), True,
        "an E2e test class no suite runs")
+
+
+def drop_screenshots(c):
+    for r in c["rule"]:
+        r["areas"] = [a for a in r["areas"] if a != "screenshots"]
+    c["rule"] = [r for r in c["rule"] if r["areas"]]
+
+
+expect(any("area screenshots" in p and "no rule or library names it" in p for p in broken(drop_screenshots)), True,
+       "an area no rule or library names")
 expect(any("short_lived ts_key" in p for p in broken(lambda c: c["short_lived"][0].update(renew="rm -rf state"))),
        True, "a short-lived credential renewed other than by test-hosts.sh")
 expect(any("short_lived nebula_config" in p for p in broken(lambda c: c["short_lived"][1].update(expires="age:3"))),

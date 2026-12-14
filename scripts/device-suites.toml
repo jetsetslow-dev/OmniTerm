@@ -856,7 +856,15 @@ paths = [
   "app/src/main/java/com/jetsetslow/omniterm/ui/theme/**",
   "app/src/main/java/com/jetsetslow/omniterm/ui/HostColorPicker.kt",
 ]
-areas = ["theme"]
+areas = ["theme", "screenshots"]
+
+[[rule]]
+paths = [
+  "app/src/androidTest/java/com/jetsetslow/omniterm/E2eScreenshots.kt",
+  "app/src/androidTest/java/com/jetsetslow/omniterm/E2eDocsScreenshotsTest.kt",
+  "app/src/androidTest/java/com/jetsetslow/omniterm/E2ePlayStoreScreenshotFixture.kt",
+]
+areas = ["screenshots"]
 
 [[rule]]
 paths = [
