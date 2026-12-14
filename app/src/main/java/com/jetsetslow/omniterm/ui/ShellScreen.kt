@@ -3840,7 +3840,7 @@ private fun PaneTerminalContent(
                                 .testTag("terminal.paste.preview"),
                         ) {
                             Text(
-                                previewLines.joinToString("\n"),
+                                terminalPastePreviewText(previewLines.joinToString("\n")),
                                 fontFamily = OmniFonts.mono,
                                 fontSize = 11.sp,
                             )

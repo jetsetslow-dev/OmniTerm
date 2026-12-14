@@ -51,6 +51,22 @@ class BracketedPastePayloadTest {
     }
 
     @Test
+    fun embeddedBracketedPasteMarkersAreStrippedFromTheBody() {
+        val payload = bracketedPastePayload("a${esc}[201~b${esc}[200~c", bracketed = true)
+        assertEquals("$esc[200~abc$esc[201~", payload)
+        // Exactly one end marker: the one that closes this paste.
+        assertEquals(1, payload.split("$esc[201~").size - 1)
+    }
+
+    @Test
+    fun embeddedEndMarkerDoesNotEatTheTrailingEnter() {
+        assertEquals(
+            "$esc[200~xy$esc[201~\r",
+            bracketedPastePayload("x${esc}[201~y\r", bracketed = true),
+        )
+    }
+
+    @Test
     fun enterOnlyPasteBecomesARealEnter() {
         assertEquals("$esc[200~$esc[201~\r", bracketedPastePayload("\r", bracketed = true))
     }

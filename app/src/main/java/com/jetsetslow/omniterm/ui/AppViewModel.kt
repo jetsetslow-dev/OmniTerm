@@ -1259,15 +1259,39 @@ internal const val TERMINAL_PASTE_CONFIRM_CHARACTERS = 100
  * a hardware keyboard's paste, and typing to several terminals.
  *
  * A line break presses Enter, and a shell without bracketed paste (sh, dash, BusyBox, older bash)
- * runs each line the moment it arrives, so a paste with one asks at any length. A short paste of one
- * line only lands on the command line, where nothing runs until the user presses Enter. One Enter on
- * its own is the keyboard's Enter key, not a paste.
+ * runs each line the moment it arrives, so a paste with one asks at any length. So does any other
+ * C0 control byte except TAB (ESC included), DEL or a C1 control: shells act on them (Ctrl-O
+ * accepts the line in emacs mode, ESC starts a sequence a bracketed paste would end early), even
+ * though no line break is present. TAB only completes a word, so it stays exempt. A short paste
+ * of one line only lands on the command line, where nothing runs until the user presses Enter.
+ * One Enter on its own is the keyboard's Enter key, not a paste.
  */
 internal fun terminalPasteNeedsConfirmation(
     text: String,
     confirmThreshold: Int = TERMINAL_PASTE_CONFIRM_CHARACTERS,
 ): Boolean = text.codePointCount(0, text.length) > confirmThreshold ||
-    (!isSingleTerminalEnter(text) && text.any { it == '\n' || it == '\r' })
+    (!isSingleTerminalEnter(text) && text.any {
+        it == '\n' || it == '\r' ||
+            (it.code < 0x20 && it != '\t') ||
+            it.code == 0x7F ||
+            it.code in 0x80..0x9F
+    })
+
+/**
+ * [text] as the confirmation dialog shows it: control characters in caret notation (^O, ^[), so
+ * they are visible instead of invisible in the preview. TAB and line breaks stay as they are.
+ */
+internal fun terminalPastePreviewText(text: String): String = buildString {
+    for (c in text) {
+        when {
+            c.code < 0x20 && c != '\t' && c != '\n' && c != '\r' ->
+                append('^').append((c.code + 64).toChar())
+            c.code == 0x7F -> append("^?")
+            c.code in 0x80..0x9F -> append("\\u").append(c.code.toString(16).padStart(4, '0'))
+            else -> append(c)
+        }
+    }
+}
 
 /** Policy shared by the explicit terminal paste button and its unit tests. */
 internal fun terminalClipboardPasteAction(
@@ -1742,6 +1766,13 @@ internal const val UNREADABLE_PIN_MESSAGE = "Stored PIN could not be read — re
 internal const val PIN_LOCKOUT_MS = 30_000L
 
 /**
+ * An embedded [ESC][201~ would close a bracketed paste early (and the rest would be read as typed
+ * keys), so bracket markers inside a body are stripped before wrapping, as xterm does.
+ */
+internal fun stripEmbeddedBracketedPasteMarkers(text: String): String =
+    text.replace("\u001B[200~", "").replace("\u001B[201~", "")
+
+/**
  * Build the wire payload for a paste. When the remote enabled bracketed paste (DECSET 2004),
  * readline treats EVERYTHING between the markers as literal text — including a trailing Enter —
  * so a pasted command ending in a newline was echoed at the prompt but never executed (and the
@@ -1752,8 +1783,9 @@ internal const val PIN_LOCKOUT_MS = 30_000L
  */
 internal fun bracketedPastePayload(normalized: String, bracketed: Boolean): String {
     if (!bracketed) return normalized
-    val body = normalized.trimEnd('\r')
-    val trailingEnters = normalized.substring(body.length)
+    val trimmed = normalized.trimEnd('\r')
+    val trailingEnters = normalized.substring(trimmed.length)
+    val body = stripEmbeddedBracketedPasteMarkers(trimmed)
     return "\u001B[200~$body\u001B[201~$trailingEnters"
 }
 
