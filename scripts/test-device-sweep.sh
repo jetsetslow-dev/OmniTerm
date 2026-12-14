@@ -285,6 +285,53 @@ grep -q '| tailscale | .* | not run: fixture credentials expired — run ./scrip
   fail "the failed-renewal row: $out"
 rm -rf "$TREE/scripts/test-hosts/.nebula" "$TREE/scripts/test-hosts/.env"
 
+# OC-U7-ci-tests-2: `test-hosts.sh up` must not report ready over a squatted proxy port or a
+# failed compose. A stub docker claims every fixture port except (in the first case) 1080,
+# where a listener the stub does not own is already answering.
+TH="$WORK/testhosts"
+mkdir -p "$TH/scripts/test-hosts" "$WORK/stubbin"
+cp "$ROOT/scripts/test-hosts.sh" "$TH/scripts/"
+cp "$ROOT/scripts/test-hosts/docker-compose.yml" "$TH/scripts/test-hosts/"
+cat >"$WORK/stubbin/docker" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  info) exit 0 ;;
+  ps)
+    echo "omniterm-test-direct 127.0.0.1:2201->2222/tcp 127.0.0.1:8080-8081->8080-8081/tcp"
+    echo "omniterm-test-keyauth 127.0.0.1:2202->2222/tcp omniterm-test-bastion 127.0.0.1:2203->2222/tcp"
+    echo "omniterm-test-keyauth-passphrase 127.0.0.1:2204->2222/tcp omniterm-test-runtime-docker 127.0.0.1:2205->2222/tcp"
+    echo "omniterm-test-runtime-podman 127.0.0.1:2206->2222/tcp omniterm-test-certauth 127.0.0.1:2207->2222/tcp"
+    echo "omniterm-test-demo 127.0.0.1:2299->2222/tcp omniterm-test-shares 127.0.0.1:21->21/tcp,127.0.0.1:445->445/tcp,127.0.0.1:8082->8080/tcp"
+    if [[ ${STUB_CLAIM_1080:-0} == 1 ]]; then
+      echo "omniterm-test-proxy 127.0.0.1:1080->1080/tcp,127.0.0.1:8888->8888/tcp"
+    else
+      echo "omniterm-test-proxy 127.0.0.1:8888->8888/tcp"
+    fi ;;
+  compose) echo "compose $*" >>"$CALLS"; exit "${STUB_COMPOSE_RC:-0}" ;;
+esac
+exit 0
+EOF
+chmod +x "$WORK/stubbin/docker"
+python3 -I -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1",1080)); s.listen(1); time.sleep(600)' 2>/dev/null &
+squat_pid=$!
+trap 'kill "$squat_pid" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+bash -c 'echo >/dev/tcp/127.0.0.1/1080' 2>/dev/null ||
+  fail "1080 is neither squatable nor already answering; cannot run the squatted-port case"
+: >"$LOG"
+rc=0; out="$(cd "$TH" && PATH="$WORK/stubbin:$PATH" STUB_CLAIM_1080=0 CALLS="$LOG" ./scripts/test-hosts.sh up 2>&1)" || rc=$?
+[[ $rc -eq 1 && "$out" == *"port 1080 is already in use by something that is not a test host"* ]] ||
+  fail "a squatted proxy port was not refused (exit $rc): $out"
+grep -q '^compose' "$LOG" && fail "compose ran over a squatted proxy port"
+: >"$LOG"
+rc=0; out="$(cd "$TH" && PATH="$WORK/stubbin:$PATH" STUB_CLAIM_1080=1 STUB_COMPOSE_RC=3 CALLS="$LOG" ./scripts/test-hosts.sh up 2>&1)" || rc=$?
+[[ $rc -eq 1 && "$out" == *"compose up failed"* && "$out" != *"test fleet ready"* ]] ||
+  fail "a failed compose was not reported (exit $rc): $out"
+kill "$squat_pid" 2>/dev/null || true
+trap 'rm -rf "$WORK"' EXIT
+# wait_for_auth must fail, not sleep-and-pass, when sshpass is absent.
+grep -q 'sshpass is required' "$ROOT/scripts/test-hosts.sh" ||
+  fail "wait_for_auth passes without sshpass instead of failing"
+
 # --list and --prepare need no table; --prepare still refuses an unpinned run.
 ANDROID_SERIAL=emulator-5582 sweep --area tunnels --list | grep -q '^access' || fail "--list"
 rc=0; (unset ANDROID_SERIAL; sweep --prepare >/dev/null 2>&1) || rc=$?

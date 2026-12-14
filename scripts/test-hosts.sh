@@ -383,7 +383,7 @@ wait_for_port() {
 # later as a flaky test rather than a startup error. Wait for an actual successful login.
 wait_for_auth() {
   local port="$1" i
-  command -v sshpass >/dev/null || { sleep 20; return 0; }
+  command -v sshpass >/dev/null || { echo "sshpass is required to prove SSH auth; install it (without it, readiness is unproven)" >&2; return 1; }
   for i in $(seq 1 60); do
     if sshpass -p "$PASSWORD" ssh "${ssh_opts[@]}" -p "$port" "$USER_NAME@127.0.0.1" true 2>/dev/null; then
       return 0
@@ -394,6 +394,30 @@ wait_for_auth() {
   return 1
 }
 
+# The lab-http fixture's own answer (fixtures/lab-http/nginx.conf): a port that merely
+# accepts TCP, or serves some other HTTP server, is not this fixture.
+wait_for_lab_http() {
+  local port="$1" i body
+  command -v curl >/dev/null || { echo "curl is required to prove the lab-http fixture on 127.0.0.1:$port" >&2; return 1; }
+  for i in $(seq 1 60); do
+    body=$(curl -s --max-time 2 "http://127.0.0.1:$port/" 2>/dev/null) &&
+      [ "$body" = "omniterm-test-http" ] && return 0
+    sleep 2
+  done
+  echo "timed out waiting for the lab-http fixture on 127.0.0.1:$port" >&2
+  return 1
+}
+
+# Refuse a fixture port a non-fixture service already owns, before compose tries to bind it
+# (and fails unchecked) or a bare TCP wait then succeeds against that service.
+check_port_free() {
+  if (echo >"/dev/tcp/127.0.0.1/$1") 2>/dev/null &&
+     ! docker ps --format '{{.Ports}}' | grep -q ":$1->"; then
+    echo "port $1 is already in use by something that is not a test host" >&2
+    exit 1
+  fi
+}
+
 case "${1:-}" in
   up)
     require_docker
@@ -402,21 +426,20 @@ case "${1:-}" in
     # Fail loudly on a port owned by something else -- this machine may also run a real homelab.
     for entry in "${EDGE_HOSTS[@]}"; do
       p="${entry#*:}"; p="${p%%:*}"
-      if (echo >"/dev/tcp/127.0.0.1/$p") 2>/dev/null &&
-         ! docker ps --format '{{.Ports}}' | grep -q ":$p->"; then
-        echo "port $p is already in use by something that is not a test host" >&2
-        exit 1
-      fi
+      check_port_free "$p"
     done
+    for p in "${PROXY_PORTS[@]}"; do check_port_free "$p"; done
+    for p in "${SHARE_PORTS[@]}"; do check_port_free "$p"; done
     # --build: without it an existing image is reused as-is, so a fixture fixed in the repository
     # keeps failing on every machine that built it before. Cached layers make this cheap.
-    compose up -d --build
+    compose up -d --build || { echo "compose up failed; the test fleet is not ready" >&2; exit 1; }
     for entry in "${EDGE_HOSTS[@]}"; do
       p="${entry#*:}"; p="${p%%:*}"
       wait_for_port "$p" || exit 1
     done
     for p in "${PROXY_PORTS[@]}"; do wait_for_port "$p" || exit 1; done
     for p in "${SHARE_PORTS[@]}"; do wait_for_port "$p" || exit 1; done
+    for p in 8080 8081; do wait_for_lab_http "$p" || exit 1; done
     # Password hosts gate readiness; the key hosts come up with the same image and no package mod.
     wait_for_auth 2201 || exit 1
     wait_for_auth 2203 || exit 1
