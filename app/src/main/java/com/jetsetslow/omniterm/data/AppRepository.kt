@@ -559,9 +559,15 @@ class AppRepository(private val db: AppDatabase) {
         db.fleetRunDao().deleteRunRow(runId)
     }
 
+    /**
+     * Clears the run history, but keeps runs still going: their runner saves them again as each
+     * host finishes, so deleting them only brought them back.
+     */
     suspend fun clearFleetRuns() = db.withTransaction {
-        db.fleetRunDao().clearHosts()
-        db.fleetRunDao().clearRuns()
+        val dao = db.fleetRunDao()
+        val running = dao.runningRunIds()
+        dao.clearHostsExcept(running)
+        dao.clearRunsExcept(running)
     }
 
     // History and device state a backup carries. A restore adds only what this phone does not have

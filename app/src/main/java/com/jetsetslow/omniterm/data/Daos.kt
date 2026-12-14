@@ -650,11 +650,15 @@ interface FleetRunDao {
     @Query("SELECT id FROM fleet_runs ORDER BY startedAt DESC, id DESC LIMIT -1 OFFSET :keep")
     suspend fun idsBeyond(keep: Int): List<Int>
 
-    @Query("DELETE FROM fleet_run_hosts")
-    suspend fun clearHosts()
+    /** Runs with a host still running: clearing the history keeps them, they would save themselves again. */
+    @Query("SELECT DISTINCT runId FROM fleet_run_hosts WHERE status = 'Running'")
+    suspend fun runningRunIds(): List<Int>
 
-    @Query("DELETE FROM fleet_runs")
-    suspend fun clearRuns()
+    @Query("DELETE FROM fleet_run_hosts WHERE runId NOT IN (:keepRunIds)")
+    suspend fun clearHostsExcept(keepRunIds: List<Int>)
+
+    @Query("DELETE FROM fleet_runs WHERE id NOT IN (:keepRunIds)")
+    suspend fun clearRunsExcept(keepRunIds: List<Int>)
 }
 
 @Dao

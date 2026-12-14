@@ -352,6 +352,24 @@ class FleetRunHistoryRobolectricTest {
         assertTrue(repository.fleetRunsFlow.first().isEmpty())
     }
 
+    @Test
+    fun clearingTheHistoryKeepsARunThatIsStillGoing() = runBlocking {
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val repository = AppRepository(AppDatabase.getDatabase(application))
+        repository.clearFleetRuns()
+        fun run(key: String, at: Long) = FleetRunEntity(runKey = key, startedAt = at, finishedAt = at, command = "cmd-$key")
+        fun host(status: String) = FleetRunHostEntity(runId = 0, serverId = 1, serverName = "h", status = status, output = "out")
+        repository.recordFleetRun(run("done", 1), listOf(host(BroadcastStatus.Success.name)), keep = 10)
+        repository.recordFleetRun(run("live", 2), listOf(host(BroadcastStatus.Running.name)), keep = 10)
+
+        // A live run's next save would bring it back: clearing leaves it (and its hosts) alone.
+        repository.clearFleetRuns()
+
+        val kept = repository.fleetRunsFlow.first()
+        assertEquals(listOf("live"), kept.map { it.run.runKey })
+        assertEquals(listOf(BroadcastStatus.Running.name), repository.fleetRunHosts(kept.single().run.id).map { it.status })
+    }
+
     private var nasId = 0
     private var piId = 0
     private lateinit var repository: AppRepository
