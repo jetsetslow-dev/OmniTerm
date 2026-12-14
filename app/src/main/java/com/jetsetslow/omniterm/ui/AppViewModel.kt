@@ -16054,10 +16054,11 @@ class AppViewModel @JvmOverloads constructor(
      * Deletes [config]'s local row. Its remote state is never auto-deleted (owner decision):
      * the plain delete ([destroyFirst] false) issues nothing remote at all, so the state dir
      * stays on the control host and the real resources keep running, untracked — the delete
-     * dialog says exactly that. [destroyFirst] instead runs `terraform destroy` in the state
-     * dir first (init, then destroy) and deletes the row only when that succeeds; the state
-     * dir itself still stays. Refuses while this config's own run is in flight (its state dir
-     * is in use); a destroy that cannot run fails loudly and keeps the row, so the user can
+     * dialog says exactly that. [destroyFirst] instead runs `terraform destroy` as a run of
+     * its own (sync, init, destroy; streamed and under the one-run lock, see [runTerraform])
+     * and deletes the row only when it exits 0; the state dir itself still stays. Refuses
+     * while this config's own run is in flight (its state dir is in use) or while any other
+     * run holds the lock; a destroy that cannot run or fails keeps the row, so the user can
      * retry or choose Keep state. Callers surface the thrown message.
      */
     suspend fun deleteTerraformConfig(config: TerraformConfigEntity, destroyFirst: Boolean = false) {
@@ -16070,19 +16071,21 @@ class AppViewModel @JvmOverloads constructor(
                 "Its control host no longer exists, so '${config.name}' cannot be destroyed " +
                     "from here. The config was kept — use Keep state on host to delete it without destroying."
             }
-            val home = remoteHomeDir(control)
-            check(home.startsWith("/")) {
-                "Could not tell ${control.name}'s home directory, so '${config.name}' was not " +
-                    "destroyed. The config was kept — try again, or use Keep state on host."
+            // A run verb like Plan and Apply (U4-2): streamed into the run dialog with no exec
+            // cut-off (a real destroy runs for minutes), and under the one-run lock, so a
+            // Plan/Apply of any config or a second tap cannot run alongside it.
+            val (output, code) = try {
+                runTerraform(config.id, TerraformVerb.DESTROY)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AutomationRunBusyException) {
+                error(
+                    "Another automation run is in progress, so '${config.name}' was not destroyed. " +
+                        "The config was kept — wait for that run to finish, then try again.",
+                )
+            } catch (e: Exception) {
+                e.message.orEmpty() to null
             }
-            val dir = "$home/${remoteTfDir(config.id)}"
-            val out = executeSshCommand(
-                control,
-                "cd ${RemoteCommands.shellQuote(dir)} && " +
-                    "terraform init -input=false -no-color && " +
-                    "terraform destroy -auto-approve -input=false -no-color; echo OMNITERM_RC=\$?",
-            )
-            val (output, code) = automationExit(out)
             check(code == 0) {
                 "Destroying '${config.name}' on ${control.name} failed " +
                     "(${output.trim().take(160).ifBlank { "exit $code" }}). The config was kept — " +
@@ -16404,21 +16407,25 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Plan [configId] on its control host (sync, init, plan); output streamed to [automationOutput]. */
-    suspend fun runTerraformPlan(configId: Int): String = runTerraform(configId, apply = false)
+    suspend fun runTerraformPlan(configId: Int): String = runTerraform(configId, TerraformVerb.PLAN).first
 
     /**
      * Apply the plan [runTerraformPlan] saved for [configId] on its control host; refuses
      * when there is none for the current config. The UI confirms before calling this.
      */
-    suspend fun applyTerraform(configId: Int): String = runTerraform(configId, apply = true)
+    suspend fun applyTerraform(configId: Int): String = runTerraform(configId, TerraformVerb.APPLY).first
+
+    /** What a [runTerraform] does after sync + init; [label] names it in the run title and failure line. */
+    private enum class TerraformVerb(val label: String) { PLAN("plan"), APPLY("apply"), DESTROY("destroy") }
 
     /**
      * Sync config [configId] to its persistent control-host dir (`omniterm-tf/config-<id>`,
      * state survives between runs there) and run init + plan/apply with streamed output.
      * Init runs separately so its failure is visible instead of a plan against stale state;
      * a blank variables set removes the synced variables.tf rather than leaving stale defaults.
+     * Returns the run's output and its exit code (null when the host sent none).
      */
-    private suspend fun runTerraform(configId: Int, apply: Boolean): String {
+    private suspend fun runTerraform(configId: Int, verb: TerraformVerb): Pair<String, Int?> {
         // Only the lock holder touches the shared busy/output state (see runAnsiblePlaybook).
         if (!automationRunMutex.tryLock()) throw AutomationRunBusyException()
         automationBusy = true
@@ -16429,7 +16436,7 @@ class AppViewModel @JvmOverloads constructor(
         try {
             val config = repository.getTerraformConfig(configId)
                 ?: error("That Terraform config no longer exists.")
-            automationRunTitle = "Terraform ${if (apply) "apply" else "plan"}: ${config.name}"
+            automationRunTitle = "Terraform ${verb.label}: ${config.name}"
             val control = servers.value.find { it.id == config.controlHostId }
                 ?: error("Its control host no longer exists. Pick another in the editor.")
             // The plan Plan saved, named by a hash of the synced files: Apply applies
@@ -16462,7 +16469,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (initCode != null && initCode != 0) {
                     replaceAutomationOutput(initOutput)
                     appendAutomationOutput("\nterraform init failed (exit $initCode on ${control.name}).\n")
-                    return automationOutput
+                    return automationOutput to initCode
                 }
                 // Between init and the verb: the control host deleted meanwhile fails the run
                 // stopped here, so an apply is never sent to a removed host (its tracked job
@@ -16470,7 +16477,7 @@ class AppViewModel @JvmOverloads constructor(
                 check(servers.value.any { it.id == control.id }) {
                     "Its control host no longer exists. Pick another in the editor."
                 }
-                if (apply) {
+                if (verb == TerraformVerb.APPLY) {
                     val probe = executeSshCommand(
                         control,
                         "test -f ${RemoteCommands.shellQuote("$base/$planFile")} && echo OMNITERM_PLAN_OK || echo OMNITERM_PLAN_MISSING",
@@ -16479,19 +16486,21 @@ class AppViewModel @JvmOverloads constructor(
                         "No saved plan for the current config on ${control.name}. Run Plan first, then Apply."
                     }
                 }
-                val verb = if (apply) {
-                    "apply -input=false -no-color ${RemoteCommands.shellQuote(planFile)}"
-                } else {
-                    "plan -input=false -no-color -out=${RemoteCommands.shellQuote(planFile)}"
+                val args = when (verb) {
+                    TerraformVerb.APPLY -> "apply -input=false -no-color ${RemoteCommands.shellQuote(planFile)}"
+                    TerraformVerb.PLAN -> "plan -input=false -no-color -out=${RemoteCommands.shellQuote(planFile)}"
+                    TerraformVerb.DESTROY -> "destroy -auto-approve -input=false -no-color"
                 }
                 val command = "cd ${RemoteCommands.shellQuote(base)} && " +
-                    "terraform $verb; echo OMNITERM_RC=\$?"
+                    "terraform $args; echo OMNITERM_RC=\$?"
                 val (output, code) = automationExit(execStreamToAutomation(control, command))
                 replaceAutomationOutput(output)
                 if (code != null && code != 0) {
-                    appendAutomationOutput("\n${if (apply) "Apply" else "Plan"} failed (exit $code on ${control.name}).\n")
+                    appendAutomationOutput(
+                        "\n${verb.label.replaceFirstChar { it.uppercase() }} failed (exit $code on ${control.name}).\n",
+                    )
                 }
-                return automationOutput
+                return automationOutput to code
             } finally {
                 // State can carry secrets and lives on indefinitely: tighten it after runs.
                 base?.let { b ->

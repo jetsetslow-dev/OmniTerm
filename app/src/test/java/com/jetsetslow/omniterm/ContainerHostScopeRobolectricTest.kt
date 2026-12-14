@@ -327,7 +327,8 @@ class ContainerHostScopeRobolectricTest {
     /**
      * U4-2: Destroy first runs `terraform destroy` in the config's state dir and deletes the
      * row only after it succeeds; the state dir itself is still never `rm`-ed. A failed
-     * destroy keeps the row, so the user can retry or fall back to Keep state on host.
+     * destroy keeps the row, so the user can retry or fall back to Keep state on host. The
+     * destroy is a streamed run (no 120 s exec cut-off, its output shown), never a plain exec.
      */
     @Test
     fun terraformDestroyFirstRunsDestroyAndOnlyThenDeletesTheRow() = withHosts { model, transport, a, _ ->
@@ -338,9 +339,13 @@ class ContainerHostScopeRobolectricTest {
         val config = checkNotNull(repository.getTerraformConfig(id))
         transport.pwdHome = "/home/fixture"
         transport.destroyOutput = "Destroy complete!\nOMNITERM_RC=0\n"
-        model.deleteTerraformConfig(config, destroyFirst = true)
+        withContext(main) { model.deleteTerraformConfig(config, destroyFirst = true) }
         assertTrue("the row goes after a successful destroy", repository.getTerraformConfig(id) == null)
-        assertTrue("destroy ran: ${transport.execs}", transport.execs.any { "terraform destroy -auto-approve" in it })
+        assertTrue(
+            "destroy was streamed: ${transport.streamed}",
+            transport.streamed.any { "terraform destroy -auto-approve" in it.second },
+        )
+        assertTrue("destroy is never a plain exec: ${transport.execs}", transport.execs.none { "terraform destroy" in it })
         assertTrue("the state dir was never rm-ed: ${transport.execs}", transport.execs.none { "rm -rf" in it })
 
         val secondId = repository.insertTerraformConfig(
@@ -350,12 +355,52 @@ class ContainerHostScopeRobolectricTest {
         transport.destroyOutput = "Error: destroy failed\nOMNITERM_RC=1\n"
         var refused = false
         try {
-            model.deleteTerraformConfig(second, destroyFirst = true)
+            withContext(main) { model.deleteTerraformConfig(second, destroyFirst = true) }
         } catch (e: IllegalStateException) {
             refused = true
         }
         assertTrue("a failed destroy refuses loudly", refused)
         assertTrue("the row survives for a retry or Keep state", repository.getTerraformConfig(secondId) != null)
+    }
+
+    /**
+     * U4-2: Destroy first takes the one-run-at-a-time lock like Plan and Apply. While another
+     * run holds it, destroy-first refuses, keeps the row, and sends no destroy at all.
+     */
+    @Test
+    fun destroyFirstRefusesWhileAnotherRunHoldsTheLock() = withHosts { model, transport, a, _ ->
+        val repository = AppRepository(AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()))
+        val planId = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "p", controlHostId = a, mainTf = "terraform {}\n", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        val doomedId = repository.insertTerraformConfig(
+            TerraformConfigEntity(name = "d", controlHostId = a, mainTf = "", variablesTf = "", createdAt = 1, updatedAt = 1),
+        ).toInt()
+        val doomed = checkNotNull(repository.getTerraformConfig(doomedId))
+        transport.pwdHome = "/home/fixture"
+        transport.destroyOutput = "Destroy complete!\nOMNITERM_RC=0\n"
+        transport.terraformInitGate = CompletableDeferred()
+
+        withContext(main) { model.runTerraformPlanNow(planId) }
+        withTimeout(10_000) { transport.terraformInitStarted.await() }
+        try {
+            var refused: String? = null
+            try {
+                withContext(main) { model.deleteTerraformConfig(doomed, destroyFirst = true) }
+            } catch (e: IllegalStateException) {
+                refused = e.message
+            }
+            assertTrue("destroy-first refuses while the Plan runs", refused != null)
+            assertTrue("the row stays", repository.getTerraformConfig(doomedId) != null)
+            assertTrue(
+                "no destroy was sent: ${transport.execs} ${transport.streamed}",
+                transport.execs.none { "terraform destroy" in it } &&
+                    transport.streamed.none { "terraform destroy" in it.second },
+            )
+        } finally {
+            transport.terraformInitGate?.complete(Unit)
+            waitWhileOnMain(main, 10_000) { model.automationBusy }
+        }
     }
 
     /**
@@ -1270,7 +1315,6 @@ class ContainerHostScopeRobolectricTest {
                 return psOutput
             }
             if (command == "pwd") return pwdHome
-            if ("terraform destroy" in command) return destroyOutput
             if ("OMNITERM_PLAN_OK" in command) return if (planFilePresent) "OMNITERM_PLAN_OK\n" else "OMNITERM_PLAN_MISSING\n"
             if ("config --profiles" in command) {
                 profileExecs.incrementAndGet()
@@ -1301,6 +1345,10 @@ class ContainerHostScopeRobolectricTest {
                 terraformInitGate?.await()
             }
             streamGate?.await()
+            if ("terraform destroy" in command) {
+                onChunk(destroyOutput)
+                return destroyOutput
+            }
             if (command.startsWith("cat ")) {
                 composeReadStarted.complete(Unit)
                 composeReadGate?.await()

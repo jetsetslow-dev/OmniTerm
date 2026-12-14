@@ -1389,9 +1389,11 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
             },
             confirmButton = {
                 // ViewModel scope, as for playbooks: a refusal (its run is in flight, or a
-                // destroy that could not run) stays in this dialog.
+                // destroy that could not run) stays in this dialog. Both choices wait while
+                // any run (this destroy included) holds the one-run lock.
                 TextButton(
                     onClick = { viewModel.confirmTerraformDestroy() },
+                    enabled = !viewModel.automationBusy,
                     modifier = Modifier.testTag("automation.terraform.delete.destroy"),
                 ) { Text(stringResource(R.string.automation_tf_destroy_first)) }
             },
@@ -1401,6 +1403,7 @@ fun TerraformConfigsView(viewModel: AppViewModel, host: ServerEntity) {
                     // The plain delete: only this config goes; its state stays on the host.
                     TextButton(
                         onClick = { viewModel.confirmTerraformDelete() },
+                        enabled = !viewModel.automationBusy,
                         modifier = Modifier.testTag("automation.terraform.delete.confirm"),
                     ) { Text(stringResource(R.string.automation_tf_keep_state)) }
                 }
