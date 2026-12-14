@@ -24589,6 +24589,9 @@ class AppViewModel @JvmOverloads constructor(
     /** The file picked to push, as the phone's copy of it; [fleetPushDestination] says where it goes. */
     internal var fleetPushPick by mutableStateOf<FleetPush?>(null)
         private set
+    // Bumped by every pick and by clearing: a copy that ends after the dialog was dismissed
+    // must not bring the pick back.
+    private var fleetPushPickGeneration = 0
     var fleetPushReading by mutableStateOf(false)
         private set
     var fleetPushError by mutableStateOf<String?>(null)
@@ -24606,6 +24609,7 @@ class AppViewModel @JvmOverloads constructor(
         val app = getApplication<Application>()
         fleetPushError = null
         fleetPushReading = true
+        val generation = ++fleetPushPickGeneration
         safeScope.launch {
             val previous = fleetPushPick
             try {
@@ -24626,6 +24630,11 @@ class AppViewModel @JvmOverloads constructor(
                         throw e
                     }
                 }
+                if (generation != fleetPushPickGeneration) {
+                    // The dialog was dismissed while the file was copied: drop the copy.
+                    withContext(Dispatchers.IO) { file.delete() }
+                    return@launch
+                }
                 fleetPushPick = FleetPush(name, size, file, destination = "")
                 discardFleetPushFile(previous)
             } catch (e: Exception) {
@@ -24639,6 +24648,8 @@ class AppViewModel @JvmOverloads constructor(
 
     /** Forgets the picked file, as when the push dialog is closed. */
     fun clearFleetPushPick() {
+        // Also invalidates a copy still in flight, which would otherwise set the pick when it ends.
+        fleetPushPickGeneration++
         val pick = fleetPushPick ?: return
         fleetPushPick = null
         fleetPushError = null
