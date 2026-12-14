@@ -400,10 +400,12 @@ jobs:
       # SHA as the publication precondition, so repeating it here bought no signal for ~25 minutes
       # (backlog 2026-12-07, owner-requested CI deduplication 2026-12-11). Tag pushes and manual
       # runs keep the independent gate.
+      # No offline fallback around test tasks (U7-1): a failing test must never be
+      # rerun offline and come back green.
       - name: Run release unit tests and Android lint
         if: github.event_name != 'workflow_run'
         run: >-
-          ./scripts/gradle-with-offline-fallback.sh
+          ./gradlew
           testOpenSourceDebugUnitTest testPlayStoreDebugUnitTest :shared:testAndroidHostTest
           lintOpenSourceDebug lintPlayStoreDebug
           --no-daemon --no-configuration-cache

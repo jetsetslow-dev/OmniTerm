@@ -24,9 +24,15 @@ COMMON_ARGS=(
 )
 
 run_gradle() {
-  # Offline fallback on network resolution failures (Maven Central / Plugin Portal
+  # Offline fallback on dependency-resolution failures (Maven Central / Plugin Portal
   # rate-limit waves): retry once from the restored Gradle cache instead of dying.
+  # Build tasks only -- never around test tasks (U7-1): the test/lint gate below runs
+  # Gradle directly, so a failing test can never be masked by an offline rerun.
   "$ROOT/scripts/gradle-with-offline-fallback.sh" "$@" "${COMMON_ARGS[@]}"
+}
+
+run_gradle_direct() {
+  "$GRADLEW" "$@" "${COMMON_ARGS[@]}"
 }
 
 # This compile invocation is deliberately identical on pull requests and main. CodeQL needs
@@ -39,7 +45,7 @@ run_gradle \
 # the merge SHA, but in a fresh Gradle process so compiler analysis and lint do not accumulate in
 # the same constrained heap as both CodeQL-instrumented flavor assemblies.
 if [[ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]]; then
-  run_gradle \
+  run_gradle_direct \
     :app:testOpenSourceDebugUnitTest \
     :app:testPlayStoreDebugUnitTest \
     :shared:testAndroidHostTest \

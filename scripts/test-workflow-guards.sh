@@ -373,7 +373,30 @@ sys.exit(1 if problems else 0)
 PY
 }
 
+# check_offline_fallback <workflow>: the offline fallback never wraps a test task
+# (U7-1): a failing test rerun with --offline could come back green. The wrapper
+# itself also refuses test tasks; this keeps workflows from asking it to.
+check_offline_fallback() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = "\n".join(l for l in open(path).read().splitlines() if not l.lstrip().startswith("#"))
+problems = []
+# Each wrapper use, with the rest of its step (folded runs included).
+for m in re.finditer(r"gradle-with-offline-fallback\.sh", text):
+    tail = text[m.end():]
+    step_end = re.search(r"\n      - name: |\n  [\w-]+:\n", tail)
+    step = tail[:step_end.start()] if step_end else tail
+    if re.search(r"(^|\s)(:[\w-]+:)?(test[A-Z]\w*|connected\w*AndroidTest)\b|:app:test|:shared:test", step):
+        problems.append(f"{path.rsplit('/', 1)[-1]}: the offline fallback wraps a test task")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+}
+
 check "$WORKFLOW"
+for workflow in "$ROOT"/.github/workflows/*.yml; do check_offline_fallback "$workflow"; done
 check_repeats "$PR_CHECK"
 check_triggers "$FIXUP" "$ROOT"/.github/workflows/*.yml
 check_release "$RELEASE"
@@ -396,6 +419,7 @@ expect_failure() {
     --triggers) checker=check_triggers source="$FIXUP"; shift ;;
     --screens) checker=check_screenshots source="$PR_CHECK"; shift ;;
     --screens-gate) checker=check_screenshots source="$LOCAL_GATE"; shift ;;
+    --offline-fallback) checker=check_offline_fallback source="$PR_CHECK"; shift ;;
   esac
   local name="$1" broken="$work/$1.yml"
   python3 -I -c "$2" "$source" "$broken"
@@ -610,5 +634,14 @@ s = open(sys.argv[1]).read()
 line = '  -Proborazzi.test.verify=true\n'
 assert s.count(line) == 1, 'GRADLE_ARGS changed; update this test'
 open(sys.argv[2], 'w').write(s.replace(line, ''))"
+
+# The offline fallback around a test task again (U7-1): a failing test could be
+# rerun with --offline and come back green.
+expect_failure --offline-fallback test-task-wrapped-offline "
+import sys
+s = open(sys.argv[1]).read()
+old = '          ./gradlew\n          testOpenSourceDebugUnitTest'
+assert s.count(old) == 1, 'the unit test step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, '          ./scripts/gradle-with-offline-fallback.sh\n          testOpenSourceDebugUnitTest'))"
 
 echo "test-workflow-guards: workflow wiring checks passed"
