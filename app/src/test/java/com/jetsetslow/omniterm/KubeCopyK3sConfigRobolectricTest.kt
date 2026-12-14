@@ -85,7 +85,7 @@ class KubeCopyK3sConfigRobolectricTest {
 
             val command = transport.copyCommand()
             assertFalse("the whole copy must not run under sudo: $command", command.contains("sh -c"))
-            assertTrue("mkdir runs as the user, before sudo: $command", command.startsWith("mkdir -p ~/.kube && sudo"))
+            assertTrue("mkdir runs as the user, before sudo: $command", command.startsWith("umask 077 && mkdir -p ~/.kube && sudo"))
             assertTrue(command.contains("k3s kubectl config view --raw"))
             assertTrue(command.contains("> ~/.kube/.config.omniterm-tmp && chmod 600 ~/.kube/.config.omniterm-tmp"))
             assertTrue(command.endsWith("mv ~/.kube/.config.omniterm-tmp ~/.kube/config"))

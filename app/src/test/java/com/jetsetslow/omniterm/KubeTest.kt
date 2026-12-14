@@ -191,14 +191,14 @@ class KubeTest {
         // and mv run as the login user, so the config lands in the user's ~/.kube, not root's.
         val withPassword = Kube.k3sCopyConfigCommand("test-value")
         assertThat(withPassword).isEqualTo(
-            "mkdir -p ~/.kube && sudo -S -p '' k3s kubectl config view --raw 2>&1 > ~/.kube/.config.omniterm-tmp && " +
+            "umask 077 && mkdir -p ~/.kube && sudo -S -p '' k3s kubectl config view --raw 2>&1 > ~/.kube/.config.omniterm-tmp && " +
                 "chmod 600 ~/.kube/.config.omniterm-tmp && mv ~/.kube/.config.omniterm-tmp ~/.kube/config",
         )
         assertThat(withPassword).doesNotContain("test-value")
         assertThat(withPassword).doesNotContain("sh -c")
         assertThat(Kube.k3sCopyConfigCommand("")).contains("sudo -n k3s kubectl config view --raw 2>&1 > ~/.kube/.config.omniterm-tmp")
         // The command shown to run by hand still reads with a plain interactive sudo, as the user.
-        assertThat(Kube.K3S_COPY_CONFIG).startsWith("mkdir -p ~/.kube && sudo k3s kubectl config view --raw > ~/.kube/.config.omniterm-tmp")
+        assertThat(Kube.K3S_COPY_CONFIG).startsWith("umask 077 && mkdir -p ~/.kube && sudo k3s kubectl config view --raw > ~/.kube/.config.omniterm-tmp")
     }
 
     /** A bin dir whose `sudo` drops its flags and execs the rest, and whose `k3s` runs [k3sBody]. */
@@ -242,6 +242,24 @@ class KubeTest {
         assertThat(config.readText()).isEqualTo("apiVersion: v1\nkind: Config\n")
         assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(config.toPath()))).isEqualTo("rw-------")
         assertThat(File(home, ".kube/.config.omniterm-tmp").exists()).isFalse()
+    }
+
+    @Test
+    fun k3sCopyCommandCreatesTheTempConfigReadableOnlyByTheUser() {
+        assumeTrue("POSIX sh is required to run the generated commands", TestShell.sh != null)
+        val home = temp.newFolder()
+        // The login shell's umask must not decide the mode of the file k3s's credentials land in.
+        val bin = fakeSudoBin("ls -l \"\$HOME/.kube/.config.omniterm-tmp\" >&2; printf 'apiVersion: v1\\n'\n")
+
+        val run = TestShell.run(
+            "umask 022; " + Kube.k3sCopyConfigCommand("test-value"),
+            stdin = "test-value\n",
+            env = mapOf("PATH" to "${bin.absolutePath}:/usr/bin:/bin", "HOME" to home.absolutePath),
+            clean = true,
+        )
+
+        check(run.exit == 0) { run.output }
+        assertThat(run.output).contains("-rw-------")
     }
 
     @Test

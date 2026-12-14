@@ -509,7 +509,7 @@ object Kube {
      * config before sudo has even answered. Only the read runs under sudo, so `mkdir`, the
      * redirect, `chmod` and `mv` run as the user and the file lands in the user's ~/.kube.
      */
-    private const val K3S_COPY_PREFIX = "mkdir -p ~/.kube && "
+    private const val K3S_COPY_PREFIX = "umask 077 && mkdir -p ~/.kube && "
     private const val K3S_COPY_SUFFIX =
         " > ~/.kube/.config.omniterm-tmp && chmod 600 ~/.kube/.config.omniterm-tmp && mv ~/.kube/.config.omniterm-tmp ~/.kube/config"
 
