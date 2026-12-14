@@ -21416,6 +21416,19 @@ class AppViewModel @JvmOverloads constructor(
             // only when the destination protocol also carries encoded segments — the decoded
             // display name elsewhere (a POSIX name cannot contain the slash it shows).
             val childSrc = joinPath(srcPath, entry.encodedName ?: entry.name)
+            // A decoded name that escapes this folder must not be joined into a destination
+            // path; skip and report it like the top-level paste (U2-1).
+            if (decodedEntryNameEscapesFolder(entry.name) &&
+                (entry.encodedName == null || !dest.pathSegmentsAreEncoded)
+            ) {
+                if (onSkippedLink == null) {
+                    throw java.io.IOException(
+                        "Entry \"${entry.name}\" escapes its folder — folder copy aborted so nothing is written outside the destination.",
+                    )
+                }
+                onSkippedLink(childSrc)
+                continue
+            }
             val childDest = joinPath(
                 destPath,
                 // No encodedName (the source listing carried none): the entry name is plain

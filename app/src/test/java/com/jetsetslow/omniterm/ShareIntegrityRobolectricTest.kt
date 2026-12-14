@@ -12,6 +12,7 @@ import com.jetsetslow.omniterm.data.RemoteCommands
 import com.jetsetslow.omniterm.data.decodeBookmarkPaths
 import com.jetsetslow.omniterm.data.encodeBookmarkPaths
 import com.jetsetslow.omniterm.data.shares.RemoteFsClient
+import com.jetsetslow.omniterm.data.shares.decodeWebDavSegment
 import com.jetsetslow.omniterm.data.ssh.SshCredentials
 import com.jetsetslow.omniterm.data.ssh.SshTransport
 import com.jetsetslow.omniterm.data.ssh.TerminalSession
@@ -169,6 +170,82 @@ class ShareIntegrityRobolectricTest {
             model.copyTreeBetween(emptySrc, "/empty", dest, "/dest", "empty", "dest", isMove = false)
         }.exceptionOrNull()
         assertTrue("expected the empty folder copy to fail, got $emptyFailure", emptyFailure is IOException)
+    }
+
+    /**
+     * U2-1: a nested entry whose decoded name escapes its folder (`../evil.txt` from a hostile
+     * SFTP/WebDAV listing) must never be joined into a destination path: to a non-encoded
+     * destination it is skipped and reported, while the folder's real contents still copy.
+     */
+    @Test
+    fun folderCopySkipsEntriesWhoseDecodedNameEscapesTheDestinationFolder() = withModel { model, _, _ ->
+        val src = FakeFsClient(
+            files = mutableMapOf(
+                "/src/ok.txt" to "ok".toByteArray(),
+                "/src/../evil.txt" to "evil".toByteArray(),
+            ),
+            dirs = mutableSetOf("/", "/src"),
+        )
+        src.phantomEntries["/src"] = listOf(
+            SftpFile(name = "../evil.txt", isDirectory = false, size = 4L, modDate = ""),
+            SftpFile(name = "../evilDir", isDirectory = true, size = 0L, modDate = ""),
+        )
+        val dest = FakeFsClient(dirs = mutableSetOf("/"))
+        val skipped = mutableListOf<String>()
+
+        val copied = model.copyTreeBetween(
+            src, "/src", dest, "/dest", "src", "dest", isMove = false,
+            onSkippedLink = { skipped += it },
+        )
+        assertEquals(1, copied)
+        assertEquals(setOf("/dest/ok.txt"), dest.files.keys)
+        assertTrue("escaping entries reported: $skipped", skipped.containsAll(listOf("/src/../evil.txt", "/src/../evilDir")))
+        assertFalse("escaping folder never created", dest.dirs.contains("/dest/../evilDir"))
+    }
+
+    /** U2-1 with no skip reporter: the copy fails loudly instead of writing outside `/dest`. */
+    @Test
+    fun folderCopyWithoutASkipReporterFailsOnAnEscapingEntry() = withModel { model, _, _ ->
+        val src = FakeFsClient(
+            files = mutableMapOf("/src/../evil.txt" to "evil".toByteArray()),
+            dirs = mutableSetOf("/", "/src"),
+        )
+        src.phantomEntries["/src"] = listOf(
+            SftpFile(name = "../evil.txt", isDirectory = false, size = 4L, modDate = ""),
+        )
+        val dest = FakeFsClient(dirs = mutableSetOf("/"))
+
+        val failure = runCatching {
+            model.copyTreeBetween(src, "/src", dest, "/dest", "src", "dest", isMove = false)
+        }.exceptionOrNull()
+        assertTrue("expected an escaping-entry failure, got $failure", failure is IOException)
+        assertTrue("failure names the escape: ${failure?.message}", failure?.message.orEmpty().contains("escapes"))
+        assertTrue("nothing written outside the destination: ${dest.files.keys}", dest.files.keys.none { ".." in it })
+    }
+
+    /**
+     * U2-1's safe side: a WebDAV-to-WebDAV copy keeps the encoded segment (`..%2Fevil` is one
+     * flat entry inside the destination folder), so the escaping decoded name is NOT skipped.
+     */
+    @Test
+    fun folderCopyKeepsAnEncodedEscapingNameWhenTheDestinationUsesEncodedSegments() = withModel { model, _, _ ->
+        val src = FakeFsClient(
+            files = mutableMapOf("/src/..%2Fevil" to "evil".toByteArray()),
+            dirs = mutableSetOf("/", "/src"),
+        )
+        src.webDavEncodedListings = true
+        val dest = FakeFsClient(dirs = mutableSetOf("/"))
+        dest.encodedSegments = true
+        dest.webDavEncodedListings = true
+        val skipped = mutableListOf<String>()
+
+        val copied = model.copyTreeBetween(
+            src, "/src", dest, "/dest", "src", "dest", isMove = false,
+            onSkippedLink = { skipped += it },
+        )
+        assertEquals(1, copied)
+        assertEquals(setOf("/dest/..%2Fevil"), dest.files.keys)
+        assertTrue("nothing skipped: $skipped", skipped.isEmpty())
     }
 
     @Test
@@ -921,6 +998,17 @@ class ShareIntegrityRobolectricTest {
         /** When set, downloads return only this many bytes (a leg that ends early without throwing). */
         var truncateDownloadsTo: Int? = null
 
+        /** When set, uploads keep only this many bytes (a leg that lands short without throwing). */
+        var truncateUploadsTo: Int? = null
+
+        /** Listings in WebDAV shape: decoded display name plus the raw encoded segment it came from. */
+        var webDavEncodedListings = false
+
+        /** Paths into this client carry encoded segments ([pathSegmentsAreEncoded]). */
+        var encodedSegments = false
+
+        override val pathSegmentsAreEncoded: Boolean get() = encodedSegments
+
         /** Extra synthetic listings by path (entries no file backs, e.g. a WebDAV %2F flat name). */
         var phantomEntries: MutableMap<String, List<SftpFile>> = mutableMapOf()
 
@@ -969,7 +1057,8 @@ class ShareIntegrityRobolectricTest {
                 val targetIsDirectory = linkTarget != null && resolveLink(child) in dirs
                 val isDirectory = if (linkTarget != null) linkToDirReportsDirectory && targetIsDirectory else child in dirs
                 SftpFile(
-                    name = name,
+                    name = if (webDavEncodedListings) decodeWebDavSegment(name) else name,
+                    encodedName = if (webDavEncodedListings) name else null,
                     isDirectory = isDirectory,
                     size = when {
                         linkTarget != null -> linkTarget.length.toLong()
@@ -1037,7 +1126,8 @@ class ShareIntegrityRobolectricTest {
         }
 
         override suspend fun uploadStream(path: String, input: InputStream, totalBytes: Long, onProgress: ((Long, Long) -> Unit)?) {
-            val landed = input.readBytes()
+            val read = input.readBytes()
+            val landed = truncateUploadsTo?.let { read.copyOfRange(0, minOf(it, read.size)) } ?: read
             files[path] = landed
             onProgress?.invoke(landed.size.toLong(), totalBytes)
         }
