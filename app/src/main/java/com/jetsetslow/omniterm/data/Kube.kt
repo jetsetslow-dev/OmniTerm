@@ -511,7 +511,17 @@ object Kube {
      */
     private const val K3S_COPY_PREFIX = "umask 077 && mkdir -p ~/.kube && "
     private const val K3S_COPY_SUFFIX =
-        " > ~/.kube/.config.omniterm-tmp && chmod 600 ~/.kube/.config.omniterm-tmp && mv ~/.kube/.config.omniterm-tmp ~/.kube/config"
+        " > ~/.kube/.config.omniterm-tmp && chmod 600 ~/.kube/.config.omniterm-tmp && " +
+            // An existing config is kept as config.omniterm-<time>.bak (mode 600, plain user) before
+            // it is replaced; if that fails nothing is replaced and the temp file is removed.
+            // `\$b` and the groups are the same in sh, bash and zsh.
+            "{ [ ! -e ~/.kube/config ] || { b=config.omniterm-\$(date +%Y%m%d-%H%M%S).bak && " +
+            "cp -p ~/.kube/config ~/.kube/\$b && chmod 600 ~/.kube/\$b && printf 'OMNITERM_BACKUP=%s\\n' \"\$b\" || " +
+            "{ echo \"Could not keep the previous ~/.kube/config; it was left as it was.\"; false; }; }; } && " +
+            "mv ~/.kube/.config.omniterm-tmp ~/.kube/config || { rm -f ~/.kube/.config.omniterm-tmp; false; }"
+
+    /** The line the copy prints when it kept the previous config; the rest of the line is the backup's file name. */
+    const val K3S_BACKUP_MARKER = "OMNITERM_BACKUP="
 
     /** The copy to run by hand in a terminal, where plain `sudo` asks interactively. */
     const val K3S_COPY_CONFIG = K3S_COPY_PREFIX + "sudo k3s kubectl config view --raw" + K3S_COPY_SUFFIX

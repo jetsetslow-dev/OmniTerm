@@ -1886,7 +1886,8 @@
     <string name="kube_view_nodes">"Nodes"</string>
     <string name="kube_could_not_reach_cluster">"Could not reach the cluster"</string>
     <string name="kube_install_hint">"Install kubectl, k3s or MicroK8s on this host, then reload."</string>
-    <string name="kube_k3s_root_only_hint">"k3s lets only root read its cluster config. Copy it for this user once, in a terminal on the host; sudo asks for your password there. Then reload."</string>
+    <string name="kube_k3s_root_only_hint">"k3s lets only root read its cluster config. Copy k3s config reads it with sudo and saves it as your own ~/.kube/config; an existing config is kept as a backup first. Then reload."</string>
+    <string name="kube_k3s_previous_kept">"Previous config kept as %1$s"</string>
     <string name="kube_copy_k3s_config">"Copy k3s config"</string>
     <string name="kube_no_cluster_hint">"kubectl on this host has no cluster set up for this user. Put the cluster's kubeconfig in ~/.kube/config, then reload."</string>
     <string name="kube_no_pods">"No pods here."</string>

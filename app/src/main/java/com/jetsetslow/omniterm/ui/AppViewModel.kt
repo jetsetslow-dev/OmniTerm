@@ -17488,7 +17488,14 @@ class AppViewModel @JvmOverloads constructor(
                 if (failure != null) {
                     showActionMessage("Copy k3s config", failure, cancelRunningStream = false)
                 } else {
-                    showActionMessage("Copy k3s config", "Copied k3s's config to ~/.kube/config for this user.", cancelRunningStream = false)
+                    val kept = out.lineSequence().firstOrNull { it.startsWith(Kube.K3S_BACKUP_MARKER) }
+                        ?.removePrefix(Kube.K3S_BACKUP_MARKER)?.trim()?.takeIf { it.isNotEmpty() }
+                    val done = "Copied k3s's config to ~/.kube/config for this user."
+                    showActionMessage(
+                        "Copy k3s config",
+                        if (kept == null) done else done + "\n" + getApplication<Application>().getString(R.string.kube_k3s_previous_kept, kept),
+                        cancelRunningStream = false,
+                    )
                     loadKubernetes(srv)
                 }
             }

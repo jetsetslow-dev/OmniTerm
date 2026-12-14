@@ -190,10 +190,12 @@ class KubeTest {
         // Only the read of k3s's root-only config runs under sudo; mkdir, the redirect, chmod
         // and mv run as the login user, so the config lands in the user's ~/.kube, not root's.
         val withPassword = Kube.k3sCopyConfigCommand("test-value")
-        assertThat(withPassword).isEqualTo(
+        assertThat(withPassword).startsWith(
             "umask 077 && mkdir -p ~/.kube && sudo -S -p '' k3s kubectl config view --raw 2>&1 > ~/.kube/.config.omniterm-tmp && " +
-                "chmod 600 ~/.kube/.config.omniterm-tmp && mv ~/.kube/.config.omniterm-tmp ~/.kube/config",
+                "chmod 600 ~/.kube/.config.omniterm-tmp && ",
         )
+        assertThat(withPassword).contains("cp -p ~/.kube/config ~/.kube/\$b")
+        assertThat(withPassword).endsWith("mv ~/.kube/.config.omniterm-tmp ~/.kube/config || { rm -f ~/.kube/.config.omniterm-tmp; false; }")
         assertThat(withPassword).doesNotContain("test-value")
         assertThat(withPassword).doesNotContain("sh -c")
         assertThat(Kube.k3sCopyConfigCommand("")).contains("sudo -n k3s kubectl config view --raw 2>&1 > ~/.kube/.config.omniterm-tmp")
@@ -260,6 +262,59 @@ class KubeTest {
 
         check(run.exit == 0) { run.output }
         assertThat(run.output).contains("-rw-------")
+    }
+
+    private fun backups(home: File) = File(home, ".kube").listFiles { f -> f.name.startsWith("config.omniterm-") }.orEmpty().toList()
+
+    @Test
+    fun k3sCopyCommandKeepsTheExistingConfigAsAPrivateBackupBeforeReplacingIt() {
+        assumeTrue("POSIX sh is required to run the generated commands", TestShell.sh != null)
+        val home = temp.newFolder()
+        File(home, ".kube").mkdirs()
+        File(home, ".kube/config").apply { writeText("old config\n"); setReadable(true, false) }
+        val bin = fakeSudoBin("printf 'apiVersion: v1\\n'\n")
+
+        val run = runK3sCopy(bin, home)
+
+        check(run.exit == 0) { run.output }
+        val kept = backups(home).single()
+        assertThat(kept.name).matches("config\\.omniterm-[0-9]{8}-[0-9]{6}\\.bak")
+        assertThat(kept.readText()).isEqualTo("old config\n")
+        assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(kept.toPath()))).isEqualTo("rw-------")
+        assertThat(File(home, ".kube/config").readText()).isEqualTo("apiVersion: v1\n")
+        assertThat(run.output).contains("OMNITERM_BACKUP=${kept.name}")
+    }
+
+    @Test
+    fun k3sCopyCommandMakesNoBackupWhenThereWasNoConfig() {
+        assumeTrue("POSIX sh is required to run the generated commands", TestShell.sh != null)
+        val home = temp.newFolder()
+        val bin = fakeSudoBin("printf 'apiVersion: v1\\n'\n")
+
+        val run = runK3sCopy(bin, home)
+
+        check(run.exit == 0) { run.output }
+        assertThat(backups(home)).isEmpty()
+        assertThat(run.output).doesNotContain("OMNITERM_BACKUP")
+        assertThat(File(home, ".kube/config").readText()).isEqualTo("apiVersion: v1\n")
+    }
+
+    @Test
+    fun k3sCopyCommandLeavesTheOldConfigWhenTheBackupFails() {
+        assumeTrue("POSIX sh is required to run the generated commands", TestShell.sh != null)
+        val home = temp.newFolder()
+        File(home, ".kube").mkdirs()
+        File(home, ".kube/config").writeText("old config\n")
+        val bin = fakeSudoBin("printf 'apiVersion: v1\\n'\n")
+        File(bin, "cp").apply { writeText("#!/bin/sh\necho 'cp: disk full' >&2\nexit 1\n"); setExecutable(true) }
+
+        val run = runK3sCopy(bin, home)
+
+        assertThat(run.exit).isNotEqualTo(0)
+        assertThat(run.output).contains("Could not keep the previous")
+        assertThat(File(home, ".kube/config").readText()).isEqualTo("old config\n")
+        assertThat(File(home, ".kube/.config.omniterm-tmp").exists()).isFalse()
+        assertThat(run.output).doesNotContain("OMNITERM_BACKUP")
     }
 
     @Test

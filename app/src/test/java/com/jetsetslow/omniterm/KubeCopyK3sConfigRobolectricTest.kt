@@ -88,10 +88,30 @@ class KubeCopyK3sConfigRobolectricTest {
             assertTrue("mkdir runs as the user, before sudo: $command", command.startsWith("umask 077 && mkdir -p ~/.kube && sudo"))
             assertTrue(command.contains("k3s kubectl config view --raw"))
             assertTrue(command.contains("> ~/.kube/.config.omniterm-tmp && chmod 600 ~/.kube/.config.omniterm-tmp"))
-            assertTrue(command.endsWith("mv ~/.kube/.config.omniterm-tmp ~/.kube/config"))
+            assertTrue(command.contains("cp -p ~/.kube/config ~/.kube/\$b"))
+            assertTrue(command.indexOf("cp -p") < command.indexOf("mv ~/.kube/.config.omniterm-tmp ~/.kube/config"))
             withContext(main) {
                 assertEquals("Copy k3s config", model.actionStreamTitle)
                 assertEquals("Copied k3s's config to ~/.kube/config for this user.", model.actionStreamOutput)
+            }
+        }
+    }
+
+    @Test
+    fun theResultNamesTheKeptBackup() {
+        val transport = QuietHosts()
+        transport.execHook = { command ->
+            if (".config.omniterm-tmp" in command) "OMNITERM_BACKUP=config.omniterm-20261214-101500.bak\n" else null
+        }
+        runModelTest(transport) { model, serverId, main ->
+            withContext(main) {
+                model.kubeCopyK3sConfig(serverId)
+                model.confirmPendingSudoAction()
+            }
+            waitWhileOnMain(main, 10_000) { !model.actionStreamOutput.contains("Copied k3s's config") }
+            withContext(main) {
+                assertTrue(model.actionStreamOutput, model.actionStreamOutput.contains("Previous config kept as config.omniterm-20261214-101500.bak"))
+                assertFalse(model.actionStreamOutput.contains("OMNITERM_BACKUP"))
             }
         }
     }
