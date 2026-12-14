@@ -230,6 +230,57 @@ class SettingsPersistenceRobolectricTest {
     }
 
     /**
+     * U3-6: turning the MCP server off must stop it at once. The enabled write can be held
+     * behind a transaction; the service must not keep running until the row lands.
+     */
+    @Test
+    fun mcpServerStopsBeforeTheEnabledRowIsStored() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val db = AppDatabase.getDatabase(application)
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val repo = AppRepository(db)
+            val model = withContext(main) { AppViewModel(application, QuietHosts()) }
+            store.put("test", model)
+            waitWhileOnMain(main, 10_000) { !model.securitySettingsLoaded }
+            // The stopped-service queue has no clear method; drop stops earlier tests recorded.
+            while (shadowOf(application).nextStoppedService != null) { }
+
+            val gate = CompletableDeferred<Unit>()
+            val inTransaction = CompletableDeferred<Unit>()
+            val holding = async(Dispatchers.IO) {
+                repo.inTransaction { inTransaction.complete(Unit); gate.await() }
+            }
+            withTimeout(10_000) { inTransaction.await() }
+            try {
+                withContext(main) { model.saveMcpEnabled(false) }
+                assertEquals(
+                    "the MCP service must stop while the enabled write is held",
+                    McpService::class.java.name,
+                    shadowOf(application).nextStoppedService?.component?.className,
+                )
+            } finally {
+                gate.complete(Unit)
+            }
+            holding.await()
+            withTimeout(10_000) {
+                while (repo.getSetting(McpSettings.ENABLED) != "false") delay(20)
+            }
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                withContext(Dispatchers.IO) { AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()).clearAllTables() }
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
      * The automation toggle rides saveSetting: queued just before a restore (its write still
      * in flight behind a held database transaction), the restore drains it, so the restored
      * automation_enabled=false is what stands — a raw insert landing late would turn

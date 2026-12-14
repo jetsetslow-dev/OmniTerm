@@ -25917,11 +25917,17 @@ class AppViewModel @JvmOverloads constructor(
     /** Turns the server on or off. The screen asks for the lock, and makes a token, before turning it on. */
     fun saveMcpEnabled(enabled: Boolean) {
         val app = getApplication<Application>()
+        if (!enabled) {
+            // Turning off takes effect at once: never wait on the enabled write.
+            McpService.stop(app)
+            saveSetting(McpSettings.ENABLED, "false")
+            return
+        }
         // Awaited before the service starts: its first settings emission reads this row,
         // and starting first could let it see the old value and stop itself at once (U3-6).
         safeScope.launch {
-            persistSettingNow(McpSettings.ENABLED, enabled.toString())
-            if (enabled) McpService.start(app) else McpService.stop(app)
+            persistSettingNow(McpSettings.ENABLED, "true")
+            McpService.start(app)
         }
     }
 
