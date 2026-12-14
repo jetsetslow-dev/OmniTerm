@@ -3097,13 +3097,14 @@ private fun PaneTerminalContent(
                     if (now === searched) continue
                     val trimmed = (now.trimmedRows - searched.trimmedRows).toInt()
                     val previousTotal = searched.totalRows
-                    searched = now
                     // Delta rescan: matches in rows that cannot have changed (above the live
                     // screen window, less the trim) are kept, shifted by the trim; only the
-                    // tail window that may have been rewritten is re-searched. A shrink beyond
-                    // the trim (scrollback cleared/replaced) falls back to a full rescan.
-                    val shrankBeyondTrim = trimmed < 0 || now.totalRows < previousTotal - trimmed
-                    if (shrankBeyondTrim) {
+                    // tail window that may have been rewritten is re-searched. A generation
+                    // change (scrollback adopted/cleared, resize reflowed) or a shrink beyond
+                    // the trim falls back to a full rescan.
+                    val needsFullRescan = findDeltaNeedsFullRescan(searched, now)
+                    searched = now
+                    if (needsFullRescan) {
                         find.beginSearch()
                         find.refresh(
                             withContext(Dispatchers.Default) { viewModel.terminalMatchesFor(currentSession, findQuery) },

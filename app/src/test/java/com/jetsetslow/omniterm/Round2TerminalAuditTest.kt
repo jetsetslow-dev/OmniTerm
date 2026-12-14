@@ -8,6 +8,7 @@ import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.data.term.TerminalSnapshot
 import com.jetsetslow.omniterm.ui.TerminalMatch
 import com.jetsetslow.omniterm.ui.captureFullTerminalBuffer
+import com.jetsetslow.omniterm.ui.findDeltaNeedsFullRescan
 import com.jetsetslow.omniterm.ui.findInTerminal
 import com.jetsetslow.omniterm.ui.heldMouseButtonCode
 import com.jetsetslow.omniterm.ui.logicalLineStartRow
@@ -210,6 +211,30 @@ class Round2TerminalAuditTest {
         val fresh = findInTerminal(rows.subList(adjusted, rows.size), "89ab", firstRow = adjusted)
         val merged = mergeDeltaFindMatches(kept, fresh)
         assertEquals(listOf(TerminalMatch(0, 8, 1, 2)), merged)
+    }
+
+    @Test
+    fun findDeltaFallsBackToFullRescanAfterAdoptionAndReflowButNotAfterAppends() {
+        val live = TerminalEmulator(10, 3)
+        live.feed("ERROR one\r\nERROR two\r\nERROR three\r\n".toByteArray())
+        val before = live.snapshot()
+        val scratch = TerminalEmulator(10, 3)
+        scratch.feed(("filler\r\n".repeat(6) + "ERROR adopted\r\n").toByteArray())
+        live.adoptScrollbackFrom(scratch)
+        val adopted = live.snapshot()
+
+        // Adoption rebuilt the scrollback without counting trims and without
+        // shrinking the total: the old delta arithmetic would keep stale rows.
+        assertEquals(before.trimmedRows, adopted.trimmedRows)
+        assertTrue(adopted.totalRows >= before.totalRows)
+        assertTrue("adoption forces a full rescan", findDeltaNeedsFullRescan(before, adopted))
+
+        live.feed("ERROR appended\r\n".toByteArray())
+        assertFalse("plain appends stay on the delta path", findDeltaNeedsFullRescan(adopted, live.snapshot()))
+
+        val appended = live.snapshot()
+        live.resize(5, 3)
+        assertTrue("reflow forces a full rescan", findDeltaNeedsFullRescan(appended, live.snapshot()))
     }
 
     @Test
