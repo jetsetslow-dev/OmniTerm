@@ -91,6 +91,12 @@ for expected_suite in ("vpn", "remote-files-stress", "snmp", "proxmox"):
 expect("docs-screenshots" in suites([APP + "ui/theme/Theme.kt"]), True, "theme code selects screenshots")
 expect("docs-screenshots" in suites(["app/src/androidTest/java/com/jetsetslow/omniterm/E2eScreenshots.kt"]), True,
        "the screenshot helper selects screenshots")
+# OC-U7-ci-tests-18: the harness files themselves select smoke, never nothing.
+for harness_path in ("scripts/device-suites.toml", "scripts/change-scope.py", "scripts/test-hosts.sh",
+                     "scripts/device-sweep.sh"):
+    expect(suites([harness_path]), SMOKE, f"the harness file {harness_path} selects smoke")
+expect(scope.selected(["scripts/device-suites.toml"], scope.HARNESS_LOGIC),
+       ["scripts/device-suites.toml"], "the map is harness logic")
 # Libraries from the version catalog: a runtime library runs its feature's suites, a tool none, and
 # anything unknown (the Android Gradle Plugin included) the smoke set.
 expect(suites([], ["com.hierynomus:smbj"]), SHARES + ["crash-smoke"], "SMB library")
@@ -313,5 +319,37 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(cli + ["step", "record-suites", "--state", str(state), *TUNNELS], cwd=repo, check=True)
     (repo / "gradle/libs.versions.toml").write_text("[versions]\nx = \"1\"\n")
     expect(names(), TUNNELS, "a build change after the pass reruns them")
+
+# OC-U7-ci-tests-18: a harness change after a suite passed keeps that suite rerunning, even
+# though no path it covers changed (its definition may be what changed).
+with tempfile.TemporaryDirectory() as tmp:
+    repo = pathlib.Path(tmp)
+    (repo / "scripts").mkdir()
+    for name in ("change-scope.py", "device-suites.toml"):
+        shutil.copy(HERE / name, repo / "scripts" / name)
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True).stdout
+    git("init", "-q")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "test")
+    git("config", "commit.gpgsign", "false")
+    (repo / "tunnel").mkdir()
+    (repo / "tunnel/x.go").write_text("x\n")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    state = repo / ".git/gate"
+    subprocess.run(["python3", "-I", "-B", str(repo / "scripts/change-scope.py"), "step", "record-suites",
+                    "--state", str(state), *TUNNELS], cwd=repo, check=True)
+    saved_root, saved_map = scope.ROOT, scope.MAP
+    scope.ROOT, scope.MAP = repo, repo / "scripts/device-suites.toml"
+    try:
+        config = scope.load_map()
+        expect(scope.since_last_pass(TUNNELS, scope.State(state), config), [],
+               "recorded tunnel suites drop with nothing changed")
+        (repo / "scripts/device-suites.toml").write_text(
+            (repo / "scripts/device-suites.toml").read_text() + "# harness change\n")
+        expect(scope.since_last_pass(TUNNELS, scope.State(state), config), TUNNELS,
+               "a harness change after the pass reruns them")
+    finally:
+        scope.ROOT, scope.MAP = saved_root, saved_map
 
 print("change-scope checks passed.")

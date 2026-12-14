@@ -62,6 +62,14 @@ BUILD_LOGIC = [
 # E2e*Test classes no suite runs, on purpose: E2eLabSeedTest seeds a physical lab by hand, and
 # E2eBackupRestoreSettingsTest is a documented multi-step procedure the sweep cannot express.
 UNMAPPED_E2E_TESTS = {"E2eBackupRestoreSettingsTest", "E2eLabSeedTest"}
+# Whatever selects and runs the suites: a change here after a suite passed invalidates that
+# pass (its definition may be what changed), like BUILD_LOGIC does for the build itself.
+HARNESS_LOGIC = [
+    "scripts/device-suites.toml", "scripts/change-scope.py", "scripts/test-hosts.sh",
+    "scripts/device-sweep.sh",
+    ANDROID_TEST + "E2e*.kt", ANDROID_TEST + "E2e*.java",
+    ANDROID_TEST + "AutomationProbe.kt", ANDROID_TEST + "TunnelDeviceActions.kt",
+]
 
 
 def git(*args, check=True):
@@ -398,7 +406,8 @@ def since_last_pass(names, state, config):
             keep.append(name)
             continue
         changed = differing(now, before)
-        if selected(changed, BUILD_LOGIC) or name in suites_for(areas_for(changed, [], config), config):
+        if selected(changed, BUILD_LOGIC) or selected(changed, HARNESS_LOGIC) or \
+                name in suites_for(areas_for(changed, [], config), config):
             keep.append(name)
         else:
             print(f"{name}: passed on {state.when(f'suite:{name}')}, and nothing it covers changed since",

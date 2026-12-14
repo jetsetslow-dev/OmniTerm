@@ -940,6 +940,17 @@ paths = ["scripts/test-hosts/docker-compose.yml"]
 areas = ["tunnels", "shares", "snmp", "proxmox"]
 
 [[rule]]
+# The harness that selects and runs the suites: changing it selects smoke (and, in
+# change-scope.py's HARNESS_LOGIC, invalidates recorded suite passes).
+paths = [
+  "scripts/device-suites.toml",
+  "scripts/change-scope.py",
+  "scripts/test-hosts.sh",
+  "scripts/device-sweep.sh",
+]
+areas = ["smoke"]
+
+[[rule]]
 # Nothing a device suite covers: documentation, the site, CI and repository tooling, JVM-only tests,
 # the benchmark module and Gradle's checksums. The version catalog is read library by library below.
 paths = [
