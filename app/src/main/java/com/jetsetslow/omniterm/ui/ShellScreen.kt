@@ -658,22 +658,21 @@ fun ShellScreen(viewModel: AppViewModel) {
                     },
                     allowSplitSelection = viewModel.isMultiSsh,
                     onOpenSplit = viewModel::openMultiSshForServers,
-                    leadingContent = {
+                    // TERM · CURRENT (P1 · FOCUSED in split view) goes on the detail line, so the
+                    // host's name has the first line to itself, chevron aside.
+                    detailContent = {
                         Text(
-                            if (viewModel.isMultiSsh) "P${viewModel.multiSshFocusedPane}" else stringResource(R.string.term),
+                            (if (viewModel.isMultiSsh) "P${viewModel.multiSshFocusedPane}" else stringResource(R.string.term)) +
+                                " · " +
+                                (if (viewModel.isMultiSsh) stringResource(R.string.focused) else stringResource(R.string.current)),
                             color = chrome.text,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = OmniFonts.mono,
+                            maxLines = 1,
                         )
                     },
                     trailingContent = {
-                        Text(
-                            if (viewModel.isMultiSsh) stringResource(R.string.focused) else stringResource(R.string.current),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = chrome.text,
-                        )
                         Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.switch_host), tint = chrome.mutedText)
                     },
                     modifier = Modifier
