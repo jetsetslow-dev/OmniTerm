@@ -487,6 +487,33 @@ XML
   cat "$WORK/c2ok.out" >&2
   exit 1
 }
+# U7-12: an XML that executed nothing (every test skipped, or tests="0") is a filtered
+# or miswired run, not a pass -- the count of files alone must not turn it green.
+skipped_results="$WORK/skipped-connected"
+mkdir -p "$skipped_results"
+cat >"$skipped_results/TEST-com.example.Skipped.xml" <<'XML'
+<testsuite tests="1" failures="0" errors="0" skipped="1"/>
+XML
+if "$ROOT/scripts/check-connected-test-results.sh" "$skipped_results" >"$WORK/c2skipped.out" 2>&1; then
+  echo "test-local-pr-check: a connected run that skipped everything must fail (U7-12)" >&2
+  cat "$WORK/c2skipped.out" >&2
+  exit 1
+fi
+grep -q "no executed tests" "$WORK/c2skipped.out" || {
+  echo "test-local-pr-check: the all-skipped failure must say no tests executed (U7-12)" >&2
+  cat "$WORK/c2skipped.out" >&2
+  exit 1
+}
+zero_results="$WORK/zero-connected"
+mkdir -p "$zero_results"
+cat >"$zero_results/TEST-com.example.Zero.xml" <<'XML'
+<testsuite tests="0" failures="0" errors="0" skipped="0"/>
+XML
+if "$ROOT/scripts/check-connected-test-results.sh" "$zero_results" >"$WORK/c2zero.out" 2>&1; then
+  echo "test-local-pr-check: a connected run with tests=\"0\" must fail (U7-12)" >&2
+  cat "$WORK/c2zero.out" >&2
+  exit 1
+fi
 grep -q "1 TEST-\*.xml file" "$WORK/c2ok.out" || {
   echo "test-local-pr-check: results summary must report the XML count" >&2
   cat "$WORK/c2ok.out" >&2
