@@ -13265,7 +13265,14 @@ class AppViewModel @JvmOverloads constructor(
         val expectedSession = shellSession.session
         val tmuxName = shellSession.tmuxName
         val reply = withContext(Dispatchers.IO) {
-            runCatching { sshTransport.exec(creds, RemoteCommands.tmuxPaneDeadQuery(tmuxName)) }.getOrNull()
+            try {
+                sshTransport.exec(creds, RemoteCommands.tmuxPaneDeadQuery(tmuxName))
+            } catch (e: CancellationException) {
+                // A closed session or a cleared watch must stop here, not read as "no answer".
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         } ?: return false
         val status = RemoteParsers.parseTmuxPaneDead(reply) ?: return false
         return withContext(Dispatchers.Main) {
