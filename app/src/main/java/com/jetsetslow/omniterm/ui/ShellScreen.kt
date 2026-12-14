@@ -425,18 +425,23 @@ fun ShellScreen(viewModel: AppViewModel) {
     // vanishes with the screen, which used to swallow background-session sets silently
     // while the user was on another tab.
     val clipboardSyncFromHost = viewModel.clipboardSyncFromHost
+    // Until the startup settings read lands, clipboardSyncFromHost is still its
+    // default (on) on a recreated ViewModel: applying the gate then would briefly
+    // re-enable sync the user turned off. The read applies the stored value itself.
+    val securitySettingsLoaded = viewModel.securitySettingsLoaded
     SafeLaunchedEffect(
         colorQueryBgArgb,
         colorQueryFgArgb,
         sessionsForColorQueries.map { it.id },
         clipboardSyncFromHost,
+        securitySettingsLoaded,
     ) {
         sessionsForColorQueries.forEach { session ->
             session.emulator.colorQueryResponder = { background ->
                 if (background) colorQueryBgArgb else colorQueryFgArgb
             }
         }
-        TerminalSessionManager.applyClipboardSyncGate(clipboardSyncFromHost)
+        if (securitySettingsLoaded) TerminalSessionManager.applyClipboardSyncGate(clipboardSyncFromHost)
     }
     // The header identifies exactly the focused terminal. Do not fall back to the other split pane
     // when the focused pane is empty; that made the top host name actively misleading.

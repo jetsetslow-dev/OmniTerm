@@ -8,8 +8,11 @@ import com.jetsetslow.omniterm.data.AppRepository
 import com.jetsetslow.omniterm.data.Automation
 import com.jetsetslow.omniterm.data.ServerEntity
 import com.jetsetslow.omniterm.data.mcp.McpSettings
+import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.mcp.McpService
 import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.ShellSession
+import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -276,6 +279,50 @@ class SettingsPersistenceRobolectricTest {
             try {
                 clearViewModelsAndAwaitTerminalJobs(store, main)
             } finally {
+                withContext(Dispatchers.IO) { AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()).clearAllTables() }
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    /**
+     * A recreated ViewModel must apply a stored clipboard opt-out to live sessions by the
+     * time its startup read completes — its clipboardSyncFromHost field starts at the
+     * default (on), so anything applying the gate from that default before the load
+     * would briefly re-enable sync the user turned off.
+     */
+    @Test
+    fun restartedVmAppliesStoredClipboardOptOutToLiveSessionsByStartupLoad() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        try {
+            val application = ApplicationProvider.getApplicationContext<Application>()
+            val db = AppDatabase.getDatabase(application)
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            AppRepository(db).insertSetting("clipboard_sync_from_host", "false")
+
+            TerminalSessionManager.clearAll()
+            val shell = ShellSession(0, "Clipboard fixture", IdleShell(), TerminalEmulator())
+            TerminalSessionManager.addSession(shell)
+            TerminalSessionManager.applyClipboardSyncGate(true)
+            org.junit.Assert.assertNotNull(shell.emulator.clipboardSetResponder)
+
+            val restarted = withContext(main) { AppViewModel(application, QuietHosts()) }
+            store.put("restarted-clipboard", restarted)
+            waitWhileOnMain(main, 10_000) { !restarted.securitySettingsLoaded }
+
+            org.junit.Assert.assertFalse("the stored opt-out loaded", restarted.clipboardSyncFromHost)
+            org.junit.Assert.assertNull(
+                "the startup read turned the gate off on live sessions",
+                shell.emulator.clipboardSetResponder,
+            )
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+            } finally {
+                TerminalSessionManager.clearAll()
                 withContext(Dispatchers.IO) { AppDatabase.getDatabase(ApplicationProvider.getApplicationContext<Application>()).clearAllTables() }
                 Dispatchers.resetMain()
                 main.close()

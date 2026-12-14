@@ -5411,6 +5411,17 @@ class AppViewModel @JvmOverloads constructor(
             batterySaverThresholdPct = initial.find { it.key == "battery_saver_threshold" }?.value
                 ?.toIntOrNull()?.coerceIn(5, 50) ?: 20
             batterySettingsLoaded = true
+            // Applied here, before securitySettingsLoaded flips: the field starts at the
+            // default (on), so a Shell effect applying the gate from it before this read
+            // lands would briefly re-enable sync on a recreated ViewModel whose stored
+            // opt-out has not been collected yet.
+            initial.find { it.key == "clipboard_sync_from_host" }?.value?.let {
+                val enabled = it == "true"
+                if (enabled != clipboardSyncFromHost) {
+                    clipboardSyncFromHost = enabled
+                    TerminalSessionManager.applyClipboardSyncGate(enabled)
+                }
+            }
             evaluateCachedBatterySample()
             evaluateColdStartLock()
             securitySettingsLoaded = true
