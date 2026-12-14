@@ -14,6 +14,9 @@ import com.jetsetslow.omniterm.CrashGuard
 import com.jetsetslow.omniterm.R
 import com.jetsetslow.omniterm.SessionService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -22,6 +25,20 @@ import kotlinx.coroutines.launch
  */
 object TerminalSessionManager {
     val scope = CrashGuard.scope("Terminal sessions", Dispatchers.Default)
+
+    private val appInForegroundState = MutableStateFlow(false)
+
+    /**
+     * Whether OmniTerm is on screen (MainActivity started and not stopped). Process-wide, like
+     * the session jobs that read it: a persistent session's dead-pane watch polls only while it
+     * is true (AppViewModel.shouldPollTmuxPaneDead) and checks at once when it turns true again.
+     */
+    val appInForeground: StateFlow<Boolean> = appInForegroundState.asStateFlow()
+
+    /** Called from MainActivity's onStart (true) and from every real onStop (false). */
+    fun noteAppInForeground(inForeground: Boolean) {
+        appInForegroundState.value = inForeground
+    }
     private var app: Application? = null
     var isBackgroundKeepAlive = true
 

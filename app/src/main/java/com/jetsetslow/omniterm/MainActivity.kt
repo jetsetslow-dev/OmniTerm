@@ -23,6 +23,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.ExternalLaunchRequest
 import com.jetsetslow.omniterm.ui.MainAppScreen
 import com.jetsetslow.omniterm.ui.SafeLaunchedEffect
+import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.launchOrTell
 import com.jetsetslow.omniterm.ui.openLink
 import com.jetsetslow.omniterm.ui.appLockLeaveOf
@@ -113,6 +114,8 @@ class MainActivity : AppCompatActivity() {
   override fun onStart() {
     super.onStart()
     appViewModel?.relockIfNeeded()
+    // On screen again: persistent sessions' dead-pane watches resume, each with a check at once.
+    TerminalSessionManager.noteAppInForeground(true)
   }
 
   override fun onResume() {
@@ -126,11 +129,15 @@ class MainActivity : AppCompatActivity() {
     // Rotation/theme recreation must not count as leaving the app. A stop on the way out (Back
     // twice) closes App Lock's window; any other stop opens it (AppLockGrace), and a later screen
     // or process in that window takes it over.
-    when (appLockLeaveOf(isFinishing, isChangingConfigurations)) {
+    val leave = appLockLeaveOf(isFinishing, isChangingConfigurations)
+    when (leave) {
       AppLockLeave.LEFT -> appViewModel?.noteAppBackgrounded()
       AppLockLeave.USER_EXIT -> AppLockGrace.noteUserExit(this)
       AppLockLeave.NONE -> Unit
     }
+    // Off screen (not a rotation): sessions kept alive in the background stop polling their
+    // tmux panes; through a jump host every poll would be a new SSH connection per session.
+    if (leave != AppLockLeave.NONE) TerminalSessionManager.noteAppInForeground(false)
     // Clear focus from whatever text field is active before the activity stops. Backgrounding (e.g.
     // tapping a notification) tears down the IME text-input session; if a Compose text field is still
     // focused on resume it re-reports its position through the legacy cursor-anchor path against the

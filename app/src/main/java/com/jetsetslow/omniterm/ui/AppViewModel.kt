@@ -255,6 +255,15 @@ internal const val PANE_ALT_GESTURE_CACHE_MS = 500L
  */
 private const val TMUX_PANE_DEAD_POLL_MS = 10_000L
 
+/**
+ * Whether a persistent session's dead-pane watch may spend its side exec now: only while the app
+ * is on screen ([appInForeground]) and the session is still connected and not ended. Each exec
+ * through an SSH jump host is a fresh jump+target handshake, so a session in the background
+ * waits instead, and is checked once as soon as the app is back.
+ */
+internal fun shouldPollTmuxPaneDead(appInForeground: Boolean, connected: Boolean, ended: Boolean): Boolean =
+    appInForeground && connected && !ended
+
 /** Where a PageUp/PageDown press on a regular tmux shell goes: the local viewport or the app. */
 internal enum class LocalPageDecision { LOCAL, REMOTE }
 
@@ -13211,16 +13220,27 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
 
-        // Dead-pane watch (U1-1): a crashed pane kept by `remain-on-exit failed` never ends
-        // the channel, so this poll is what moves the session to the same ended state a clean
-        // exit reaches through the teardown above. One watch per transport generation.
+        // Dead-pane watch (U1-1): a dead pane kept by `remain-on-exit failed` never ends the
+        // channel, so this poll is what moves the session to the same ended state a clean exit
+        // reaches through the teardown above. One watch per transport generation. It polls only
+        // while the app is on screen (see shouldPollTmuxPaneDead), and checks at once when the
+        // app comes back.
         shellSession.tmuxDeadPaneWatchJob?.cancel()
         shellSession.tmuxDeadPaneWatchJob = if (shellSession.persistent && shellSession.creds != null) {
             TerminalSessionManager.scope.launch(Dispatchers.IO) {
+                val foreground = TerminalSessionManager.appInForeground
                 while (true) {
-                    delay(TMUX_PANE_DEAD_POLL_MS)
-                    if (!shellSession.isConnected || shellSession.userClosed ||
-                        shellSession.endedExitStatus != null) break
+                    if (foreground.value) {
+                        // The next check after the interval; leaving the app cuts the wait short.
+                        val left = withTimeoutOrNull(TMUX_PANE_DEAD_POLL_MS) { foreground.first { !it } }
+                        if (left != null) continue
+                    } else {
+                        // In the background no exec at all; back on screen, check at once.
+                        foreground.first { it }
+                    }
+                    val ended = shellSession.userClosed || shellSession.endedExitStatus != null
+                    if (!shellSession.isConnected || ended) break
+                    if (!shouldPollTmuxPaneDead(foreground.value, shellSession.isConnected, ended)) continue
                     if (endTmuxSessionIfPaneDead(shellSession)) break
                 }
             }

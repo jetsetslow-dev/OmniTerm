@@ -15,6 +15,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.TmuxNameAvailability
 import com.jetsetslow.omniterm.ui.TmuxRenameResult
+import com.jetsetslow.omniterm.ui.shouldPollTmuxPaneDead
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -356,6 +357,18 @@ class TmuxRenameRobolectricTest {
             transport.execCommands.none { it.contains("kill-session") },
         )
         assertTrue("main" in transport.sessionsOnHost)
+    }
+
+    /**
+     * U1-1 poll cost: the dead-pane watch spends a side exec (through a jump host, a full SSH
+     * handshake) only while the app is on screen and the session is still live.
+     */
+    @Test
+    fun theDeadPaneWatchPollsOnlyInTheForeground() {
+        assertTrue(shouldPollTmuxPaneDead(appInForeground = true, connected = true, ended = false))
+        assertFalse("in the background: no exec", shouldPollTmuxPaneDead(appInForeground = false, connected = true, ended = false))
+        assertFalse(shouldPollTmuxPaneDead(appInForeground = true, connected = false, ended = false))
+        assertFalse(shouldPollTmuxPaneDead(appInForeground = true, connected = true, ended = true))
     }
 
     /**
