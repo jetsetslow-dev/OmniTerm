@@ -118,6 +118,13 @@ API="$(dev shell getprop ro.build.version.sdk | tr -d '\r')"
 ABI="$(dev shell getprop ro.product.cpu.abi | tr -d '\r')"
 echo "device-sweep: $SERIAL, API $API, $ABI"
 
+is_emulator() {
+  case "$SERIAL" in emulator-*) return 0 ;; esac
+  [[ "$(dev shell getprop ro.kernel.qemu 2>/dev/null | tr -d '\r')" == 1 ]] && return 0
+  [[ "$(dev shell getprop ro.boot.qemu 2>/dev/null | tr -d '\r')" == 1 ]] && return 0
+  return 1
+}
+
 prepare() {
   local i
   for ((i = 0; i < 90; i++)); do
@@ -128,13 +135,19 @@ prepare() {
   dev shell input keyevent KEYCODE_WAKEUP >/dev/null
   dev shell wm dismiss-keyguard >/dev/null 2>&1
   # A cold-booted emulator can report Wi-Fi enabled but never joined (AndroidWifi saved, not
-  # connected); tunnel suites read the current network name and time out without it.
+  # connected); tunnel suites read the current network name and time out without it. Join it
+  # only on an emulator (U7-7): on a physical phone that would save and join an open network
+  # nobody chose, so report "not connected" instead and let the tunnel suites fail at once.
   if [[ "$(dev shell cmd wifi status 2>/dev/null)" != *"Wifi is connected"* ]]; then
-    dev shell cmd wifi connect-network AndroidWifi open >/dev/null 2>&1
-    for ((i = 0; i < 15; i++)); do
-      [[ "$(dev shell cmd wifi status 2>/dev/null)" == *"Wifi is connected"* ]] && break
-      sleep 2
-    done
+    if is_emulator; then
+      dev shell cmd wifi connect-network AndroidWifi open >/dev/null 2>&1
+      for ((i = 0; i < 15; i++)); do
+        [[ "$(dev shell cmd wifi status 2>/dev/null)" == *"Wifi is connected"* ]] && break
+        sleep 2
+      done
+    else
+      echo "device-sweep: $SERIAL is a physical device and Wi-Fi is not connected; not joining AndroidWifi (only emulators are joined automatically)" >&2
+    fi
   fi
   # Fixture ports reach the emulator at 127.0.0.1 through adb reverse mappings (the lab host
   # and the port scans assume them). A cold-booted emulator starts with none, and mappings do

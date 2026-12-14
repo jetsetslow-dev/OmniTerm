@@ -29,10 +29,14 @@ cat >"$WORK/bin/adb" <<'EOF'
 #!/usr/bin/env bash
 echo "adb $*" >>"$CALLS"
 case "$*" in
-  devices) printf 'List of devices attached\nemulator-5582\tdevice\nemulator-5554\tdevice\n' ;;
+  devices) printf 'List of devices attached\nemulator-5582\tdevice\nemulator-5554\tdevice\nphone12345\tdevice\n' ;;
   *"getprop ro.build.version.sdk") echo 35 ;;
   *"getprop ro.product.cpu.abi") echo x86_64 ;;
   *"getprop sys.boot_completed") echo 1 ;;
+  *"getprop ro.kernel.qemu") echo "${QEMU_KERNEL:-0}" ;;
+  *"getprop ro.boot.qemu") echo "${QEMU_BOOT:-0}" ;;
+  *"cmd wifi status") [[ ${WIFI_CONNECTED:-1} == 1 || -f "$(dirname "$CALLS")/wifi-joined" ]] && echo "Wifi is connected" ;;
+  *"connect-network"*) touch "$(dirname "$CALLS")/wifi-joined" ;;
   *"dumpsys fingerprint") [[ ${BIOMETRIC_ENROLLED:-} == 1 ]] && echo "Enrolled templates: 1 (fid: 1)" ;;
 esac
 EOF
@@ -299,6 +303,23 @@ unset BIOMETRIC_ENROLLED
 grep -q '^suite E2eBiometricPromptVisualTest .*omniterm_e2e_biometric_enrolled=yes' "$LOG" ||
   fail "the enrolled argument was not passed when the probe found enrolment: $(grep '^suite ' "$LOG")"
 grep -q '| biometric-prompt-visual | .* | passed |' <<<"$out" || fail "the enrolled biometric row: $out"
+
+# U7-7: AndroidWifi is joined only on an emulator. On a physical device with Wi-Fi not
+# connected, prepare reports it and sends no join; on an emulator it joins.
+: >"$LOG"; rm -f "$(dirname "$LOG")/wifi-joined"
+export WIFI_CONNECTED=0
+rc=0; out="$(ANDROID_SERIAL=phone12345 sweep --prepare 2>&1)" || rc=$?
+unset WIFI_CONNECTED
+[[ $rc -eq 0 ]] || fail "prepare on a physical device failed (exit $rc): $out"
+grep -q 'physical device and Wi-Fi is not connected; not joining AndroidWifi' <<<"$out" ||
+  fail "prepare did not report the unjoined physical device: $out"
+grep -q 'connect-network AndroidWifi' "$LOG" && fail "prepare joined AndroidWifi on a physical device"
+: >"$LOG"; rm -f "$(dirname "$LOG")/wifi-joined"
+export WIFI_CONNECTED=0
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --prepare 2>&1)" || rc=$?
+unset WIFI_CONNECTED
+[[ $rc -eq 0 ]] || fail "prepare on an emulator failed (exit $rc): $out"
+grep -q 'connect-network AndroidWifi' "$LOG" || fail "prepare did not join AndroidWifi on an emulator: $(cat "$LOG")"
 
 # The E2E harness must report a leaked host, not delete it (U7-4): E2eLabHosts.add
 # used to silently remove any other-named host at the same login (which could be the
