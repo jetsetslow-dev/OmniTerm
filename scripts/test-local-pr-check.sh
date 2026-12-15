@@ -305,6 +305,52 @@ rc=0; out="$(suites_step "$SUITES_TREE" "")" || rc=$?
 [[ $rc -ne 0 && "$out" == *"left no passing result for: nebula"* && "$out" == *"STOP_RESULT=FAILED "*"no result for nebula"* ]] ||
   { echo "test-local-pr-check: a suite with no result did not fail the step (exit $rc): $out" >&2; exit 1; }
 
+# Behaviour of the device step (U7-14): a failed device step still reports its test counts.
+# From the gate's own text on a stand-in device: the fake Gradle writes one result XML
+# (3 tests, 1 skipped, 1 failed) and fails; the step must fail AND leave the counts in NOTE,
+# so the summary shows "N tests, F failed" instead of losing them behind the early return.
+device_step() { # device_step <tree>: prints what the step left; exits as it did
+  local tree=$1
+  {
+    echo 'set -euo pipefail'
+    echo 'NOTE="" NOT_RUN=false SKIPPED=false DEVICE_OK=false ANDROID_SERIAL=emulator-5582 DEVICE_API=35 GRADLE_ARGS=()'
+    echo 'device_ready() { DEVICE_OK=true; }'
+    echo 'ensure_keystore() { :; }'
+    echo 'trap '"'"'echo "NOTE=$NOTE"'"'"' EXIT'
+    sed -n '/^step_device() {/,/^}/p' "$GATE"
+    echo 'step_device'
+  } >"$tree/step.sh"
+  (cd "$tree" && DEVICE_GRADLE_RC="${DEVICE_GRADLE_RC:-1}" DEVICE_WRITE_XML="${DEVICE_WRITE_XML:-1}" bash step.sh 2>&1)
+}
+DEVICE_TREE="$WORK/device-tree"
+mkdir -p "$DEVICE_TREE/scripts" "$DEVICE_TREE/app/build/outputs/androidTest-results/connected"
+cat >"$DEVICE_TREE/gradlew" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${DEVICE_WRITE_XML:-1}" == 1 ]]; then
+  mkdir -p app/build/outputs/androidTest-results/connected
+  cat >app/build/outputs/androidTest-results/connected/TEST-com.example.Fake.xml <<'XML'
+<testsuite tests="3" failures="1" errors="0" skipped="1"/>
+XML
+fi
+exit "${DEVICE_GRADLE_RC:-1}"
+EOF
+cat >"$DEVICE_TREE/scripts/check-connected-test-results.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "results checked"
+EOF
+printf 'raise SystemExit(0)\n' >"$DEVICE_TREE/scripts/check-tunnel-seam.py"
+chmod +x "$DEVICE_TREE/gradlew" "$DEVICE_TREE/scripts/check-connected-test-results.sh"
+rc=0; out="$(device_step "$DEVICE_TREE")" || rc=$?
+[[ $rc -ne 0 && "$out" == *"NOTE=emulator-5582, API 35: 3 tests, 1 passed, 1 skipped (E2e suites without their opt-in), 1 failed"* ]] ||
+  { echo "test-local-pr-check: a failed device step must still report its counts (exit $rc): $out" >&2; exit 1; }
+rc=0; out="$(DEVICE_GRADLE_RC=0 device_step "$DEVICE_TREE")" || rc=$?
+[[ $rc -eq 0 && "$out" == *"results checked"* && "$out" == *"NOTE=emulator-5582, API 35: 3 tests, 1 passed, 1 skipped (E2e suites without their opt-in), 1 failed"* ]] ||
+  { echo "test-local-pr-check: a passing device step must report its counts (exit $rc): $out" >&2; exit 1; }
+rm -rf "$DEVICE_TREE/app/build/outputs/androidTest-results/connected"
+rc=0; out="$(DEVICE_WRITE_XML=0 device_step "$DEVICE_TREE")" || rc=$?
+[[ $rc -ne 0 && "$out" == *"NOTE="* && "$out" != *"tests,"* ]] ||
+  { echo "test-local-pr-check: a failed device step with no XMLs must not invent counts (exit $rc): $out" >&2; exit 1; }
+
 # Behaviour of the gate's end, from its own run and summary text, in a stand-in gate of three steps
 # whose second runs until it is stopped: a gate that a timeout or a signal stops in a step, a step
 # whose command is killed, or a step that ends the gate itself, is FAILED with a non-zero exit, in
@@ -487,6 +533,33 @@ XML
   cat "$WORK/c2ok.out" >&2
   exit 1
 }
+# U7-12: an XML that executed nothing (every test skipped, or tests="0") is a filtered
+# or miswired run, not a pass -- the count of files alone must not turn it green.
+skipped_results="$WORK/skipped-connected"
+mkdir -p "$skipped_results"
+cat >"$skipped_results/TEST-com.example.Skipped.xml" <<'XML'
+<testsuite tests="1" failures="0" errors="0" skipped="1"/>
+XML
+if "$ROOT/scripts/check-connected-test-results.sh" "$skipped_results" >"$WORK/c2skipped.out" 2>&1; then
+  echo "test-local-pr-check: a connected run that skipped everything must fail (U7-12)" >&2
+  cat "$WORK/c2skipped.out" >&2
+  exit 1
+fi
+grep -q "no executed tests" "$WORK/c2skipped.out" || {
+  echo "test-local-pr-check: the all-skipped failure must say no tests executed (U7-12)" >&2
+  cat "$WORK/c2skipped.out" >&2
+  exit 1
+}
+zero_results="$WORK/zero-connected"
+mkdir -p "$zero_results"
+cat >"$zero_results/TEST-com.example.Zero.xml" <<'XML'
+<testsuite tests="0" failures="0" errors="0" skipped="0"/>
+XML
+if "$ROOT/scripts/check-connected-test-results.sh" "$zero_results" >"$WORK/c2zero.out" 2>&1; then
+  echo "test-local-pr-check: a connected run with tests=\"0\" must fail (U7-12)" >&2
+  cat "$WORK/c2zero.out" >&2
+  exit 1
+fi
 grep -q "1 TEST-\*.xml file" "$WORK/c2ok.out" || {
   echo "test-local-pr-check: results summary must report the XML count" >&2
   cat "$WORK/c2ok.out" >&2

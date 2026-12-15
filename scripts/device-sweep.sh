@@ -114,9 +114,26 @@ if ! "$ADB" devices | awk -v s="$SERIAL" 'NR > 1 && $1 == s && $2 == "device" { 
 fi
 export ANDROID_SERIAL="$SERIAL" PATH="$(dirname "$ADB"):$PATH"
 dev() { "$ADB" -s "$SERIAL" "$@"; }
+source "$ROOT/scripts/adb-root.sh"  # be_root (U7-9)
+ROOT_TRIED=false
+ensure_root() {
+  # `adb root` once per sweep, not in every prepare() (U7-9): adbd stays root until it
+  # restarts, and this sweep never restarts the device. Best effort, as before: on a
+  # physical device it is a harmless no-op failure.
+  [[ "$ROOT_TRIED" == true ]] && return 0
+  ROOT_TRIED=true
+  be_root || true
+}
 API="$(dev shell getprop ro.build.version.sdk | tr -d '\r')"
 ABI="$(dev shell getprop ro.product.cpu.abi | tr -d '\r')"
 echo "device-sweep: $SERIAL, API $API, $ABI"
+
+is_emulator() {
+  case "$SERIAL" in emulator-*) return 0 ;; esac
+  [[ "$(dev shell getprop ro.kernel.qemu 2>/dev/null | tr -d '\r')" == 1 ]] && return 0
+  [[ "$(dev shell getprop ro.boot.qemu 2>/dev/null | tr -d '\r')" == 1 ]] && return 0
+  return 1
+}
 
 prepare() {
   local i
@@ -128,13 +145,19 @@ prepare() {
   dev shell input keyevent KEYCODE_WAKEUP >/dev/null
   dev shell wm dismiss-keyguard >/dev/null 2>&1
   # A cold-booted emulator can report Wi-Fi enabled but never joined (AndroidWifi saved, not
-  # connected); tunnel suites read the current network name and time out without it.
+  # connected); tunnel suites read the current network name and time out without it. Join it
+  # only on an emulator (U7-7): on a physical phone that would save and join an open network
+  # nobody chose, so report "not connected" instead and let the tunnel suites fail at once.
   if [[ "$(dev shell cmd wifi status 2>/dev/null)" != *"Wifi is connected"* ]]; then
-    dev shell cmd wifi connect-network AndroidWifi open >/dev/null 2>&1
-    for ((i = 0; i < 15; i++)); do
-      [[ "$(dev shell cmd wifi status 2>/dev/null)" == *"Wifi is connected"* ]] && break
-      sleep 2
-    done
+    if is_emulator; then
+      dev shell cmd wifi connect-network AndroidWifi open >/dev/null 2>&1
+      for ((i = 0; i < 15; i++)); do
+        [[ "$(dev shell cmd wifi status 2>/dev/null)" == *"Wifi is connected"* ]] && break
+        sleep 2
+      done
+    else
+      echo "device-sweep: $SERIAL is a physical device and Wi-Fi is not connected; not joining AndroidWifi (only emulators are joined automatically)" >&2
+    fi
   fi
   # Fixture ports reach the emulator at 127.0.0.1 through adb reverse mappings (the lab host
   # and the port scans assume them). A cold-booted emulator starts with none, and mappings do
@@ -142,8 +165,7 @@ prepare() {
   # earlier manual runs on a long-lived emulator. Ports below 1024 (FTP 21, SMB 445) need
   # adbd running as root to bind on the guest; on physical devices `adb root` is a harmless
   # no-op failure and those reverses simply stay unset.
-  dev root >/dev/null 2>&1 || true
-  sleep 1
+  ensure_root
   "$TEST_HOSTS" android "$SERIAL" >/dev/null 2>&1 || true
   # A "System UI isn't responding" or similar dialog keeps window focus from the app's activity.
   dev shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1
@@ -242,9 +264,22 @@ row() { # name, args, install, executed, skipped, failed, seconds, result
   printf '%s\t%s\n' "$1" "$kind" >>"$WORK/results"
 }
 
+biometric_enrolled() {
+  # Enrolment decided outside the app (U7-6): on API 31+, `dumpsys fingerprint` prints JSON like
+  # {"service":"Fingerprint Manager",...,"prints":[{"id":0,"count":1,...}]}, where "count" is
+  # the enrolled templates per user. A miss is the safe direction -- the visual leg skips and
+  # the suite is reported not run, never passed; a hit makes the leg assert canAuthenticate, so
+  # a gate regression fails instead.
+  dev shell dumpsys fingerprint 2>/dev/null |
+    grep -qE '"count":[1-9]'
+}
+
 run_suite() { # name, run, args, install
   local name="$1" run="$2" args="$3" install="$4" out rc start total skipped failures label="" pattern attempt
   local -a argv
+  if [[ "$name" == "biometric-prompt-visual" ]] && biometric_enrolled; then
+    args="$args omniterm_e2e_biometric_enrolled=yes"
+  fi
   read -r -a argv <<<"$args"
   for attempt in 1 2; do
     start=$(date +%s)
@@ -267,7 +302,13 @@ run_suite() { # name, run, args, install
   fi
   skipped="$(sed -nE 's/.*\(([0-9]+) skipped by their opt-in\).*/\1/p' <<<"$out" | tail -1)"
   total="${total:-0}" skipped="${skipped:-0}" failures="${failures:-0}"
-  if [[ $rc -eq 0 ]]; then
+  if [[ $rc -eq 0 && "$name" == "biometric-prompt-visual" && $skipped -gt 0 && "$args" != *"omniterm_e2e_biometric_enrolled=yes"* ]]; then
+    # The visual leg skipped for want of an enrolled biometric (U7-6): the suite
+    # did not exercise the prompt, so it is not run -- never passed.
+    NOT_RUN=$((NOT_RUN + 1))
+    row "$name" "$args" "$install" $((total - skipped)) "$skipped" 0 $(($(date +%s) - start)) \
+      "not run: no enrolled biometric (visual leg skipped)"
+  elif [[ $rc -eq 0 ]]; then
     row "$name" "$args" "$install" $((total - skipped)) "$skipped" 0 $(($(date +%s) - start)) "passed$label"
   else
     [[ "$failures" -gt 0 ]] || failures=1
