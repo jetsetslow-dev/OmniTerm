@@ -271,6 +271,8 @@ class ShellSession(
     var terminalInputOverflowWarned: Boolean = false
     var terminalInputJob: Job? = null
     var terminalOutputJob: Job? = null
+    /** Periodic dead-pane watch for a persistent session; see AppViewModel.endTmuxSessionIfPaneDead. */
+    var tmuxDeadPaneWatchJob: Job? = null
     /**
      * Latest desired remote PTY size, conflated to newest-wins. A split-layout flip or IME
      * show/hide fires several resizes in one burst; sending each from its own coroutine let the

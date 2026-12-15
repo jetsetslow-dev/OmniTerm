@@ -344,12 +344,18 @@ object RemoteCommands {
     }
 
     /**
-     * Succeeds only when a session is called exactly [safe]. `-t name` also accepts a session whose
+     * Succeeds only when a session is called exactly [name]. `-t name` also accepts a session whose
      * name merely starts with it, so once a session called "0" has ended, `has-session -t 0` finds
-     * "01", and an attach or kill would act on a session the user never picked.
+     * "01", and an attach or kill would act on a session the user never picked. The name is the
+     * raw host name, shell-quoted: never sanitised first, or `my session` would be looked up as
+     * the different session `mysession` (U1-3). Generated names pass through [shellQuote]
+     * unchanged in meaning.
      */
-    private fun tmuxExactSession(safe: String) =
-        "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- $safe"
+    private fun tmuxExactSession(name: String) =
+        "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- ${shellQuote(name)}"
+
+    /** tmux's exact-match session target (`=name`) for a host's existing session [name], quoted raw. */
+    private fun tmuxExactTarget(name: String) = "=${shellQuote(name)}"
 
     /**
      * The active pane of session [safe]. A bare name is tried as a pane and then a window before a
@@ -378,6 +384,20 @@ object RemoteCommands {
             "tmux new-session -d -s $TMUX_KEEPALIVE_SESSION >/dev/null 2>&1 || true)"
 
     /**
+     * Per-session `remain-on-exit`, never -g, in this same command (no extra round trip): try
+     * `failed` (tmux >= 3.2), so a clean `exit` (status 0) ends the pane and its session exactly
+     * as before and only a non-zero exit leaves a dead pane visible; where tmux rejects that value
+     * ("bad value" before 3.2), fall back to an explicit `off`, so a session an older bootstrap set
+     * to `on` does not keep it. No version parsing: this is typed into the login shell as written,
+     * and zsh (macOS's default) does not split an unquoted variable into words, which made a
+     * `set -- $v` check take the `off` branch on every zsh host. Plain `||` works the same in sh,
+     * bash and zsh. Always succeeds (`|| true`), like every other configure segment.
+     */
+    private fun tmuxRemainOnExitSegment(safe: String): String =
+        "(tmux set-window-option -t $safe remain-on-exit failed >/dev/null 2>&1 || " +
+            "tmux set-window-option -t $safe remain-on-exit off >/dev/null 2>&1 || true) && "
+
+    /**
      * Configure an existing session before the regular/control client attaches to it. A session
      * the user attached from the host's own list is left as it is ([configure] false): their other
      * tmux clients share its options, so adopted reconnects skip the configure segments below —
@@ -394,9 +414,7 @@ object RemoteCommands {
             // Touch scrolling is handled locally by the app. Keep tmux mouse mode off so normal
             // drags don't get captured by tmux copy-mode or terminal apps in surprising ways.
             "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && " +
-            // Per-session (not global), so an app-created pane stays visible after its shell
-            // exits instead of the window vanishing — without changing other clients' panes.
-            "(tmux set-window-option -t $safe remain-on-exit on >/dev/null 2>&1 || true) && "
+            tmuxRemainOnExitSegment(safe)
     }
 
     /** Printed by [tmuxCreateSessionCommand] only when `new-session` actually created the session. */
@@ -404,7 +422,7 @@ object RemoteCommands {
 
     /**
      * Creates a brand-new detached session named [safe] (history-limit applied to its first pane,
-     * mouse off, remain-on-exit on, keepalive ensured), stopping at the creation: an existing
+     * mouse off, remain-on-exit failed where tmux accepts it else off, keepalive ensured), stopping at the creation: an existing
      * same-name session is an error, never an attach. One tmux invocation starts the server, sets
      * the global default, and creates the session; `new-session` fails rather than attaching if
      * another client already owns the name.
@@ -419,11 +437,10 @@ object RemoteCommands {
             // rather than attaching if another client somehow already owns this high-entropy name.
             "tmux start-server \\; set-option -g history-limit $limit \\; new-session -d -s $safe && " +
             "(tmux set-option -t $safe mouse off >/dev/null 2>&1 || true) && " +
-            // Per-session remain-on-exit (never -g): the new pane stays visible when its shell
-            // exits, without marking other clients' panes on a shared host server. The keepalive
-            // pane deliberately gets no such option — its shell exiting should end it, and the
-            // next bootstrap recreates it.
-            "(tmux set-window-option -t $safe remain-on-exit on >/dev/null 2>&1 || true) && " +
+            // Per-session remain-on-exit (never -g), failed else off: only a failed pane stays
+            // visible (see tmuxRemainOnExitSegment). The keepalive pane deliberately gets no
+            // such option — its shell exiting should end it, and the next bootstrap recreates it.
+            tmuxRemainOnExitSegment(safe) +
             tmuxKeepaliveSegment()
     }
 
@@ -498,6 +515,17 @@ object RemoteCommands {
     fun tmuxAlternateOnQuery(name: String): String =
         TMUX_PATH + "tmux display-message -p -t ${tmuxPane(tmuxSafeName(name))} '#{alternate_on} #{pane_current_command}' 2>/dev/null || true"
 
+    /**
+     * `#{pane_dead} #{pane_dead_status}` for every pane of session [name], one line each, e.g.
+     * `1 3` for a pane whose shell exited non-zero (kept visible by `remain-on-exit failed`) and
+     * `0 ` for one that lives; see [RemoteParsers.parseTmuxPaneDead]. All panes (`-s`, every
+     * window), not only the active one: a split or second window may still run. The exact
+     * `=name` target keeps a same-prefix session out of the answer, and the raw name is quoted,
+     * never sanitised.
+     */
+    fun tmuxPaneDeadQuery(name: String): String =
+        TMUX_PATH + "tmux list-panes -s -t ${tmuxExactTarget(name)} -F '#{pane_dead} #{pane_dead_status}' 2>/dev/null || true"
+
     /** Cursor position for an exact pane id, avoiding an active-pane change between side queries. */
     fun tmuxPaneCursorQuery(paneId: String): String {
         val safe = paneId.takeIf { it.matches(Regex("%\\d+")) } ?: "%0"
@@ -536,24 +564,23 @@ object RemoteCommands {
     }
 
     fun tmuxHasSessionCommand(name: String): String =
-        TMUX_PATH + tmuxExactSession(tmuxSafeName(name)) + " && echo yes || echo no"
+        TMUX_PATH + tmuxExactSession(name) + " && echo yes || echo no"
 
-    fun tmuxKillCommand(name: String): String {
-        val safe = tmuxSafeName(name)
-        return TMUX_PATH + tmuxExactSession(safe) + " && tmux kill-session -t $safe 2>/dev/null"
-    }
+    fun tmuxKillCommand(name: String): String =
+        TMUX_PATH + tmuxExactSession(name) + " && tmux kill-session -t ${tmuxExactTarget(name)} 2>/dev/null"
 
     /**
      * Renames the session called exactly [oldName] to [newName]. The exact-name guard comes first,
      * as in [tmuxKillCommand], so a session that merely starts with [oldName] is never renamed by
      * mistake; when it is absent (killed elsewhere) the chain stops and nothing is renamed.
-     * Callers confirm the rename landed by asking for [newName] afterwards ([tmuxHasSessionCommand]).
+     * Both names are the raw host names, shell-quoted and targeted as `=<oldName>`: never put
+     * through [tmuxSafeName], which stripped `my session` to the different session `mysession`
+     * and renamed that one instead (U1-3). Callers confirm the rename landed by asking for
+     * [newName] afterwards ([tmuxHasSessionCommand]).
      */
-    fun tmuxRenameSessionCommand(oldName: String, newName: String): String {
-        val oldSafe = tmuxSafeName(oldName)
-        val newSafe = tmuxSafeName(newName)
-        return TMUX_PATH + tmuxExactSession(oldSafe) + " && tmux rename-session -t $oldSafe $newSafe"
-    }
+    fun tmuxRenameSessionCommand(oldName: String, newName: String): String =
+        TMUX_PATH + tmuxExactSession(oldName) +
+            " && tmux rename-session -t ${tmuxExactTarget(oldName)} ${shellQuote(newName)}"
 
     /** Printed by [broadcastTmuxStart] when the host has no tmux. */
     const val BROADCAST_NO_TMUX = "__OMNITERM_NO_TMUX__"
@@ -3214,6 +3241,22 @@ object RemoteParsers {
     fun hasAnyTmuxSession(output: String): Boolean {
         if (output.contains(RemoteCommands.TMUX_MISSING_MARKER)) return false
         return parseTmuxSessionLines(output, includeKeepalive = true).isNotEmpty()
+    }
+
+    /**
+     * The exit status a session ended with, from [RemoteCommands.tmuxPaneDeadQuery]'s reply (one
+     * `1 3` / `0 ` line per pane): the first pane's status, only when there is at least one pane
+     * and every pane is dead. Null while any pane lives, or when the reply is unreadable (empty,
+     * an SSH error, a tmux too old for the format). A dead pane whose status does not parse
+     * reports the generic failure status 1 rather than pretending it exited cleanly.
+     */
+    fun parseTmuxPaneDead(output: String): Int? {
+        val panes = output.lineSequence()
+            .map { line -> line.trim().split(Regex("\\s+")).filter { it.isNotEmpty() } }
+            .filter { it.isNotEmpty() }
+            .toList()
+        if (panes.isEmpty() || panes.any { it.first() != "1" }) return null
+        return panes.first().getOrNull(1)?.toIntOrNull() ?: 1
     }
 
     private fun parseTmuxSessionLines(output: String, includeKeepalive: Boolean): List<RemoteTmuxSession> =

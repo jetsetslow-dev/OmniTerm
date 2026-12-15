@@ -6,6 +6,7 @@ import com.jetsetslow.omniterm.data.RemoteParsers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
@@ -237,6 +238,227 @@ class RemoteCommandShellSyntaxTest {
             assertFalse(run("tmux capture-pane -p -t clipprobe:").output.contains("héllo"))
         } finally {
             runCatching { TestShell.run("tmux kill-server", shell = sh, tmuxSocket = socket) }
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun awaitTmux(description: String, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(100)
+        }
+        fail("timed out waiting for: $description")
+    }
+
+    /** Skips unless the test socket's real tmux is >= 3.2, the first with `remain-on-exit failed`. */
+    private fun assumeTmuxAcceptsFailed(versionOutput: String) {
+        val version = versionOutput.trim()
+        val parts = Regex("""(\d+)\.(\d+)""").find(version)
+        assumeTrue("tmux >= 3.2 required, was $version", parts != null &&
+            (parts.groupValues[1].toInt() > 3 ||
+                (parts.groupValues[1].toInt() == 3 && parts.groupValues[2].toInt() >= 2)))
+    }
+
+    /**
+     * U1-1 against a real tmux on a throwaway socket: the generated create command must set
+     * `remain-on-exit failed` (tmux >= 3.2), so a clean `exit` ends the session while a
+     * non-zero exit leaves a dead pane reporting its status.
+     */
+    @Test
+    fun tmuxRemainOnExitFailedEndsCleanExitButKeepsCrashedPane() {
+        val sh = TestShell.sh ?: return assumeTrue("POSIX sh is required", false)
+        val tmux = TestShell.find("tmux") ?: return assumeTrue("tmux is required", false)
+        assumeTrue(tmux.canExecute())
+        val dir = Files.createTempDirectory("omniterm-tmux-remain").toFile()
+        val socket = File(dir, "sock")
+        try {
+            fun run(script: String): TestShell.Result =
+                TestShell.run(script, shell = sh, tmuxSocket = socket)
+
+            assumeTmuxAcceptsFailed(run("tmux -V").output)
+
+            fun sessionNames(): List<String> =
+                run("tmux list-sessions -F '#{session_name}' 2>/dev/null").output.lines().map { it.trim() }
+
+            val created = run(RemoteCommands.tmuxCreateSessionCommand("probeclean", 5_000))
+            assertEquals(created.output, 0, created.exit)
+            assertTrue(created.output, created.output.contains(RemoteCommands.TMUX_SESSION_CREATED_MARKER))
+            assertEquals(
+                "remain-on-exit value",
+                "remain-on-exit failed",
+                run("tmux show-window-options -t probeclean remain-on-exit").output.trim(),
+            )
+            assertEquals(0, run("tmux send-keys -t probeclean: exit Enter").exit)
+            awaitTmux("clean exit ends probeclean") { "probeclean" !in sessionNames() }
+
+            val crashed = run(RemoteCommands.tmuxCreateSessionCommand("probefail", 5_000))
+            assertEquals(crashed.output, 0, crashed.exit)
+            assertTrue(crashed.output, crashed.output.contains(RemoteCommands.TMUX_SESSION_CREATED_MARKER))
+            assertEquals(0, run("tmux send-keys -t probefail: 'exit 3' Enter").exit)
+            awaitTmux("exit 3 leaves probefail dead with status 3") {
+                run("tmux display-message -p -t probefail: '#{pane_dead} #{pane_dead_status}'").output.trim() == "1 3"
+            }
+            assertTrue("probefail", "probefail" in sessionNames())
+            assertEquals(
+                "its only pane is dead: the session ended with 3",
+                3,
+                RemoteParsers.parseTmuxPaneDead(run(RemoteCommands.tmuxPaneDeadQuery("probefail")).output),
+            )
+        } finally {
+            runCatching { TestShell.run("tmux kill-server", shell = sh, tmuxSocket = socket) }
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * U1-1 against a real tmux on a throwaway socket: in a session the user split, the pane
+     * that ends with `exit 3` is dead but the other still runs, so the session is not ended.
+     * The query must read every pane, not only the active one (the dead new pane stays active).
+     */
+    @Test
+    fun tmuxPaneDeadQueryIgnoresOneDeadPaneNextToALiveOne() {
+        val sh = TestShell.sh ?: return assumeTrue("POSIX sh is required", false)
+        val tmux = TestShell.find("tmux") ?: return assumeTrue("tmux is required", false)
+        assumeTrue(tmux.canExecute())
+        val dir = Files.createTempDirectory("omniterm-tmux-split").toFile()
+        val socket = File(dir, "sock")
+        try {
+            fun run(script: String): TestShell.Result =
+                TestShell.run(script, shell = sh, tmuxSocket = socket)
+
+            assumeTmuxAcceptsFailed(run("tmux -V").output)
+            val created = run(RemoteCommands.tmuxCreateSessionCommand("probesplit", 5_000))
+            assertEquals(created.output, 0, created.exit)
+            assertTrue(created.output, created.output.contains(RemoteCommands.TMUX_SESSION_CREATED_MARKER))
+            val split = run("tmux split-window -t probesplit: -P -F '#{pane_id}'")
+            assertEquals(split.output, 0, split.exit)
+            val pane = split.output.trim()
+            assertTrue("new pane id: $pane", pane.matches(Regex("%\\d+")))
+            assertEquals(0, run("tmux send-keys -t '$pane' 'exit 3' Enter").exit)
+            awaitTmux("the split pane $pane dies with status 3") {
+                run("tmux display-message -p -t '$pane' '#{pane_dead} #{pane_dead_status}'").output.trim() == "1 3"
+            }
+
+            val reply = run(RemoteCommands.tmuxPaneDeadQuery("probesplit")).output
+            assertEquals("one dead pane next to a live one: $reply", null, RemoteParsers.parseTmuxPaneDead(reply))
+        } finally {
+            runCatching { TestShell.run("tmux kill-server", shell = sh, tmuxSocket = socket) }
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * U1-3 against a real tmux on a throwaway socket: renaming `my session` while a different
+     * session `mysession` exists must rename `my session` only. (A dot name cannot be used
+     * here: tmux itself turns `.`/`:` into `_` when a session is created.)
+     */
+    @Test
+    fun tmuxRenameCommandRenamesExactlyTheRawHostName() {
+        val sh = TestShell.sh ?: return assumeTrue("POSIX sh is required", false)
+        val tmux = TestShell.find("tmux") ?: return assumeTrue("tmux is required", false)
+        assumeTrue(tmux.canExecute())
+        val dir = Files.createTempDirectory("omniterm-tmux-rename").toFile()
+        val socket = File(dir, "sock")
+        try {
+            fun run(script: String): TestShell.Result =
+                TestShell.run(script, shell = sh, tmuxSocket = socket)
+
+            assertEquals(0, run("tmux new-session -d -s 'my session'").exit)
+            assertEquals(0, run("tmux new-session -d -s mysession").exit)
+            assertTrue(
+                run("tmux list-sessions -F '#{session_name}'").output,
+                run("tmux list-sessions -F '#{session_name}'").output.lines().map { it.trim() }
+                    .containsAll(listOf("my session", "mysession")),
+            )
+
+            val renamed = run(RemoteCommands.tmuxRenameSessionCommand("my session", "renamedjob"))
+            assertEquals(renamed.output, 0, renamed.exit)
+            val names = run("tmux list-sessions -F '#{session_name}'").output.lines()
+                .map { it.trim() }.filter { it.isNotEmpty() }
+            assertEquals("sessions after renaming 'my session': $names", setOf("mysession", "renamedjob"), names.toSet())
+        } finally {
+            runCatching { TestShell.run("tmux kill-server", shell = sh, tmuxSocket = socket) }
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * U1-1 older-tmux fallback: a stub `tmux` that rejects `remain-on-exit failed` as tmux 3.1
+     * does ("bad value", exit 1) and delegates everything else to the real tmux on the test
+     * socket must leave `remain-on-exit off`, so even a failed exit ends the session instead of
+     * stranding a dead pane. Like TestShell's guard, the stub refuses without a test socket.
+     */
+    @Test
+    fun tmuxRemainOnExitFallsBackToOffWhenTmuxRejectsFailed() {
+        val sh = TestShell.sh ?: return assumeTrue("POSIX sh is required", false)
+        val tmux = TestShell.find("tmux") ?: return assumeTrue("tmux is required", false)
+        assumeTrue(tmux.canExecute())
+        val dir = Files.createTempDirectory("omniterm-tmux-remain-old").toFile()
+        val socket = File(dir, "sock")
+        val stubDir = File(dir, "stub").apply { mkdirs() }
+        try {
+            // Delegates to real tmux on the TestShell socket (its env var name, see TestShell).
+            File(stubDir, "tmux").apply {
+                writeText(
+                    "#!/bin/sh\n" +
+                        "if [ -z \"\${OMNITERM_TEST_TMUX_SOCKET:-}\" ]; then echo '${TestShell.TMUX_REFUSED}' >&2; exit 97; fi\n" +
+                        "case \" \$* \" in *' remain-on-exit failed '*) echo 'bad value: failed' >&2; exit 1 ;; esac\n" +
+                        "exec '${tmux.absolutePath}' -S \"\$OMNITERM_TEST_TMUX_SOCKET\" \"\$@\"\n",
+                )
+                setExecutable(true)
+            }
+            val env = mapOf("PATH" to "${stubDir.absolutePath}:/usr/bin:/bin:/usr/local/bin")
+            fun run(script: String): TestShell.Result =
+                TestShell.run(script, shell = sh, tmuxSocket = socket, env = env)
+
+            val created = run(RemoteCommands.tmuxCreateSessionCommand("probeold", 5_000))
+            assertEquals(created.output, 0, created.exit)
+            assertTrue(created.output, created.output.contains(RemoteCommands.TMUX_SESSION_CREATED_MARKER))
+            assertEquals(
+                "remain-on-exit value",
+                "remain-on-exit off",
+                run("tmux show-window-options -t probeold remain-on-exit").output.trim(),
+            )
+            assertEquals(0, run("tmux send-keys -t probeold: 'exit 3' Enter").exit)
+            awaitTmux("exit 3 ends probeold on the older-tmux fallback") {
+                "probeold" !in run("tmux list-sessions -F '#{session_name}' 2>/dev/null").output.lines()
+                    .map { it.trim() }
+            }
+        } finally {
+            runCatching { TestShell.run("tmux kill-server", shell = sh, tmuxSocket = socket) }
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * U1-1 under zsh, macOS's default login shell, which gets the bootstrap typed in as written:
+     * zsh does not split an unquoted `$v` into words, so a version check built on `set -- $v`
+     * fell to `off` on every zsh host. The create command run through zsh on a test socket must
+     * set `remain-on-exit failed`. Skipped where zsh is not installed.
+     */
+    @Test
+    fun tmuxRemainOnExitIsFailedUnderZsh() {
+        val zsh = TestShell.find("zsh") ?: return assumeTrue("zsh is required", false)
+        val tmux = TestShell.find("tmux") ?: return assumeTrue("tmux is required", false)
+        assumeTrue(tmux.canExecute())
+        val dir = Files.createTempDirectory("omniterm-tmux-remain-zsh").toFile()
+        val socket = File(dir, "sock")
+        try {
+            fun run(script: String): TestShell.Result =
+                TestShell.run(script, shell = zsh, tmuxSocket = socket)
+
+            assumeTmuxAcceptsFailed(run("tmux -V").output)
+            val created = run(RemoteCommands.tmuxCreateSessionCommand("probezsh", 5_000))
+            assertEquals(created.output, 0, created.exit)
+            assertTrue(created.output, created.output.contains(RemoteCommands.TMUX_SESSION_CREATED_MARKER))
+            assertEquals(
+                "remain-on-exit value under zsh",
+                "remain-on-exit failed",
+                run("tmux show-window-options -t probezsh remain-on-exit").output.trim(),
+            )
+        } finally {
+            runCatching { TestShell.run("tmux kill-server", shell = zsh, tmuxSocket = socket) }
             dir.deleteRecursively()
         }
     }

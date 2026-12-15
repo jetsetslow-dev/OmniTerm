@@ -328,7 +328,7 @@ class RemoteParsersTest {
     @Test
     fun tmuxReconnectRequiresExistingSessionAndNeverCreatesReplacement() {
         val cmd = com.jetsetslow.omniterm.data.RemoteCommands.tmuxAttachCommand("omniterm-test-name", 12_000)
-        assertTrue(cmd.contains("grep -qxF -- omniterm-test-name"))
+        assertTrue(cmd.contains("grep -qxF -- 'omniterm-test-name'"))
         // The resumed session itself is never created here — only the keepalive may be.
         assertFalse("reconnect must not recreate its own session: $cmd", cmd.contains("new-session -d -s omniterm-test-name"))
         assertTrue(
@@ -431,8 +431,8 @@ class RemoteParsersTest {
     @Test
     fun tmuxCommandsTargetExactlyTheNamedSession() {
         val c = com.jetsetslow.omniterm.data.RemoteCommands
-        assertEquals(c.TMUX_PATH + "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- 0 && echo yes || echo no", c.tmuxHasSessionCommand("0"))
-        assertTrue(c.tmuxKillCommand("0").contains("grep -qxF -- 0 && tmux kill-session -t 0 "))
+        assertEquals(c.TMUX_PATH + "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- '0' && echo yes || echo no", c.tmuxHasSessionCommand("0"))
+        assertTrue(c.tmuxKillCommand("0").contains("grep -qxF -- '0' && tmux kill-session -t ='0' "))
         for (cmd in listOf(c.tmuxCaptureScreenCommand("0"), c.tmuxCursorQuery("0"), c.tmuxExitCopyModeCommand("0"), c.tmuxCaptureHistoryCommand("0", 5_000))) {
             assertTrue("bare pane target in: $cmd", cmd.contains("-t 0: ") || cmd.contains("-t 0:'"))
             assertFalse("bare pane target in: $cmd", Regex("-t 0( |$)").containsMatchIn(cmd))
@@ -449,7 +449,7 @@ class RemoteParsersTest {
             assertTrue(
                 cmd,
                 cmd.contains(
-                    "grep -qxF -- main && (tmux has-session -t omniterm-keepalive 2>/dev/null || " +
+                    "grep -qxF -- 'main' && (tmux has-session -t omniterm-keepalive 2>/dev/null || " +
                         "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && exec tmux",
                 ),
             )
@@ -458,8 +458,8 @@ class RemoteParsersTest {
         val own = c.tmuxAttachCommand("omniterm-own")
         assertTrue(own.contains("mouse off"))
         assertTrue(
-            "an OmniTerm-owned resume gains remain-on-exit: $own",
-            own.contains("(tmux set-window-option -t omniterm-own remain-on-exit on >/dev/null 2>&1 || true)"),
+            "an OmniTerm-owned resume gains remain-on-exit failed (off on older tmux): $own",
+            own.contains(remainOnExitSegment("omniterm-own")),
         )
     }
 
@@ -495,11 +495,11 @@ class RemoteParsersTest {
     fun tmuxRenameCommandTargetsExactlyTheOldSession() {
         val c = com.jetsetslow.omniterm.data.RemoteCommands
         assertEquals(
-            c.TMUX_PATH + "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- main && tmux rename-session -t main job1",
+            c.TMUX_PATH + "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- 'main' && tmux rename-session -t ='main' 'job1'",
             c.tmuxRenameSessionCommand("main", "job1"),
         )
-        // Both names go through the same sanitiser as every other tmux command.
-        assertTrue(c.tmuxRenameSessionCommand("a;b", "c d").contains("grep -qxF -- ab && tmux rename-session -t ab cd"))
+        // Hostile-looking raw names are quoted exactly, never sanitised into a different name.
+        assertTrue(c.tmuxRenameSessionCommand("a;b", "c d").contains("grep -qxF -- 'a;b' && tmux rename-session -t ='a;b' 'c d'"))
     }
 
     @Test
@@ -509,17 +509,18 @@ class RemoteParsersTest {
             c.TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " +
                 "tmux start-server \\; set-option -g history-limit 5000 \\; new-session -d -s work && " +
                 "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
-                "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
+                remainOnExitSegment("work") +
                 "(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && " +
                 "echo ${c.TMUX_SESSION_CREATED_MARKER}",
             c.tmuxCreateSessionCommand("work", 5_000),
         )
-        // The create-attach compound shares the same core: mouse off, remain-on-exit on the new
-        // session only (never on the keepalive pane), keepalive ensured, then exec.
+        // The create-attach compound shares the same core: mouse off, failed-else-off
+        // remain-on-exit on the new session only (never on the keepalive pane), keepalive
+        // ensured, then exec.
         assertTrue(
             c.tmuxCreateAttachCommand("work", 5_000).endsWith(
                 "&& (tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
-                    "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
+                    remainOnExitSegment("work") +
                     "(tmux has-session -t omniterm-keepalive 2>/dev/null || tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true) && " +
                     "exec tmux attach-session -t work\n",
             ),
@@ -531,6 +532,92 @@ class RemoteParsersTest {
         assertFalse(
             "remain-on-exit is per-session, never global: other clients' panes must not change",
             c.tmuxCreateAttachCommand("work", 5_000).contains("set-window-option -g"),
+        )
+    }
+
+    /** The exact U1-1 segment [RemoteCommands] must emit for a safe session name: try `failed`, else `off`. */
+    private fun remainOnExitSegment(safe: String): String =
+        "(tmux set-window-option -t $safe remain-on-exit failed >/dev/null 2>&1 || " +
+            "tmux set-window-option -t $safe remain-on-exit off >/dev/null 2>&1 || true) && "
+
+    /**
+     * U1-1: `remain-on-exit on` meant a clean `exit` never ended an app session. The bootstrap
+     * must instead try `remain-on-exit failed` and fall back to `off` where tmux rejects that
+     * value (before 3.2), in the same command. No version parsing: `set -- $v` does not split
+     * words in zsh (macOS's default shell), so every zsh host took the `off` branch.
+     */
+    @Test
+    fun remainOnExitTriesFailedThenFallsBackToOff() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        val owned = listOf(
+            c.tmuxAttachCommand("work", 5_000),
+            c.tmuxControlAttachCommand("work", 5_000),
+            c.tmuxCreateSessionCommand("work", 5_000),
+            c.tmuxCreateAttachCommand("work", 5_000),
+            c.tmuxControlCreateAttachCommand("work", 5_000),
+        )
+        for (cmd in owned) {
+            assertTrue("failed first, off as the fallback: $cmd", cmd.contains(remainOnExitSegment("work")))
+            assertFalse("no version parsing: $cmd", cmd.contains("tmux -V"))
+            assertFalse("no word splitting: $cmd", cmd.contains("set --"))
+            assertFalse("a clean exit must end the session: $cmd", cmd.contains("remain-on-exit on"))
+            assertFalse("never global: $cmd", cmd.contains("set-window-option -g"))
+        }
+    }
+
+    /**
+     * U1-1: the dead-pane query reads every pane of the session, and the session counts as
+     * dead only when all of them are: one dead pane next to a live split or window is not
+     * the end of the session. Unreadable replies read as alive.
+     */
+    @Test
+    fun tmuxPaneDeadQueryAndParser() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        assertEquals(
+            c.TMUX_PATH + "tmux list-panes -s -t ='main' -F '#{pane_dead} #{pane_dead_status}' 2>/dev/null || true",
+            c.tmuxPaneDeadQuery("main"),
+        )
+        assertNull("one live pane keeps the session", RemoteParsers.parseTmuxPaneDead("1 3\n0 \n"))
+        assertNull(RemoteParsers.parseTmuxPaneDead("0 \n1 3\n"))
+        assertEquals("all dead: the first pane's status", 3, RemoteParsers.parseTmuxPaneDead("1 3\n1 0\n"))
+        assertEquals(1, RemoteParsers.parseTmuxPaneDead("1 \n"))
+        assertEquals(2, RemoteParsers.parseTmuxPaneDead("1 2\r\n1 5\r\n"))
+        assertEquals(3, RemoteParsers.parseTmuxPaneDead("1 3"))
+        assertEquals(1, RemoteParsers.parseTmuxPaneDead("1 "))
+        assertEquals(137, RemoteParsers.parseTmuxPaneDead("1 137\n"))
+        assertNull(RemoteParsers.parseTmuxPaneDead("0 "))
+        assertNull(RemoteParsers.parseTmuxPaneDead(""))
+        assertNull(RemoteParsers.parseTmuxPaneDead("SSH Error: boom"))
+    }
+
+    /**
+     * U1-3: a host's existing name is targeted raw and exactly — shell-quoted, never put
+     * through tmuxSafeName, which would turn `my session` into the different session
+     * `mysession` and rename or kill that one instead.
+     */
+    @Test
+    fun existingTmuxNamesAreTargetedRawAndExactly() {
+        val c = com.jetsetslow.omniterm.data.RemoteCommands
+        assertEquals(
+            c.TMUX_PATH + "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- 'foo.bar' && echo yes || echo no",
+            c.tmuxHasSessionCommand("foo.bar"),
+        )
+        assertTrue(c.tmuxHasSessionCommand("my session").contains("grep -qxF -- 'my session'"))
+        assertFalse(c.tmuxHasSessionCommand("my session").contains("mysession"))
+
+        val rename = c.tmuxRenameSessionCommand("my session", "work")
+        assertTrue(
+            rename,
+            rename.contains("grep -qxF -- 'my session' && tmux rename-session -t ='my session' 'work'"),
+        )
+        assertFalse("the sanitised name must never be targeted: $rename", rename.contains("mysession"))
+        assertTrue(c.tmuxRenameSessionCommand("foo.bar", "work").contains("-t ='foo.bar' 'work'"))
+        assertTrue(c.tmuxRenameSessionCommand("it's", "work").contains("-t ='it'\\''s' 'work'"))
+
+        val kill = c.tmuxKillCommand("my session")
+        assertTrue(
+            kill,
+            kill.contains("grep -qxF -- 'my session' && tmux kill-session -t ='my session'"),
         )
     }
 
@@ -553,11 +640,11 @@ class RemoteParsersTest {
         val keepalive = "(tmux has-session -t omniterm-keepalive 2>/dev/null || " +
             "tmux new-session -d -s omniterm-keepalive >/dev/null 2>&1 || true)"
         val prefix = c.TMUX_PATH + "command -v tmux >/dev/null 2>&1 && " +
-            "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- work && $keepalive && "
+            "tmux list-sessions -F '#{session_name}' 2>/dev/null | grep -qxF -- 'work' && $keepalive && "
         assertEquals(
             prefix + "(tmux set-option -t work history-limit 5000 >/dev/null 2>&1 || true) && " +
                 "(tmux set-option -t work mouse off >/dev/null 2>&1 || true) && " +
-                "(tmux set-window-option -t work remain-on-exit on >/dev/null 2>&1 || true) && " +
+                remainOnExitSegment("work") +
                 "exec tmux attach-session -t work\n",
             c.tmuxAttachCommand("work", 5_000),
         )
@@ -630,6 +717,7 @@ class RemoteParsersTest {
             c.tmuxActivePaneQuery("x"), c.tmuxCursorQuery("x"), c.tmuxAlternateOnQuery("x"),
             c.tmuxPaneCursorQuery("%1"), c.tmuxCaptureScreenCommand("x"), c.tmuxCaptureScreenIfNoTuiCommand("x"),
             c.tmuxCapturePaneScreenCommand("%1"), c.tmuxHasSessionCommand("x"), c.tmuxKillCommand("x"),
+            c.tmuxPaneDeadQuery("x"),
             c.tmuxRenameSessionCommand("x", "y"), c.tmuxCreateSessionCommand("x"),
             c.tmuxClearHistoryCommand("x"), c.tmuxCaptureHistoryCommand("x", 5_000), c.tmuxExitCopyModeCommand("x"),
         )

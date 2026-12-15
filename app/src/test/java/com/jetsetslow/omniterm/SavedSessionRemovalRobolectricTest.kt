@@ -892,7 +892,9 @@ class SavedSessionRemovalRobolectricTest {
             if (command.contains("kill-session")) {
                 killStarted.complete(Unit)
                 killGate?.await()
-                kills.add(command.substringAfter("-t ").substringBefore(' '))
+                // The kill target is tmux's exact `='name'` form (U1-3); the fixture names
+                // hold no quotes or spaces, so stripping the `=` and the shell quotes is exact.
+                kills.add(command.substringAfter("-t ").substringBefore(' ').removePrefix("=").trim('\''))
                 return ""
             }
             if (command == RemoteCommands.TMUX_LIST_SESSIONS) return listSessionsReply

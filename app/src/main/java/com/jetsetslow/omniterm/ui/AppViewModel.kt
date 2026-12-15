@@ -248,6 +248,22 @@ private const val MAX_TMUX_WHEEL_UNDO = 2_000
  */
 internal const val PANE_ALT_GESTURE_CACHE_MS = 500L
 
+/**
+ * How often a persistent session asks its pane `#{pane_dead}`: with `remain-on-exit failed`
+ * a crashed pane stays attached, so no channel EOF (and, in control mode, no notification —
+ * verified on tmux 3.6) ever marks it ended; this side-channel poll is the only signal.
+ */
+private const val TMUX_PANE_DEAD_POLL_MS = 10_000L
+
+/**
+ * Whether a persistent session's dead-pane watch may spend its side exec now: only while the app
+ * is on screen ([appInForeground]) and the session is still connected and not ended. Each exec
+ * through an SSH jump host is a fresh jump+target handshake, so a session in the background
+ * waits instead, and is checked once as soon as the app is back.
+ */
+internal fun shouldPollTmuxPaneDead(appInForeground: Boolean, connected: Boolean, ended: Boolean): Boolean =
+    appInForeground && connected && !ended
+
 /** Where a PageUp/PageDown press on a regular tmux shell goes: the local viewport or the app. */
 internal enum class LocalPageDecision { LOCAL, REMOTE }
 
@@ -13152,8 +13168,9 @@ class AppViewModel @JvmOverloads constructor(
             //
             //   • cleanExit (remote `exit`): end the session, keeping its terminal and scrollback on
             //     screen until the user dismisses it. For a persistent session this means the user
-            //     fully exited tmux (inner shell → `exec tmux attach` → login shell all ended), so the
-            //     tmux server is gone — do NOT reconnect, or it loops into a fresh session.
+            //     fully exited tmux (inner shell → `exec tmux attach` → login shell all ended; with
+            //     `remain-on-exit failed` a status-0 exit ends the tmux session itself, while the
+            //     keepalive may keep the server) — do NOT reconnect, or it loops into a fresh session.
             //   • not cleanExit + creds + not user-closed (a drop): auto-reconnect (re-attaching tmux
             //     for a persistent session).
             //   • user-initiated close: tear down.
@@ -13200,6 +13217,78 @@ class AppViewModel @JvmOverloads constructor(
                     rememberRestorablePersistentSession(shellSession)
                     cleanupSession(shellSession)
                 }
+            }
+        }
+
+        // Dead-pane watch (U1-1): a dead pane kept by `remain-on-exit failed` never ends the
+        // channel, so this poll is what moves the session to the same ended state a clean exit
+        // reaches through the teardown above. One watch per transport generation. It polls only
+        // while the app is on screen (see shouldPollTmuxPaneDead), and checks at once when the
+        // app comes back.
+        shellSession.tmuxDeadPaneWatchJob?.cancel()
+        shellSession.tmuxDeadPaneWatchJob = if (shellSession.persistent && shellSession.creds != null) {
+            TerminalSessionManager.scope.launch(Dispatchers.IO) {
+                val foreground = TerminalSessionManager.appInForeground
+                while (true) {
+                    if (foreground.value) {
+                        // The next check after the interval; leaving the app cuts the wait short.
+                        val left = withTimeoutOrNull(TMUX_PANE_DEAD_POLL_MS) { foreground.first { !it } }
+                        if (left != null) continue
+                    } else {
+                        // In the background no exec at all; back on screen, check at once.
+                        foreground.first { it }
+                    }
+                    val ended = shellSession.userClosed || shellSession.endedExitStatus != null
+                    if (!shellSession.isConnected || ended) break
+                    if (!shouldPollTmuxPaneDead(foreground.value, shellSession.isConnected, ended)) continue
+                    if (endTmuxSessionIfPaneDead(shellSession)) break
+                }
+            }
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Asks [shellSession]'s pane whether it is dead-kept-visible and, when it is, ends the
+     * session exactly as a clean remote exit does: the recovery entry is forgotten and the
+     * terminal stays with its scrollback showing "Session ended (exit N)", instead of a
+     * "Connected" header over a pane typing can no longer reach. The answer is applied only
+     * if still on the same transport, tmux name and live state it was asked about — a rename,
+     * reconnect or close during the round trip makes it stale. Returns true only when this
+     * call ended the session.
+     */
+    internal suspend fun endTmuxSessionIfPaneDead(shellSession: ShellSession): Boolean {
+        if (!shellSession.persistent || shellSession.userClosed || shellSession.tmuxSessionMissing ||
+            shellSession.endedExitStatus != null || !shellSession.isConnected) return false
+        val creds = shellSession.creds ?: return false
+        val expectedSession = shellSession.session
+        val tmuxName = shellSession.tmuxName
+        val reply = withContext(Dispatchers.IO) {
+            try {
+                sshTransport.exec(creds, RemoteCommands.tmuxPaneDeadQuery(tmuxName))
+            } catch (e: CancellationException) {
+                // A closed session or a cleared watch must stop here, not read as "no answer".
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        } ?: return false
+        val status = RemoteParsers.parseTmuxPaneDead(reply) ?: return false
+        return withContext(Dispatchers.Main) {
+            if (shellSession.session !== expectedSession || shellSession.tmuxName != tmuxName ||
+                shellSession.userClosed || !shellSession.isConnected || shellSession.endedExitStatus != null) {
+                false
+            } else {
+                forgetPersistentSession(shellSession.serverId, tmuxName)
+                TerminalSessionManager.endSessionKeepingScrollback(shellSession, status)
+                // Left on the host, an all-dead session stays for good (the keepalive keeps the
+                // server) and Attach existing tmux keeps offering it, where attaching shows only
+                // "Pane is dead". OmniTerm's own session is closed there too, through the same
+                // tracked kill a disconnect uses; one the user attached from the host's list is
+                // theirs and stays.
+                if (!shellSession.adopted) launchTrackedTmuxKill(shellSession, reportUnconfirmed = false)
+                true
             }
         }
     }
@@ -13540,6 +13629,23 @@ class AppViewModel @JvmOverloads constructor(
     var tmuxRenameBusy by mutableStateOf(false)
         private set
 
+    /**
+     * A rename this ViewModel sent whose outcome is not yet proven either way (U1-6:
+     * set before the rename exec, kept only while every answer since has been unreadable).
+     * A later call may reconcile onto the new name ONLY when this record matches it exactly;
+     * "old gone + new present" on its own is also what a foreign session looks like after
+     * the old one ended elsewhere, and re-keying onto that steals the other session's row.
+     * Cleared when the rename is confirmed, or when a readable listing / presence answer
+     * proves it did not land. Serialized by [tmuxRenameBusy], like the rename itself.
+     */
+    private data class PendingTmuxRename(val serverId: Int, val oldName: String, val newName: String)
+
+    private var pendingTmuxRename: PendingTmuxRename? = null
+
+    private fun clearPendingTmuxRename(pending: PendingTmuxRename) {
+        if (pendingTmuxRename == pending) pendingTmuxRename = null
+    }
+
     fun checkTmuxNameAvailable(srv: ServerEntity, rawName: String, onResult: (TmuxNameAvailability) -> Unit) {
         val valid = when (val v = RemoteCommands.validateTmuxSessionName(rawName)) {
             is RemoteCommands.TmuxSessionNameValidation.Valid -> v.name
@@ -13603,20 +13709,46 @@ class AppViewModel @JvmOverloads constructor(
             val result: TmuxRenameResult = try {
                 joinInFlightTmuxKill(server.id, oldName)
                 val creds = buildCredentials(server)
-                // Collision first: never rename onto a name the host already uses — unless the old
-                // name is already gone from the host, which means an earlier attempt whose answer
-                // was lost (a timeout after the rename landed) did rename it; listing then
-                // reconciles instead of dead-ending every retry on NameTaken.
+                val pending = PendingTmuxRename(server.id, oldName, validNew)
+                val hasPending = pendingTmuxRename == pending
+                // Collision first: never rename onto a name the host already uses. The one
+                // exception is this VM's own earlier rename of exactly (old, new) whose answer
+                // was lost (pendingTmuxRename, set before that exec): listing then reconciles
+                // instead of dead-ending the retry on NameTaken. Old-gone + new-present with
+                // NO such record is just somebody else's session now — NameTaken, and locals
+                // are never re-keyed onto it (U1-6).
                 val taken = withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, validNew) }
                 when {
                     taken == true -> when (withContext(Dispatchers.IO) {
                         remoteTmuxSessionExists(creds, oldName)
                     }) {
-                        true -> TmuxRenameResult.NameTaken
-                        else -> reconcileRenamedSession(creds, server.id, oldName, validNew)
+                        true -> {
+                            // The old session is still there: any pending rename of it
+                            // provably did not land.
+                            clearPendingTmuxRename(pending)
+                            TmuxRenameResult.NameTaken
+                        }
+                        false -> if (hasPending) {
+                            reconcileRenamedSession(creds, server.id, oldName, validNew)
+                        } else {
+                            TmuxRenameResult.NameTaken
+                        }
+                        null -> if (hasPending) {
+                            reconcileRenamedSession(creds, server.id, oldName, validNew)
+                        } else {
+                            TmuxRenameResult.NotConfirmed(null)
+                        }
                     }
-                    taken == null -> reconcileRenamedSession(creds, server.id, oldName, validNew)
+                    taken == null -> if (hasPending) {
+                        reconcileRenamedSession(creds, server.id, oldName, validNew)
+                    } else {
+                        TmuxRenameResult.NotConfirmed(null)
+                    }
                     else -> {
+                        // Recorded BEFORE the exec: if this answer is lost (a timeout after
+                        // the rename landed, say), the reconcile below — or a retry — may
+                        // trust a listing for exactly this (old, new) and no other.
+                        pendingTmuxRename = pending
                         val reply = withContext(Dispatchers.IO) {
                             sshTransport.exec(creds, RemoteCommands.tmuxRenameSessionCommand(oldName, validNew))
                         }.trim()
@@ -13626,6 +13758,7 @@ class AppViewModel @JvmOverloads constructor(
                             withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, validNew) == true } &&
                             withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, oldName) == false }
                         if (confirmed) {
+                            clearPendingTmuxRename(pending)
                             rekeyRenamedTmuxSession(server.id, oldName, validNew)
                             TmuxRenameResult.Renamed
                         } else {
@@ -13652,11 +13785,15 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Settles a rename whose own answer was lost (a timeout after the rename landed, an unreadable
-     * presence reply) by listing the host's sessions: old gone + new present means the rename DID
-     * land, so locals re-key onto it; old present + new absent means it genuinely did not, and the
-     * failure is reported as such. Both or neither present is ambiguity the host must resolve —
-     * surfaced as not-confirmed with no local change, never guessed.
+     * Settles a rename this VM sent whose own answer was lost (a timeout after the rename
+     * landed, an unreadable presence reply) by listing the host's sessions: old gone + new
+     * present means the rename DID land, so locals re-key onto it. Callers reach this only
+     * with a matching [pendingTmuxRename] record — never on the listing alone (U1-6).
+     *
+     * A readable listing settles the record either way: re-keyed above, or cleared when it
+     * proves the rename did not land (old present, both, or neither — the old session ended
+     * for its own reasons and the new name, if any, is somebody else's). An unreadable
+     * listing (SSH error, no tmux) keeps the record for a later retry and changes nothing.
      */
     private suspend fun reconcileRenamedSession(
         creds: SshCredentials,
@@ -13671,12 +13808,13 @@ class AppViewModel @JvmOverloads constructor(
         if (listing.startsWith("SSH Error")) return TmuxRenameResult.NotConfirmed(listing.trim())
         val names = RemoteParsers.parseTmuxSessions(listing)?.map { it.name }?.toSet()
             ?: return TmuxRenameResult.NotConfirmed(reasonHint)
-        // Old present + new absent (genuinely not renamed), both, and neither (ambiguity) all
-        // surface the same honest not-confirmed with no local change.
+        val pending = PendingTmuxRename(serverId, oldName, newName)
         return if (oldName !in names && newName in names) {
+            clearPendingTmuxRename(pending)
             rekeyRenamedTmuxSession(serverId, oldName, newName)
             TmuxRenameResult.Renamed
         } else {
+            clearPendingTmuxRename(pending)
             TmuxRenameResult.NotConfirmed(reasonHint)
         }
     }
@@ -15467,101 +15605,111 @@ class AppViewModel @JvmOverloads constructor(
         s.reconnectJob?.cancel()
         // A user-closed persistent session should also kill its tmux session server-side and forget
         // it, so it isn't re-offered next launch. (A drop/background does NOT do this — that's the point.)
-        if (s.persistent) {
-            // Round-2 N3: snapshot everything the kill needs, and run it in the process scope —
-            // a ViewModel cleared mid-kill used to cancel it silently while the local session
-            // was already gone. The recovery entry stays until the kill confirms (below), and
-            // an unconfirmed outcome after clearing is recorded for the next ViewModel's
-            // connect-error path instead of vanishing with this one.
-            val creds = s.creds
-            val serverId = s.serverId
-            val tmuxName = s.tmuxName
-            // The session itself, so the bookkeeping below can re-read its CURRENT tmux name: a
-            // rename that lands while this kill is in flight (its join is bounded) moves the
-            // registry entry and the shell's name to the new name, and every check keyed by the
-            // captured old name would then judge a session that no longer answers to it.
-            val disconnecting = s
-            val killKey = HostTmuxSession(serverId, tmuxName)
-            // Supersede any earlier kill for this session, then track this one so a resume in the
-            // window before it lands can cancel it (cleanupSession below runs at once, while the
-            // remote kill is still in flight and the recovery entry still present).
-            synchronized(inFlightTmuxKills) { inFlightTmuxKills.remove(killKey) }?.cancel()
-            val killJob = TerminalSessionManager.scope.launch(start = CoroutineStart.LAZY) {
-                try {
-                    // Send is cancellable: a resume that supersedes this kill (it untracks
-                    // the job before cancelling — see cancelInFlightTmuxKill /
-                    // joinInFlightTmuxKill) must be able to stop it before it lands, and the
-                    // live-session re-check below protects a session it brought back. But a
-                    // teardown cancelling this job blindly (still tracked) must not lose the
-                    // bookkeeping either: the kill command may already be on its way, and
-                    // dropping the forget/report left the recovery entry in place with the
-                    // remote session gone and no explanation (PR #205 CI). So on CE from the
-                    // send, fall through to NonCancellable verify+bookkeep only when this
-                    // job is still the tracked kill; untracked (resumed/superseded) rethrows.
-                    var execInterrupted = false
-                    val killSent = try {
-                        if (creds != null) {
-                            withContext(Dispatchers.IO) {
-                                val kill = sshTransport.exec(creds, RemoteCommands.tmuxKillCommand(tmuxName))
-                                !kill.startsWith("SSH Error:")
-                            }
-                        } else false
-                    } catch (e: CancellationException) {
-                        val selfJob = currentCoroutineContext()[Job]
-                        // Identity, not the captured key: a rename may have moved this job's
-                        // registry entry to the session's new name.
-                        val stillTracked = synchronized(inFlightTmuxKills) {
-                            inFlightTmuxKills.values.any { it === selfJob }
-                        }
-                        if (!stillTracked) throw e
-                        execInterrupted = true
-                        false
-                    }
-                    withContext(NonCancellable) {
-                        val currentName = disconnecting.tmuxName
-                        val confirmedGone = (killSent || execInterrupted) && creds != null &&
-                            withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, currentName) } == false
-                        // A resume may have brought this session back while the kill was in flight
-                        // (cancellation cannot recall a remote command already sent). Never forget
-                        // the recovery entry — or report the disconnect unconfirmed — under a live
-                        // session for the same server + tmux name.
-                        if (!hasLivePersistentSession(serverId, currentName)) {
-                            if (confirmedGone) {
-                                forgetPersistentSession(serverId, currentName)
-                            } else {
-                                val message = "Disconnected locally, but the remote tmux session could not be " +
-                                    "confirmed stopped. It remains available for recovery."
-                                if (viewModelCleared) {
-                                    TerminalSessionManager.recordPendingTmuxKillNotice(serverId, message)
-                                } else {
-                                    withContext(Dispatchers.Main) { setConnectError(serverId, message) }
-                                }
-                            }
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    // Resumed (or superseded) while in flight: the resume owns this session now.
-                    throw e
-                } finally {
-                    // Remove by job identity, wherever the entry currently sits: a rename moves
-                    // it to the new name's key, and removing by the captured old key would leak
-                    // the moved entry forever.
-                    val owner = currentCoroutineContext()[Job]
-                    synchronized(inFlightTmuxKills) {
-                        val entries = inFlightTmuxKills.entries.iterator()
-                        while (entries.hasNext()) {
-                            if (entries.next().value === owner) entries.remove()
-                        }
-                    }
-                }
-            }
-            synchronized(inFlightTmuxKills) { inFlightTmuxKills[killKey] = killJob }
-            killJob.start()
-        }
+        if (s.persistent) launchTrackedTmuxKill(s, reportUnconfirmed = true)
         // cleanupSession closes the socket off the main thread (JSch disconnect can block on network
         // I/O — on a dead/changed network a synchronous close would freeze the UI, which is exactly
         // the "can't disconnect" limbo this avoids) and removes the session from the active list.
         cleanupSession(s)
+    }
+
+    /**
+     * Ends [s]'s tmux session on the host: the one remote kill path, shared by [disconnectSession]
+     * and a dead pane ([endTmuxSessionIfPaneDead]). The job is tracked in [inFlightTmuxKills]
+     * under [HostTmuxSession], so a resume joins or cancels it and a rename moves it. Once the
+     * kill is confirmed the recovery entry is forgotten; [reportUnconfirmed] says whether an
+     * unconfirmed kill tells the user the session "remains available for recovery" (false where
+     * the caller already forgot that entry, so the claim would be untrue).
+     */
+    private fun launchTrackedTmuxKill(s: ShellSession, reportUnconfirmed: Boolean) {
+        // Round-2 N3: snapshot everything the kill needs, and run it in the process scope —
+        // a ViewModel cleared mid-kill used to cancel it silently while the local session
+        // was already gone. The recovery entry stays until the kill confirms (below), and
+        // an unconfirmed outcome after clearing is recorded for the next ViewModel's
+        // connect-error path instead of vanishing with this one.
+        val creds = s.creds
+        val serverId = s.serverId
+        val tmuxName = s.tmuxName
+        // The session itself, so the bookkeeping below can re-read its CURRENT tmux name: a
+        // rename that lands while this kill is in flight (its join is bounded) moves the
+        // registry entry and the shell's name to the new name, and every check keyed by the
+        // captured old name would then judge a session that no longer answers to it.
+        val disconnecting = s
+        val killKey = HostTmuxSession(serverId, tmuxName)
+        // Supersede any earlier kill for this session, then track this one so a resume in the
+        // window before it lands can cancel it (the caller ends the local session at once, while the
+        // remote kill is still in flight and the recovery entry still present).
+        synchronized(inFlightTmuxKills) { inFlightTmuxKills.remove(killKey) }?.cancel()
+        val killJob = TerminalSessionManager.scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                // Send is cancellable: a resume that supersedes this kill (it untracks
+                // the job before cancelling — see cancelInFlightTmuxKill /
+                // joinInFlightTmuxKill) must be able to stop it before it lands, and the
+                // live-session re-check below protects a session it brought back. But a
+                // teardown cancelling this job blindly (still tracked) must not lose the
+                // bookkeeping either: the kill command may already be on its way, and
+                // dropping the forget/report left the recovery entry in place with the
+                // remote session gone and no explanation (PR #205 CI). So on CE from the
+                // send, fall through to NonCancellable verify+bookkeep only when this
+                // job is still the tracked kill; untracked (resumed/superseded) rethrows.
+                var execInterrupted = false
+                val killSent = try {
+                    if (creds != null) {
+                        withContext(Dispatchers.IO) {
+                            val kill = sshTransport.exec(creds, RemoteCommands.tmuxKillCommand(tmuxName))
+                            !kill.startsWith("SSH Error:")
+                        }
+                    } else false
+                } catch (e: CancellationException) {
+                    val selfJob = currentCoroutineContext()[Job]
+                    // Identity, not the captured key: a rename may have moved this job's
+                    // registry entry to the session's new name.
+                    val stillTracked = synchronized(inFlightTmuxKills) {
+                        inFlightTmuxKills.values.any { it === selfJob }
+                    }
+                    if (!stillTracked) throw e
+                    execInterrupted = true
+                    false
+                }
+                withContext(NonCancellable) {
+                    val currentName = disconnecting.tmuxName
+                    val confirmedGone = (killSent || execInterrupted) && creds != null &&
+                        withContext(Dispatchers.IO) { remoteTmuxSessionExists(creds, currentName) } == false
+                    // A resume may have brought this session back while the kill was in flight
+                    // (cancellation cannot recall a remote command already sent). Never forget
+                    // the recovery entry — or report the disconnect unconfirmed — under a live
+                    // session for the same server + tmux name.
+                    if (!hasLivePersistentSession(serverId, currentName)) {
+                        if (confirmedGone) {
+                            forgetPersistentSession(serverId, currentName)
+                        } else if (reportUnconfirmed) {
+                            val message = "Disconnected locally, but the remote tmux session could not be " +
+                                "confirmed stopped. It remains available for recovery."
+                            if (viewModelCleared) {
+                                TerminalSessionManager.recordPendingTmuxKillNotice(serverId, message)
+                            } else {
+                                withContext(Dispatchers.Main) { setConnectError(serverId, message) }
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                // Resumed (or superseded) while in flight: the resume owns this session now.
+                throw e
+            } finally {
+                // Remove by job identity, wherever the entry currently sits: a rename moves
+                // it to the new name's key, and removing by the captured old key would leak
+                // the moved entry forever.
+                val owner = currentCoroutineContext()[Job]
+                synchronized(inFlightTmuxKills) {
+                    val entries = inFlightTmuxKills.entries.iterator()
+                    while (entries.hasNext()) {
+                        if (entries.next().value === owner) entries.remove()
+                    }
+                }
+            }
+        }
+        synchronized(inFlightTmuxKills) { inFlightTmuxKills[killKey] = killJob }
+        killJob.start()
     }
 
     fun requestDisconnectSession(sessionId: String) {

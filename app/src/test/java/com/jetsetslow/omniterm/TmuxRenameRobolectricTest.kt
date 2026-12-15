@@ -15,6 +15,7 @@ import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import com.jetsetslow.omniterm.ui.TmuxNameAvailability
 import com.jetsetslow.omniterm.ui.TmuxRenameResult
+import com.jetsetslow.omniterm.ui.shouldPollTmuxPaneDead
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -127,6 +128,84 @@ class TmuxRenameRobolectricTest {
         transport.renameBehavior = RenameTransport.Behavior.TimedOutAfterLanding
         assertEquals(TmuxRenameResult.Renamed, rename(model, a, "main", "job1"))
 
+        assertEquals("job1", live.tmuxName)
+        assertEquals(listOf("job1"), repository.getPersistentSessions().map { it.tmuxName })
+    }
+
+    /**
+     * U1-6: the new name taken and the old session gone, with NO rename this VM ever sent,
+     * is a name the user picked that belongs to somebody else — NameTaken, and nothing
+     * local may be re-keyed onto it (the real `play` row must survive).
+     */
+    @Test
+    fun takenNameWithOldSessionGoneAndNoPriorAttemptIsNotRekeyed() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        repository.upsertPersistentSession(PersistentSessionEntity("work", a, "a", adopted = true))
+        repository.upsertPersistentSession(PersistentSessionEntity("play", a, "a", adopted = true))
+        // "work" ended on the host for unrelated reasons; "play" is another client's session.
+        transport.sessionsOnHost += "play"
+        transport.execCommands.clear()
+
+        assertEquals(TmuxRenameResult.NameTaken, rename(model, a, "work", "play"))
+
+        assertFalse(
+            "no rename may reach the host: ${transport.execCommands}",
+            transport.execCommands.any { it.contains("rename-session") },
+        )
+        assertEquals("main", live.tmuxName)
+        assertEquals(
+            setOf("main", "work", "play"),
+            repository.getPersistentSessions().map { it.tmuxName }.toSet(),
+        )
+        assertTrue(transport.sessionsOnHost.containsAll(listOf("main", "play")))
+    }
+
+    /**
+     * U1-6: an earlier attempt that provably did not land (the old name still there, listed)
+     * spends the pending record — if the old session then ends and the new name appears as
+     * somebody else's, a retry must not re-key onto it.
+     */
+    @Test
+    fun renameThatProvablyDidNotLandDoesNotReconcileOnARetry() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        transport.renameBehavior = RenameTransport.Behavior.SilentNoOp
+        assertTrue(rename(model, a, "main", "job1") is TmuxRenameResult.NotConfirmed)
+        assertEquals("main", live.tmuxName)
+
+        transport.sessionsOnHost.remove("main")
+        transport.sessionsOnHost += "job1"
+        transport.execCommands.clear()
+        assertEquals(TmuxRenameResult.NameTaken, rename(model, a, "main", "job1"))
+
+        assertFalse(
+            "no rename may reach the host on the retry: ${transport.execCommands}",
+            transport.execCommands.any { it.contains("rename-session") },
+        )
+        assertEquals("main", live.tmuxName)
+        assertEquals(listOf("main"), repository.getPersistentSessions().map { it.tmuxName })
+    }
+
+    /**
+     * U1-6's legitimate reconcile, across calls: the rename landed but its answer and the
+     * first listing were both lost, so the retry reconciles from the pending record this VM
+     * set before sending that exact rename — without sending a second rename.
+     */
+    @Test
+    fun aLostAnswerReconcilesOnRetryFromThePendingRename() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        transport.renameBehavior = RenameTransport.Behavior.TimedOutAfterLanding
+        transport.listSessionsFails = true
+        assertTrue(rename(model, a, "main", "job1") is TmuxRenameResult.NotConfirmed)
+        assertEquals("main", live.tmuxName)
+
+        transport.listSessionsFails = false
+        transport.execCommands.clear()
+        assertEquals(TmuxRenameResult.Renamed, rename(model, a, "main", "job1"))
+
+        assertFalse(
+            "the retry reconciles, it must not rename again: ${transport.execCommands}",
+            transport.execCommands.any { it.contains("rename-session") },
+        )
         assertEquals("job1", live.tmuxName)
         assertEquals(listOf("job1"), repository.getPersistentSessions().map { it.tmuxName })
     }
@@ -244,6 +323,83 @@ class TmuxRenameRobolectricTest {
 
     private suspend fun onMain(block: () -> Unit) = withContext(main) { block() }
 
+    /** U1-1: a live pane is left connected; only a dead-kept-visible pane ends its session. */
+    @Test
+    fun aLivePaneIsLeftConnectedByTheDeadPaneCheck() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        assertFalse(model.endTmuxSessionIfPaneDead(live))
+        assertTrue(live.isConnected)
+        assertEquals(listOf("main"), repository.getPersistentSessions().map { it.tmuxName })
+    }
+
+    /** U1-1: a crashed pane (status 3) ends the session with that status and forgets its row. */
+    @Test
+    fun aDeadCrashedPaneEndsTheSessionWithItsStatus() = withHost { model, repository, transport, a ->
+        val live = attachMain(model, a)
+        transport.deadPaneStatus["main"] = 3
+        assertTrue(model.endTmuxSessionIfPaneDead(live))
+
+        assertFalse(live.isConnected)
+        assertEquals(3, live.endedExitStatus)
+        assertTrue(
+            "the recovery row is forgotten, so Resume cannot reattach to the dead pane",
+            repository.getPersistentSessions().none { it.tmuxName == "main" },
+        )
+        assertTrue(
+            "the user attached main from the host's list, so it stays there: no kill is started",
+            synchronized(TerminalSessionManager.inFlightTmuxKills) { TerminalSessionManager.inFlightTmuxKills.isEmpty() },
+        )
+        transport.shellOpened = false
+        onMain { model.retrySession(live.id) }
+        assertFalse("an ended session is never reopened", transport.shellOpened)
+        assertTrue(
+            "no kill reaches the host: ${transport.execCommands}",
+            transport.execCommands.none { it.contains("kill-session") },
+        )
+        assertTrue("main" in transport.sessionsOnHost)
+    }
+
+    /**
+     * U1-1 poll cost: the dead-pane watch spends a side exec (through a jump host, a full SSH
+     * handshake) only while the app is on screen and the session is still live.
+     */
+    @Test
+    fun theDeadPaneWatchPollsOnlyInTheForeground() {
+        assertTrue(shouldPollTmuxPaneDead(appInForeground = true, connected = true, ended = false))
+        assertFalse("in the background: no exec", shouldPollTmuxPaneDead(appInForeground = false, connected = true, ended = false))
+        assertFalse(shouldPollTmuxPaneDead(appInForeground = true, connected = false, ended = false))
+        assertFalse(shouldPollTmuxPaneDead(appInForeground = true, connected = true, ended = true))
+    }
+
+    /**
+     * U1-1: OmniTerm's own session whose panes are all dead is closed on the host too, through
+     * the tracked kill a disconnect uses. Left there, the keepalive keeps it for good and Attach
+     * existing tmux keeps offering it, where attaching shows only "Pane is dead".
+     */
+    @Test
+    fun aDeadPaneInAnAppCreatedSessionIsKilledOnTheHostOnce() = withHost { model, repository, transport, a ->
+        onMain { model.connectTerminalTo(a, "work") }
+        waitWhileOnMain(main, 10_000) { model.activeSessions.none { it.tmuxName == "work" } || model.isTerminalConnecting }
+        val live = model.activeSessions.single { it.tmuxName == "work" }
+        assertFalse("created by OmniTerm, not adopted", live.adopted)
+        awaitTrue { repository.getPersistentSessions().any { it.tmuxName == "work" } }
+        transport.deadPaneStatus["work"] = 1
+        transport.execCommands.clear()
+
+        assertTrue(model.endTmuxSessionIfPaneDead(live))
+        assertEquals(1, live.endedExitStatus)
+        awaitTrue {
+            "work" !in transport.sessionsOnHost &&
+                synchronized(TerminalSessionManager.inFlightTmuxKills) { TerminalSessionManager.inFlightTmuxKills.isEmpty() }
+        }
+        assertEquals(
+            "exactly one kill, for this session: ${transport.execCommands}",
+            listOf(RemoteCommands.tmuxKillCommand("work")),
+            transport.execCommands.filter { it.contains("kill-session") },
+        )
+        assertTrue(repository.getPersistentSessions().none { it.tmuxName == "work" })
+    }
+
     private suspend fun awaitTrue(condition: suspend () -> Boolean) = withTimeout(10_000) {
         while (!condition()) delay(10)
     }
@@ -312,18 +468,22 @@ class TmuxRenameRobolectricTest {
         enum class Behavior { Lands, SilentNoOp, SshError, TimedOutAfterLanding }
 
         val sessionsOnHost = mutableSetOf("main", "taken")
+        /** When true, TMUX_LIST_SESSIONS answers like a lost reply (U1-6 retry test). */
+        @Volatile var listSessionsFails = false
         @Volatile var renameBehavior = Behavior.Lands
         val execCommands = CopyOnWriteArrayList<String>()
         val shell = RecordingShell()
         @Volatile var shellOpened = false
         /** When set, the next presence check for "work" answers "no" but grabs it host-side. */
         @Volatile var grabWorkOnPresenceCheck = false
+        /** Pane-dead answer per session name (U1-1): absent means the pane lives. */
+        val deadPaneStatus = mutableMapOf<String, Int>()
         @Volatile var renameGate: CompletableDeferred<Unit>? = null
         @Volatile var killGate: CompletableDeferred<Unit>? = null
         val renameStarted = CompletableDeferred<Unit>()
         val killStarted = CompletableDeferred<Unit>()
 
-        private val knownNames = listOf("main", "job1", "taken", "work")
+        private val knownNames = listOf("main", "job1", "taken", "work", "play")
 
         override suspend fun exec(creds: SshCredentials, command: String, stdin: String?): String {
             execCommands += command
@@ -331,7 +491,8 @@ class TmuxRenameRobolectricTest {
                 command == RemoteCommands.OS_PROBE -> "Linux"
                 command == RemoteCommands.TMUX_CHECK -> "yes"
                 command == RemoteCommands.TMUX_LIST_SESSIONS ->
-                    sessionsOnHost.joinToString("\n") { "1700000000 0 1 $it" }
+                    if (listSessionsFails) "SSH Error: list timed out"
+                    else sessionsOnHost.joinToString("\n") { "1700000000 0 1 $it" }
                 command == RemoteCommands.tmuxRenameSessionCommand("main", "job1") -> {
                     renameStarted.complete(Unit)
                     renameGate?.let { withContext(NonCancellable) { it.await() } }
@@ -356,6 +517,10 @@ class TmuxRenameRobolectricTest {
                     sessionsOnHost.remove("main")
                     ""
                 }
+                knownNames.any { command == RemoteCommands.tmuxKillCommand(it) } -> {
+                    sessionsOnHost.removeAll { command == RemoteCommands.tmuxKillCommand(it) }
+                    ""
+                }
                 command.contains("new-session -d -s work") &&
                     command.contains(RemoteCommands.TMUX_SESSION_CREATED_MARKER) ->
                     if ("work" in sessionsOnHost) {
@@ -365,6 +530,10 @@ class TmuxRenameRobolectricTest {
                         sessionsOnHost += "work"
                         RemoteCommands.TMUX_SESSION_CREATED_MARKER
                     }
+                command.contains("#{pane_dead}") -> knownNames
+                    .firstOrNull { command == RemoteCommands.tmuxPaneDeadQuery(it) }
+                    ?.let { name -> deadPaneStatus[name]?.let { status -> "1 $status" } ?: "0 " }
+                    ?: ""
                 else -> knownNames
                     .firstOrNull { command == RemoteCommands.tmuxHasSessionCommand(it) }
                     ?.let { name ->
