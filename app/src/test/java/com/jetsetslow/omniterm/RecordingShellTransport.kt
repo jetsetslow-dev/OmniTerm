@@ -58,10 +58,14 @@ internal class RecordingShellTransport(
     }
 }
 
-/** A shell that stays open until it is closed, or [drop]ped as a lost connection is. */
+/**
+ * A shell that stays open until it is closed, or [drop]ped as a lost connection is. What the app
+ * writes is kept in [writes]; [print] sends output to the app as the remote end would.
+ */
 internal class RecordedShell : TerminalSession {
     private val bytes = Channel<ByteArray>()
     val reading = CompletableDeferred<Unit>()
+    val writes = CopyOnWriteArrayList<ByteArray>()
     override val output: Flow<ByteArray> = flow {
         reading.complete(Unit)
         for (chunk in bytes) emit(chunk)
@@ -69,7 +73,15 @@ internal class RecordedShell : TerminalSession {
     override val closed = MutableStateFlow(false)
     override val exitStatus = MutableStateFlow<Int?>(null)
     override val remoteExited = MutableStateFlow(false)
-    override suspend fun write(bytes: ByteArray) = Unit
+    override suspend fun write(bytes: ByteArray) {
+        writes += bytes.copyOf()
+    }
+
+    /** Everything written so far, as text. */
+    fun writtenText(): String = writes.joinToString("") { it.decodeToString() }
+
+    /** The remote end prints [text]. */
+    suspend fun print(text: String) = bytes.send(text.encodeToByteArray())
     override suspend fun resize(cols: Int, rows: Int) = Unit
     override fun close() {
         closed.value = true
