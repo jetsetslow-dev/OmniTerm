@@ -261,14 +261,42 @@ class TerminalNavigationRobolectricTest {
         assertTrue(viewModel.pendingTerminalNavigationSessions.isEmpty())
     }
 
+    /**
+     * Back from a live terminal asks once. Sending the session to the background keeps the user
+     * on Term, which lists it (owner, 2026-12-14: "if i background a terminal session it should
+     * return to the terminal tab right but it didn't, it goes to the hosts screen"); the next
+     * Back, with nothing in the foreground, goes back.
+     */
     @Test
     fun backNavigationUsesTheSameOneShotTransaction() {
         val session = addSession("session")
         viewModel.currentSessionId = session.id
+        val history = viewModel.screenHistory.toList()
 
         assertTrue(viewModel.navigateBack())
         assertTrue(viewModel.showDisconnectTerminalDialog)
         viewModel.completeTerminalNavigation(disconnect = false)
+
+        assertEquals(Screen.Shell, viewModel.currentScreen)
+        assertEquals(history, viewModel.screenHistory)
+        assertNull("Term lists the backgrounded session", viewModel.currentSessionId)
+        assertTrue(viewModel.activeSessions.any { it.id == session.id })
+        assertFalse(viewModel.showDisconnectTerminalDialog)
+
+        assertTrue(viewModel.navigateBack())
+        assertFalse(viewModel.showDisconnectTerminalDialog)
+        assertEquals(Screen.Servers, viewModel.currentScreen)
+        assertEquals(listOf(Screen.Servers), viewModel.screenHistory)
+    }
+
+    /** Back then Disconnect still leaves Term: there is nothing left to return to. */
+    @Test
+    fun backThenDisconnectGoesBack() {
+        val session = addSession("session")
+        viewModel.currentSessionId = session.id
+
+        assertTrue(viewModel.navigateBack())
+        viewModel.completeTerminalNavigation(disconnect = true)
 
         assertEquals(Screen.Servers, viewModel.currentScreen)
         assertEquals(listOf(Screen.Servers), viewModel.screenHistory)

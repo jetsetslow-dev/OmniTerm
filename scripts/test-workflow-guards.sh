@@ -31,6 +31,7 @@ RELEASE="$ROOT/.github/workflows/android-release.yml"
 REVIEW="$ROOT/.github/workflows/dependency-review.yml"
 PR_CHECK="$ROOT/.github/workflows/android-pr-check.yml"
 FIXUP="$ROOT/.github/workflows/dependabot-verification-metadata.yml"
+DOCS="$ROOT/.github/workflows/deploy-docs.yml"
 LOCAL_GATE="$ROOT/scripts/local-pr-check.sh"
 
 check() {
@@ -381,13 +382,184 @@ sys.exit(1 if problems else 0)
 PY
 }
 
+# check_migration_results <codeql.yml>: main's Room migration matrix runs the same
+# connected-results check as PR Check's (U7-11), so a filtered run that executed
+# nothing cannot pass the prerelease gate on Gradle's exit code alone.
+check_migration_results() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+m = re.search(r"\n      - name: Validate Room migration matrix\n(.*?)(?=\n      - name: |\n  [\w-]+:\n|\Z)", text, re.S)
+problems = []
+if m is None:
+    problems.append("codeql.yml: no 'Validate Room migration matrix' step")
+elif "check-connected-test-results.sh" not in m.group(1):
+    problems.append("codeql.yml 'Validate Room migration matrix': no connected-results check (U7-11)")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+}
+
+# check_offline_fallback <workflow>: the offline fallback never wraps a test task
+# (U7-1): a failing test rerun with --offline could come back green. The wrapper
+# itself also refuses test tasks; this keeps workflows from asking it to.
+check_offline_fallback() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = "\n".join(l for l in open(path).read().splitlines() if not l.lstrip().startswith("#"))
+problems = []
+# Each wrapper use, with the rest of its step (folded runs included).
+for m in re.finditer(r"gradle-with-offline-fallback\.sh", text):
+    tail = text[m.end():]
+    step_end = re.search(r"\n      - name: |\n  [\w-]+:\n", tail)
+    step = tail[:step_end.start()] if step_end else tail
+    if re.search(r"(^|\s)(:[\w-]+:)?(test[A-Z]\w*|connected\w*AndroidTest)\b|:app:test|:shared:test", step):
+        problems.append(f"{path.rsplit('/', 1)[-1]}: the offline fallback wraps a test task")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+}
+
+# check_rekor_attest <android-release.yml>: the wait/retry behind each attestation is
+# keyed on the first attempt's outcome (U7-2). A step failing under continue-on-error
+# has outcome failure but conclusion success, so failure() never fires for it: gating
+# a later step on failure() to react to such a step means the later step never runs.
+check_rekor_attest() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+start = next((i for i, l in enumerate(lines) if l == "  release:"), None)
+if start is None:
+    sys.exit("android-release.yml has no release job")
+end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [\w-]+:\s*$", lines[i])), len(lines))
+steps = []  # [name, condition, id, continue_on_error, body]
+for l in lines[start:end]:
+    m = re.match(r"^      - name: (.+)$", l)
+    if m:
+        steps.append([m.group(1), None, None, False, []])
+    elif steps and not l.lstrip().startswith("#"):
+        c = re.match(r"^        if: (.+)$", l)
+        if c:
+            steps[-1][1] = c.group(1)
+        i = re.match(r"^        id: (.+)$", l)
+        if i:
+            steps[-1][2] = i.group(1)
+        if re.match(r"^        continue-on-error: true\s*$", l):
+            steps[-1][3] = True
+        steps[-1][4].append(l)
+def step(name):
+    return next((s for s in steps if s[0] == name), None)
+problems = []
+for i, s in enumerate(steps):
+    if s[1] and "failure()" in s[1] and any(p[3] for p in steps[:i]):
+        problems.append(f"'{s[0]}' is gated on failure() to react to a continue-on-error step, which never puts the job in the failed state (U7-2)")
+TRIPLES = [
+    ("Attest release artifact provenance", "Wait for Rekor transparency log (provenance retry)",
+     "Retry attestation of release artifact provenance", "attest-provenance", "attest-provenance-retry"),
+    ("Attest AAB dependency SBOM", "Wait for Rekor transparency log (AAB SBOM retry)",
+     "Retry attestation of AAB dependency SBOM", "attest-sbom-aab", "attest-sbom-aab-retry"),
+    ("Attest source-available APK dependency SBOM", "Wait for Rekor transparency log (APK SBOM retry)",
+     "Retry attestation of source-available APK dependency SBOM", "attest-sbom-apk", "attest-sbom-apk-retry"),
+]
+for first_name, wait_name, retry_name, first_id, retry_id in TRIPLES:
+    first, wait, retry = step(first_name), step(wait_name), step(retry_name)
+    if first is None or wait is None or retry is None:
+        problems.append(f"attestation triple {first_name!r} is incomplete")
+        continue
+    if first[2] != first_id:
+        problems.append(f"'{first_name}' has no id {first_id}, so its outcome cannot gate the retry")
+    if not first[3]:
+        problems.append(f"'{first_name}' does not continue on error, so a Rekor outage fails the release")
+    for follower, label in ((wait, "wait"), (retry, "retry")):
+        cond = follower[1] or ""
+        if f"steps.{first_id}.outcome == 'failure'" not in cond:
+            problems.append(f"'{follower[0]}' ({label}) is not gated on steps.{first_id}.outcome == 'failure'")
+        if "failure()" in cond:
+            problems.append(f"'{follower[0]}' ({label}) uses failure(), which a continue-on-error step never triggers")
+    if retry[2] != retry_id:
+        problems.append(f"'{retry_name}' has no id {retry_id}")
+note = step("Note any skipped attestations")
+if note is None:
+    problems.append("no 'Note any skipped attestations' step")
+else:
+    body = "\n".join(note[4])
+    for _, _, _, first_id, retry_id in TRIPLES:
+        if f"steps.{first_id}.outcome" not in body or f"steps.{retry_id}.outcome" not in body or '!= "success"' not in body:
+            problems.append(f"the note step does not warn when {first_id} failed and {retry_id} did not succeed")
+for p in problems:
+    print(f"android-release.yml release: {p}")
+sys.exit(1 if problems else 0)
+PY
+}
+
+# check_docs <deploy-docs.yml>: upload and deploy are separate jobs (U7-3). In one
+# job deploy-pages runs ~0.5s after the upload finalises, before the run's artifact
+# listing catches up ("No artifacts named github-pages were found"), and a rerun
+# uploads a second artifact that deploy-pages then rejects as a duplicate. The job
+# boundary gives the listing time to settle, and re-running failed jobs reruns only
+# deploy, with no second upload -- so no overwrite either.
+check_docs() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().splitlines()
+jobs, current = {}, None
+for l in lines[lines.index("jobs:") + 1:]:
+    m = re.match(r"^  ([\w-]+):\s*$", l)
+    if m:
+        current = m.group(1)
+        jobs[current] = []
+    elif l.strip() and not l.startswith(" "):
+        current = None
+    elif current:
+        jobs[current].append(l)
+problems = []
+if "build" not in jobs:
+    problems.append("deploy-docs.yml has no build job")
+if "deploy" not in jobs:
+    problems.append("deploy-docs.yml has no deploy job")
+if "build" in jobs and "deploy" in jobs:
+    build, deploy = "\n".join(jobs["build"]), "\n".join(jobs["deploy"])
+    if "upload-artifact@" not in build:
+        problems.append("the build job does not upload the docs artifact")
+    if "deploy-pages@" in build:
+        problems.append("the build job also deploys, in the same job as the upload (U7-3)")
+    if "configure-pages@" in build:
+        problems.append("the build job runs configure-pages without Pages permission")
+    if "configure-pages@" not in deploy:
+        problems.append("the deploy job does not configure Pages")
+    if not re.search(r"^    needs: build\s*$", build + "\n" + deploy, re.M) or "needs: build" not in deploy:
+        problems.append("the deploy job does not need the build job")
+    if "deploy-pages@" not in deploy:
+        problems.append("the deploy job has no deploy-pages step")
+    if "upload-artifact@" in deploy:
+        problems.append("the deploy job uploads again, so a rerun of failed jobs duplicates the artifact")
+    if not re.search(r"^    environment:\n      name: github-pages\s*$", deploy, re.M):
+        problems.append("the deploy job does not hold the github-pages environment")
+text = "\n".join(l for l in lines if not l.lstrip().startswith("#"))
+if re.search(r"^\s+overwrite:\s*true\s*$", text, re.M):
+    problems.append("deploy-docs.yml still sets overwrite on the upload (U7-3)")
+if "group: pages" not in text:
+    problems.append("deploy-docs.yml no longer serialises Pages deployments")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+}
+
 check "$WORKFLOW"
+for workflow in "$ROOT"/.github/workflows/*.yml; do check_offline_fallback "$workflow"; done
+check_rekor_attest "$RELEASE"
+check_docs "$DOCS"
 check_repeats "$PR_CHECK"
 check_triggers "$FIXUP" "$ROOT"/.github/workflows/*.yml
 check_release "$RELEASE"
 check_release_scan "$RELEASE"
 check_scans "$REVIEW" "$PR_CHECK"
 check_screenshots "$PR_CHECK" "$LOCAL_GATE"
+check_migration_results "$WORKFLOW"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -404,6 +576,10 @@ expect_failure() {
     --triggers) checker=check_triggers source="$FIXUP"; shift ;;
     --screens) checker=check_screenshots source="$PR_CHECK"; shift ;;
     --screens-gate) checker=check_screenshots source="$LOCAL_GATE"; shift ;;
+    --offline-fallback) checker=check_offline_fallback source="$PR_CHECK"; shift ;;
+    --release-attest) checker=check_rekor_attest source="$RELEASE"; shift ;;
+    --docs) checker=check_docs source="$DOCS"; shift ;;
+    --migration-results) checker=check_migration_results source="$WORKFLOW"; shift ;;
   esac
   local name="$1" broken="$work/$1.yml"
   python3 -I -c "$2" "$source" "$broken"
@@ -628,5 +804,60 @@ s = open(sys.argv[1]).read()
 line = '  -Proborazzi.test.verify=true\n'
 assert s.count(line) == 1, 'GRADLE_ARGS changed; update this test'
 open(sys.argv[2], 'w').write(s.replace(line, ''))"
+
+# The offline fallback around a test task again (U7-1): a failing test could be
+# rerun with --offline and come back green.
+expect_failure --offline-fallback test-task-wrapped-offline "
+import sys
+s = open(sys.argv[1]).read()
+old = '          ./gradlew\n          testOpenSourceDebugUnitTest'
+assert s.count(old) == 1, 'the unit test step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, '          ./scripts/gradle-with-offline-fallback.sh\n          testOpenSourceDebugUnitTest'))"
+
+# The Rekor retry gated on failure() again (U7-2), and a first attempt with no id
+# for its outcome to be read from.
+expect_failure --release-attest attest-retry-on-failure "
+import sys
+s = open(sys.argv[1]).read()
+old = \"steps.attest-provenance.outcome == 'failure'\"
+assert s.count(old) >= 1, 'the attestation gating changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, 'failure()', 1))"
+expect_failure --release-attest attest-first-without-id "
+import sys
+s = open(sys.argv[1]).read()
+old = '        id: attest-provenance\n'
+assert s.count(old) == 1, 'the first attestation step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, ''))"
+
+# Docs deploy merged back into one job, and the overwrite back on the upload (U7-3).
+expect_failure --docs deploy-without-build-need "
+import sys
+s = open(sys.argv[1]).read()
+old = '    needs: build\n'
+assert s.count(old) == 1, 'the deploy job changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, ''))"
+expect_failure --docs docs-overwrite-back "
+import sys
+s = open(sys.argv[1]).read()
+old = '          if-no-files-found: error\n'
+assert s.count(old) == 1, 'the upload step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, old + '          overwrite: true\n'))"
+
+expect_failure --docs configure-pages-in-build "
+import re, sys
+s = open(sys.argv[1]).read()
+step = re.search(r'      - name: Configure Pages\n(?:        .*\n)+', s).group(0)
+s = s.replace(step, '')
+anchor = '      - name: Archive docs artifact\n'
+assert s.count(anchor) == 1, 'the build job changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(anchor, step + '\n' + anchor))"
+
+# CodeQL's migration matrix without the connected-results check (U7-11).
+expect_failure --migration-results migration-results-dropped "
+import sys
+s = open(sys.argv[1]).read()
+old = './scripts/check-connected-test-results.sh'
+assert s.count(old) == 1, 'the migration step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, 'true'))"
 
 echo "test-workflow-guards: workflow wiring checks passed"

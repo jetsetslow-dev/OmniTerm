@@ -6,6 +6,7 @@ env:
   GIT_CONFIG_VALUE_0: main
 
 # Publishes the /docs site (landing page + app-ads.txt) to GitHub Pages.
+# The deploy job configures and deploys Pages; the build job only uploads the artifact.
 # Runs on pushes to main that touch /docs, and can be triggered manually.
 on:
   push:
@@ -16,11 +17,9 @@ on:
       - ".github/workflows/deploy-docs.yml"
   workflow_dispatch:
 
-# Least privilege: the deploy job needs Pages write + an OIDC token to publish.
+# Least privilege: only the deploy job needs Pages write + an OIDC token to publish.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # Only one Pages deployment at a time; don't cancel an in-flight publish.
 concurrency:
@@ -28,23 +27,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Build & deploy
+  # Upload and deploy are separate jobs (U7-3): in one job deploy-pages ran ~0.5s
+  # after the upload finalised, before the run's artifact listing had caught up
+  # ("No artifacts named github-pages were found for this workflow run"), and a
+  # rerun uploaded a second artifact that deploy-pages then rejected as a
+  # duplicate. The job boundary gives the listing time to settle, and re-running
+  # failed jobs reruns only deploy, with no second upload.
+  build:
+    name: Build docs artifact
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Configure Pages
-        # One-time prerequisite: repo Settings → Pages → Source = "GitHub Actions".
-        # (Auto-enablement via the API is blocked by the default GITHUB_TOKEN permissions here.)
-        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       # upload-pages-artifact currently invokes upload-artifact through a mutable major tag,
       # which is rejected by this repository's full-SHA action policy. Preserve its archive
@@ -62,9 +59,6 @@ jobs:
             --exclude=.github \
             .
 
-      # overwrite: a rerun of this same workflow run re-uploads under the same name; without it
-      # the first attempt's artifact survives and deploy-pages then fails with "Multiple
-      # artifacts named github-pages were unexpectedly found" (seen 2026-12-11 on 1d9ed5e).
       - name: Upload docs artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -72,7 +66,24 @@ jobs:
           path: ${{ runner.temp }}/artifact.tar
           retention-days: 1
           if-no-files-found: error
-          overwrite: true
+
+  deploy:
+    name: Deploy docs
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        # One-time prerequisite: repo Settings → Pages → Source = "GitHub Actions".
+        # (Auto-enablement via the API is blocked by the default GITHUB_TOKEN permissions here.)
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       - name: Deploy to GitHub Pages
         id: deployment

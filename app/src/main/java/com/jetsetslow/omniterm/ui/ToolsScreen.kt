@@ -4378,6 +4378,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
     var draftTerminalScrollbackLimit by rememberSaveable { mutableStateOf(viewModel.terminalScrollbackLimit) }
     var draftSmartSwipe by rememberSaveable { mutableStateOf(viewModel.smartSwipeInput) }
     var draftLinkDetection by rememberSaveable { mutableStateOf(viewModel.terminalLinkDetection) }
+    var draftTouchMouseClicks by rememberSaveable { mutableStateOf(viewModel.terminalTouchSendsMouseClicks) }
     var draftClipboardSync by rememberSaveable { mutableStateOf(viewModel.clipboardSyncFromHost) }
     var draftLinkInApp by rememberSaveable { mutableStateOf(viewModel.linkOpenInApp) }
     var draftTmuxControl by rememberSaveable { mutableStateOf(viewModel.tmuxControlMode) }
@@ -4429,6 +4430,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftTerminalScrollbackLimit != viewModel.terminalScrollbackLimit ||
         draftSmartSwipe != viewModel.smartSwipeInput ||
         draftLinkDetection != viewModel.terminalLinkDetection ||
+        draftTouchMouseClicks != viewModel.terminalTouchSendsMouseClicks ||
         draftClipboardSync != viewModel.clipboardSyncFromHost ||
         draftLinkInApp != viewModel.linkOpenInApp ||
         draftTmuxControl != viewModel.tmuxControlMode ||
@@ -4465,6 +4467,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         draftTerminalScrollbackLimit = viewModel.terminalScrollbackLimit
         draftSmartSwipe = viewModel.smartSwipeInput
         draftLinkDetection = viewModel.terminalLinkDetection
+        draftTouchMouseClicks = viewModel.terminalTouchSendsMouseClicks
         draftClipboardSync = viewModel.clipboardSyncFromHost
         draftLinkInApp = viewModel.linkOpenInApp
         draftTmuxControl = viewModel.tmuxControlMode
@@ -4505,6 +4508,7 @@ fun SettingsToolView(viewModel: AppViewModel) {
         if (draftTerminalScrollbackLimit != viewModel.terminalScrollbackLimit) viewModel.saveTerminalScrollbackLimit(draftTerminalScrollbackLimit)
         if (draftSmartSwipe != viewModel.smartSwipeInput) viewModel.saveSmartSwipeInput(draftSmartSwipe)
         if (draftLinkDetection != viewModel.terminalLinkDetection) viewModel.saveTerminalLinkDetection(draftLinkDetection)
+        if (draftTouchMouseClicks != viewModel.terminalTouchSendsMouseClicks) viewModel.saveTerminalTouchSendsMouseClicks(draftTouchMouseClicks)
         if (draftClipboardSync != viewModel.clipboardSyncFromHost) viewModel.saveClipboardSyncFromHost(draftClipboardSync)
         if (draftLinkInApp != viewModel.linkOpenInApp) viewModel.saveLinkOpenInApp(draftLinkInApp)
         if (draftTmuxControl != viewModel.tmuxControlMode) viewModel.saveTmuxControlMode(draftTmuxControl)
@@ -5027,6 +5031,25 @@ fun SettingsToolView(viewModel: AppViewModel) {
                                 )
                             }
                             Switch(checked = draftLinkDetection, onCheckedChange = { draftLinkDetection = it })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(stringResource(R.string.touch_sends_mouse_clicks))
+                                Text(
+                                    stringResource(R.string.touch_sends_mouse_clicks_detail),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = draftTouchMouseClicks,
+                                onCheckedChange = { draftTouchMouseClicks = it },
+                                modifier = Modifier.testTag("settings.touchMouseClicks"),
+                            )
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

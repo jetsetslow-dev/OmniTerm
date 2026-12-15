@@ -901,4 +901,18 @@ class RemoteParsersTest {
         assertTrue(paste, paste.contains("tmux paste-buffer -p -t omniterm-1:"))
         assertFalse(paste, paste.contains("|| true"))
     }
+
+    /** The touch-scroll query's answer: TUI on the pane, and a nested multiplexer as its program. */
+    @Test
+    fun paneAltStateReadsTheTuiFlagAndANestedMultiplexer() {
+        val parse = com.jetsetslow.omniterm.data.PaneAltState::parse
+        assertEquals(com.jetsetslow.omniterm.data.PaneAltState(true, true), parse("1 screen\n"))
+        assertEquals(com.jetsetslow.omniterm.data.PaneAltState(true, true), parse("1 SCREEN"))
+        assertEquals(com.jetsetslow.omniterm.data.PaneAltState(true, true), parse("1 tmux: client"))
+        assertEquals(com.jetsetslow.omniterm.data.PaneAltState(false, true), parse("0 zellij"))
+        assertEquals(com.jetsetslow.omniterm.data.PaneAltState(true, false), parse("1 vim"))
+        assertEquals(com.jetsetslow.omniterm.data.PaneAltState(false, false), parse("0 bash"))
+        assertEquals(com.jetsetslow.omniterm.data.PaneAltState(true, false), parse("1"))
+        assertEquals(com.jetsetslow.omniterm.data.PaneAltState(false, false), parse(null))
+    }
 }

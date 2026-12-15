@@ -328,10 +328,11 @@ step_device() {
   # (UnsupportedOperationException: it removes the serial from Gradle's read-only list).
   ANDROID_SERIAL="$ANDROID_SERIAL" ./gradlew connectedOpenSourceDebugAndroidTest "${GRADLE_ARGS[@]}" || rc=$?
   DEVICE_BUILT=true
-  [[ $rc -eq 0 ]] || return 1
-  # A Gradle exit code of 0 is not proof tests ran: fail loudly when no result XML exists.
-  ./scripts/check-connected-test-results.sh app/build/outputs/androidTest-results/connected
-  NOTE="$ANDROID_SERIAL, API $DEVICE_API: $(python3 -I - <<'PY'
+  # Report the counts whenever the XMLs exist, failed or not (U7-14): a failed device
+  # step's summary must still say how many tests ran and failed.
+  if [[ -d app/build/outputs/androidTest-results/connected ]] &&
+    find app/build/outputs/androidTest-results/connected -name 'TEST-*.xml' -type f | grep -q .; then
+    NOTE="$ANDROID_SERIAL, API $DEVICE_API: $(python3 -I - <<'PY'
 import pathlib, xml.etree.ElementTree as ET
 tests = skipped = failed = 0
 for f in pathlib.Path("app/build/outputs/androidTest-results/connected").rglob("TEST-*.xml"):
@@ -341,6 +342,10 @@ for f in pathlib.Path("app/build/outputs/androidTest-results/connected").rglob("
 print(f"{tests} tests, {tests - skipped - failed} passed, {skipped} skipped (E2e suites without their opt-in), {failed} failed")
 PY
 )"
+  fi
+  [[ $rc -eq 0 ]] || return 1
+  # A Gradle exit code of 0 is not proof tests ran: fail loudly when no result XML exists.
+  ./scripts/check-connected-test-results.sh app/build/outputs/androidTest-results/connected
   # The tunnel library and the apps just built: none holds the Access fixture's seam.
   python3 -I -B ./scripts/check-tunnel-seam.py --built
 }
