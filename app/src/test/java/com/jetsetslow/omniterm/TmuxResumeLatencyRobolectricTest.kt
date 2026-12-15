@@ -14,11 +14,13 @@ import com.jetsetslow.omniterm.data.ssh.TerminalSession
 import com.jetsetslow.omniterm.ui.AppViewModel
 import com.jetsetslow.omniterm.ui.TerminalSessionManager
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -78,17 +80,25 @@ class TmuxResumeLatencyRobolectricTest {
             TerminalSessionManager.clearAll()
             val application = ApplicationProvider.getApplicationContext<Application>()
             val repository = AppRepository(AppDatabase.getDatabase(application))
+            // The mode is the host's and the saved session's own, never the app-wide setting. The
+            // database outlives each test, so that setting can still hold "false" from an earlier
+            // class; the model's first settings read could then land between a save here and its
+            // write's overlay (this test's main dispatcher has no immediate dispatch, unlike the
+            // app's), and the tmux attached in normal mode: the control-mode case failed 3 of 3
+            // one-processor CI jobs that way.
             val id = repository.insertServer(ServerEntity(
                 name = "Resume fixture", host = "fixture.invalid", username = "fixture", persistentSession = true,
+                tmuxControlMode = controlMode,
             )).toInt()
-            repository.upsertPersistentSession(PersistentSessionEntity("omniterm-latency-fixture", id, "Resume fixture"))
+            repository.upsertPersistentSession(
+                PersistentSessionEntity("omniterm-latency-fixture", id, "Resume fixture", controlMode = controlMode),
+            )
             val model = withContext(main) { AppViewModel(application, transport) }
             store.put("test", model)
             waitWhileOnMain(main, 10_000) {
                 model.servers.value.none { it.id == id } || model.restorablePersistentSessions.isEmpty()
             }
             withContext(main) {
-                model.saveTmuxControlMode(controlMode)
                 if (fresh) {
                     model.selectedServerId = id
                     model.connectTerminal()
@@ -97,6 +107,8 @@ class TmuxResumeLatencyRobolectricTest {
             withTimeout(5_000) { transport.opened.await() }
             val usable = clearsOnMainWithin(main, 5_000) { model.currentSessionId == null || model.isTerminalConnecting }
             assertTrue("A ready SSH channel must attach without waiting for an optional screen/history capture", usable)
+            // A wrong mode is a broken fixture, not the latency regression: say so.
+            assertTrue("The fixture must attach in the mode it saved", withContext(main) { model.currentSession?.controlMode } == controlMode)
             assertTrue(transport.shell.writes.any {
                 it.contains(if (fresh) "new-session" else "attach-session -t omniterm-latency-fixture")
             })
@@ -142,7 +154,7 @@ class TmuxResumeLatencyRobolectricTest {
                 // failed once on a loaded hosted runner (main's CodeQL build, run
                 // 48808165895) while the same code passed on the PR and #201.
                 val ready = clearsOnMainWithin(main, 5_000) { model.currentSession?.controlReady != true }
-                assertTrue("Control mode must paint and enable input without waiting for full history", ready)
+                assertTrue("Control mode must paint and enable input without waiting for full history (${controlState(model, main)})", ready)
                 assertTrue("Control mode became ready only after history released", !transport.captureRelease.isCompleted)
                 val session = checkNotNull(model.currentSession)
                 val beforeHistory = synchronized(session.emulator) { session.emulator.snapshot().rows.toString() }
@@ -167,6 +179,12 @@ class TmuxResumeLatencyRobolectricTest {
                 main.close()
             }
         }
+    }
+
+    private suspend fun controlState(model: AppViewModel, main: CoroutineDispatcher): String = withContext(main) {
+        val session = model.currentSession
+        "controlMode=${session?.controlMode} controlReady=${session?.controlReady} pane=${session?.activePaneId} " +
+            "initFailed=${session?.controlInitFailed} paneRevision=${session?.controlPaneChangeRevision?.get()}"
     }
 
     private class CaptureBlockedTransport(private val controlMode: Boolean) : SshTransport {
@@ -230,7 +248,11 @@ class TmuxResumeLatencyRobolectricTest {
     }
 
     private class FakeShell(private val controlMode: Boolean) : TerminalSession {
-        override val output = MutableSharedFlow<ByteArray>(replay = 1)
+        // As the real session: a bounded channel with one reader. A replaying shared flow dropped
+        // all but the newest reply sent before the reader subscribed and held each write until
+        // the reader took the previous reply, neither of which the app's transport does.
+        private val outputChannel = Channel<ByteArray>(64) // the SSH session's OUTPUT_BUFFER_CHUNKS
+        override val output = outputChannel.receiveAsFlow()
         override val closed = MutableStateFlow(false)
         override val exitStatus = MutableStateFlow<Int?>(null)
         override val remoteExited = MutableStateFlow(false)
@@ -242,7 +264,7 @@ class TmuxResumeLatencyRobolectricTest {
                 val reply = if (command.contains("attach-session")) {
                     "%begin 1 1 0\n%end 1 1 0\n%session-changed $0 omniterm-latency-fixture\n"
                 } else "%begin 1 2 1\n%end 1 2 1\n"
-                output.emit(reply.toByteArray())
+                outputChannel.send(reply.toByteArray())
             }
         }
         override suspend fun resize(cols: Int, rows: Int) = Unit
