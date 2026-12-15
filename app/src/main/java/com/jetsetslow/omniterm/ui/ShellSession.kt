@@ -210,6 +210,24 @@ class ShellSession(
      */
     @Volatile var paneAltActive: Boolean = false
     @Volatile var paneAltCheckedAtMs: Long = 0L
+    /**
+     * From the same answer: the pane's foreground program is itself a multiplexer (GNU screen,
+     * tmux, zellij). A drag there pages nothing: PageUp/PageDown reached the shell inside it,
+     * where bash recalled history (OmniTerm's own tmux bootstrap line showed up at the prompt).
+     */
+    @Volatile var paneNestedMultiplexer: Boolean = false
+
+    /**
+     * Net wheel-up ticks OmniTerm's own drags sent this tmux pane (with tmux's `mouse on`, the
+     * first one puts the pane in copy-mode, where typed letters are copy-mode commands). The
+     * next typed input first sends as many wheel-down ticks, at [tmuxWheelCol]/[tmuxWheelRow] in
+     * the same encoding, which scroll tmux's `copy-mode -e` back to the bottom and out of it.
+     * Zero for copy-mode the user entered themselves (prefix [), which is left alone.
+     */
+    @Volatile var tmuxWheelUpNet: Int = 0
+    @Volatile var tmuxWheelCol: Int = 1
+    @Volatile var tmuxWheelRow: Int = 1
+    @Volatile var tmuxWheelSgr: Boolean = true
     /** Initial large tmux-history hydration; session-owned so closing never leaves parser work behind. */
     var historyHydrationJob: Job? = null
 

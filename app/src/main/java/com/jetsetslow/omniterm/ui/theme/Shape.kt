@@ -54,6 +54,12 @@ object OmniSpace {
     /** The smallest touch target, even where the drawn control is smaller. */
     val minTouch: Dp = 48.dp
 
+    /**
+     * A dense bar's drawn control (an extra key, a quick action): its touch target is still
+     * [minTouch], which Compose gives a smaller clickable without taking layout space.
+     */
+    val compactControl: Dp = 36.dp
+
     /** A host row's least height: name, address and metrics in two or three lines. */
     val hostRowMin: Dp = 76.dp
 

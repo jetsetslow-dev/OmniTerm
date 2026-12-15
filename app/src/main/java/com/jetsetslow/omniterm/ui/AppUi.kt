@@ -138,6 +138,9 @@ fun rememberDismissKeyboard(): () -> Unit {
  * let the user choose which server they're acting on. [onServerChange] fires after the selection
  * changes so callers can reload their data.
  */
+/** The host bar's name line (every [ServerSelectorBar]). */
+const val HOST_BAR_NAME_TAG = "hostbar.name"
+
 @Composable
 fun ServerSelectorBar(
     viewModel: AppViewModel,
@@ -157,6 +160,8 @@ fun ServerSelectorBar(
     subtitle: String? = null,
     // The connection whose tunnel the badge names (a terminal's own, on Term); null: any of the host's.
     routeUse: String? = null,
+    // Extra facts for the detail line under the name, after user@host (Monitor's "Updated" time).
+    detailContent: (@Composable RowScope.() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
@@ -204,7 +209,11 @@ fun ServerSelectorBar(
             .onGloballyPositioned { anchorWidth = with(density) { it.size.width.toDp() } },
     ) {
         Column {
-            // Outlined, chevroned control so it clearly reads as a host picker; all info on one line.
+            // Outlined, chevroned control so it clearly reads as a host picker. The name has the
+            // first line to itself, so it is always readable (owner, 2026-12-14: on a tunnel host
+            // it was cut to a few letters, worst on Monitor); the tunnel, auto refresh and
+            // user@host sit on the line under it. A name too long even for its own line is cut
+            // in the middle, so both ends (prod-…-eu-west) still tell hosts apart.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -221,7 +230,7 @@ fun ServerSelectorBar(
                         }
                         expanded = true
                     }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -236,19 +245,35 @@ fun ServerSelectorBar(
                         else -> DotState.Offline
                     },
                 )
-                Text(srv.name, fontWeight = FontWeight.Bold, fontFamily = OmniFonts.mono, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
-                TunnelRouteBadge(srv.id, use = routeUse)
-                // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
-                if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
-                Text(
-                    subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        srv.name,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = OmniFonts.mono,
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.MiddleEllipsis,
+                        modifier = Modifier.testTag(HOST_BAR_NAME_TAG),
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // Monitor, Term, Files and Containers: how this host's connection goes, if through a tunnel.
+                        TunnelRouteBadge(srv.id, use = routeUse)
+                        // Whether OmniTerm checks this host by itself; a terminal that is no saved host has no such choice.
+                        if (srv.id > 0 && subtitle == null) AutoRefreshMark(srv.autoRefresh, Modifier.testTag("hostbar.autoRefresh"))
+                        Text(
+                            subtitle ?: "${HostDisplay.userAtHost(srv)} · $latency",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (detailContent != null) detailContent()
+                    }
+                }
                 if (trailingContent != null) {
                     trailingContent()
                 } else {
