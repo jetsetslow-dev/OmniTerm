@@ -349,14 +349,23 @@ state that a screen reads.
   PRs and wait for Dependabot to recreate them.
 - Dependabot cannot safely author complete Gradle checksums itself. Preserve
   `.github/workflows/dependabot-verification-metadata.yml`: it reads only the version catalog and
-  never trusts metadata from the bot PR, regenerates on trusted `main`, and opens a separate fixup
-  PR without executing PR code. It runs on `pull_request`, with the job's `permissions:` raising
-  Dependabot's read-only token: GitHub blocks `pull_request_target` in public repositories by
-  default since 2026-12-02 (startup_failure, no job, no check), so no workflow may use it
-  (`scripts/test-workflow-guards.sh`). Keep it scoped to Gradle Dependabot branches. It requires the repository Actions setting that permits PR creation, but
-  must never approve its own PR; independent review and normal branch protections still apply.
-  It commits through the Git Data API so GitHub signs the commit, and fails rather than publish
-  an unsigned one; keep it that way.
+  never trusts metadata from the bot PR, regenerates on trusted `main` without executing PR code,
+  checks every checksum it adds against the file Google Maven, Maven Central or the Gradle Plugin
+  Portal serves (`scripts/verify-new-checksums.py --additions-only`: only added checksums, nothing
+  removed, no setting changed), and uploads the file as the 7-day artifact
+  `verification-metadata-<PR head SHA>`. It holds no write permission and opens no pull request:
+  a pull request the workflow token opens gets no CI, needs a manual merge, and went stale every
+  time Dependabot recreated its own (#207 was merged into a closed pull request). It runs on
+  `pull_request`: GitHub blocks `pull_request_target` in public repositories by default since
+  2026-12-02 (startup_failure, no job, no check), so no workflow may use it
+  (`scripts/test-workflow-guards.sh` keeps all of this). Keep it scoped to Gradle Dependabot
+  branches.
+- The maintainers' dependabot keeper, a scheduled job outside GitHub, takes that artifact for the
+  pull request's exact head, checks it again the same way, and pushes one signed commit onto
+  Dependabot's branch as `jetsetslow-dev`, fast-forward only, so CI runs; it then keeps that
+  edited pull request up to date with `main` (Dependabot stops rebasing a pull request others
+  pushed to). It never approves or merges. Fix a checksum by hand the same way: only added
+  entries, each checked with `scripts/verify-new-checksums.py`, in one signed commit.
 - main requires every commit in a PR to be signed, and GitHub enforces that only at merge time.
   Before merging another branch into a PR branch, check each incoming commit with
   `gh api repos/{owner}/{repo}/commits/<sha> --jq .commit.verification.verified`. An unsigned
