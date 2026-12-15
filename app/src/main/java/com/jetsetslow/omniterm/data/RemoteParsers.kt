@@ -490,12 +490,13 @@ object RemoteCommands {
         TMUX_PATH + "tmux display-message -p -t ${tmuxPane(tmuxSafeName(name))} '#{cursor_x} #{cursor_y}' 2>/dev/null || true"
 
     /**
-     * Prints `1` when a full-screen TUI owns the pane's alternate screen, else `0`. Drives
-     * touch-scroll routing: TUIs get PageUp/PageDown (they own their scrolling; the terminal
-     * side has no history for them), plain shells keep the local-buffer scroll.
+     * Prints `1` when a full-screen TUI owns the pane's alternate screen, else `0`, then the
+     * pane's foreground command ([PaneAltState.parse] reads both). Drives touch-scroll routing:
+     * TUIs get PageUp/PageDown (they own their scrolling; the terminal side has no history for
+     * them), plain shells keep the local-buffer scroll, and a nested multiplexer gets nothing.
      */
     fun tmuxAlternateOnQuery(name: String): String =
-        TMUX_PATH + "tmux display-message -p -t ${tmuxPane(tmuxSafeName(name))} '#{alternate_on}' 2>/dev/null || true"
+        TMUX_PATH + "tmux display-message -p -t ${tmuxPane(tmuxSafeName(name))} '#{alternate_on} #{pane_current_command}' 2>/dev/null || true"
 
     /** Cursor position for an exact pane id, avoiding an active-pane change between side queries. */
     fun tmuxPaneCursorQuery(paneId: String): String {
@@ -3309,5 +3310,25 @@ object RemoteParsers {
         while (v >= 1024 && i < units.size - 1) { v /= 1024; i++ }
         // Force Locale.US so the decimal separator is always '.' regardless of device locale.
         return if (i == 0) "${bytes} B" else String.format(java.util.Locale.US, "%.1f %s", v, units[i])
+    }
+}
+
+/**
+ * One answer of [RemoteCommands.tmuxAlternateOnQuery]: whether a full-screen TUI owns the pane,
+ * and whether the pane's foreground program is itself a terminal multiplexer (GNU screen, tmux,
+ * zellij), whose own scrolling a PageUp/PageDown cannot reach.
+ */
+data class PaneAltState(val tuiActive: Boolean, val nestedMultiplexer: Boolean) {
+    companion object {
+        private val MULTIPLEXERS = setOf("screen", "tmux", "zellij")
+
+        fun parse(out: String?): PaneAltState {
+            val parts = out?.trim()?.split(' ', limit = 2).orEmpty()
+            val command = parts.getOrNull(1)?.trim()?.substringAfterLast('/')?.lowercase().orEmpty()
+            return PaneAltState(
+                tuiActive = parts.firstOrNull() == "1",
+                nestedMultiplexer = command in MULTIPLEXERS || command.startsWith("tmux:"),
+            )
+        }
     }
 }

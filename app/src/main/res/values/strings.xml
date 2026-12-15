@@ -593,6 +593,8 @@
     <string name="smart_swipe_input">"Smart swipe input"</string>
     <string name="tmux_control_mode_experimental">"tmux control mode (experimental)"</string>
     <string name="tap_to_open_links">"Tap-to-open links"</string>
+    <string name="touch_sends_mouse_clicks">Send taps to terminal apps as mouse clicks</string>
+    <string name="touch_sends_mouse_clicks_detail">For apps that use the mouse, such as tmux with mouse on or vim: a tap clicks where you tap and still brings up the keyboard. Off: a tap only brings up the keyboard. Dragging always scrolls and a long press copies.</string>
     <string name="open_links_in_app">"Open links in-app"</string>
     <string name="warn_at_file_count">"Warn at file count"</string>
     <string name="warn_at_total_download_size_gb">"Warn at total download size (GB)"</string>

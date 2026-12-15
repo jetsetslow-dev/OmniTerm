@@ -5,7 +5,7 @@ FROM alpine:3.22@sha256:14358309a308569c32bdc37e2e0e9694be33a9d99e68afb0f5ff33cc
 # suites (password targets need sshpass); Terraform is not an Alpine package, so the
 # pinned, checksum-verified release zip is installed below.
 ARG TARGETARCH
-RUN apk add --no-cache openssh-server shadow sudo tmux curl docker-cli docker-cli-compose restic borgbackup ansible-core sshpass \
+RUN apk add --no-cache openssh-server shadow sudo tmux screen curl docker-cli docker-cli-compose restic borgbackup ansible-core sshpass \
     && mkdir -p /fixtures /run/sshd \
     && TF_ARCH=$(case "${TARGETARCH:-$(uname -m)}" in amd64|x86_64) echo amd64 ;; arm64|aarch64) echo arm64 ;; *) echo "unsupported arch" >&2; exit 1 ;; esac) \
     && TF_SHA=$(case "$TF_ARCH" in amd64) echo 186e0145f5e5f2eb97cbd785bc78f21bae4ef15119349f6ad4fa535b83b10df8 ;; arm64) echo f85868798834558239f6148834884008f2722548f84034c9b0f62934b2d73ebb ;; esac) \

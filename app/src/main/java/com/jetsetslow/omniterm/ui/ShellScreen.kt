@@ -139,6 +139,7 @@ import com.jetsetslow.omniterm.data.term.TermRow
 import com.jetsetslow.omniterm.data.term.TerminalEmulator
 import com.jetsetslow.omniterm.data.term.TerminalSnapshot
 import com.jetsetslow.omniterm.ui.theme.OmniShapes
+import com.jetsetslow.omniterm.ui.theme.OmniSpace
 import com.jetsetslow.omniterm.ui.theme.OmniTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -657,22 +658,21 @@ fun ShellScreen(viewModel: AppViewModel) {
                     },
                     allowSplitSelection = viewModel.isMultiSsh,
                     onOpenSplit = viewModel::openMultiSshForServers,
-                    leadingContent = {
+                    // TERM · CURRENT (P1 · FOCUSED in split view) goes on the detail line, so the
+                    // host's name has the first line to itself, chevron aside.
+                    detailContent = {
                         Text(
-                            if (viewModel.isMultiSsh) "P${viewModel.multiSshFocusedPane}" else stringResource(R.string.term),
+                            (if (viewModel.isMultiSsh) "P${viewModel.multiSshFocusedPane}" else stringResource(R.string.term)) +
+                                " · " +
+                                (if (viewModel.isMultiSsh) stringResource(R.string.focused) else stringResource(R.string.current)),
                             color = chrome.text,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = OmniFonts.mono,
+                            maxLines = 1,
                         )
                     },
                     trailingContent = {
-                        Text(
-                            if (viewModel.isMultiSsh) stringResource(R.string.focused) else stringResource(R.string.current),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = chrome.text,
-                        )
                         Icon(Icons.Filled.ArrowDropDown, contentDescription = stringResource(R.string.switch_host), tint = chrome.mutedText)
                     },
                     modifier = Modifier
@@ -713,7 +713,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                             // Disconnect is ALWAYS available whenever a session exists — including
                             // mid-reconnect (it cancels any in-flight reconnect and tears the
                             // session down).
-                            IconButton(
+                            CompactIconButton(
                                 onClick = { actionSession?.let { viewModel.requestDisconnectSession(it.id) } },
                                 modifier = Modifier.testTag("term.disconnect.quick"),
                                 enabled = actionSession != null,
@@ -724,7 +724,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     tint = OmniTheme.status.error,
                                 )
                             }
-                            IconButton(
+                            CompactIconButton(
                                 onClick = { actionSession?.let { confirm.askLeaveOrBackgroundSession(viewModel, it) } },
                                 modifier = Modifier.testTag("term.quick.leave"),
                                 enabled = actionSession != null && (persistent || connected),
@@ -735,7 +735,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                 )
                             }
                             if (viewModel.isMultiSsh) {
-                                IconButton(
+                                CompactIconButton(
                                     onClick = {
                                         viewModel.multiSshLayout =
                                             if (viewModel.multiSshLayout == MultiSshLayout.SideBySide) MultiSshLayout.Stacked
@@ -749,7 +749,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     )
                                 }
                             } else {
-                                IconButton(
+                                CompactIconButton(
                                     onClick = { viewModel.enterMultiSsh() },
                                     modifier = Modifier.testTag("term.quick.split"),
                                     enabled = !viewModel.isTerminalConnecting,
@@ -760,7 +760,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                                     )
                                 }
                             }
-                            IconButton(
+                            CompactIconButton(
                                 onClick = {
                                     val newReadOnly = !viewModel.terminalReadOnly
                                     viewModel.updateTerminalReadOnly(newReadOnly)
@@ -780,7 +780,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                             // here, so a stuck/exhausted auto-reconnect can be re-kicked without
                             // leaving the terminal view.
                             if (actionSession != null && !connected && !reconnecting && actionSession.endedExitStatus == null) {
-                                IconButton(
+                                CompactIconButton(
                                     onClick = { viewModel.retrySession(actionSession.id) },
                                     modifier = Modifier.testTag("term.quick.reconnect"),
                                 ) {
@@ -792,7 +792,7 @@ fun ShellScreen(viewModel: AppViewModel) {
                             }
                         }
                         Box {
-                            IconButton(onClick = { showSessionMenu = true }) {
+                            CompactIconButton(onClick = { showSessionMenu = true }) {
                                 Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.session_actions))
                             }
                             OverflowDropdownMenu(
@@ -1100,19 +1100,20 @@ internal fun TerminalOpenPicker(
         Text(stringResource(R.string.open),
             color = if (viewModel.isTerminalConnecting) chrome.disabledText else scheme.onPrimaryContainer,
             fontSize = 10.sp,
+            lineHeight = 14.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
-                .minimumInteractiveComponentSize()
                 .clickable(enabled = !viewModel.isTerminalConnecting) { expanded = true }
                 .background(scheme.primaryContainer, RoundedCornerShape(6.dp))
-                // No wrapContentHeight: it resets the min-height constraint, defeating this
-                // floor. Symmetric vertical padding centres the label instead.
-                .heightIn(min = 48.dp)
-                .padding(horizontal = 7.dp, vertical = 17.dp)
+                // Drawn as tall as an extra key (34 dp at 100% text), the label centred by equal
+                // padding. Its touch target is still 48 dp: Compose extends a smaller clickable
+                // without layout space. A 48 dp layout floor here (8d64caca) made the header's
+                // quick row 56 dp tall.
+                .padding(horizontal = 7.dp, vertical = 10.dp)
                 .semantics { contentDescription = openSessionCd },
         )
         OverflowDropdownMenu(
@@ -2626,6 +2627,9 @@ private fun PaneTerminalContent(
             // mouse-reporting gestures their real cell coordinates — the scrollable callback
             // itself only receives a pixel delta.
             var lastPointerPosition by remember(currentSession.id) { mutableStateOf(Offset.Zero) }
+            // What made that last pointer event: only a real mouse's buttons and motion go to an
+            // app that tracks the mouse (see [forwardsPointerToMouseApp]); a finger never does.
+            var lastPointerType by remember(currentSession.id) { mutableStateOf(PointerType.Touch) }
             // Drag state (button held, its identity, dedup) lives on the session, owned by the
             // ViewModel's mouse dispatch (round-2 N6–N8) — not here — so lock/reconnect/cleanup
             // can release and reset it even with no gesture in flight.
@@ -2662,7 +2666,7 @@ private fun PaneTerminalContent(
             fun applyTuiAction(action: TuiScrollRouter.Action) {
                 when (action) {
                     is TuiScrollRouter.Action.Pages ->
-                        viewModel.terminalSendPageKeysFor(currentSession, action.up, action.count)
+                        viewModel.terminalSendPageKeysFor(currentSession, action.up, action.count, fromDrag = true)
                     is TuiScrollRouter.Action.Local -> localScroll(action.deltaPx)
                     TuiScrollRouter.Action.Buffered -> Unit
                 }
@@ -2689,9 +2693,13 @@ private fun PaneTerminalContent(
                 // whichever pane happens to hold keyboard focus.
                 val remoteOwnsGesture = !currentSession.inputLocked &&
                     viewModel.terminalScrollForwardsToRemoteFor(currentSession)
-                if (remoteOwnsGesture && viewModel.terminalMouseButtonTrackingFor(currentSession)) {
-                    // ?1002/?1003: drags are button-motion events, sent by the Initial-pass
-                    // tracker — converting them to wheel ticks here would double-report.
+                if (remoteOwnsGesture && viewModel.terminalMouseButtonTrackingFor(currentSession) &&
+                    currentSession.mouseButtonDown
+                ) {
+                    // ?1002/?1003 with a mouse button held: the drag is button-motion events,
+                    // sent by the Initial-pass tracker — converting them to wheel ticks here
+                    // would double-report. A finger never holds a button there (touch is not
+                    // forwarded), so a touch drag scrolls as wheel ticks below, never selects.
                     deltaPx
                 } else if (remoteOwnsGesture) {
                     mouseWheelRemainderPx += deltaPx
@@ -2784,6 +2792,7 @@ private fun PaneTerminalContent(
                 scrollOffsetPx = viewport.scrollOffsetPx,
                 modifier = Modifier
                     .fillMaxSize()
+                    .testTag("terminal.canvas.${currentSession.id}")
                     .semantics {
                         contentDescription = terminalContentDescription
                         customActions = listOf(
@@ -2823,6 +2832,7 @@ private fun PaneTerminalContent(
                                     val event = awaitPointerEvent(PointerEventPass.Initial)
                                     val change = event.changes.firstOrNull() ?: continue
                                     lastPointerPosition = change.position
+                                    lastPointerType = change.type
                                     val col = ((change.position.x / cellWidth).toInt() + 1)
                                         .coerceIn(1, latestCols.coerceAtLeast(1))
                                     val row = (((change.position.y + viewport.scrollOffsetPx) / cellHeight).toInt() + 1)
@@ -2838,6 +2848,13 @@ private fun PaneTerminalContent(
                                         }
                                         continue
                                     }
+                                    // Touch keeps the phone's own gestures, whatever the app
+                                    // tracks: a tap shows the keyboard, a drag scrolls, a long
+                                    // press copies (owner, 2026-12-14: a tap that moved the cursor
+                                    // "defeats the purpose of a terminal", a drag selected text).
+                                    // Only a real mouse's press, drag and hover reach the app;
+                                    // a tap can opt in as a click (onTap below).
+                                    if (!forwardsPointerToMouseApp(change.type)) continue
                                     // Real button identity (N7): this Compose version carries
                                     // the held-button set on the event (no per-change button);
                                     // a press event's set already names its button (right =
@@ -2898,11 +2915,26 @@ private fun PaneTerminalContent(
                     .pointerInput(isFocused, cellWidth, cellHeight) {
                         detectTapGestures(
                             onTap = { offset ->
-                                // An app that tracks the mouse owns the tap: its press/release
-                                // already went out from the Initial-pass tracker, so it must not
-                                // also open a link or summon the keyboard here.
-                                if (viewModel.terminalMouseReportsFor(currentSession)) {
+                                val mouseApp = viewModel.terminalMouseReportsFor(currentSession)
+                                // A real mouse's click on an app that tracks the mouse already
+                                // went out from the Initial-pass tracker: it must not also open
+                                // a link or summon the keyboard here.
+                                if (mouseApp && forwardsPointerToMouseApp(lastPointerType)) {
                                     if (!isFocused) onRequestFocus()
+                                    return@detectTapGestures
+                                }
+                                // A finger's tap reaches such an app only when the user opted in
+                                // (Settings, off by default), as one click at the tapped cell —
+                                // and it still brings up the keyboard: a tap never takes it away.
+                                if (mouseApp && viewModel.terminalTouchSendsMouseClicks && isFocused && !currentSession.inputLocked) {
+                                    val clickCol = ((offset.x / cellWidth).toInt() + 1).coerceIn(1, latestCols.coerceAtLeast(1))
+                                    val clickRow = (((offset.y + viewport.scrollOffsetPx) / cellHeight).toInt() + 1)
+                                        .coerceIn(1, latestVisibleRows.coerceAtLeast(1))
+                                    if (viewModel.terminalMouseButtonFor(currentSession, pressed = true, clickCol, clickRow)) {
+                                        viewModel.terminalMouseButtonFor(currentSession, pressed = false, clickCol, clickRow)
+                                    }
+                                    focusRequester.requestFocus()
+                                    keyboard?.show()
                                     return@detectTapGestures
                                 }
                                 // A tap on a URL opens it; anywhere else keeps the old behavior
@@ -2941,9 +2973,11 @@ private fun PaneTerminalContent(
                             },
                             onLongPress = {
                                 if (!isFocused) onRequestFocus()
-                                // A mouse-tracking app owns the long press too (its press is
-                                // already down); the copy dialog is for local panes.
-                                if (viewModel.terminalMouseReportsFor(currentSession)) return@detectTapGestures
+                                // A mouse-tracking app owns a real mouse's long press (its
+                                // press is already down); a finger's long press always copies.
+                                if (forwardsPointerToMouseApp(lastPointerType) &&
+                                    viewModel.terminalMouseReportsFor(currentSession)
+                                ) return@detectTapGestures
                                 val liveSnapshot = currentSession.terminalScreen
                                 val start = viewport.firstVisibleRow.coerceIn(0, liveSnapshot.totalRows)
                                 currentSession.copyCaptureError = null
@@ -4446,7 +4480,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                     viewModel.isFunctionSetVisible = true
                 }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(OmniSpace.xs))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                 listOf("\$", "&", "*", "(", ")", "[", "]", "{", "}", "!").forEach { symbol ->
                     KeyCap(symbol, Modifier.weight(1f)) { viewModel.typeText(symbol) }
@@ -4485,7 +4519,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("DEL", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.DELETE) }
                 KeyCap("FN", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = true }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(OmniSpace.xs))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                 KeyCap("TAB", Modifier.weight(1f), repeatable = true) { viewModel.sendKey(TermKey.TAB) }
                 ModifierKeyCap("ALT", Modifier.weight(1f), StickyModifier.ALT, viewModel)
@@ -4513,7 +4547,7 @@ private fun TerminalKeyBar(viewModel: AppViewModel, compact: Boolean = false) {
                 KeyCap("ESC", Modifier.weight(1f)) { viewModel.sendKey(TermKey.ESC) }
                 KeyCap("NAV", Modifier.weight(1f)) { viewModel.isFunctionSetVisible = false }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(OmniSpace.xs))
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                 KeyCap("F7", Modifier.weight(1f)) { viewModel.sendKey(TermKey.F7) }
                 KeyCap("F8", Modifier.weight(1f)) { viewModel.sendKey(TermKey.F8) }
@@ -4659,26 +4693,29 @@ private fun KeyCap(
     val latchedCd = stringResource(R.string.key_latched)
     val armedCd = stringResource(R.string.key_armed)
     val latchHoldCd = stringResource(R.string.latch_hold_action)
-    // Measured (see OmniActionButton): minimumInteractiveComponentSize does not enlarge
-    // layout bounds, so the 48.dp floor is real layout here — this outer box is the
-    // clickable, and the drawn 34.dp cap sits centred inside it (below).
+    // The clickable is the drawn 34.dp cap itself. Its touch target is still 48.dp: Compose
+    // extends a pointer-input node smaller than the minimum touch target (48.dp) for touch,
+    // and between two caps the nearer one wins — without adding layout space. A 48.dp layout
+    // floor put 7.dp of blank above and below every cap, 18.dp between the two rows (owner,
+    // 2026-12-14: "a huge gap between the mini keyboard lines"); the rows are OmniSpace.xs apart.
     Box(
         modifier = modifier
-            .heightIn(min = 48.dp)
             .padding(horizontal = 2.dp)
             .then(
                 if (repeatable) {
                     // The clickable supplies focus and a Button semantics click (one press)
                     // for TalkBack/keyboard, like the non-repeatable caps. Touch still goes
                     // through the pointerInput inside it: that inner gesture runs first,
-                    // fires on the down and repeats on hold, and consumes the down, so the
-                    // clickable's tap never also fires for a touch press.
+                    // fires on the down and repeats on hold, and consumes the down and the up,
+                    // so the clickable's tap never also fires for a touch press. Unconsumed,
+                    // the clickable fired again on the up: one tap sent every arrow, ⌫ and
+                    // DEL twice (owner, 2026-12-14: "skipping when moving through text").
                     Modifier.clickable(role = Role.Button) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         currentOnClick()
                     }.pointerInput(Unit) {
                         awaitEachGesture {
-                            awaitFirstDown()
+                            awaitFirstDown().consume()
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             currentOnClick()
                             val job = scope.launch {
@@ -4689,7 +4726,7 @@ private fun KeyCap(
                                     delay(60) // Repeat interval
                                 }
                             }
-                            waitForUpOrCancellation()
+                            waitForUpOrCancellation()?.consume()
                             job.cancel()
                         }
                     }
@@ -4729,7 +4766,7 @@ private fun KeyCap(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        // The drawn cap: 34.dp visual height, centred in the 48.dp clickable above.
+        // The drawn cap: 34.dp visual height, the whole clickable above.
         Box(
             Modifier
                 .fillMaxWidth()
@@ -4771,6 +4808,13 @@ private fun KeyCap(
         }
     }
 }
+
+/**
+ * Whether a pointer of [type] goes to a terminal app that tracks the mouse as mouse buttons and
+ * motion. Only a real mouse (a touchpad reports as one): a finger, stylus or eraser keeps the
+ * terminal's own gestures (tap: keyboard, drag: scroll, long press: copy), as v0.9.319 did.
+ */
+internal fun forwardsPointerToMouseApp(type: PointerType): Boolean = type == PointerType.Mouse
 
 // ── Terminal hyperlink detection ──
 // Matched on tap only (never per draw frame): the tapped row's text is assembled from its spans

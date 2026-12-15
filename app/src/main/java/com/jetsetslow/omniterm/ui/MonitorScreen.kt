@@ -63,16 +63,22 @@ fun MonitorScreen(viewModel: AppViewModel) {
             viewModel = viewModel,
             onlineOnly = true,
             leadingContent = {
+                // Sized to the score, not to a 48 dp floor: the bar's width goes to the host's name.
+                // Compose still gives this clickable a 48 dp touch target without the layout space.
                 Box(
-                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).clickable { showScoreDialog = true }.padding(end = 4.dp),
+                    modifier = Modifier.clickable { showScoreDialog = true }.padding(horizontal = 4.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     HealthScoreText(score = viewModel.currentHealthScore(srv))
                 }
             },
-            trailingContent = {
+            // The "Updated" time rides on the line under the name, so the name keeps its own line.
+            detailContent = {
                 UpdatedAgoText(viewModel.lastTelemetryStartMs, short = true, intervalMs = viewModel.telemetryIntervalMs)
-                IconButton(onClick = { showRebootDialog = true }, enabled = srv.status == "online", modifier = Modifier.size(48.dp)) {
+            },
+            trailingContent = {
+                // Compact, so the bar's width goes to the host's name; still a 48 dp touch.
+                CompactIconButton(onClick = { showRebootDialog = true }, enabled = srv.status == "online") {
                     Icon(Icons.Filled.RestartAlt, contentDescription = stringResource(R.string.reboot_host), tint = OmniTheme.status.error, modifier = Modifier.size(18.dp))
                 }
             }
