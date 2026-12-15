@@ -43,9 +43,12 @@ if [[ -z "$SDK" || ! -d "$SDK" ]]; then
 fi
 export ANDROID_HOME="$SDK"
 export ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
-if [[ ! -d "$ANDROID_NDK_HOME" && -n "${CI:-}" && -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]]; then
+if [[ -n "${CI:-}" && -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]]; then
   # CI runners start without an NDK; a developer's machine is never changed behind their back.
-  "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
+  # A corrupt download can leave a partial NDK, so CI verifies the install and reinstalls once
+  # (scripts/ensure-ndk.sh) instead of failing later in the Go build.
+  "$ROOT/scripts/ensure-ndk.sh" "$ANDROID_NDK_HOME" "$NDK_VERSION" \
+    "$SDK/cmdline-tools/latest/bin/sdkmanager"
 fi
 if [[ ! -d "$ANDROID_NDK_HOME" ]]; then
   echo "build-tunnel: NDK $NDK_VERSION is missing; install it with" >&2

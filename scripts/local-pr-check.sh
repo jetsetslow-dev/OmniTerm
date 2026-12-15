@@ -189,6 +189,7 @@ step_scripts() {
   ./scripts/test-ci-gradle-gate.sh
   ./scripts/test-retry-network.sh
   ./scripts/test-wait-for-rekor.sh
+  ./scripts/test-ensure-ndk.sh
   ./scripts/test-gradle-offline-fallback.sh
   ./scripts/test-generate-release-sboms.sh
   python3 -I -B ./scripts/test-check-tunnel-seam.py

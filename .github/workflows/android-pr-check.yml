@@ -125,6 +125,7 @@ jobs:
           ./scripts/test-local-pr-check.sh
           ./scripts/test-retry-network.sh
           ./scripts/test-wait-for-rekor.sh
+          ./scripts/test-ensure-ndk.sh
           ./scripts/test-gradle-offline-fallback.sh
           ./scripts/test-generate-release-sboms.sh
           ./scripts/test-tunnel.sh
