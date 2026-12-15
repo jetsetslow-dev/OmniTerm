@@ -20,7 +20,7 @@ fail() { echo "test-device-sweep: $*" >&2; exit 1; }
 TREE="$WORK/tree"
 mkdir -p "$TREE/scripts" "$TREE/app/build/outputs/apk/openSource/debug" \
   "$TREE/app/build/outputs/apk/androidTest/openSource/debug" "$WORK/bin"
-cp "$ROOT/scripts/device-sweep.sh" "$ROOT/scripts/change-scope.py" "$ROOT/scripts/device-suites.toml" "$TREE/scripts/"
+cp "$ROOT/scripts/device-sweep.sh" "$ROOT/scripts/adb-root.sh" "$ROOT/scripts/change-scope.py" "$ROOT/scripts/device-suites.toml" "$TREE/scripts/"
 touch "$TREE/app/build/outputs/apk/openSource/debug/app-openSource-debug.apk" \
   "$TREE/app/build/outputs/apk/androidTest/openSource/debug/app-openSource-debug-androidTest.apk"
 LOG="$WORK/calls.log"
@@ -29,10 +29,16 @@ cat >"$WORK/bin/adb" <<'EOF'
 #!/usr/bin/env bash
 echo "adb $*" >>"$CALLS"
 case "$*" in
-  devices) printf 'List of devices attached\nemulator-5582\tdevice\nemulator-5554\tdevice\n' ;;
+  devices) printf 'List of devices attached\nemulator-5582\tdevice\nemulator-5554\tdevice\nphone12345\tdevice\n' ;;
   *"getprop ro.build.version.sdk") echo 35 ;;
   *"getprop ro.product.cpu.abi") echo x86_64 ;;
   *"getprop sys.boot_completed") echo 1 ;;
+  *"getprop ro.kernel.qemu") echo "${QEMU_KERNEL:-0}" ;;
+  *"getprop ro.boot.qemu") echo "${QEMU_BOOT:-0}" ;;
+  *"cmd wifi status") [[ ${WIFI_CONNECTED:-1} == 1 || -f "$(dirname "$CALLS")/wifi-joined" ]] && echo "Wifi is connected" ;;
+  *"connect-network"*) touch "$(dirname "$CALLS")/wifi-joined" ;;
+  *"id -u") echo 0 ;;
+  *"dumpsys fingerprint") echo '{"service":"Fingerprint Manager","isUdfps":false,"prints":[{"id":0,"count":'"${BIOMETRIC_ENROLLED:-0}"',"accept":0,"reject":0}]}' ;;
 esac
 EOF
 cat >"$TREE/scripts/test-hosts.sh" <<'EOF'
@@ -64,6 +70,9 @@ case "$2" in
       echo "Tests run: 1,  Failures: 1"; exit 1; fi ;;
   E2eVpnTunnelTest) echo "java.lang.AssertionError: expected the badge"; echo "Tests run: 2,  Failures: 1"
     echo "== $2: Tests run: 2,  Failures: 1 (0 skipped by their opt-in)"; exit 1 ;;
+  E2eAutoRefreshTest)  # U7-5: not a setup failure any more; would pass on a rerun
+    if [[ "$seen" == 1 ]]; then echo "SSH Error: connection is closed by foreign host"
+      echo "Tests run: 1,  Failures: 1"; exit 1; fi ;;
 esac
 echo "OK (2 tests)"
 echo "== $2: OK (2 tests) (1 skipped by their opt-in)"
@@ -265,4 +274,123 @@ rm -rf "$TREE/scripts/test-hosts/.nebula" "$TREE/scripts/test-hosts/.env"
 ANDROID_SERIAL=emulator-5582 sweep --area tunnels --list | grep -q '^access' || fail "--list"
 rc=0; (unset ANDROID_SERIAL; sweep --prepare >/dev/null 2>&1) || rc=$?
 [[ $rc -eq 2 ]] || fail "--prepare without ANDROID_SERIAL"
+
+# U7-5: a suite failing with JSch's generic "connection is closed by foreign host"
+# stands -- it is not rerun (its PerSourcePenalties cause is fixed in the fixtures,
+# and the string is also what a real app regression reports).
+: >"$LOG"
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite auto-refresh --no-build 2>&1)" || rc=$?
+[[ $rc -eq 1 ]] || fail "a foreign-host failure must stand, not rerun (exit $rc): $out"
+[[ "$(grep -c '^suite E2eAutoRefreshTest' "$LOG")" == 1 ]] || fail "a foreign-host failure was rerun: $(grep '^suite ' "$LOG")"
+grep -q '| auto-refresh | .* | failed (log: ' <<<"$out" || fail "the foreign-host row: $out"
+
+# U7-6: enrolment is probed outside the app. Without an enrolled biometric the visual
+# leg skips and the suite is "not run: no enrolled biometric", never passed; with one,
+# the sweep passes omniterm_e2e_biometric_enrolled=yes so the leg must run (and fails
+# in the app if canAuthenticate disagrees).
+: >"$LOG"
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite biometric-prompt-visual --no-build 2>&1)" || rc=$?
+[[ $rc -eq 2 ]] || fail "the biometric suite without enrolment must leave the sweep incomplete (exit $rc): $out"
+grep -q '| biometric-prompt-visual | .* | not run: no enrolled biometric' <<<"$out" ||
+  fail "the no-enrolled-biometric row: $out"
+grep -q '^suite E2eBiometricPromptVisualTest ' "$LOG" || fail "the biometric suite did not run at all"
+grep -q '^suite E2eBiometricPromptVisualTest .*omniterm_e2e_biometric_enrolled=yes' "$LOG" &&
+  fail "the enrolled argument was passed without enrolment"
+: >"$LOG"
+export BIOMETRIC_ENROLLED=1
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite biometric-prompt-visual --no-build 2>&1)" || rc=$?
+unset BIOMETRIC_ENROLLED
+[[ $rc -eq 0 ]] || fail "an enrolled biometric suite failed the sweep (exit $rc): $out"
+grep -q '^suite E2eBiometricPromptVisualTest .*omniterm_e2e_biometric_enrolled=yes' "$LOG" ||
+  fail "the enrolled argument was not passed when the probe found enrolment: $(grep '^suite ' "$LOG")"
+grep -q '| biometric-prompt-visual | .* | passed |' <<<"$out" || fail "the enrolled biometric row: $out"
+
+# U7-7: AndroidWifi is joined only on an emulator. On a physical device with Wi-Fi not
+# connected, prepare reports it and sends no join; on an emulator it joins.
+: >"$LOG"; rm -f "$(dirname "$LOG")/wifi-joined"
+export WIFI_CONNECTED=0
+rc=0; out="$(ANDROID_SERIAL=phone12345 sweep --prepare 2>&1)" || rc=$?
+unset WIFI_CONNECTED
+[[ $rc -eq 0 ]] || fail "prepare on a physical device failed (exit $rc): $out"
+grep -q 'physical device and Wi-Fi is not connected; not joining AndroidWifi' <<<"$out" ||
+  fail "prepare did not report the unjoined physical device: $out"
+grep -q 'connect-network AndroidWifi' "$LOG" && fail "prepare joined AndroidWifi on a physical device"
+: >"$LOG"; rm -f "$(dirname "$LOG")/wifi-joined"
+export WIFI_CONNECTED=0
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --prepare 2>&1)" || rc=$?
+unset WIFI_CONNECTED
+[[ $rc -eq 0 ]] || fail "prepare on an emulator failed (exit $rc): $out"
+grep -q 'connect-network AndroidWifi' "$LOG" || fail "prepare did not join AndroidWifi on an emulator: $(cat "$LOG")"
+
+# U7-9: `adb root` runs once per sweep through the shared be_root (which waits for adbd to
+# come back as root), not in every prepare. The host-sort sweep prepares twice (the clean
+# install and the setup-failure rerun), so a per-prepare root would appear twice.
+: >"$LOG"
+rc=0; out="$(ANDROID_SERIAL=emulator-5582 sweep --suite host-sort --no-build 2>&1)" || rc=$?
+[[ $rc -eq 0 ]] || fail "the host-sort sweep failed (exit $rc): $out"
+[[ "$(grep -c ' root$' "$LOG")" == 1 ]] || fail "adb root ran $(grep -c ' root$' "$LOG") times in one sweep: $(grep ' root$' "$LOG")"
+grep -q 'adb -s emulator-5582 wait-for-device$' "$LOG" || fail "be_root did not wait for the device after adb root"
+grep -q 'adb -s emulator-5582 shell id -u$' "$LOG" || fail "be_root did not wait until adbd answers as root"
+
+# The E2E harness must report a leaked host, not delete it (U7-4): E2eLabHosts.add
+# used to silently remove any other-named host at the same login (which could be the
+# lab host), and the Ansible/Terraform suites added their control host before their
+# try/finally, so a connectOnce failure leaked the row the deleter then hid.
+python3 -I - "$ROOT" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+def fail(msg):
+    print(f"test-device-sweep: {msg}", file=sys.stderr); sys.exit(1)
+hosts = (root / "app/src/androidTest/java/com/jetsetslow/omniterm/E2eLabHosts.kt").read_text()
+if "collisions.forEach" in hosts or "deleteServer(server)" in hosts:
+    fail("E2eLabHosts.add deletes a colliding host instead of reporting the leak (U7-4)")
+if "collisions.isEmpty()" not in hosts:
+    fail("E2eLabHosts.add does not name the colliding host it refuses (U7-4)")
+for name in ("E2eAnsiblePlaybookTest.kt", "E2eTerraformRunTest.kt"):
+    text = (root / f"app/src/androidTest/java/com/jetsetslow/omniterm/{name}").read_text()
+    if not (0 <= text.find("try {") < text.find("E2eLabHosts.add(")):
+        fail(f"{name}: the control host is added outside the try/finally (U7-4)")
+bio = (root / "app/src/androidTest/java/com/jetsetslow/omniterm/E2eBiometricPromptVisualTest.kt").read_text()
+if "omniterm_e2e_biometric_enrolled" not in bio:
+    fail("the biometric visual leg does not take its enrolment from outside the app (U7-6)")
+leg = bio.split("showsBrandedSystemPromptLongEnoughForVisualInspection", 1)[1]
+auth = leg.find("BiometricCryptoGate.canAuthenticate")
+prefix = leg[:auth] if auth >= 0 else ""
+if auth < 0 or prefix.rfind("assertTrue") < prefix.rfind("assumeTrue"):
+    fail("the biometric visual leg is still gated by assumeTrue on canAuthenticate (U7-6)")
+# U7-9: be_root lives in the shared helper both scripts source; neither keeps its own copy,
+# and the sweep no longer does `dev root` + `sleep 1` in prepare.
+helper = (root / "scripts/adb-root.sh")
+if not helper.exists():
+    fail("scripts/adb-root.sh (the shared be_root) is missing (U7-9)")
+for script in ("device-sweep.sh", "crash-smoke.sh"):
+    text = (root / f"scripts/{script}").read_text()
+    if 'source "$ROOT/scripts/adb-root.sh"' not in text:
+        fail(f"{script} does not source the shared adb-root helper (U7-9)")
+    if "\nbe_root() {" in text:
+        fail(f"{script} keeps its own be_root copy instead of the shared helper (U7-9)")
+sweep = (root / "scripts/device-sweep.sh").read_text()
+if "dev root" in sweep or "ensure_root" not in sweep:
+    fail("device-sweep still roots adbd itself in prepare instead of once through be_root (U7-9)")
+# U7-13: no echo stubs for ansible/terraform, in the fixture or the suites that ran on them.
+start = (root / "scripts/test-hosts/fixtures/runtime-host/start.sh").read_text()
+if "E2E-STUB" in start:
+    fail("the runtime fixture still installs E2E-STUB ansible/terraform stubs (U7-13)")
+if "fixture has no ansible-playbook" not in start or "fixture has no terraform" not in start:
+    fail("the runtime fixture does not fail loudly when ansible-playbook/terraform is missing (U7-13)")
+lines = start.splitlines()
+at = next(i for i, l in enumerate(lines) if "fixture has no ansible-playbook" in l)
+guard = max((i for i, l in enumerate(lines) if 'OMNITERM_TEST_RUNTIME" = docker' in l), default=-1)
+if guard < 0 or guard > at or "fi" in lines[guard:at]:
+    fail("the podman fixture would exit: ansible/terraform check is not docker-only (U7-13)")
+dockerfile = (root / "scripts/test-hosts/fixtures/runtime-host/Dockerfile").read_text()
+podman = next((s for s in dockerfile.split("\nFROM ")
+               if s.splitlines()[0].rstrip().endswith("AS podman-host")), "")
+if "ansible-core" in podman:
+    fail("the podman-host stage ships ansible-core; the tool check would not need to be docker-only (U7-13)")
+for name in ("E2eAnsiblePlaybookTest.kt", "E2eTerraformRunTest.kt"):
+    text = (root / f"app/src/androidTest/java/com/jetsetslow/omniterm/{name}").read_text()
+    if "E2E-STUB" in text or "stubbed" in text:
+        fail(f"{name} still accepts start.sh stub output as a pass (U7-13)")
+PY
 echo "test-device-sweep: device sweep checks passed"

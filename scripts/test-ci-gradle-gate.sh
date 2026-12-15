@@ -27,6 +27,7 @@ cat >"$COMMON_EXPECTED" <<'EOF'
 -Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
 -Pkotlin.daemon.jvmargs=-Xmx4g
 -Domniterm.publishScan=true
+-Proborazzi.test.verify=true
 EOF
 
 assert_invocation_count() {

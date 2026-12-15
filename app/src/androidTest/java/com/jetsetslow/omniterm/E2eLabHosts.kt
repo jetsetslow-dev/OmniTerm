@@ -21,10 +21,11 @@ import java.util.Locale
 internal object E2eLabHosts {
     /**
      * Saves [name] at [host]:[port] and returns it. An earlier host of that name is removed first,
-     * or, with [keepExisting], returned as it is. A row left by an earlier suite under another
-     * name but with this login (same host, port, user, auth and direct route) is removed too:
-     * the app rightly refuses to save a second one, so the leftover would otherwise fail every
-     * later same-address add in the sweep group, lab-host provisioning included.
+     * or, with [keepExisting], returned as it is. A row left under another name but with this login
+     * (same host, port, user, auth and direct route) is NOT removed (U7-4): the app rightly
+     * refuses to save a second one, the row is a leak from an earlier suite -- or the lab host --
+     * and deleting it would hide the leak and could delete "E2E Foreground Demo" mid-sweep.
+     * Instead the add fails naming that row, so the leak is fixed where it happens.
      */
     suspend fun add(
         vm: AppViewModel,
@@ -42,12 +43,9 @@ internal object E2eLabHosts {
         val collisions = vm.servers.value.filter {
             it.name != name && serverIdentity(it, vm.profiles.value) == candidate
         }
-        collisions.forEach { server ->
-            onMain { if (vm.selectedServerId == server.id) vm.selectedServerId = null }
-            vm.deleteServer(server)
-        }
-        if (collisions.isNotEmpty()) {
-            await("colliding host removed") { vm.servers.value.none { s -> collisions.any { it.id == s.id } } }
+        check(collisions.isEmpty()) {
+            "a host is already saved as '${collisions.first().name}' at $host:$port ($user): " +
+                "an earlier suite leaked it (or it is the lab host) -- fix the leak, do not delete it here"
         }
         var added: String? = "pending"
         onMain {

@@ -62,44 +62,13 @@ if [ "$OMNITERM_TEST_RUNTIME" = podman ]; then
   rm -rf /run/containers/storage /run/libpod
 fi
 
-# E2E stubs for the Infrastructure automation run pipelines, installed only when the real
-# binary is absent: the docker-host image ships real ansible-core and a pinned Terraform
-# (Dockerfile), so the stubs serve only the podman fixture. They echo the invocation and
-# the synced files, exit 0.
-if ! command -v ansible-playbook >/dev/null 2>&1; then
-  cat > /usr/local/bin/ansible-playbook <<'STUB'
-#!/bin/sh
-echo "E2E-STUB ansible-playbook args: $*"
-for a in "$@"; do
-  case "$a" in
-    -*) ;;
-    *inventory.yml) [ -f "$a" ] && { echo "--- $a"; grep -E 'ansible_(connection|user|host|port):' "$a" || true; } ;;
-    *known_hosts|keys/*) [ -f "$a" ] && echo "--- $a present" ;;
-    *) [ -f "$a" ] && { echo "--- $a"; cat "$a"; } ;;
-  esac
-done
-ls -la keys 2>/dev/null || true
-exit 0
-STUB
-  chmod +x /usr/local/bin/ansible-playbook
-fi
-if ! command -v terraform >/dev/null 2>&1; then
-  cat > /usr/local/bin/terraform <<'STUB'
-#!/bin/sh
-echo "E2E-STUB terraform $*"
-case "$1" in
-  plan|apply) for f in *.tf; do
-    [ -f "$f" ] || continue
-    echo "--- $f"
-    case "$f" in
-      variables.tf) grep -E '^variable ' "$f" || true ;;
-      *) cat "$f" ;;
-    esac
-  done ;;
-esac
-exit 0
-STUB
-  chmod +x /usr/local/bin/terraform
+# Only the docker-host image ships real ansible-core and a pinned Terraform (Dockerfile), and
+# only runtime-docker runs the Ansible and Terraform suites. If either is missing there the
+# image is stale or its install failed: fail loudly instead of installing an echo stub the
+# suites could pass on (U7-13).
+if [ "$OMNITERM_TEST_RUNTIME" = docker ]; then
+  command -v ansible-playbook >/dev/null 2>&1 || { echo "fixture has no ansible-playbook" >&2; exit 1; }
+  command -v terraform >/dev/null 2>&1 || { echo "fixture has no terraform" >&2; exit 1; }
 fi
 
 # PerSourcePenalties is off, as in the ssh-ca fixture: every emulator connection shares one

@@ -263,7 +263,7 @@ done
 echo
 echo "== shared module =="
 { filler 20 docs; echo "shared/src/commonMain/kotlin/com/jetsetslow/omniterm/data/SshConfig.kt"; } > "$WORK/shared-only"
-for entry in ".github/workflows/codeql.yml|decide" ".github/workflows/android-pr-check.yml|filter"; do
+for entry in ".github/workflows/codeql.yml|decide" ".github/workflows/android-pr-check.yml|filter" ".github/workflows/dependency-review.yml|build-changes"; do
   IFS='|' read -r workflow step_id <<< "$entry"
   script="$(extract_run "$REPO_ROOT/$workflow" "$step_id")" || { fail "$(basename "$workflow"): could not extract $step_id"; continue; }
   expect "$(basename "$workflow"): a shared-module change runs the build" true \

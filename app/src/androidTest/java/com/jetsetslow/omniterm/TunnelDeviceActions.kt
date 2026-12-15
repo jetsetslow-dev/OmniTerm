@@ -263,20 +263,26 @@ internal fun AppRule.currentWifiName(): String {
     }
     instrumentation.uiAutomation.executeShellCommand("cmd location set-location-enabled true").close()
     // A cold-booted emulator can sit on saved-but-unjoined Wi-Fi (enabled, not connected):
-    // join AndroidWifi here (device-sweep's prepare() does the same) and fail at once with
-    // the reason, instead of burning the full 30 s wait below on an unjoined network.
+    // join AndroidWifi here on an emulator only (device-sweep's prepare() does the same;
+    // U7-7: on a physical phone joining an open network nobody chose must not happen, so
+    // fail at once with the reason instead of burning the full 30 s wait below).
     var wifiStatus = DeviceShell.run("cmd wifi status")
     if (!wifiStatus.contains("Wifi is connected")) {
-        DeviceShell.run("cmd wifi connect-network AndroidWifi open")
-        val deadline = System.currentTimeMillis() + 10_000
-        while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(500)
-            wifiStatus = DeviceShell.run("cmd wifi status")
-            if (wifiStatus.contains("Wifi is connected")) break
+        val emulator = DeviceShell.run("getprop ro.kernel.qemu").trim() == "1" ||
+            DeviceShell.run("getprop ro.boot.qemu").trim() == "1"
+        if (emulator) {
+            DeviceShell.run("cmd wifi connect-network AndroidWifi open")
+            val deadline = System.currentTimeMillis() + 10_000
+            while (System.currentTimeMillis() < deadline) {
+                Thread.sleep(500)
+                wifiStatus = DeviceShell.run("cmd wifi status")
+                if (wifiStatus.contains("Wifi is connected")) break
+            }
         }
         check(wifiStatus.contains("Wifi is connected")) {
             "Wi-Fi is not connected (${wifiStatus.lineSequence().firstOrNull().orEmpty()}); " +
-                "tunnel suites need a joined network — connect AndroidWifi or run the sweep prepare step."
+                "tunnel suites need a joined network — connect Wi-Fi manually (on an emulator " +
+                "AndroidWifi is joined automatically)."
         }
     }
     CurrentWifi.refresh()
