@@ -6,6 +6,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$ROOT/scripts/repeat-changed-tests.sh"
+# U7-1: a repeat must never get a second chance, so this script never wraps Gradle in
+# the offline fallback (which would rerun a failing repeat with --offline).
+grep -q 'gradle-with-offline-fallback' "$SCRIPT" && { echo "repeat-changed-tests: the offline fallback wraps a repeat (U7-1)" >&2; exit 1; }
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

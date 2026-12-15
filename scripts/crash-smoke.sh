@@ -70,6 +70,7 @@ dev() {
   timeout "$limit" "$ADB" -s "$SERIAL" "$@"
 }
 ds() { dev shell "$@" 2>/dev/null | tr -d '\r'; }
+source "$ROOT/scripts/adb-root.sh"  # be_root (U7-9)
 if ! "$ADB" devices | awk -v s="$SERIAL" 'NR > 1 && $1 == s && $2 == "device" { found = 1 } END { exit !found }'; then
   echo "crash-smoke: $SERIAL is not attached and ready (adb devices)." >&2
   exit 2
@@ -155,18 +156,6 @@ for name in "${STATES[@]}"; do
 done
 WAS_PREDICTIVE=""
 ROOTED=false
-
-# adb as root: `adb root` restarts adbd, and a command sent before it is back runs as the shell user
-# or not at all (a restored property once stayed as it was), so this waits until adbd is root.
-be_root() {
-  dev root >/dev/null 2>&1 || return 1
-  for _ in $(seq 1 30); do
-    dev wait-for-device
-    [[ "$(ds id -u)" == 0 ]] && return 0
-    sleep 1
-  done
-  return 1
-}
 
 noted() { [[ -n "${WAS_STATE[$1]}" && "${WAS_STATE[$1]}" != null ]]; } # this device has it
 

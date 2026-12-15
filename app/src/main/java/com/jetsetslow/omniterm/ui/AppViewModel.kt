@@ -238,6 +238,8 @@ private const val IMAGE_PREVIEW_MAX_DIMENSION = 4096
 
 /** How long a pane's `#{alternate_on}` answer stays fresh for non-gesture checks. */
 private const val PANE_ALT_CACHE_MS = 2_500L
+/** The most wheel-up ticks a typed key undoes at once (a long drag far into tmux history). */
+private const val MAX_TMUX_WHEEL_UNDO = 2_000
 
 /**
  * Shorter freshness window at gesture start: a touch-scroll decision is only as good as the
@@ -2078,6 +2080,11 @@ class AppViewModel @JvmOverloads constructor(
     private var pendingTerminalNavigationSessionIds by mutableStateOf<List<String>>(emptyList())
     var pendingTerminalNavigationIncludesConnectAttempt by mutableStateOf(false)
         private set
+    // The pending leave came from Back, not from picking another screen. Keeping the sessions
+    // (background, or tmux left resumable) then stays on Term, which lists them (owner,
+    // 2026-12-14: "if i background a terminal session it should return to the terminal tab
+    // right but it didn't, it goes to the hosts screen"). Disconnect still goes back.
+    private var pendingTerminalNavigationFromBack = false
     var isLeavingTerminalSessions by mutableStateOf(false)
         private set
     var terminalLeaveError by mutableStateOf<String?>(null)
@@ -4702,6 +4709,18 @@ class AppViewModel @JvmOverloads constructor(
         saveSetting("terminal_link_detection", enabled.toString())
     }
 
+    // A finger's tap on an app that tracks the mouse (tmux with mouse on, vim, many TUIs) goes to
+    // it as one mouse click only when the user turns this on. Off by default (owner, 2026-12-14:
+    // a tap that moves the cursor "defeats the purpose of a terminal"): a tap brings up the
+    // keyboard, a drag scrolls and a long press copies. On or off, a tap still shows the keyboard.
+    var terminalTouchSendsMouseClicks by mutableStateOf(false)
+        private set
+
+    fun saveTerminalTouchSendsMouseClicks(enabled: Boolean) {
+        terminalTouchSendsMouseClicks = enabled
+        saveSetting("terminal_touch_mouse_clicks", enabled.toString())
+    }
+
     // OSC 52 clipboard sync from the host: a remote program may copy text to this phone's
     // clipboard (the feature the owner asked for), so it is ON by default and this toggle
     // is the opt-out. When off, no session emulator carries a clipboard responder and
@@ -5378,6 +5397,9 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 list.find { it.key == "terminal_link_detection" }?.value?.let {
                     terminalLinkDetection = it == "true"
+                }
+                list.find { it.key == "terminal_touch_mouse_clicks" }?.value?.let {
+                    terminalTouchSendsMouseClicks = it == "true"
                 }
                 list.find { it.key == "clipboard_sync_from_host" }?.value?.let {
                     val enabled = it == "true"
@@ -7765,7 +7787,7 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     /** Returns true when navigation was intercepted for one terminal decision dialog. */
-    private fun beginTerminalNavigation(target: Screen): Boolean {
+    private fun beginTerminalNavigation(target: Screen, fromBack: Boolean = false): Boolean {
         if (isLeavingTerminalSessions) return true
         val sessionIds = foregroundTerminalIdsNeedingDecision()
         val includesConnectAttempt = isTerminalConnecting
@@ -7774,6 +7796,7 @@ class AppViewModel @JvmOverloads constructor(
         pendingTerminalNavigationSessionIds = sessionIds
         pendingTerminalNavigationIncludesConnectAttempt = includesConnectAttempt
         pendingNavigationScreen = target
+        pendingTerminalNavigationFromBack = fromBack
         showDisconnectTerminalDialog = true
         return true
     }
@@ -7789,6 +7812,7 @@ class AppViewModel @JvmOverloads constructor(
         pendingNavigationScreen = null
         pendingTerminalNavigationSessionIds = emptyList()
         pendingTerminalNavigationIncludesConnectAttempt = false
+        pendingTerminalNavigationFromBack = false
     }
 
     /**
@@ -7803,10 +7827,11 @@ class AppViewModel @JvmOverloads constructor(
             return
         }
         val sessionIds = pendingTerminalNavigationSessionIds
+        val stayOnTerm = pendingTerminalNavigationFromBack && !disconnect
         if (!disconnect && pendingTerminalNavigationSessions.any { it.persistent }) {
             persistAndLeaveSessions(sessionIds) {
                 cancelTerminalNavigation()
-                commitNavigation(target)
+                if (!stayOnTerm) commitNavigation(target)
             }
             return
         }
@@ -7822,7 +7847,7 @@ class AppViewModel @JvmOverloads constructor(
                 TerminalLeaveAction.SEND_TO_BACKGROUND -> sendSessionToBackground(sessionId)
             }
         }
-        commitNavigation(target)
+        if (!stayOnTerm) commitNavigation(target)
     }
 
     // ── Swipe-to-switch tabs ──────────────────────────────────────────────────────
@@ -7937,7 +7962,7 @@ class AppViewModel @JvmOverloads constructor(
         if (screenHistory.size > 1) {
             // Check terminal safety if on Shell currently
             if (currentScreen == Screen.Shell &&
-                beginTerminalNavigation(screenHistory[screenHistory.size - 2])
+                beginTerminalNavigation(screenHistory[screenHistory.size - 2], fromBack = true)
             ) {
                 return true
             }
@@ -14232,6 +14257,9 @@ class AppViewModel @JvmOverloads constructor(
         target: TerminalPasteTarget? = null,
         characters: Int = 0,
         navigationOnly: Boolean = false,
+        // PageUp/PageDown keep paging a pane OmniTerm's drag scrolled back; all other input
+        // leaves that copy-mode first (leaveDragCopyModeBeforeInput).
+        paging: Boolean = false,
     ) {
         if (isAppLocked) return
         val focused = focusedTerminalSession ?: return
@@ -14249,6 +14277,9 @@ class AppViewModel @JvmOverloads constructor(
             }
         }
         receivers.forEach { receiver ->
+            // Every typed path ends here (IME text and composition, hardware keys, extra keys,
+            // paste, voice), so this is the one place that leaves a drag's tmux copy-mode.
+            if (!paging) leaveDragCopyModeBeforeInput(receiver)
             val payload = if (paste) {
                 val bracketed = synchronized(receiver.emulator) { receiver.emulator.bracketedPasteMode }
                 bracketedPastePayload(bytes.decodeToString(), bracketed).toByteArray()
@@ -14353,8 +14384,9 @@ class AppViewModel @JvmOverloads constructor(
         // sendBytes drops bytes while App Locked, so return before the chord below can spend
         // armed modifiers on input that never leaves the device.
         if (isAppLocked) return
-        // Printable input exits tmux copy-mode, so the pane is back at the live tail — drop the
-        // jump-to-bottom flag to match. (Wheel scrolling re-arms it in terminalMouseWheel.)
+        // sendBytes first leaves a copy-mode OmniTerm's drag put the pane in, so the text reaches
+        // the shell and the pane is back at the live tail — drop the jump-to-bottom flag to
+        // match. (Wheel scrolling re-arms it in terminalMouseWheel.)
         if (session.tmuxScrolledBack) session.tmuxScrolledBack = false
         // Typing at the prompt re-attaches the live tail (remote output alone never does).
         reattachTailForUserInput(session)
@@ -14783,7 +14815,7 @@ class AppViewModel @JvmOverloads constructor(
             alt = isAltPressed,
             ctrl = isCtrlPressed,
         )
-        sendBytes(seq, navigationOnly = terminalReadOnly)
+        sendBytes(seq, navigationOnly = terminalReadOnly, paging = key == TermKey.PAGE_UP || key == TermKey.PAGE_DOWN)
         // The chord is spent: armed modifiers clear, latched ones stay on until tapped off.
         session.keyModifiers = session.keyModifiers.consumeChord()
         // A sent key is user input at the prompt: re-attach the tail unless a TUI owns the pane.
@@ -14855,8 +14887,29 @@ class AppViewModel @JvmOverloads constructor(
             else -> MouseWheelSequences.encode(wheelUp, cappedTicks, col, row, sgrEncoding = true)
         }
         if (bytes.isEmpty()) return false
-        sendBytesTo(s, bytes)
+        val sent = sendBytesTo(s, bytes)
+        if (sent && reporting && s.persistent && !s.controlMode) {
+            s.tmuxWheelUpNet = (s.tmuxWheelUpNet + if (wheelUp) cappedTicks else -cappedTicks).coerceIn(0, MAX_TMUX_WHEEL_UNDO)
+            s.tmuxWheelCol = col
+            s.tmuxWheelRow = row
+            s.tmuxWheelSgr = sgrEncoding
+        }
         return true
+    }
+
+    /**
+     * Before typed input reaches a tmux pane that OmniTerm's own drag wheeled up (see
+     * [ShellSession.tmuxWheelUpNet]): send as many wheel-down ticks first. tmux's wheel copy-mode
+     * is `copy-mode -e`, which leaves at the bottom, and at the bottom outside copy-mode
+     * wheel-down does nothing, so the keys then reach the shell (tmux agent, 2026-12-14: typed
+     * text after a drag never arrived). In-band, on the same channel, so the keys always follow;
+     * a side-channel `send-keys -X cancel` could land after them.
+     */
+    private fun leaveDragCopyModeBeforeInput(s: ShellSession) {
+        val ticks = s.tmuxWheelUpNet
+        if (ticks <= 0) return
+        s.tmuxWheelUpNet = 0
+        sendBytesTo(s, MouseWheelSequences.encode(false, ticks, s.tmuxWheelCol, s.tmuxWheelRow, s.tmuxWheelSgr))
     }
 
     /** One emulator-lock snapshot of a session's mouse modes + encoding (round-2 N8). */
@@ -15063,10 +15116,11 @@ class AppViewModel @JvmOverloads constructor(
         val out = withContext(Dispatchers.IO) {
             runCatching { sshTransport.exec(creds, RemoteCommands.tmuxAlternateOnQuery(s.tmuxName)) }.getOrNull()
         }
-        val active = out?.trim() == "1"
-        s.paneAltActive = active
+        val answer = com.jetsetslow.omniterm.data.PaneAltState.parse(out)
+        s.paneAltActive = answer.tuiActive
+        s.paneNestedMultiplexer = answer.nestedMultiplexer
         s.paneAltCheckedAtMs = System.currentTimeMillis()
-        return active
+        return answer.tuiActive
     }
 
     /**
@@ -15076,10 +15130,20 @@ class AppViewModel @JvmOverloads constructor(
      * the focused read-only navigation path ([allowWhenLocked]): PageUp/PageDown are the keys
      * read-only mode deliberately keeps for scrolling, routed through here for the focused pane.
      */
-    fun terminalSendPageKeysFor(session: ShellSession?, up: Boolean, count: Int, allowWhenLocked: Boolean = false) {
+    fun terminalSendPageKeysFor(
+        session: ShellSession?,
+        up: Boolean,
+        count: Int,
+        allowWhenLocked: Boolean = false,
+        fromDrag: Boolean = false,
+    ) {
         val s = session ?: return
         if (!s.isConnected || count <= 0) return
         if (s.inputLocked && !allowWhenLocked) return
+        // A drag over GNU screen, tmux or zellij running inside the pane sends nothing: their own
+        // scrollback is not paged by keys, and the shell inside took PageUp/PageDown as history
+        // recall (pre-existing since #36). A PageUp/PageDown key press still goes through.
+        if (fromDrag && s.persistent && !s.controlMode && s.paneNestedMultiplexer) return
         val key = if (up) "\u001B[5~" else "\u001B[6~"
         sendBytesTo(s, key.repeat(count).toByteArray())
     }
@@ -15234,6 +15298,7 @@ class AppViewModel @JvmOverloads constructor(
         val s = session ?: return
         if (!s.isConnected || !s.persistent) return
         s.tmuxScrolledBack = false
+        s.tmuxWheelUpNet = 0
         val creds = s.creds
         if (creds != null) {
             safeScope.launch(Dispatchers.IO) {
