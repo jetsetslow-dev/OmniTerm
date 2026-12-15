@@ -185,6 +185,7 @@ step_scripts() {
   ./scripts/test-gradle-offline-fallback.sh
   python3 -I -B ./scripts/test-check-tunnel-seam.py
   python3 -I -B ./scripts/test-verify-release-apks.py
+  python3 -I -B ./scripts/test-verify-new-checksums.py
   python3 -I -B ./scripts/test-check-doc-links.py
   # The path-to-suite map: its own rules, and the suites and libraries it names.
   python3 -I -B ./scripts/test-change-scope.py
