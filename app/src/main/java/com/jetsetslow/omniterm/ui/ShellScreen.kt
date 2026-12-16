@@ -167,8 +167,10 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
     val chrome = shellChromePalette()
     val scope = viewModel.termSessionScope
     val sessions = viewModel.activeSessions.inTermScope(scope, srv.id) { it.serverId }
+        .sortedByDescending { it.backgroundedAtMs ?: it.startedAtMs }
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     val restorableSessions = viewModel.resumableSavedSessions.inTermScope(scope, srv.id) { it.serverId }
+        .sortedByDescending { it.backgroundedAt }
     val ageNowMs = rememberSessionAgeClock(active = true)
     var showHostPicker by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -281,15 +283,6 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
                         }
                     }
                 }
-                // The shown host's tmux choice, offered here as on the connect card (see
-                // PersistentSessionOptions): whenever saved/active sessions divert Shell to
-                // this picker instead of the connect card, a new session on this host can
-                // still be started control-mode or not without opening the host picker
-                // first. As the list's last item it scrolls with the sessions and never
-                // squeezes the list itself to zero height on short screens.
-                item {
-                    PersistentSessionOptions(srv, viewModel, Modifier.fillMaxWidth().padding(top = 10.dp))
-                }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -302,47 +295,6 @@ private fun SessionPicker(viewModel: AppViewModel, srv: ServerEntity) {
         }
     }
     if (showHostPicker) NewSessionHostPicker(viewModel) { showHostPicker = false }
-}
-
-/**
- * Whether a new tmux session on [srv] attaches in control mode. Offered wherever one can be
- * started on a persistent host (its connect card, its session list, the Open menu's New session)
- * and remembered for that host; a host never chosen for follows Settings' default.
- */
-@Composable
-private fun PersistentSessionOptions(srv: ServerEntity, viewModel: AppViewModel, modifier: Modifier = Modifier) {
-    // Only a persistent (tmux) session has a control mode to choose.
-    if (!srv.persistentSession) return
-    val chrome = shellChromePalette()
-    val checked = viewModel.tmuxControlModeFor(srv)
-    // One compact, card-like control (owner, 2026-12-12: reused under every host in the
-    // pickers, a full-size CheckboxRow per host made them unwieldy): the whole row toggles,
-    // the box is visual only, and what control mode is stays behind the "i".
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-            .heightIn(min = 40.dp)
-            .toggleable(value = checked, role = Role.Checkbox) { viewModel.rememberTmuxControlMode(srv, it) }
-            .padding(horizontal = 8.dp, vertical = 6.dp)
-            .testTag(CONTROL_MODE_ROW_TAG),
-    ) {
-        Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.size(20.dp).clearAndSetSemantics {})
-        Spacer(Modifier.width(8.dp))
-        Text(
-            stringResource(R.string.attach_in_control_mode),
-            fontSize = 12.sp,
-            color = chrome.text,
-            modifier = Modifier.weight(1f),
-        )
-        InfoHint(
-            title = stringResource(R.string.control_mode_info_title),
-            text = stringResource(R.string.control_mode_explanation),
-            tint = chrome.mutedText,
-        )
-    }
 }
 
 /** The tmux control-mode choice's row, box and label together. */
@@ -1260,7 +1212,7 @@ internal fun TerminalOpenPicker(
  * sessions are listed; it never defaults this choice, so a new session cannot silently land
  * on whichever host the dropdown happens to show. Offline hosts stay listed: the usual
  * probed-offline confirmation in `connectTerminalTo` still gates them. A persistent host's
- * row carries its tmux control-mode choice, as the split-pane picker does.
+ * trailing menu offers a one-off new session in the other tmux control mode.
  */
 @Composable
 private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit) {
@@ -1272,6 +1224,7 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
     var sessionName by rememberSaveable { mutableStateOf("") }
     var nameError by rememberSaveable { mutableStateOf<String?>(null) }
     var attachOfferHostId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var actionsHostId by rememberSaveable { mutableStateOf<Int?>(null) }
     var checkingHostName by rememberSaveable { mutableStateOf<String?>(null) }
     val blankProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.Blank)
     val dashProblemText = tmuxNameProblemText(RemoteCommands.TmuxSessionNameProblem.LeadingDash)
@@ -1299,6 +1252,7 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
                             sessionName = it
                             nameError = null
                             attachOfferHostId = null
+                            actionsHostId = null
                         },
                         label = { Text(stringResource(R.string.new_session_name_optional)) },
                         singleLine = true,
@@ -1332,43 +1286,46 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
                     hosts.forEach { srv ->
                         val takenText = stringResource(R.string.tmux_name_taken, sessionName.trim(), srv.name)
                         val checkFailedText = stringResource(R.string.tmux_name_check_failed, srv.name)
+                        fun startSession(controlModeOverride: Boolean?) {
+                            if (sessionName.isBlank()) {
+                                onDismiss()
+                                viewModel.connectTerminalTo(srv.id, controlModeOverride = controlModeOverride)
+                            } else when (val v = RemoteCommands.validateTmuxSessionName(sessionName)) {
+                                is RemoteCommands.TmuxSessionNameValidation.Invalid -> {
+                                    nameError = problemText(v.problem)
+                                    attachOfferHostId = null
+                                }
+                                is RemoteCommands.TmuxSessionNameValidation.Valid -> {
+                                    if (!srv.persistentSession) {
+                                        nameError = notPersistentText
+                                        attachOfferHostId = null
+                                    } else {
+                                        checkingHostName = srv.name
+                                        viewModel.checkTmuxNameAvailable(srv, v.name) { availability ->
+                                            when (availability) {
+                                                TmuxNameAvailability.Available -> {
+                                                    onDismiss()
+                                                    viewModel.connectTerminalTo(srv.id, v.name, controlModeOverride = controlModeOverride)
+                                                }
+                                                TmuxNameAvailability.Taken -> {
+                                                    nameError = takenText
+                                                    attachOfferHostId = srv.id
+                                                }
+                                                is TmuxNameAvailability.Invalid ->
+                                                    nameError = problemText(availability.problem)
+                                                is TmuxNameAvailability.Unreachable ->
+                                                    nameError = checkFailedText
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clickable(enabled = !viewModel.isTerminalConnecting && !viewModel.tmuxNameCheckBusy) {
-                                    if (sessionName.isBlank()) {
-                                        onDismiss()
-                                        viewModel.connectTerminalTo(srv.id)
-                                    } else when (val v = RemoteCommands.validateTmuxSessionName(sessionName)) {
-                                        is RemoteCommands.TmuxSessionNameValidation.Invalid -> {
-                                            nameError = problemText(v.problem)
-                                            attachOfferHostId = null
-                                        }
-                                        is RemoteCommands.TmuxSessionNameValidation.Valid -> {
-                                            if (!srv.persistentSession) {
-                                                nameError = notPersistentText
-                                                attachOfferHostId = null
-                                            } else {
-                                                checkingHostName = srv.name
-                                                viewModel.checkTmuxNameAvailable(srv, v.name) { availability ->
-                                                    when (availability) {
-                                                        TmuxNameAvailability.Available -> {
-                                                            onDismiss()
-                                                            viewModel.connectTerminalTo(srv.id, v.name)
-                                                        }
-                                                        TmuxNameAvailability.Taken -> {
-                                                            nameError = takenText
-                                                            attachOfferHostId = srv.id
-                                                        }
-                                                        is TmuxNameAvailability.Invalid ->
-                                                            nameError = problemText(availability.problem)
-                                                        is TmuxNameAvailability.Unreachable ->
-                                                            nameError = checkFailedText
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                                    startSession(null)
                                 }
                                 .testTag("term.newSession.host.${srv.id}")
                                 .padding(vertical = 6.dp),
@@ -1389,9 +1346,41 @@ private fun NewSessionHostPicker(viewModel: AppViewModel, onDismiss: () -> Unit)
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            if (srv.persistentSession) {
+                                Box {
+                                    IconButton(
+                                        onClick = { actionsHostId = srv.id },
+                                        enabled = !viewModel.isTerminalConnecting && !viewModel.tmuxNameCheckBusy,
+                                        modifier = Modifier.testTag("term.newSession.hostActions.${srv.id}"),
+                                    ) {
+                                        Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.actions))
+                                    }
+                                    OverflowDropdownMenu(
+                                        expanded = actionsHostId == srv.id,
+                                        onDismissRequest = { actionsHostId = null },
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    stringResource(
+                                                        if (viewModel.tmuxControlModeFor(srv)) {
+                                                            R.string.new_session_in_normal_mode
+                                                        } else {
+                                                            R.string.new_session_in_control_mode
+                                                        },
+                                                    ),
+                                                )
+                                            },
+                                            enabled = !viewModel.isTerminalConnecting && !viewModel.tmuxNameCheckBusy,
+                                            onClick = {
+                                                actionsHostId = null
+                                                startSession(!viewModel.tmuxControlModeFor(srv))
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        // Indented to sit under this host's name, as part of its row.
-                        PersistentSessionOptions(srv, viewModel, Modifier.padding(start = 16.dp, top = 2.dp, bottom = 2.dp))
                     }
                 }
             }
@@ -1490,7 +1479,6 @@ private fun ConnectPrompt(srv: ServerEntity, viewModel: AppViewModel) {
                     letterSpacing = 1.sp,
                 )
             }
-            PersistentSessionOptions(srv, viewModel, Modifier.padding(top = 6.dp))
             if (viewModel.isQuickConnectAvailable) {
                 Spacer(Modifier.height(10.dp))
                 TextButton(onClick = { viewModel.quickConnectSheetOpen = true }) {
@@ -2269,8 +2257,6 @@ private fun MultiSshPanePicker(
                             expanded = false
                         },
                     )
-                    // The connect card's tmux choice for this host, remembered the same way.
-                    PersistentSessionOptions(server, viewModel, Modifier.padding(start = 8.dp))
                 }
             }
             if (selectableSessions.isEmpty() && resumableSessions.isEmpty() && onlineServers.isEmpty()) {

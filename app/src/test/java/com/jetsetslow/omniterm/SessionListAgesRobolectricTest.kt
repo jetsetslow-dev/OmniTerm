@@ -25,8 +25,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
+import androidx.compose.ui.test.performClick
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -95,6 +98,87 @@ class SessionListAgesRobolectricTest {
                 try {
                     clearViewModelsAndAwaitTerminalJobs(store, main)
                     repo.deletePersistentSession(id, "omniterm-ages-fixture")
+                    repo.getServerById(id)?.let { repo.deleteServer(it) }
+                } finally {
+                    Dispatchers.resetMain()
+                    main.close()
+                }
+            }
+        }
+    }
+
+    /**
+     * The later-made session was backgrounded most recently, so it is listed before the
+     * earlier-made one (the stored order is by creation), and tapping it resumes it.
+     */
+    @Test
+    @Config(sdk = [35], qualifiers = "w411dp-h891dp")
+    fun theMostRecentlyBackgroundedSavedSessionIsListedFirstAndTappingItResumesIt() {
+        assumeFalse("Robolectric native runtime is not available on Linux aarch64 hosts.", isLinuxAarch64())
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val repo = AppRepository(AppDatabase.getDatabase(application))
+        var id = 0
+        try {
+            TerminalSessionManager.clearAll()
+            val model = runBlocking {
+                id = repo.insertServer(
+                    ServerEntity(name = "Order fixture", host = "order.invalid", username = "fixture", persistentSession = true),
+                ).toInt()
+                val now = System.currentTimeMillis()
+                repo.upsertPersistentSession(
+                    PersistentSessionEntity(
+                        tmuxName = "omniterm-earlier-made",
+                        serverId = id,
+                        serverName = "Order fixture",
+                        createdAt = now - 20 * 60_000L,
+                        backgroundedAt = now - 10 * 60_000L,
+                    ),
+                )
+                repo.upsertPersistentSession(
+                    PersistentSessionEntity(
+                        tmuxName = "omniterm-later-made",
+                        serverId = id,
+                        serverName = "Order fixture",
+                        createdAt = now - 5 * 60_000L,
+                        backgroundedAt = now - 60_000L,
+                    ),
+                )
+                val model = withContext(main) { AppViewModel(application, TmuxFixtureHost()) }
+                store.put("test", model)
+                waitWhileOnMain(main, 10_000) {
+                    model.servers.value.none { it.id == id } || model.resumableSavedSessions.count { it.serverId == id } < 2
+                }
+                withContext(main) { model.selectedServerId = id }
+                model
+            }
+
+            composeTestRule.setContent {
+                MyApplicationTheme {
+                    CompositionLocalProvider(LocalLifecycleOwner provides AnyThreadLifecycle) { ShellScreen(model) }
+                }
+            }
+            composeTestRule.waitUntil(10_000) {
+                composeTestRule.onAllNodesWithText("earlier made").fetchSemanticsNodes().isNotEmpty() &&
+                    composeTestRule.onAllNodesWithText("later made").fetchSemanticsNodes().isNotEmpty()
+            }
+            val earlierTop = composeTestRule.onNodeWithText("earlier made").fetchSemanticsNode().boundsInRoot.top
+            val laterTop = composeTestRule.onNodeWithText("later made").fetchSemanticsNode().boundsInRoot.top
+            assertTrue("most recently backgrounded first: $laterTop < $earlierTop", laterTop < earlierTop)
+
+            composeTestRule.onNodeWithText("later made").performClick()
+            runBlocking {
+                waitWhileOnMain(main, 10_000) { model.currentSession?.tmuxName != "omniterm-later-made" }
+                assertEquals("omniterm-later-made", withContext(main) { model.currentSession?.tmuxName })
+            }
+        } finally {
+            runBlocking {
+                try {
+                    clearViewModelsAndAwaitTerminalJobs(store, main)
+                    repo.deletePersistentSession(id, "omniterm-earlier-made")
+                    repo.deletePersistentSession(id, "omniterm-later-made")
                     repo.getServerById(id)?.let { repo.deleteServer(it) }
                 } finally {
                     Dispatchers.resetMain()
