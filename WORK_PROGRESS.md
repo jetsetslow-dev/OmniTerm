@@ -1,6 +1,6 @@
 # Dependabot checksums without chore pull requests (process lane, 2026-12-14)
 
-Branch `process-dependabot-keeper` from main `308dfcac` (Lane: dependency/tooling process). Owner
+Branch `process-dependabot-keeper` from main `308dfcac` (Lane: dependency/tooling process). Maintainer
 ask (Dec 14): "can't this be automated and ensure it never goes out of sync".
 
 ## What changed
@@ -82,7 +82,7 @@ moved to the private docs (`internal-docs/docs/WORK_PROGRESS_PR205_TRACKER.md`).
 - Tests: `LiveAppViewModels` plus `MainActivityRule` and a policy test stop a test class from
   leaving ViewModels running into later classes (the cause of the full-suite TerminalEndHealth
   failure). `TestShell` strips `TMUX`/`TMUX_PANE` and only lets tmux run on a test-owned `-S`
-  socket; `TestHostIsolationTest` guards both after a test ended the owner's tmux server.
+  socket; `TestHostIsolationTest` guards both after a test ended the developer's tmux server.
   `test-hosts.sh suite` requires `ANDROID_SERIAL`.
 - Code editor: find and Replace-all waited with `future.get()` under `withContext(IO)`, which a
   coroutine timeout or cancellation cannot end, so their time bounds never applied (a catastrophic
@@ -92,13 +92,13 @@ moved to the private docs (`internal-docs/docs/WORK_PROGRESS_PR205_TRACKER.md`).
 
 ## Validation
 
-Local, on the machine lock (`media-server`), one processor pinned for the repeat leg:
+Local, on the machine lock (the gate host), one processor pinned for the repeat leg:
 
 | Leg | Head | Result |
 |---|---|---|
 | Unit tests, OpenSource (`testOpenSourceDebugUnitTest --rerun`) | `a275a8d4` | 2319 tests, 0 failed, 9 skipped (12 min) |
 | Unit tests, PlayStore, twice (`--rerun`) | `a275a8d4` | 2319 / 0 / 9 both times (11 min 29 s, 11 min 20 s) |
-| `repeat-changed-tests.sh --base origin/main --runs 5 --cpus 1` (131 changed classes) | `8e39e2e3` | base run and repeats 1–2 green; repeat 3: 1281 tests, 1 failed, the known tmux control-mode flake the owner waived for this PR (backlog row 2026-12-14); the leg stops at its first failing repeat |
+| `repeat-changed-tests.sh --base origin/main --runs 5 --cpus 1` (131 changed classes) | `8e39e2e3` | base run and repeats 1–2 green; repeat 3: 1281 tests, 1 failed, the known tmux control-mode flake the maintainer waived for this PR (backlog row 2026-12-14); the leg stops at its first failing repeat |
 | `git diff --check origin/main...HEAD` | this commit | clean |
 | Failing-first checks | | the reset gate test fails without the join; the start-up order test fails with the old inline launch; the TMUX test fails without the stripping; on the old CodeEditor a cancelled find waited 14988 ms and a 250 ms find 12291 ms |
 
@@ -107,9 +107,9 @@ times in the repeat leg. The earlier repeat legs found the two CodeEditor races 
 race; a comparison run on `bba2cfc2` hit the CodeEditor permit race too, so it predates this
 round. The lean gate and CI results are in the pull request's ready comment.
 
-# Same-screen actions, simpler sort menus and leaving hosts out of Fleet (owner, 2026-12-08)
+# Same-screen actions, simpler sort menus and leaving hosts out of Fleet (2026-12-08)
 
-The owner's UI-consistency asks of 2026-12-08, from `main` at `c58737f` (Lane: app). The owner:
+The maintainer's UI-consistency asks of 2026-12-08, from `main` at `c58737f` (Lane: app). The maintainer:
 "for the sort can't we just keep the sort items and add an arrow which says up or down instead of
 calling everything out? … the active sessions in ssh for all hosts should be replicated when
 selecting this host as well … snmp device scan jumps to network tools, it can reuse code but it
@@ -147,7 +147,7 @@ option in server config to exclude servers from fleet mode".
 
 # A note on Tailscale tunnels whose Headscale is older than 0.29.8 (app lane, 2026-12-07)
 
-The record of this pull request, from `main` after #174. Lane: app. The owner's decision for users
+The record of this pull request, from `main` after #174. Lane: app. The maintainer's decision for users
 on older Headscale, after the Tailscale 1.106.4 pull request found why 1.106 could not reach older
 devices: README plus a note on the tunnel. Merge it after that pull request: its device test expects
 the repository's Headscale fixture at 0.29.8, which that pull request brings.
@@ -199,7 +199,7 @@ Each test was first seen failing:
   (Headscale 0.29.8, after #175).
 
 The lean push gate on e3b6e3e (machine lock held, 2026-12-08), 16 min 21 s: secrets, docs, the
-Actions allowlist (read with the owner's token), the Go library's tests (32 s), the vulnerability
+Actions allowlist (read with the maintainer's token), the Go library's tests (32 s), the vulnerability
 scans (none at moderate or above; govulncheck: none reachable), every instrumentation test (153,
 49 run, 104 skipped as opt-in E2e, 0 failed, 4 min 06 s), and the fixture suites: proxmox-tailnet
 24 s, vpn 204 s, tailscale 29 s (1 run, 1 skipped: the old-Headscale case, run on its own above),
@@ -242,7 +242,7 @@ suite's 15 s wait.
   188 s passed, then 189 s passed (logs in `logs/`).
 # Flaky alert-runbook scheduling test (first item of the 2026-12-08 lane: the A6 fix)
 
-The first item this week on the owner's list was the merge-train/prerelease blocker: main
+The first item this week on the maintainer's list was the merge-train/prerelease blocker: main
 9275c7d failed CodeQL's push run on `HostCheckAlertsRobolectricTest`, which held every prerelease
 for main. The failure was real to reproduce and read like a scheduler bug; the cause was a test
 synchronization defect, not an app defect.
@@ -290,7 +290,7 @@ the Tailscale device suite failed with it (2026-11-30).
   version for the others, so a device on Tailscale 1.106 or newer and one on an older Tailscale
   cannot reach each other. This was already true for OmniTerm's 1.104.7 tunnel against devices
   that had updated to 1.106.
-- Next, in its own app pull request (owner's decision, 2026-12-07): a Headscale tunnel reads the
+- Next, in its own app pull request (maintainer's decision, 2026-12-07): a Headscale tunnel reads the
   server's public `/version` once when it starts, and below 0.29.8 shows a quiet note on the tunnel
   with the reason and the fix. Nothing is asked of other control servers.
 
@@ -372,14 +372,14 @@ fixtures renewed that day (Headscale 0.29.8, a new tailnet key, new Nebula certi
   network (`cmd wifi status`: "Wifi is not connected", AndroidWifi saved and in the scan). After
   `cmd wifi connect-network AndroidWifi open`, the same code passed all four (second run, 10 min
   18 s). The backlog row for joining Wi-Fi in the emulator preparation goes with the next pull request.
-- A third run (34 s) checked the Actions allowlist with the repository owner's token. Under the
+- A third run (34 s) checked the Actions allowlist with the repository admin's token. Under the
   reviewer account the step had passed with a warning that the allowlist could not be read, so it
   had not really been checked.
-# Crash sweep (owner, 2026-12-01: "two is still too many")
+# Crash sweep (maintainer, 2026-12-01: "two is still too many")
 
 The record of this pull request, from main after #164: a sweep of the whole app for anything that
 can end it, the fixes, and a crash smoke any device can run in ten minutes. Lane: app fix (crash
-sweep). Review and merge remain the owner's.
+sweep). Review and merge remain the maintainer's.
 
 ## User-visible changes
 
@@ -569,13 +569,13 @@ Each new test was seen failing against the code before its fix (negative control
 - **`TextShare`'s share sheet** was left as it is: Android's own chooser answers it on every phone,
   and its callers already catch a failure.
 
-# Pull request lanes, a lean push gate and testing at the source (owner, 2026-11-30)
+# Pull request lanes, a lean push gate and testing at the source (2026-11-30)
 
 The record of this pull request, from `main` after #167. Shipping #162 took 8 h 25 min from the
 release agent starting to the push; 3 h 20 min of that went on gate runs (the passing one took
 71 min), most of it re-running what CI runs anyway, and a test tool released mid-gate (Roborazzi
-1.80.0) failed the blocking update check. The owner: app features, fixes and security shipments come
-before helper tools. This pull request carries the decisions the owner approved that day. It is a
+1.80.0) failed the blocking update check. The maintainer: app features, fixes and security shipments come
+before helper tools. This pull request carries the decisions the maintainer approved that day. It is a
 tooling pull request (Lane: dependency/tooling) and changes nothing in the app.
 
 ## User-visible changes
@@ -649,7 +649,7 @@ None in the app. For contributors (CONTRIBUTING.md):
   Dependabot's own Gradle branches, checks out main, and reads only the version catalog from the
   pull request. `test-workflow-guards.sh` fails on any workflow that triggers on
   `pull_request_target`, and on a fixup open to other pull requests or checking out their code. Six
-  broken copies show it failing, and so does `main`'s file. The alternative was an owner setting
+  broken copies show it failing, and so does `main`'s file. The alternative was an maintainer setting
   (Settings › Actions › Policies, an event policy allowing `pull_request_target`); with this change
   none is needed.
 - **The gate's device step picks the device by `ANDROID_SERIAL` alone.** It also passed `--serial`,
@@ -672,11 +672,11 @@ None in the app. For contributors (CONTRIBUTING.md):
   coordinator found that design gap, and the guard fails on that version.
 - **Release freeze** (AGENTS.md, `docs/RELEASE_RUNBOOK.md`). A release is the automatic `main`
   prerelease. While one ships, new requests go to the next pull request, except a security fix or
-  "in this PR". A stable tag is made only when the owner says "prod release".
+  "in this PR". A stable tag is made only when the maintainer says "prod release".
 
 ## Measurements
 
-The one-processor repeats were measured on the 91 classes #162 and #163 changed, on an i5-10400:
+The one-processor repeats were measured on the 91 classes #162 and #163 changed, on a 6-core desktop:
 
 | Run | Five repeats | Per repeat |
 | --- | --- | --- |
@@ -811,13 +811,13 @@ proxmox-tailnet, tailscale and share-tailscale ("authkey expired") and nebula an
 above ran the same 8 suites again, all passing, after the shared Headscale moved to 0.29.8 with
 fresh tailnet keys.
 
-# The owner's 2026-12-01 fixes, and retry in Fleet (owner, 2026-12-04)
+# The maintainer's 2026-12-01 fixes, and retry in Fleet (2026-12-04)
 
-The record of this pull request, from `main` at c3ab905. The owner's report of 2026-12-01 (Term,
+The record of this pull request, from `main` at c3ab905. The maintainer's report of 2026-12-01 (Term,
 the host sort, a renamed tunnel, the control-mode "i"), one backlog row (Host Scan's name lookup),
 the Fleet ask of 2026-12-04 ("in fleet mode when a command execution fails add an option to retry
 (individually as well as retry all failed)") and one test that failed now and then. An app pull
-request; the lane is "app (owner's fixes)".
+request; the lane is "app (maintainer's fixes)".
 
 ## User-visible changes
 
@@ -888,7 +888,7 @@ reason names it.
 It was a tooltip that opened only on a long press, on an 18 dp icon. The shared `InfoHint`
 (in `OmniComponents.kt`) is a 48 dp button that opens the explanation in a dialog with Close.
 
-The owner, 2026-12-07: "the control mode description is actually not meaningful, doesn't say what
+The maintainer, 2026-12-07: "the control mode description is actually not meaningful, doesn't say what
 it does". It described the mechanism. The title is now the option's name, and the text leads with
 the result. Each claim was checked against the code. A regular attach takes tmux's drawn screen,
 and output faster than the connection carries is skipped (`resyncTmuxScrollbackFor`'s note).
@@ -906,7 +906,7 @@ waited for the resolver's own give-up (seconds) on every device without a name.
 `boundedReverseDns` runs the lookup outside the caller and returns at the limit; the backlog row is
 marked done.
 
-### Retry in Fleet (owner, 2026-12-04)
+### Retry in Fleet (2026-12-04)
 
 A retry was a new run (source "Retry") from Broadcast's current switches, and History could not
 retry. Now a retry is the run's next attempt: `fleet_run_hosts` has an `attempt` column (part of
@@ -970,11 +970,11 @@ Notes from the runs: the migration suite's version-26 test inserted a run result
 retried card's "Attempt 2" label got a gap before the status after the first pictures showed it
 touching.
 
-# Crash fixes: the owner's 2026-12-01 report on v0.9.300-main.1
+# Crash fixes: the maintainer's 2026-12-01 report on v0.9.300-main.1
 
-The record of this pull request, from main after #162: two crashes the owner hit on the
+The record of this pull request, from main after #162: two crashes the maintainer hit on the
 v0.9.300-main.1 prerelease (Samsung SM-S918B, Android 17), and two changes that make a crash report
-easy to send. Lane: app fix. Review and merge remain the owner's.
+easy to send. Lane: app fix. Review and merge remain the maintainer's.
 - The app's text is set in Public Sans and data (addresses, values, commands) in JetBrains Mono, both
   bundled, so Android and iOS will look alike; the Oxanium display face is gone.
 - New colours in every theme: calm greys, one teal accent for the selected tab and main actions, and
@@ -1021,7 +1021,7 @@ easy to send. Lane: app fix. Review and merge remain the owner's.
   image ID.
 - Image removal: one command (`RemoteCommands.dockerImagesRemove`) and one ViewModel path
   (`removeDockerImages`) now serve a row's Remove and a batch of picks, for Docker and Podman. The
-  owner set the behaviour on 2026-12-01, after this unit found that a row's Remove deleted every tag.
+  maintainer set the behaviour on 2026-12-01, after this unit found that a row's Remove deleted every tag.
   Whether a container keeps an image is asked after the unforced removal: each row still on the host
   is looked up by its full image ID (`ps -a --filter ancestor=`), as the list holds only 12
   characters of it and Podman compares the whole ID.
@@ -1030,9 +1030,9 @@ easy to send. Lane: app fix. Review and merge remain the owner's.
 - Crash history: the recorder started in MainActivity, so a process started by a widget, a
   receiver, a job or the MCP service recorded nothing. It now starts in the Application.
 
-# Paste asks before it sends (owner, 2026-11-30)
+# Paste asks before it sends (2026-11-30)
 
-The record of this pull request, from `main` after #162. The owner's report: "when pasting text in
+The record of this pull request, from `main` after #162. The maintainer's report: "when pasting text in
 terminal the paste happens before the confirmation dialogue looks like a race conditions". An app
 fix on its own pull request, ahead of the stable release; security-relevant, because a paste could
 run commands without the confirmation the user expected.
@@ -1053,7 +1053,7 @@ run commands without the confirmation the user expected.
 
 ## Fix
 
-What the owner saw, found on the API 35 emulator with Gboard and the repository's SSH fixture (a
+What the maintainer saw, found on the API 35 emulator with Gboard and the repository's SSH fixture (a
 BusyBox shell, no bracketed paste): a paste of 100 characters or fewer went out at once, whatever
 it held. **Paste from clipboard** with 45 characters on several lines ran each line, and then a
 modal "Terminal paste: Sent 45 characters to terminal. OK" opened. The policy behind it
@@ -1080,7 +1080,7 @@ does, and Shift+Insert sends the Insert key; the Paste key, like a keyboard's ow
 one edit in the field and follows the rule.
 
 Why a short paste with a line break always asks, typing broadcast or not: a line break is Enter.
-On a shell without bracketed paste each line runs as it arrives, which is what the owner saw; a
+On a shell without bracketed paste each line runs as it arrives, which is what the maintainer saw; a
 short single line only lands on the command line. A keyboard's Enter key, alone, is not a paste.
 `pasteText(String)`, which the field now calls only with text the rule let through, keeps its old
 check (a line break while typing to several terminals) because device suites use it to type their
@@ -1155,16 +1155,16 @@ API 35 emulator (AVD `paste-api35`, serial `emulator-5584`, Gboard), the reposit
   not this change's; every other gate step passed. The tour test itself was adapted to the paste
   confirmation and the navigation decision dialogs that landed after it was written.
 
-# Fix round: the owner's 2026-11-22 report
+# Fix round: the maintainer's 2026-11-22 report
 
-The record of this pull request, from main after #154: the fixes and asks from the owner's
+The record of this pull request, from main after #154: the fixes and asks from the maintainer's
 2026-11-22 report (units A, B, C1 and C2), the automated dependency pull requests #155 to #159
 folded in with the updates found since (unit D and the final unit), and the README, privacy and
 guide pages for all of it. Shares through VPN tunnels, and the Servers sort and smoother swiping,
 continue in the next pull request. The investigation behind the fixes (items 1, 9 and 10, and the
 host-key finding; items 3, 5, 7 and 8: themes, Fleet swiping, the history chart and the host and
 tunnel editors) is kept outside the repository; each fix below gives its cause, evidence and
-negative control. Review and merge remain the owner's.
+negative control. Review and merge remain the maintainer's.
 
 ## User-visible changes
 
@@ -1599,7 +1599,7 @@ negative control. Review and merge remain the owner's.
   rotation as leaving locks the rebuilt screen under "Immediately", and letting a stop after the
   exit open a window writes one to disk.
 
-### "Keep sessions active in background?" asked once (owner, 2026-11-22)
+### "Keep sessions active in background?" asked once (2026-11-22)
 
 - **Cause.** Whether the question had been answered lived only in the screen's saved state, so a
   new screen (Back and reopen, a new task) asked again, and Grant Permissions recorded nothing at
@@ -1804,7 +1804,7 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   and SHA-512, none removed, trust rules unchanged; AGP 9.5.2 and its tools, Kotlin 2.4.21,
   lifecycle 2.11.1, biometric rc01 and Robolectric 4.18.1 only. `check-dependency-updates.py`:
   none left. `check-dependency-advisories.py`: none (206 Maven, 78 Go, 13 Actions).
-  `check-actions-allowlist.py` (with the owner's token): every pin allowed. Go: `build-tunnel.sh`,
+  `check-actions-allowlist.py` (with the maintainer's token): every pin allowed. Go: `build-tunnel.sh`,
   `test-tunnel.sh` and `check-licenses.py` pass (78 modules; x/net BSD-3-Clause and dnsconfig MIT,
   as GitHub reads them). 109 unit tests over App Lock, the lifecycle-driven screens, Term, editors,
   swiping and the Compose rule passed. On the API 35 emulator see the table below.
@@ -1843,13 +1843,13 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   reported none at moderate or above: GitHub rates the advisory (GHSA-fpmh-frq8-7rj8) high but files
   it under the package `github.com/klauspost/compress/zstd`, and the script asked about module names
   only (it asks about packages too since the vulnerability scans merged here). No Tailscale security
-  bulletin was fixed in 1.106.0 or 1.106.1, and none affects 1.104.7. So, with the owner's approval,
+  bulletin was fixed in 1.106.0 or 1.106.1, and none affects 1.104.7. So, with the maintainer's approval,
   only klauspost/compress moves, to 1.20.2 (its `go.sum` hashes the same as the 1.106.1 set's;
   `go mod tidy -diff` clean). govulncheck on the final set: 0 reachable. `test-tunnel.sh` and
   `check-licenses.py` (78 modules, all allowed) pass, and the advisory check finds none at moderate
   or above (210 Maven, 78 Go, 13 Actions). On the device, with this set: `E2eTailscaleTunnelTest`
   1 of 1, 27 s; the tailnet share case failed its first run and passed its second (the flake below).
-- **The first check through a tunnel that just started (release unit, 2026-11-30; the owner: "fix
+- **The first check through a tunnel that just started (release unit, 2026-11-30; the maintainer: "fix
   in the pr").** **Symptom.** The tailnet share device case failed 2 of 5 runs ("unreachable through
   tunnel ... timeout: socket is not established"), on main's Tailscale too, and passed on the next
   run. **Cause.** WireGuard sends nothing until something is dialled, so a tunnel's first dial
@@ -1879,7 +1879,7 @@ in the phone's settings, as in other Android apps (Compose 1.13).
   handshake itself is the JVM test's. `TunnelRoutingTest` 10 of 10 on one processor.
 - **Roborazzi 1.80.0, and the update check now runs first (release unit, 2026-11-30).** The
   fourth gate passed everything up to the update check, which then found Roborazzi 1.80.0, released
-  that morning, 50 minutes in. The owner took it. Its release notes change no default for recording
+  that morning, 50 minutes in. The maintainer took it. Its release notes change no default for recording
   or comparing screenshots: they add an optional setting for how hard each kind of problem fails
   (`roborazzi.problemSeverity.<id>`; a preview drawn at the wrong scale still fails by default),
   list only the actions screen readers get in the experimental accessibility legend (the app
@@ -2188,7 +2188,7 @@ in the phone's settings, as in other Android apps (Compose 1.13).
 
 ### Shares through tunnels (C3)
 
-The owner asked "can shares also use tunnels", then to include them in this PR. Network shares
+The maintainer asked "can shares also use tunnels", then to include them in this PR. Network shares
 follow exactly the hosts' rules and reuse their code. No outside project's code or idea.
 
 - **Cause.** Only hosts (and Proxmox VE servers) had a tunnel. A share behind a VPN could not be
@@ -2230,7 +2230,7 @@ follow exactly the hosts' rules and reuse their code. No outside project's code 
 - **Review and finish (Unit C3V, 2026-11-30).** The merge `c912f4b` is exactly what `git
   merge-tree` gives for its two parents (no hand resolutions; only this file overlapped); it
   compiled with no fixes, and Room regenerates the same `33.json`. Each control listed below was
-  undone in place on the final tree and seen failing for its reason. Decisions, the owner's
+  undone in place on the final tree and seen failing for its reason. Decisions, the maintainer's
   through the coordinator: a share's checks start its tunnel as a host's do (both go through
   `TunnelManager.dial`, which starts a tunnel that is not up, and battery saver stops both); the
   smbj lookup cannot be avoided without replacing smbj (it connects by name, and the same string is
@@ -2289,7 +2289,7 @@ follow exactly the hosts' rules and reuse their code. No outside project's code 
   `tunnelProblem` in the editor's checks, Save is enabled; no badge on the card, "expected:<1> but
   was:<0>". The handover lists each with its file and line.
 
-### Servers sort by CPU and memory use (Unit C4, owner 2026-11-29)
+### Servers sort by CPU and memory use (Unit C4, 2026-11-29)
 
 - **Change.** The existing sort menu gains "CPU use (highest first)" and "Memory use (highest
   first)" after Latency, in the same style, the other choices and their order unchanged
@@ -2305,7 +2305,7 @@ follow exactly the hosts' rules and reuse their code. No outside project's code 
 - **Negative control.** Lowest first: the CPU test got `[bravo, delta, alpha, charlie]` for
   `[delta, bravo, alpha, charlie]`. Hosts without a reading first: `[alpha, charlie, delta, bravo]`.
 
-### Swiping between tabs follows the finger (Unit C4, owner 2026-11-29)
+### Swiping between tabs follows the finger (Unit C4, 2026-11-29)
 
 - **Cause.** The shared swipe gesture waited for 96 dp of travel and then switched the tab in one
   frame, and each screen showed its tab with a plain `when`: nothing moved under the finger, there
@@ -2372,7 +2372,7 @@ follow exactly the hosts' rules and reuse their code. No outside project's code 
 - **Negative controls.** Dark's old muted: "Dark muted on background: 4.43" and its other surfaces
   below 4.5. Dark's old border: "Dark outline on background: 1.39" and every other surface.
 
-### Auto refresh per host (Unit C5, owner's ask, 2026-11-29)
+### Auto refresh per host (Unit C5, maintainer's ask, 2026-11-29)
 
 - **Ask.** "add an option to the server menu to exclude it from automatic refreshes so a known
   offline server is not pinged or connected to showing the errors. have an indicator that auto
@@ -2442,7 +2442,7 @@ follow exactly the hosts' rules and reuse their code. No outside project's code 
   web=true}". The migration with `DEFAULT 0`: "an upgraded host is still checked by itself
   expected 1 but was 0" (on the emulator).
 
-### Backup and restore of the round's settings (owner, 2026-11-30)
+### Backup and restore of the round's settings (2026-11-30)
 
 - **Ask.** "don't forget backup and restore to save these config [for] the hosts".
 - **Audit, every setting the round added or changed.** Covered before this unit, each with a JVM
@@ -2492,9 +2492,9 @@ follow exactly the hosts' rules and reuse their code. No outside project's code 
   1161,2222,8007, memory] but was [4, 4, 1, true, 161,22,8006, memory]", and on the emulator the
   restored phone never showed the count (`E2eBackupRestoreSettingsTest.kt:162`).
 
-### Open alerts pause with auto refresh (owner, 2026-11-30)
+### Open alerts pause with auto refresh (2026-11-30)
 
-- **Ask.** The owner's answer to what happens to a host's open alerts when its auto refresh is
+- **Ask.** The maintainer's answer to what happens to a host's open alerts when its auto refresh is
   turned off: "PAUSE them". Listed and marked "Paused: auto refresh off"; no notifications,
   reminders or repeats; not counted anywhere (badges, counts, Fleet's totals, the Tasker/MCP alert
   state); back on, the next check decides (still failing: open again with at most one notification;
@@ -2577,7 +2577,7 @@ follow exactly the hosts' rules and reuse their code. No outside project's code 
   host's Traceroute pop-up does. A traceroute from Network tools stops at the host, after 30 hops,
   or on Stop, and the policy now says so.
 - New public documents for the next pull requests: `docs/IMPROVEMENT_BACKLOG.md` (improvements
-  found but not built yet), `docs/IOS_PORT_GAPS.md` (what the iOS app needs, with the owner's
+  found but not built yet), `docs/IOS_PORT_GAPS.md` (what the iOS app needs, with the maintainer's
   answers of 2026-11-23) and `docs/EMULATOR_API36_37.md` (why device suites stay on API 35),
   which `AGENTS.md` now links where it defers API 36/37.
 - Found, not changed: all six site screenshots in `docs/assets/` predate this round's theme
@@ -2720,7 +2720,7 @@ The same checks after the BOM commit (Compose 1.13.0, compileSdk 37.1), clean in
 | `E2eAppLockWindowTest` (`omniterm_e2e_applock_window=yes`) | 1 of 1 passed |
 | The three swipe checks above | the same results |
 
-### Newer emulator (the owner's ask)
+### Newer emulator (the maintainer's ask)
 
 The newest stable emulator, 37.3.10 (2026-11-19), was installed beside the gate's SDK and booted
 API 35, 36.1 and 37.0 for five minutes each. API 35 is clean: system_server never restarted and the
@@ -2779,7 +2779,7 @@ software rendering (SwiftShader); a clean install of each build. Recordings and 
 | The first swipe after a fresh start, 7 tries with `input swipe` | 5 moved, 2 slid back. A build logging the gesture showed why: while the app composed the next page for the first time, `input swipe` delivered only 2 moves, 120 ms apart, and its release 250 px further on, so the swipe had no speed and was under half the way. Real touch input arrives batched with its history and is not affected. Not shown on a physical phone |
 | Right to left on the phone | not shown: Android's "force right-to-left" did not apply on this image without a restart of the system; the unit tests above cover it |
 
-### Backup and restore device check (owner, 2026-11-30)
+### Backup and restore device check (2026-11-30)
 
 API 35 emulator, my own AVD `c3v-api35` on `emulator-5554`. Screenshots:
 `unitC5-2026-11-29/backup` in the internal validation folder (`backup-made-*` before the backup,
@@ -2793,7 +2793,7 @@ API 35 emulator, my own AVD `c3v-api35` on `emulator-5554`. Screenshots:
 | The same restore on a build without the re-read | failed: the restored phone did not show the counts within 15 s |
 | Not on a device | the keep-alive answer and the session's control mode are checked in the database only (no screen shows them without a live session) |
 
-### Alert pause device check (owner, 2026-11-30)
+### Alert pause device check (2026-11-30)
 
 API 35 emulator, my own AVD `c3v-api35` on `emulator-5554`, a clean install of this branch's
 debug build, repo fixtures only. Screenshots: `unitC5-2026-11-29/alert-pause` in the internal
@@ -2868,9 +2868,9 @@ duplicate, as it should: the sweep's copied persistent host for the first, the p
 for the other three. Hence the installs above. `E2eHostScanDiscoveryTest` once lost window focus
 (Espresso found no focused root when it closed the keyboard) and passed on the next run.
 
-## CI vulnerability scans (owner, 2026-11-30)
+## CI vulnerability scans (2026-11-30)
 
-The owner: "make sure these are part of ci vulnerability scans in git so other maintainers prs get
+The maintainer: "make sure these are part of ci vulnerability scans in git so other maintainers prs get
 this caught". govulncheck found GO-2026-6865 (a panic on two-block frames in
 github.com/klauspost/compress 1.20.1, reachable through Tailscale's control client) after main and
 the release had it. Every pull request now checks everything the app ships, not only what it changes.
@@ -2893,7 +2893,7 @@ the release had it. Every pull request now checks everything the app ships, not 
   the job's token, read by `gh` only. `scripts/test-workflow-guards.sh` fails if a scan leaves either
   job, gains a condition, or runs before the Go toolchain; PR Check's change filter now includes
   `dependency-review.yml` and `codeql.yml`, so that guard runs when they change.
-- **Release (owner, 2026-11-30: "make the release runs run the scans before it published a release
+- **Release (maintainer, 2026-11-30: "make the release runs run the scans before it published a release
   as part of this pr").** `android-release.yml` has a new first job, **Scan for known
   vulnerabilities**, on the exact commit the run would publish (`BUILD_SHA`, now set for the whole
   workflow): govulncheck, then both release Maven graphs (`scripts/generate-release-sboms.sh`, the
@@ -2910,7 +2910,7 @@ the release had it. Every pull request now checks everything the app ships, not 
   version, added and expiry dates and its approver; an expired or incomplete one fails, one within 7
   days warns, and every suppressed finding is still printed. AI agents may add one under the
   maintainer's delegation (no working fix, at most 30 days, one renewal, a backlog row, listed in the
-  PR body; `AI_FIRST_DEVELOPMENT.md`); CODEOWNERS makes @sbvino the file's required reviewer.
+  PR body; `AI_FIRST_DEVELOPMENT.md`); CODEOWNERS makes a code maintainer the file's required reviewer.
 
 | Check | Result |
 | --- | --- |
@@ -2993,16 +2993,16 @@ the merge tree.
 
 ## Automation (Ansible playbooks + Terraform configs) — 2026-12-11 late
 
-Branch `automation-tabs` @ `3f305f3` (base `8d336a3`, unpushed). Owner decisions: runs execute on a control host (no on-device binaries, iOS-portable by design); credentials resolved at run time into a 0600 temp dir, deleted after; servers identity for backup = control host.
+Branch `automation-tabs` @ `3f305f3` (base `8d336a3`, unpushed). Maintainer decisions: runs execute on a control host (no on-device binaries, iOS-portable by design); credentials resolved at run time into a 0600 temp dir, deleted after; servers identity for backup = control host.
 
 Implemented: Room v36 entities/DAOs/migration/schema; pure-Kotlin `AutomationGen` (YAML/inventory/variables + parser) with JVM tests; VM run pipelines (sync, chmod 0600 secrets, streamed output, temp dir cleanup); Infrastructure placement with **Ansible | Containers | Terraform section partition** (playbooks/configs scoped to the selected host, new configs default to it; Ansible targets still span saved hosts/groups); backup export/import/counts for both sections (no credentials travel); runtime fixture carries real ansible-core 2.18.6 + sshpass + pinned Terraform 1.9.8 (SHA-256 verified; stubs remain podman-only). Fixes from real-binary device proof: blank-group inventory under `all.hosts` (Ansible rejects a child group named `all`); control host targeting itself uses `ansible_connection=local` with no credentials written.
 
 Validation so far: JVM `AutomationGenTest` pass; debug/androidTest compile pass; device (pre-partition): `ansible-playbook`, `terraform-plan`, `app-surfaces` suites pass on emulator-5594 (real binaries). Also carries the AppLock harness sync fix (same as picker branch).
 
-Remaining: device re-proof of the section structure (`app-surfaces` walks sections), lean gate (`./scripts/local-pr-check.sh`, ANDROID_SERIAL=emulator-5594; note the parked AppLock device-step flake history — fix now included), push as jetsetslow-dev (dedicated SSH key), PR (Lane: app), rebase onto post-#201 main, owner merges. Machine lock (`relay/tools/machine-lock.sh`, owner `oc`) required for builds/device work; emulator-5594 now 8GB guest (local AVD config only).
+Remaining: device re-proof of the section structure (`app-surfaces` walks sections), lean gate (`./scripts/local-pr-check.sh`, ANDROID_SERIAL=emulator-5594; note the parked AppLock device-step flake history — fix now included), push as jetsetslow-dev (dedicated SSH key), PR (Lane: app), rebase onto post-#201 main, a maintainer merges. Machine lock (the shared lock command, owner `oc`) required for builds/device work; emulator-5594 now 8GB guest (local AVD config only).
 ## UI Console phases 2–4 — 2026-12-11 late
 
-Branch `ui-phase2-components` @ `2b9fbe0` (base `b8b07b9`, unpushed, one commit for phases 2+3+4 per owner "together"). Phase 1 (tokens) merged as #196; design record `docs/design/UI_DIRECTION.md` §6.
+Branch `ui-phase2-components` @ `2b9fbe0` (base `b8b07b9`, unpushed, one commit for phases 2+3+4 per maintainer "together"). Phase 1 (tokens) merged as #196; design record `docs/design/UI_DIRECTION.md` §6.
 
 Phase 2: `OmniBadge` (≠OmniTag), `OmniActionButton` roles (Filled/Tonal/Text/Destructive; small=Tonal) at 81 sites, `MetricBar` (≠OmniStatBox/MiniMetric), `IdentitySwatch`/`StatusMark`, sentence-case `SectionHeader`, restyled `OmniBottomNav`, `leftAccent` retired (78 sites), `ScoreRing`/`RefreshCountdown` rings retired (`HealthScoreText`/`healthScoreColor`, `UpdatedAgoText`).
 Phase 3: Tools grid→list; Monitor (updated-ago text, 2-column cores, neutral charts); Fleet (tiles deleted, removable target chips, sentence-case filled Run, hairline outputs); Servers (title+count, status chips with counts, hairline host rows with swatch/Terminal/Files icons, online footer buttons removed); Files (hairline rows: files/shares/transfers/bookmarks); Term (single session bar: picker visible, session actions in ⋮ menu with the old chips' content descriptions preserved verbatim; 5 androidTest files updated to open the menu first).
@@ -3011,4 +3011,4 @@ Also carries the AppLock harness sync fix (same as picker/automation branches). 
 
 Validation so far: debug + androidTest compile green; full JVM unit suite green (1674 tests, 9 skipped; IconButtonLabels + LazyListKeys guards fixed during validation). Repro: `./gradlew :app:testOpenSourceDebugUnitTest` (machine lock, owner `oc`).
 
-Remaining (not run at this commit): device suites for touched areas (`app-surfaces`, terminal family incl. lifecycle/options/typing/paste suites for the menu move, fleet, monitor, files/shares, host-sort/ux/alert-pause/auto-refresh/ping), theme tour at font scales 1.0/1.3/2.0 (`E2eThemeTourTest`), crash smoke, Roborazzi verify (`-Proborazzi.test.verify=true`), docs screenshot retakes (`E2eDocsScreenshotsTest` + manual pull/resize/rename into `docs/assets`, alt-text updates in docs HTML), `UI_DIRECTION.md` as-built notes for phases 2–4, lean gate, push as jetsetslow-dev (dedicated SSH key), PR (Lane: app), rebase over automation branch (InfraScreen/AppViewModel overlaps expected), owner merges. Remove this file before merge per root AGENTS.md (consolidate into secrets handover first).
+Remaining (not run at this commit): device suites for touched areas (`app-surfaces`, terminal family incl. lifecycle/options/typing/paste suites for the menu move, fleet, monitor, files/shares, host-sort/ux/alert-pause/auto-refresh/ping), theme tour at font scales 1.0/1.3/2.0 (`E2eThemeTourTest`), crash smoke, Roborazzi verify (`-Proborazzi.test.verify=true`), docs screenshot retakes (`E2eDocsScreenshotsTest` + manual pull/resize/rename into `docs/assets`, alt-text updates in docs HTML), `UI_DIRECTION.md` as-built notes for phases 2–4, lean gate, push, PR (Lane: app), rebase over automation branch (InfraScreen/AppViewModel overlaps expected), maintainer merges. Remove this file before merge per root AGENTS.md (consolidate into secrets handover first).
