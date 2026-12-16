@@ -3052,7 +3052,7 @@ private fun SftpSplitHandle(onReset: () -> Unit, onDrag: (Float) -> Unit) {
 private fun SftpSecondPane(viewModel: AppViewModel, confirm: ConfirmController, modifier: Modifier = Modifier) {
     val servers by viewModel.servers.collectAsStateWithLifecycle()
     var serverMenu by remember { mutableStateOf(false) }
-    val srvName = servers.find { it.id == viewModel.paneBServerId }?.name ?: "Select host"
+    val srvName = servers.find { it.id == viewModel.paneBServerId }?.name ?: stringResource(R.string.select_host)
 
     Column(modifier = modifier.fillMaxWidth()) {
         // Pane header: host picker + up/refresh + path.

@@ -538,7 +538,7 @@ fun ShellScreen(viewModel: AppViewModel) {
         if (viewModel.isTerminalConnecting && viewModel.isMultiSsh) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(viewModel.terminalConnectionPhase, Modifier.weight(1f), color = OmniTheme.status.info)
+                Text(stringResource(viewModel.terminalConnectionPhase), Modifier.weight(1f), color = OmniTheme.status.info)
                 TextButton(onClick = { viewModel.cancelConnect() }) { Text(stringResource(R.string.cancel)) }
             }
         }
@@ -1841,13 +1841,13 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun ConnectingView(phase: String, onCancel: () -> Unit) {
+private fun ConnectingView(@StringRes phase: Int, onCancel: () -> Unit) {
     val chrome = shellChromePalette()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(color = OmniTheme.status.info, strokeWidth = 2.dp)
             Spacer(Modifier.height(12.dp))
-            Text(phase, color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 14.sp)
+            Text(stringResource(phase), color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 14.sp)
             Spacer(Modifier.height(16.dp))
             TextButton(onClick = onCancel) {
                 Text(stringResource(R.string.cancel), color = OmniTheme.status.error)
@@ -2281,7 +2281,7 @@ private fun MultiSshEmptyPane(viewModel: AppViewModel, paneIndex: Int) {
         ) {
             CircularProgressIndicator(color = OmniTheme.status.info, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
             Spacer(Modifier.height(10.dp))
-            Text(viewModel.terminalConnectionPhase, color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 12.sp, textAlign = TextAlign.Center)
+            Text(stringResource(viewModel.terminalConnectionPhase), color = chrome.mutedText, fontFamily = OmniFonts.mono, fontSize = 12.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = { viewModel.cancelConnect() }) {
                 Text(stringResource(R.string.cancel), color = OmniTheme.status.error, fontSize = 12.sp)

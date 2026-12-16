@@ -486,7 +486,7 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                if (line.editable) cronSummary(line.expression) else "Raw crontab line",
+                if (line.editable) cronSummary(line.expression) else stringResource(R.string.cron_raw_line),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -576,7 +576,7 @@ private fun CronScheduleDialog(
             ) {
                 Text(stringResource(R.string.schedule), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf("hourly" to "Hourly", "daily" to "Daily", "weekly" to "Weekly", "monthly" to "Monthly", "custom" to "Custom").forEach { (key, label) ->
+                    listOf("hourly" to stringResource(R.string.cron_preset_hourly), "daily" to stringResource(R.string.cron_preset_daily), "weekly" to stringResource(R.string.cron_preset_weekly), "monthly" to stringResource(R.string.cron_preset_monthly), "custom" to stringResource(R.string.cron_preset_custom)).forEach { (key, label) ->
                         FilterChip(
                             selected = preset == key,
                             onClick = { applyPreset(key) },
@@ -584,11 +584,11 @@ private fun CronScheduleDialog(
                         )
                     }
                 }
-                CronPartField("Minute", minute, { minute = it; preset = "custom" }, "0-59, *, */5")
-                CronPartField("Hour", hour, { hour = it; preset = "custom" }, "0-23, *, */2")
-                CronPartField("Day", day, { day = it; preset = "custom" }, "1-31 or *")
-                CronPartField("Month", month, { month = it; preset = "custom" }, "1-12 or *")
-                CronPartField("Weekday", weekday, { weekday = it; preset = "custom" }, "0-7, Sunday=0/7")
+                CronPartField(stringResource(R.string.cron_field_minute), minute, { minute = it; preset = "custom" }, "0-59, *, */5")
+                CronPartField(stringResource(R.string.cron_field_hour), hour, { hour = it; preset = "custom" }, "0-23, *, */2")
+                CronPartField(stringResource(R.string.cron_field_day), day, { day = it; preset = "custom" }, "1-31 or *")
+                CronPartField(stringResource(R.string.cron_field_month), month, { month = it; preset = "custom" }, "1-12 or *")
+                CronPartField(stringResource(R.string.cron_field_weekday), weekday, { weekday = it; preset = "custom" }, "0-7, Sunday=0/7")
                 Text(stringResource(R.string.preview_2, cronSummary(expression)), fontSize = 12.sp, color = OmniTheme.status.warn)
                 Text(expression, fontSize = 12.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(

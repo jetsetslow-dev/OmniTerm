@@ -35,6 +35,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jetsetslow.omniterm.R
 
 /**
  * A scroll state for streamed output: it stays at the end as output arrives, stops following while
@@ -133,8 +135,8 @@ internal fun Modifier.scrollOverflowIndicators(
     val measurer = rememberTextMeasurer()
     val colors = MaterialTheme.colorScheme
     val style = TextStyle(color = colors.onSecondaryContainer, fontSize = 12.sp)
-    val beforeLabel = if (horizontal) "← More left" else "↑ More above"
-    val afterLabel = if (horizontal) "→ More right" else "↓ More below"
+    val beforeLabel = stringResource(if (horizontal) R.string.scroll_more_left else R.string.scroll_more_above)
+    val afterLabel = stringResource(if (horizontal) R.string.scroll_more_right else R.string.scroll_more_below)
     val above = measurer.measure(beforeLabel, style)
     val below = measurer.measure(afterLabel, style)
     this.semantics {

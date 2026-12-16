@@ -124,7 +124,7 @@ fun rememberCopyWithConfirmation(): (String) -> Unit {
                     android.widget.Toast.makeText(context, resources.getString(R.string.copied_to_clipboard), android.widget.Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
-                    android.widget.Toast.makeText(context, "Copy failed: ${e.message ?: "clipboard unavailable"}", android.widget.Toast.LENGTH_LONG).show()
+                    android.widget.Toast.makeText(context, resources.getString(R.string.copy_failed_toast, e.message ?: resources.getString(R.string.clipboard_unavailable)), android.widget.Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -216,12 +216,14 @@ fun dotColor(state: DotState): Color = when (state) {
  */
 @Composable
 fun StatusDot(state: DotState, modifier: Modifier = Modifier, size: Dp = 8.dp, contentDescription: String? = null) {
-    val desc = contentDescription ?: when (state) {
-        DotState.Online -> "Server online"
-        DotState.Offline -> "Server offline"
-        DotState.Warning -> "Server connecting"
-        DotState.Unknown -> "Server status unknown"
-    }
+    val desc = contentDescription ?: stringResource(
+        when (state) {
+            DotState.Online -> R.string.server_online
+            DotState.Offline -> R.string.server_offline
+            DotState.Warning -> R.string.server_connecting
+            DotState.Unknown -> R.string.server_status_unknown
+        },
+    )
     val described = if (desc.isEmpty()) Modifier else Modifier.semantics { this.contentDescription = desc }
     Box(modifier.size(size).clip(CircleShape).background(dotColor(state)).then(described))
 }
@@ -276,7 +278,7 @@ fun healthScoreColor(score: Int): Color = when {
 /** A health score as a number in its band colour (the ring's text, without the ring). */
 @Composable
 fun HealthScoreText(score: Int, modifier: Modifier = Modifier) {
-    val desc = if (score < 0) "Health unavailable. Waiting for verified metrics." else "Health score: $score out of 100"
+    val desc = if (score < 0) stringResource(R.string.health_unavailable_waiting) else stringResource(R.string.health_score_out_of_100, score)
     Text(
         if (score < 0) "—" else "$score",
         color = healthScoreColor(score),

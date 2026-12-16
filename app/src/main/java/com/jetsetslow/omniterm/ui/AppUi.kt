@@ -303,7 +303,7 @@ fun ServerSelectorBar(
                     text = { Text("${HostDisplay.name(s)} — ${HostDisplay.userAtHost(s)}", fontFamily = OmniFonts.mono) },
                     leadingIcon = { HostStatusMark(identity = getServerColor(s), state = if (s.status == "online") DotState.Online else DotState.Offline) },
                     trailingIcon = if (!allowSplitSelection && !viewModel.isPickableHost(s)) {
-                        { Text("offline", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        { Text(stringResource(R.string.host_picker_offline), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     } else if (allowSplitSelection) {
                         {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1073,7 +1073,7 @@ fun TmuxInstallDialog(viewModel: AppViewModel) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (output != null) {
-                    StreamOutputBox(output, modifier = Modifier.heightIn(max = 180.dp), placeholder = "Starting…")
+                    StreamOutputBox(output, modifier = Modifier.heightIn(max = 180.dp), placeholder = stringResource(R.string.stream_starting))
                 }
             }
         },
@@ -2135,9 +2135,9 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
                     // Reflect what the free build actually is: ad-supported and limited to 1 host until
                     // ads are removed; once ads are gone it's just the host/credential limit.
                     if (state.adsRemoved) {
-                        "Free Play Store build: 1 host & 1 credential"
+                        stringResource(R.string.free_play_store_build_limits)
                     } else {
-                        "Free, ad-supported build: 1 host & 1 credential"
+                        stringResource(R.string.free_ad_supported_build_limits)
                     },
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
@@ -2173,9 +2173,9 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
                 ) {
                     Text(
                         when {
-                            state.loading -> "Checking…"
-                            state.adRemovalPrice != null -> "Remove ads ${state.adRemovalPrice}"
-                            else -> "Remove ads"
+                            state.loading -> stringResource(R.string.billing_checking)
+                            state.adRemovalPrice != null -> stringResource(R.string.remove_ads_format, state.adRemovalPrice)
+                            else -> stringResource(R.string.remove_ads)
                         },
                         fontSize = 11.sp,
                         color = OmniTheme.status.ok,
@@ -2189,9 +2189,9 @@ private fun FreePlanBanner(state: LicenseState, controller: LicenseController) {
             ) {
                 Text(
                     when {
-                        state.loading -> "Checking..."
-                        state.productPrice != null -> "Unlock unlimited ${state.productPrice}"
-                        else -> "Unlock unlimited"
+                        state.loading -> stringResource(R.string.billing_checking_dots)
+                        state.productPrice != null -> stringResource(R.string.unlock_unlimited_format, state.productPrice)
+                        else -> stringResource(R.string.unlock_unlimited)
                     },
                     fontSize = 11.sp,
                 )
@@ -2606,7 +2606,7 @@ fun ServersMainView(viewModel: AppViewModel) {
                                     tint = if (viewModel.selectedServerIdsForBulk.isNotEmpty()) OmniTheme.status.error else OmniTheme.status.muted,
                                 )
                             }
-                            IconButton(onClick = { viewModel.clearBulkSelect() }) { Icon(Icons.Filled.Close, "Cancel") }
+                            IconButton(onClick = { viewModel.clearBulkSelect() }) { Icon(Icons.Filled.Close, stringResource(R.string.cancel)) }
                         }
                     }
                 }
@@ -2831,6 +2831,8 @@ fun ServersMainView(viewModel: AppViewModel) {
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
                                             val healthScore = viewModel.currentHealthScore(server)
+                                            val healthDescription = if (healthScore < 0) stringResource(R.string.health_unavailable_waiting) else stringResource(R.string.health_score_out_of_100, healthScore)
+                                            val showHealthDetailsLabel = stringResource(R.string.show_health_details)
                                             Box(
                                                 // One labelled button for assistive tech: the
                                                 // score as its label (the child's own description
@@ -2839,13 +2841,9 @@ fun ServersMainView(viewModel: AppViewModel) {
                                                 modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                     .semantics(mergeDescendants = true) {
                                                         role = Role.Button
-                                                        contentDescription = if (healthScore < 0) {
-                                                            "Health unavailable. Waiting for verified metrics."
-                                                        } else {
-                                                            "Health score: $healthScore out of 100"
-                                                        }
+                                                        contentDescription = healthDescription
                                                     }
-                                                    .clickable(role = Role.Button, onClickLabel = "Show health details") { scoreDialogServer = server },
+                                                    .clickable(role = Role.Button, onClickLabel = showHealthDetailsLabel) { scoreDialogServer = server },
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 HealthScoreText(score = healthScore, modifier = Modifier.clearAndSetSemantics {})
