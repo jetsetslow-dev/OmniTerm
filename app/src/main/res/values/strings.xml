@@ -22,7 +22,6 @@
     <string name="widget_no_servers">No servers added.</string>
     <string name="widget_add_server">Add a host to get started</string>
     <string name="widget_load_failed">Couldn\'t load fleet data</string>
-    <string name="widget_tap_to_retry">Tap to retry</string>
     <string name="widget_loading">Loading OmniTerm…</string>
     <string name="widget_error_hint">Open OmniTerm, then refresh the widget.</string>
     <string name="widget_config_load_failed">Could not load saved hosts for this widget.</string>
@@ -115,7 +114,6 @@
     <string name="monitor_logs_failed">"Could not load logs"</string>
     <string name="copy_error">"Copy error"</string>
     <string name="is_docker_or_podman_installed_and">"Is Docker or Podman installed, and can this user access it?"</string>
-    <string name="no_containers_found_on_this_host">"No containers found on this host."</string>
     <string name="delete_selected">"Delete Selected"</string>
     <string name="no_compose_stacks_found">"No compose stacks found."</string>
     <string name="running">"Running"</string>
@@ -239,7 +237,6 @@
     <string name="execution_outputs">"Execution outputs"</string>
     <string name="clear_outputs">"Clear Outputs"</string>
     <string name="choose_fleet_script">"Choose fleet script"</string>
-    <string name="search_presets">"Search presets"</string>
     <string name="clear_broadcast_output">"Clear broadcast output?"</string>
     <string name="this_clears_the_visible_fleet_broadcast">"This clears the visible Fleet broadcast output history."</string>
     <string name="clear">"Clear"</string>
@@ -316,7 +313,6 @@
     <string name="add_host_server">"Add Host Server"</string>
     <string name="checking_host">"Checking host…"</string>
     <string name="dismiss_refresh_error">Dismiss refresh error</string>
-    <string name="offline_unreachable">"Offline · unreachable"</string>
     <string name="edit_server_configuration">"Edit Server Configuration"</string>
     <string name="duplicate_host_reuse_credentials">"Duplicate Host (reuse credentials)"</string>
     <string name="open_terminal_console">"Open Terminal Console"</string>
@@ -363,7 +359,6 @@
     <string name="save_anyway">"Save anyway"</string>
     <string name="review">"Review"</string>
     <string name="omniterm_2">"OMNITERM"</string>
-    <string name="search_hosts">"Search hosts"</string>
     <string name="select_all_2">"Select all"</string>
     <string name="done">"Done"</string>
     <string name="large_file_mode_syntax_colors_and">"Large file mode · syntax colors and line gutter are disabled for responsiveness"</string>
@@ -447,7 +442,6 @@
     <string name="proxmox_casaos_home_assistant_linux_and">"Proxmox, CasaOS, Home Assistant, Linux, and general ops snippets. Each script remains editable."</string>
     <string name="fleet_default_commands">"Fleet default commands"</string>
     <string name="cpu_ram_disk_services_logs_containers">"CPU/RAM, disk, services, logs, containers, ports, and kernel presets for broadcast use."</string>
-    <string name="category_group_2">"Category / Group"</string>
     <string name="sweep_your_local_network_and_gather">"Sweep your local network and gather as much detail as possible per host: hostname, MAC + vendor, and which common ports answer. Tap a host for actions — save it, ping, port scan, and more."</string>
     <string name="scanning_network">"Scanning network…"</string>
     <string name="no_hosts_yet_run_a_scan">"No hosts yet — run a scan."</string>
@@ -521,7 +515,6 @@
     <string name="no_readable_log_source">"This host exposes no readable log source (no journalctl, logread, or syslog file)."</string>
     <string name="exporting">"Exporting…"</string>
     <string name="restoring">"Restoring…"</string>
-    <string name="sending">"Sending…"</string>
     <string name="import_existing_ssh_key">"Import existing SSH Key"</string>
     <string name="key_custom_name">"Key Custom Name"</string>
     <string name="private_key_required">"Private key (required)"</string>
@@ -545,7 +538,6 @@
     <string name="install_on_your_server">"Install on your server"</string>
     <string name="copy_install_command">"Copy Install Command"</string>
     <string name="from_a_computer_with_ssh_installed">"From a computer with ssh installed you can instead run: ssh-copy-id user@host"</string>
-    <string name="select_a_server_first">"Select a server first."</string>
     <string name="omniterm_app_backup">"OmniTerm app backup"</string>
     <string name="tap_backup_to_choose_export_sections">"Tap Backup to choose export sections. Restore shows available sections after the selected file is read."</string>
     <string name="backup">"Backup"</string>
@@ -627,7 +619,6 @@
     <string name="reset_defaults">"Reset defaults"</string>
     <string name="domain_name_hostname">"Domain Name / Hostname"</string>
     <string name="query_type">"Query Type"</string>
-    <string name="querying">"Querying..."</string>
     <string name="run_dns_query">"Run DNS Query"</string>
     <string name="domain_name_or_ip_address">"Domain Name or IP Address"</string>
     <string name="run_whois_query">"Run WHOIS Query"</string>
@@ -755,7 +746,6 @@
     <string name="target_s">"%1$s target(s) · %2$s"</string>
     <string name="command_presets">"Command presets"</string>
     <string name="save_command">"Save command"</string>
-    <string name="containers">"Containers · %1$s"</string>
     <string name="service_s_containers">"%1$s service(s) · %2$s/%3$s containers"</string>
     <string name="this_will_stop_and_remove_the">"This will stop and remove the containers for %1$s. Volumes are not removed unless the compose file does so."</string>
     <string name="scale_2">"Scale %1$s"</string>
@@ -808,7 +798,6 @@
     <string name="item_s_already_exist">"%1$s item(s) already exist"</string>
     <string name="this_host_has_no_checksum_tool">"This host has no checksum tool (sha256sum/shasum/md5sum/cksum), so items marked \"Not verified\" could NOT be compared by content. They may or may not differ — matching sizes and dates do not prove files are the same."</string>
     <string name="apply_to_all">"Apply to all:"</string>
-    <string name="new_session_2">"NEW SESSION → %1$s"</string>
     <string name="quick_connect_don_t_save">"Quick connect (don't save)"</string>
     <string name="the_ssh_host_key_for_has">"The SSH host key for %1$s has changed since you last connected.\n\nThis may indicate a man-in-the-middle attack. Only proceed if you know the server's key was legitimately regenerated."</string>
     <string name="key_type">"Key type: %1$s"</string>
@@ -817,7 +806,6 @@
     <string name="started_just_now">"Started just now"</string>
     <string name="backgrounded_ago">"backgrounded %1$s ago"</string>
     <string name="backgrounded_just_now">"backgrounded just now"</string>
-    <string name="new_session_3">"New session · %1$s"</string>
     <string name="new_session_choose_host">"New session…"</string>
     <string name="new_session_no_hosts">"No saved hosts yet. Add a server first."</string>
     <string name="quick_connect_don_t_save_2">"Quick connect (don't save)…"</string>
@@ -1206,14 +1194,7 @@
     <string name="servers_home">"Servers home"</string>
     <string name="awake">"Awake"</string>
     <string name="alerts">"Alerts"</string>
-    <string name="term_menu_leave_resumable">"Leave resumable"</string>
-    <string name="term_menu_send_background">"Send to background"</string>
-    <string name="term_menu_stack_panes">"Stack panes"</string>
-    <string name="term_menu_side_by_side">"Side by side"</string>
     <string name="term_menu_single">"Single terminal"</string>
-    <string name="term_menu_split">"Split terminal"</string>
-    <string name="term_menu_allow_input">"Allow input"</string>
-    <string name="term_menu_readonly_view">"Read-only view"</string>
     <string name="term_menu_options">"Terminal options"</string>
     <string name="term_menu_keep_on">"Keep screen on: on"</string>
     <string name="term_menu_keep_off">"Keep screen on: off"</string>
@@ -1250,7 +1231,6 @@
     <string name="disconnect_session">"Disconnect session?"</string>
     <string name="terminate">"Terminate"</string>
     <string name="disconnect">"Disconnect"</string>
-    <string name="total_2">"Total"</string>
     <string name="online_3">"Online"</string>
     <string name="offline">"Offline"</string>
     <string name="offline_tunnel_down">"Offline (tunnel down)"</string>
@@ -1287,7 +1267,6 @@
     <string name="authenticated">"authenticated"</string>
     <string name="online_ssh_not_verified_yet">"online · ssh not verified yet"</string>
     <string name="ssh">"SSH"</string>
-    <string name="docker_2">"DOCKER"</string>
     <string name="pick_existing_group">"Pick existing group"</string>
     <string name="saved_password_will_be_removed_when">"Saved password will be removed when you save."</string>
     <string name="a_password_is_saved_never_shown">"A password is saved (never shown here). Leave blank to keep it, or type to replace."</string>
@@ -1322,7 +1301,6 @@
     <string name="add_service">"Add service"</string>
     <string name="hosts">"Hosts"</string>
     <string name="critical">"Critical"</string>
-    <string name="avg_score_2">"Avg Score"</string>
     <string name="no_fleet_presets_saved_yet">"No fleet presets saved yet."</string>
     <string name="no_presets_match_your_search">"No presets match your search."</string>
     <string name="save_script">"Save script"</string>
@@ -1467,7 +1445,6 @@
     <string name="edit_alert_rule">"Edit Alert Rule"</string>
     <string name="scripts">"Scripts"</string>
     <string name="edit_script">"Edit script"</string>
-    <string name="add_script">"Add script"</string>
     <string name="scan_network">"Scan network"</string>
     <string name="rescan_network">"Rescan network"</string>
     <string name="add_as_omniterm_host">"Add as OmniTerm host"</string>
@@ -1829,7 +1806,6 @@
     <string name="disk_2">"DISK"</string>
     <string name="gpu_2">"GPU"</string>
     <string name="disk_read_write_per_second">"Disk: read %1$s/s · write %2$s/s"</string>
-    <string name="pinging">"Pinging %1$s…"</string>
     <string name="system_specs">"System specs"</string>
     <string name="spec_system">"System"</string>
     <string name="spec_cpu">"Processor"</string>
@@ -2506,7 +2482,6 @@
     <string name="discard_subject_cron_entry">"this cron entry"</string>
     <string name="discard_subject_key">"this key"</string>
     <string name="discard_subject_schedule">"this schedule"</string>
-    <string name="discard_subject_automation">"this automation config"</string>
     <string name="discard_subject_alert_rule">"this alert rule"</string>
     <string name="paste_preview_label">"First lines of what will be pasted:"</string>
     <string name="paste_preview_truncated">"Preview shows only the first lines."</string>
