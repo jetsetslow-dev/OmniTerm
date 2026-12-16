@@ -21,8 +21,11 @@
 # request's ref, holds no write permission and opens no pull request, and checks every checksum it
 # adds (scripts/verify-new-checksums.py --additions-only) after regenerating and before uploading. PR Check's unit tests, their one-processor repeats and the
 # local gate run screenshot tests in Roborazzi's verify mode: without it a screenshot test draws
-# and compares nothing. Each rule is also shown failing on a copy of the workflow broken the way
-# it guards against.
+# and compares nothing. The iOS Check job compiles the iosArm64 (device) slice of the shared
+# module and builds the app for iphoneos without signing, and runs the Go tunnel tests with
+# GOOS=darwin on its macOS runner, so a device-only compile break and the darwin-only Go code
+# are both exercised (IOS-5, IOS-7). Each rule is also shown failing on a copy of the workflow
+# broken the way it guards against.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,6 +35,7 @@ REVIEW="$ROOT/.github/workflows/dependency-review.yml"
 PR_CHECK="$ROOT/.github/workflows/android-pr-check.yml"
 FIXUP="$ROOT/.github/workflows/dependabot-verification-metadata.yml"
 DOCS="$ROOT/.github/workflows/deploy-docs.yml"
+IOS_CHECK="$ROOT/.github/workflows/ios-pr-check.yml"
 LOCAL_GATE="$ROOT/scripts/local-pr-check.sh"
 
 check() {
@@ -549,6 +553,53 @@ sys.exit(1 if problems else 0)
 PY
 }
 
+# check_ios <ios-pr-check.yml>: the shared module compiles and links its framework for the
+# iosArm64 device slice, the app builds for iphoneos with signing off, and the Go tunnel tests
+# run as darwin tests on the macOS runner (IOS-5, IOS-7).
+check_ios() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+def step(name):
+    m = re.search(r"\n      - name: " + re.escape(name) + r"\n(.*?)(?=\n      - name: |\Z)", text, re.S)
+    return m.group(1) if m else None
+problems = []
+job_name = re.search(r"^    name: (.+)$", text, re.M)
+if job_name is None or job_name.group(1) != "iOS build and tests":
+    problems.append("the ios job is not named 'iOS build and tests', so its required check changes")
+if not re.search(r"^    runs-on: macos", text, re.M):
+    problems.append("the ios job does not run on a macOS runner, so GOOS=darwin Go tests cannot run there")
+compile_step = step("Compile the shared module for iOS devices")
+if compile_step is None:
+    problems.append("no step compiles the shared module for iOS devices (IOS-5)")
+else:
+    for task in (":shared:compileKotlinIosArm64", ":shared:linkDebugFrameworkIosArm64"):
+        if task not in compile_step:
+            problems.append(f"'Compile the shared module for iOS devices' does not run {task} (IOS-5)")
+device_step = step("Build the iOS app for devices")
+if device_step is None:
+    problems.append("no step builds the iOS app for devices (IOS-5)")
+else:
+    if "-sdk iphoneos" not in device_step:
+        problems.append("'Build the iOS app for devices' does not build for the iphoneos (device) SDK (IOS-5)")
+    if "CODE_SIGNING_ALLOWED=NO" not in device_step:
+        problems.append("'Build the iOS app for devices' does not keep signing off (IOS-5)")
+    if not re.search(r"^\s+build\s*$", device_step, re.M):
+        problems.append("'Build the iOS app for devices' is not a compile-only build (IOS-5)")
+go_step = step("Run the Go tunnel tests on darwin")
+if go_step is None:
+    problems.append("no step runs the Go tunnel tests on darwin (IOS-7)")
+else:
+    if "./scripts/test-tunnel.sh" not in go_step:
+        problems.append("'Run the Go tunnel tests on darwin' does not run scripts/test-tunnel.sh (IOS-7)")
+    if "GOOS: darwin" not in go_step:
+        problems.append("'Run the Go tunnel tests on darwin' does not pass GOOS=darwin (IOS-7)")
+for p in problems:
+    print(f"ios-pr-check.yml: {p}")
+sys.exit(1 if problems else 0)
+PY
+}
+
 check "$WORKFLOW"
 for workflow in "$ROOT"/.github/workflows/*.yml; do check_offline_fallback "$workflow"; done
 check_rekor_attest "$RELEASE"
@@ -560,6 +611,7 @@ check_release_scan "$RELEASE"
 check_scans "$REVIEW" "$PR_CHECK"
 check_screenshots "$PR_CHECK" "$LOCAL_GATE"
 check_migration_results "$WORKFLOW"
+check_ios "$IOS_CHECK"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -580,6 +632,7 @@ expect_failure() {
     --release-attest) checker=check_rekor_attest source="$RELEASE"; shift ;;
     --docs) checker=check_docs source="$DOCS"; shift ;;
     --migration-results) checker=check_migration_results source="$WORKFLOW"; shift ;;
+    --ios) checker=check_ios source="$IOS_CHECK"; shift ;;
   esac
   local name="$1" broken="$work/$1.yml"
   python3 -I -c "$2" "$source" "$broken"
@@ -859,5 +912,44 @@ s = open(sys.argv[1]).read()
 old = './scripts/check-connected-test-results.sh'
 assert s.count(old) == 1, 'the migration step changed; update this test'
 open(sys.argv[2], 'w').write(s.replace(old, 'true'))"
+
+# The iOS device slice and the darwin Go tests dropped again (IOS-5, IOS-7): the compile or the
+# framework link for iosArm64, the device SDK, signing back on, or the Go tests not on darwin.
+expect_failure --ios iosarm64-compile-dropped "
+import sys
+s = open(sys.argv[1]).read()
+old = ':shared:compileKotlinIosArm64'
+assert s.count(old) == 1, 'the iOS compile step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, ':shared:compileKotlinIosSimulatorArm64'))"
+expect_failure --ios ios-framework-link-dropped "
+import sys
+s = open(sys.argv[1]).read()
+old = ':shared:linkDebugFrameworkIosArm64'
+assert s.count(old) == 1, 'the iOS compile step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, ':shared:linkDebugFrameworkIosSimulatorArm64'))"
+expect_failure --ios ios-device-build-is-simulator "
+import sys
+s = open(sys.argv[1]).read()
+old = '-sdk iphoneos'
+assert s.count(old) == 1, 'the iOS device build step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, '-sdk iphonesimulator'))"
+expect_failure --ios ios-device-build-signed "
+import sys
+s = open(sys.argv[1]).read()
+old = 'CODE_SIGNING_ALLOWED=NO \\\\\n            build\n'
+assert s.count(old) == 1, 'the iOS device build step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, 'build\n'))"
+expect_failure --ios darwin-go-tests-dropped "
+import sys
+s = open(sys.argv[1]).read()
+old = 'run: ./scripts/test-tunnel.sh'
+assert s.count(old) == 1, 'the darwin Go test step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, 'run: true'))"
+expect_failure --ios darwin-go-tests-not-darwin "
+import sys
+s = open(sys.argv[1]).read()
+old = 'GOOS: darwin'
+assert s.count(old) == 1, 'the darwin Go test step changed; update this test'
+open(sys.argv[2], 'w').write(s.replace(old, 'GOOS: linux'))"
 
 echo "test-workflow-guards: workflow wiring checks passed"

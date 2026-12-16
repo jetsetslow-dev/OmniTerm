@@ -11,9 +11,10 @@ env:
   XCODEGEN_VERSION: "2.46.0"
   XCODEGEN_SHA256: 4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806
 
-# Builds the shared Kotlin module for iOS, runs its tests on the iOS simulator, binds the Go
-# tunnel engine for iOS (scripts/build-tunnel-ios.sh), and builds and tests the iOS app. The
-# repository is public, so macOS runners cost nothing.
+# Builds the shared Kotlin module for iOS (simulator and device slices), runs its tests on the
+# iOS simulator, runs the Go tunnel tests on darwin, binds the Go tunnel engine for iOS
+# (scripts/build-tunnel-ios.sh), and builds and tests the iOS app. The repository is public, so
+# macOS runners cost nothing.
 on:
   pull_request:
     branches:
@@ -23,6 +24,7 @@ on:
       - "iosApp/**"
       - "tunnel/**"
       - "scripts/build-tunnel-ios.sh"
+      - "scripts/test-tunnel.sh"
       - "scripts/go-toolchain.sh"
       - "scripts/retry-network.sh"
       - "gradle/**"
@@ -77,6 +79,23 @@ jobs:
           --no-daemon --no-configuration-cache
           -Dorg.gradle.jvmargs=-Xmx4g
 
+      # Compile-only for the device slice: no device is attached and there is no Apple account,
+      # but a device-only compile break must not merge green on the simulator build alone (IOS-5).
+      - name: Compile the shared module for iOS devices
+        run: >-
+          ./gradlew
+          :shared:compileKotlinIosArm64
+          :shared:linkDebugFrameworkIosArm64
+          --no-daemon --no-configuration-cache
+          -Dorg.gradle.jvmargs=-Xmx4g
+
+      # The Go tunnel tests run on this macOS runner too, so darwin-only code is executed here
+      # and not only compiled for iOS (socketpair_darwin.go, for example) (IOS-7).
+      - name: Run the Go tunnel tests on darwin
+        env:
+          GOOS: darwin
+        run: ./scripts/test-tunnel.sh
+
       # The Go tunnel engine must compile and bind for iOS (device + simulator slices) with
       # the same pinned toolchain and build tags as the Android AAR. It needs macOS + Xcode,
       # which only this workflow's runner has; scripts/build-tunnel-ios.sh refuses elsewhere.
@@ -117,3 +136,17 @@ jobs:
             -destination "id=$udid" \
             CODE_SIGNING_ALLOWED=NO \
             test
+
+      # Compile-only device build of the app, still unsigned: the generic iOS destination
+      # needs no attached device, and CODE_SIGNING_ALLOWED=NO keeps signing off (IOS-5).
+      - name: Build the iOS app for devices
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project iosApp/OmniTerm.xcodeproj \
+            -scheme OmniTerm \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
