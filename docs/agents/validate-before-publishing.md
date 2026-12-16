@@ -53,7 +53,7 @@ step 5 out (say so in the PR).
   processors and lose on one.
 - Build & Test runs the suite once and does not repeat it (backlog 2026-12-06: the one-processor set alone caught what the
   four-processor set caught; `scripts/test-workflow-guards.sh` keeps Build & Test repeat-free). The push gate no longer runs them.
-- Measured on the 91 classes #162 and #163 changed (i5-10400): one repeat took 3 min 27 s on four workers and 4 min 41 s on one
+- Measured on the 91 classes #162 and #163 changed (a 6-core desktop): one repeat took 3 min 27 s on four workers and 4 min 41 s on one
   processor (1.37 times as long), so the job needs about 25 minutes for a change the size of #162's 87 classes, plus setup, beside
   Build & Test. No class cap: its 75-minute limit binds first, at about 150 changed classes; split a change that large.
 - Fix such a test's race; never retry it until it passes.

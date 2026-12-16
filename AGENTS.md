@@ -5,11 +5,12 @@ Never copy rules into another file; extend this one or `docs/agents/`.
 
 ## GitHub publishing and review identities
 
-- Create human-authored PRs and push as `jetsetslow-dev`. `sbvino` is the user's independent reviewer: never create a PR or
-  publish a commit under it; never use it for an automated approval.
-- Before creating/updating a PR verify the authenticated GitHub login is `jetsetslow-dev`. Before pushing verify the Git
-  transport (not only the `gh` account) authenticates as `jetsetslow-dev`; they can differ.
-- Human commit author and committer: the Jetsetslow identity of `jetsetslow-dev`. Preserve legitimate bot attribution and
+- Author and reviewer are different GitHub accounts. Open PRs and push only as your author account; a reviewer account never
+  creates a PR, publishes a commit or gives an automated approval. Your account names go in your own local, uncommitted
+  instructions (`CLAUDE.local.md`, `AGENTS.local.md`, or your tool's global file), never in this file.
+- Before creating/updating a PR verify the authenticated GitHub login is the author account. Before pushing verify the Git
+  transport (not only the `gh` account) authenticates as it too; they can differ.
+- Human commit author and committer: the identity tied to the author account. Preserve legitimate bot attribution and
   verified signatures. Check the published commit's GitHub attribution. Never rewrite correct history to repair a PR author.
 - GitHub cannot change a PR's author: replace a wrongly authored PR, link its discussion, require fresh independent review of
   the final candidate. Keep code-owner, stale-review and last-push approval protections.
@@ -52,19 +53,19 @@ Before establishing or changing a schedule: read `docs/agents/continuation-sched
 - `continue` = resume the current authorized task from saved state; never restart it or undo newer user instructions. Keep
   durable notes (changes, running jobs, exact test/PR heads, failures, remaining work). Never report an interrupted validation
   as passing. `continue` never answers a request for approval or missing user information.
-- Keep the schedule active while authorized work remains, rate-limit pauses included. Disable it when the user says stop, the
+- Keep the schedule active while authorized work remains, rate-limit pauses included. Disable it when the person directing the work says stop, the
   session is retired or work is genuinely complete, without waiting for a tick.
 - A `continue` (even already queued) after all authorized work and validation are complete: stop, disable that exact session's
   schedule, verify inactive, report completion briefly, end the turn. No invented follow-up work, broader review, reopened
-  tasks, new goals or recreated timer; only a new substantive user request authorizes new work.
+  tasks, new goals or recreated timer; only a new substantive request authorizes new work.
 - Check completion before establishing a schedule on resumption. Never label unfinished or blocked work complete to stop
   retries; never stop another session's schedule.
 - A user timer needs the machine and user service manager running. Never enable lingering, change login policy or weaken
   sandbox/approval controls silently. Not every third-party client reads `AGENTS.md`; point other entrypoints to this file.
-- Claude Code exception (owner, Nov 11 and Nov 30): no 30-minute schedule; it resumes after usage-limit resets on its own plus
-  the five-hour resume watcher. Every other rule here still applies. Codex keeps the schedule mandatory.
+- Claude Code exception: no 30-minute schedule; it resumes after usage-limit resets on its own (plus any local resume
+  watcher you run). Every other rule here still applies. Codex keeps the schedule mandatory.
 
-## Pull request lanes (owner, Nov 30)
+## Pull request lanes
 
 Before opening a security or dependency PR, or running the sweep: read `docs/agents/pr-lanes.md`.
 
@@ -82,8 +83,8 @@ Before opening a security or dependency PR, or running the sweep: read `docs/age
 ## Release freeze
 
 - "Release" = the automatic `main` prerelease (`docs/RELEASE_RUNBOOK.md`). While that PR ships, new requests go to the next
-  PR, except a security fix or the owner's "in this PR". A release re-confirms; it is not where testing starts.
-- Make a stable (production) tag only when the owner says "prod release".
+  PR, except a security fix or a maintainer's "in this PR". A release re-confirms; it is not where testing starts.
+- Make a stable (production) tag only when a maintainer says "prod release".
 
 ## Validate before publishing
 

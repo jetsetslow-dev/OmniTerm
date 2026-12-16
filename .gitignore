@@ -88,3 +88,7 @@ test.txt
 # Python bytecode the repository scripts leave behind. Untracked, it would count as a changed input
 # of the push gate's steps (scripts/change-scope.py) and rerun them for nothing.
 __pycache__/
+
+# Each developer's own agent instructions (account names, local paths); never committed
+CLAUDE.local.md
+AGENTS.local.md

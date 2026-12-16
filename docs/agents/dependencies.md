@@ -39,7 +39,7 @@ Rules live in `AGENTS.md`, "Dependency, checksum and supply-chain policy" and "R
   (startup_failure, no job, no check), so no workflow may use it (`scripts/test-workflow-guards.sh` keeps all of this). Keep it
   scoped to Gradle Dependabot branches.
 - The maintainers' dependabot keeper, a scheduled job outside GitHub, takes that artifact for the PR's exact head, checks it again
-  the same way, and pushes one signed commit onto Dependabot's branch as `jetsetslow-dev`, fast-forward only, so CI runs; it then
+  the same way, and pushes one signed commit onto Dependabot's branch as the maintainers' author account, fast-forward only, so CI runs; it then
   keeps that edited PR up to date with `main` (Dependabot stops rebasing a PR others pushed to). It never approves or merges. Fix a
   checksum by hand the same way: only added entries, each checked with `scripts/verify-new-checksums.py`, in one signed commit.
 - main requires every commit in a PR to be signed, enforced only at merge time. Before merging another branch into a PR branch,
