@@ -3,17 +3,12 @@
 Every contributor and tool (Claude Code, OpenCode, Codex, others) follows this file; `CLAUDE.md` imports it (`@AGENTS.md`).
 Never copy rules into another file; extend this one or `docs/agents/`.
 
-## GitHub publishing and review identities
+## Commits and pull requests
 
-- Author and reviewer are different GitHub accounts. Open PRs and push only as your author account; a reviewer account never
-  creates a PR, publishes a commit or gives an automated approval. Your account names go in your own local, uncommitted
-  instructions (`CLAUDE.local.md`, `AGENTS.local.md`, or your tool's global file), never in this file.
-- Before creating/updating a PR verify the authenticated GitHub login is the author account. Before pushing verify the Git
-  transport (not only the `gh` account) authenticates as it too; they can differ.
-- Human commit author and committer: the identity tied to the author account. Preserve legitimate bot attribution and
-  verified signatures. Check the published commit's GitHub attribution. Never rewrite correct history to repair a PR author.
-- GitHub cannot change a PR's author: replace a wrongly authored PR, link its discussion, require fresh independent review of
-  the final candidate. Keep code-owner, stale-review and last-push approval protections.
+- Sign every commit. Preserve legitimate bot attribution and verified signatures; never rewrite correct history. Keep the
+  code-owner, stale-review and last-push approval protections.
+- Your personal setup (which GitHub accounts you use, local paths) goes in your own uncommitted instructions
+  (`CLAUDE.local.md`, `AGENTS.local.md` or your tool's global file), never in this file.
 - main requires every PR commit signed, enforced only at merge. Before merging another branch into a PR branch check each
   incoming commit: `gh api repos/{owner}/{repo}/commits/<sha> --jq .commit.verification.verified`. Removing an unsigned
   commit means rewriting the branch, which dismisses approval.
