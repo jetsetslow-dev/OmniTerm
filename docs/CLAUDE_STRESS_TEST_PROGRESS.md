@@ -140,7 +140,7 @@ PR #31's body records scope and remaining risk, and every required check passed 
 head (Build & Test, CodeQL + Analyze Java/Kotlin, Validate Room migrations, secret scans,
 dependency review; Scorecard skips on PRs by design).
 
-Open items that intentionally wait for the campaign owner: merge decision on PR #31 (requires
+Open items that intentionally wait for the maintainer: merge decision on PR #31 (requires
 independent approval); restore `flag_secure` to its secure default on the test device (still
 "false" from the lab seed so capture evidence remains reproducible); final disposable-lab sweep
 (the screenshot fixture already removes its own `omniterm-demo` container); Play Console uploads
