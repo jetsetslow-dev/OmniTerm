@@ -19,7 +19,7 @@ class LanHostnameWireTest {
 
     @Test
     fun reversePtrQueryAsksForTheInAddrArpaNameInReverseOctetOrder() {
-        val query = LanHostnameWire.buildReversePtrQuery("192.168.11.5", transactionId = 0x1234)
+        val query = LanHostnameWire.buildReversePtrQuery("192.168.1.5", transactionId = 0x1234)
         assertNotNull(query)
         query!!
 
@@ -29,7 +29,7 @@ class LanHostnameWireTest {
         assertEquals(0, readShort(query, 6)) // ANCOUNT
 
         val (name, next) = readLabels(query, 12)
-        assertEquals("5.11.168.192.in-addr.arpa", name)
+        assertEquals("5.1.168.192.in-addr.arpa", name)
         assertEquals(LanHostnameWire.TYPE_PTR, readShort(query, next))
         // Top bit set = "answer me unicast", so a plain DatagramSocket hears the mDNS reply.
         assertEquals(0x8001, readShort(query, next + 2))
@@ -46,13 +46,13 @@ class LanHostnameWireTest {
 
     @Test
     fun parsesCompressedPtrAnswer() {
-        val packet = ptrResponse(question = "5.11.168.192.in-addr.arpa", answer = "nas.local", compress = true)
+        val packet = ptrResponse(question = "5.1.168.192.in-addr.arpa", answer = "nas.local", compress = true)
         assertEquals("nas.local", LanHostnameWire.parsePtrAnswer(packet, packet.size))
     }
 
     @Test
     fun parsesUncompressedPtrAnswer() {
-        val packet = ptrResponse(question = "5.11.168.192.in-addr.arpa", answer = "printer.local", compress = false)
+        val packet = ptrResponse(question = "5.1.168.192.in-addr.arpa", answer = "printer.local", compress = false)
         assertEquals("printer.local", LanHostnameWire.parsePtrAnswer(packet, packet.size))
     }
 
@@ -67,7 +67,7 @@ class LanHostnameWireTest {
     @Test
     fun skipsNonPtrAnswersAndReturnsNullWhenNoneMatch() {
         val packet = buildPacket(questions = 1, answers = 1) { out ->
-            writeLabels(out, "5.11.168.192.in-addr.arpa")
+            writeLabels(out, "5.1.168.192.in-addr.arpa")
             out.writeShort(LanHostnameWire.TYPE_PTR)
             out.writeShort(LanHostnameWire.CLASS_IN)
             // A TXT answer, not PTR.
@@ -83,7 +83,7 @@ class LanHostnameWireTest {
 
     @Test
     fun truncatedResponsesAreRejectedRatherThanReadPastTheBuffer() {
-        val packet = ptrResponse(question = "5.11.168.192.in-addr.arpa", answer = "nas.local", compress = true)
+        val packet = ptrResponse(question = "5.1.168.192.in-addr.arpa", answer = "nas.local", compress = true)
         for (cut in 0 until packet.size) {
             // Must never throw, whatever the truncation point.
             LanHostnameWire.parsePtrAnswer(packet, cut)
@@ -159,21 +159,21 @@ class LanHostnameWireTest {
     @Test
     fun normalisationRejectsTheNonAnswersAResolverHandsBack() {
         // What the JDK returns when the reverse lookup fails: the literal it was given.
-        assertEquals("", LanHostnameWire.normalizeHostname("192.168.11.5", "192.168.11.5"))
-        assertEquals("", LanHostnameWire.normalizeHostname("5.11.168.192.in-addr.arpa", "192.168.11.5"))
-        assertEquals("", LanHostnameWire.normalizeHostname(null, "192.168.11.5"))
-        assertEquals("", LanHostnameWire.normalizeHostname("   ", "192.168.11.5"))
+        assertEquals("", LanHostnameWire.normalizeHostname("192.168.1.5", "192.168.1.5"))
+        assertEquals("", LanHostnameWire.normalizeHostname("5.1.168.192.in-addr.arpa", "192.168.1.5"))
+        assertEquals("", LanHostnameWire.normalizeHostname(null, "192.168.1.5"))
+        assertEquals("", LanHostnameWire.normalizeHostname("   ", "192.168.1.5"))
     }
 
     @Test
     fun normalisationDropsTheFqdnRootDot() {
-        assertEquals("nas.local", LanHostnameWire.normalizeHostname("nas.local.", "192.168.11.5"))
-        assertEquals("nas.local", LanHostnameWire.normalizeHostname("  nas.local  ", "192.168.11.5"))
+        assertEquals("nas.local", LanHostnameWire.normalizeHostname("nas.local.", "192.168.1.5"))
+        assertEquals("nas.local", LanHostnameWire.normalizeHostname("  nas.local  ", "192.168.1.5"))
     }
 
     @Test
     fun normalisationKeepsARealName() {
-        assertEquals("tar-server.lan", LanHostnameWire.normalizeHostname("tar-server.lan", "192.168.11.5"))
+        assertEquals("tar-server.lan", LanHostnameWire.normalizeHostname("tar-server.lan", "192.168.1.5"))
     }
 
     // ── helpers ──
@@ -282,7 +282,7 @@ class LanHostnameWireTest {
     @Test
     fun helperSanity() {
         // Guards the test's own encoder: a broken helper would make the parser tests meaningless.
-        val packet = ptrResponse("5.11.168.192.in-addr.arpa", "nas.local", compress = true)
+        val packet = ptrResponse("5.1.168.192.in-addr.arpa", "nas.local", compress = true)
         assertTrue(packet.size > 12)
         assertEquals(1, readShort(packet, 6))
     }

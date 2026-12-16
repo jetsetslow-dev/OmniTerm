@@ -66,7 +66,7 @@ until users actually ask for that workflow; do not build it speculatively.
   generating the same YAML, mirroring ComposeBuilder's form/raw sync and validation.
 - **P3:** schedules/alerts integration, check-mode runs, diff mode output.
 - Bottom bar: revisit only if a destination is retired or merged (e.g. Tools/Settings
-  overlap). *(Superseded during implementation, owner decision: both features live as
+  overlap). *(Superseded during implementation, maintainer decision: both features live as
   subtabs of the host-scoped Infrastructure screen — formerly "Containers" — not Fleet.
   Runs bind one control host, like the stacks/images/Kubernetes tabs there; Fleet keeps
   the cross-host operations. Ansible targets still span the saved hosts from that

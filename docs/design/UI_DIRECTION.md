@@ -393,7 +393,7 @@ needs no colour of its own; the terminal has no selection colour (text is copied
 
 ### 4.7 As built: shared components, screens, states (phases 2–4)
 
-Landed together (owner, Dec 11) on top of phase 1, as one PR. The shared layer in
+Landed together (Dec 11) on top of phase 1, as one PR. The shared layer in
 `OmniComponents.kt` now carries the phase-2 kit: `OmniBadge` (tonal, 4 dp, no border) replacing
 `OmniTag`; `OmniActionButton` with Material button roles (Filled, Tonal for `small`, Text,
 Destructive) replacing `OmniButton` at every call site (status colours ride `containerColor`

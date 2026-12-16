@@ -29,7 +29,7 @@ Three independent failures had to line up, and all three were invisible.
 
 Once UI instrumentation was actually run, the suites that should have provided coverage were themselves unrunnable by anyone but their author:
 
-- `E2eComposeBuilderUiStressTest` read a >300 KB, 400-service Compose file from `/home/tempadmin/omniterm-e2e/corpus/07-large-stack/compose.yml`. No generator for it existed anywhere in the repository.
+- `E2eComposeBuilderUiStressTest` read a >300 KB, 400-service Compose file from a path on one developer's machine (`~/omniterm-e2e/corpus/07-large-stack/compose.yml`). No generator for it existed anywhere in the repository.
 - `E2eNetworkToolsTest` expected ports 21, 445, 8080 and 8081 open on the target, plus two seeded `E2E` port-forward rows and a live HTTP origin.
 - `E2eAppSurfaceStressTest` assumed the account's home was `/home/<user>`; the fleet's containers use `/config`.
 - `TerminalPaneFocusSemanticsTest` had been failing since PR #41 and nobody knew, because it had never run in a gate.

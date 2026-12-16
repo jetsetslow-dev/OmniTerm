@@ -25,7 +25,7 @@ class SystemSpecsParserTest {
         @OS
         Linux 6.8.0-45-generic x86_64
         @HOSTNAME
-        media-server
+        homelab-1
         @RELEASE
         PRETTY_NAME="Ubuntu 24.04.1 LTS"
         NAME="Ubuntu"
