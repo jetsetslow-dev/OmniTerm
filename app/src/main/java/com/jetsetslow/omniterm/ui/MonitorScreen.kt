@@ -486,7 +486,7 @@ private fun CronLineCard(line: CronLine, onEdit: () -> Unit, onDelete: () -> Uni
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                if (line.editable) cronSummary(line.expression) else stringResource(R.string.cron_raw_line),
+                if (line.editable) cronSummary(line.expression).resolve() else stringResource(R.string.cron_raw_line),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -589,7 +589,7 @@ private fun CronScheduleDialog(
                 CronPartField(stringResource(R.string.cron_field_day), day, { day = it; preset = "custom" }, "1-31 or *")
                 CronPartField(stringResource(R.string.cron_field_month), month, { month = it; preset = "custom" }, "1-12 or *")
                 CronPartField(stringResource(R.string.cron_field_weekday), weekday, { weekday = it; preset = "custom" }, "0-7, Sunday=0/7")
-                Text(stringResource(R.string.preview_2, cronSummary(expression)), fontSize = 12.sp, color = OmniTheme.status.warn)
+                Text(stringResource(R.string.preview_2, cronSummary(expression).resolve()), fontSize = 12.sp, color = OmniTheme.status.warn)
                 Text(expression, fontSize = 12.sp, fontFamily = OmniFonts.mono, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(
                     value = name,
@@ -665,12 +665,12 @@ private fun isCronPartValid(part: String, min: Int, max: Int): Boolean {
  * Still deliberately conservative: anything whose shape is not read confidently says so, because a
  * confident wrong sentence about when someone's job runs is worse than admitting it is unusual.
  */
-internal fun cronSummary(expression: String): String {
+internal fun cronSummary(expression: String): UiText {
     val trimmed = expression.trim()
     CRON_SHORTHANDS[trimmed]?.let { return it }
 
     val parts = trimmed.split(Regex("\\s+"))
-    if (parts.size != 5) return "Custom schedule"
+    if (parts.size != 5) return UiText.Res(R.string.cron_custom_schedule)
     val (minute, hour, day, month, weekday) = parts.let {
         Quintuple(it[0], it[1], it[2], it[3], it[4])
     }
@@ -679,23 +679,29 @@ internal fun cronSummary(expression: String): String {
     val everyDay = everyDate && weekday == "*"
     val minuteValue = minute.toIntOrNull()
     val time = cronTimeOfDay(minute, hour)
+    val minuteStep = if (minute.startsWith("*/")) minute.removePrefix("*/").toIntOrNull() else null
+    val hourStep = if (hour.startsWith("*/")) hour.removePrefix("*/").toIntOrNull() else null
 
     return when {
-        minute.startsWith("*/") && hour == "*" && everyDay ->
-            "Every ${minute.removePrefix("*/")} minutes"
-        minute == "*" && hour == "*" && everyDay -> "Every minute"
-        hour.startsWith("*/") && everyDay && minuteValue != null ->
-            "Every ${hour.removePrefix("*/")} hours, at ${minute.padStart(2, '0')} past"
+        minuteStep != null && hour == "*" && everyDay ->
+            UiText.Plural(R.plurals.cron_every_minutes, minuteStep)
+        minute == "*" && hour == "*" && everyDay -> UiText.Plural(R.plurals.cron_every_minutes, 1)
+        hourStep != null && everyDay && minuteValue != null ->
+            UiText.Res(
+                R.string.cron_every_hours_at_past,
+                listOf(UiText.Plural(R.plurals.cron_every_hours, hourStep), UiText.Raw(minute.padStart(2, '0'))),
+            )
         // On the hour is "every hour"; any other offset has to be said, or two different schedules
         // read identically.
         hour == "*" && everyDay && minuteValue != null ->
-            if (minute == "0") "Every hour" else "Every hour at ${minute.padStart(2, '0')} past"
-        time == null -> "Custom schedule"
-        everyDay -> "Every day at $time"
-        everyDate -> "${cronWeekdayName(weekday)} at $time"
+            if (minute == "0") UiText.Plural(R.plurals.cron_every_hours, 1)
+            else UiText.Res(R.string.cron_every_hour_at_past, listOf(UiText.Raw(minute.padStart(2, '0'))))
+        time == null -> UiText.Res(R.string.cron_custom_schedule)
+        everyDay -> UiText.Res(R.string.cron_every_day_at, listOf(UiText.Raw(time)))
+        everyDate -> UiText.Res(R.string.cron_at, listOf(cronWeekdayName(weekday), UiText.Raw(time)))
         month == "*" && weekday == "*" && day.toIntOrNull() != null ->
-            "Monthly on day $day at $time"
-        else -> "Custom schedule"
+            UiText.Res(R.string.cron_monthly_on_day_at, listOf(day.toInt(), UiText.Raw(time)))
+        else -> UiText.Res(R.string.cron_custom_schedule)
     }
 }
 
@@ -717,25 +723,27 @@ private fun cronTimeOfDay(minute: String, hour: String): String? {
 }
 
 private val CRON_SHORTHANDS = mapOf(
-    "@reboot" to "At every boot",
-    "@yearly" to "Once a year, 1 January at 00:00",
-    "@annually" to "Once a year, 1 January at 00:00",
-    "@monthly" to "Monthly on day 1 at 00:00",
-    "@weekly" to "Every Sunday at 00:00",
-    "@daily" to "Every day at 00:00",
-    "@midnight" to "Every day at 00:00",
-    "@hourly" to "Every hour",
+    "@reboot" to UiText.Res(R.string.cron_at_every_boot),
+    "@yearly" to UiText.Res(R.string.cron_once_a_year),
+    "@annually" to UiText.Res(R.string.cron_once_a_year),
+    "@monthly" to UiText.Res(R.string.cron_monthly_on_day_at, listOf(1, UiText.Raw("00:00"))),
+    "@weekly" to UiText.Res(R.string.cron_at, listOf(UiText.Res(R.string.cron_every_sunday), UiText.Raw("00:00"))),
+    "@daily" to UiText.Res(R.string.cron_every_day_at, listOf(UiText.Raw("00:00"))),
+    "@midnight" to UiText.Res(R.string.cron_every_day_at, listOf(UiText.Raw("00:00"))),
+    "@hourly" to UiText.Plural(R.plurals.cron_every_hours, 1),
 )
 
 private val CRON_WEEKDAY_NAMES = mapOf(
-    "0" to "Every Sunday", "7" to "Every Sunday",
-    "1" to "Every Monday", "2" to "Every Tuesday", "3" to "Every Wednesday",
-    "4" to "Every Thursday", "5" to "Every Friday", "6" to "Every Saturday",
-    "1-5" to "Every weekday", "6,0" to "Every weekend day", "0,6" to "Every weekend day",
+    "0" to UiText.Res(R.string.cron_every_sunday), "7" to UiText.Res(R.string.cron_every_sunday),
+    "1" to UiText.Res(R.string.cron_every_monday), "2" to UiText.Res(R.string.cron_every_tuesday),
+    "3" to UiText.Res(R.string.cron_every_wednesday), "4" to UiText.Res(R.string.cron_every_thursday),
+    "5" to UiText.Res(R.string.cron_every_friday), "6" to UiText.Res(R.string.cron_every_saturday),
+    "1-5" to UiText.Res(R.string.cron_every_weekday), "6,0" to UiText.Res(R.string.cron_every_weekend_day),
+    "0,6" to UiText.Res(R.string.cron_every_weekend_day),
 )
 
-private fun cronWeekdayName(weekday: String): String =
-    CRON_WEEKDAY_NAMES[weekday.trim()] ?: "On a schedule"
+private fun cronWeekdayName(weekday: String): UiText =
+    CRON_WEEKDAY_NAMES[weekday.trim()] ?: UiText.Res(R.string.cron_on_a_schedule)
 
 @Composable
 fun OverviewTab(viewModel: AppViewModel, srv: ServerEntity) {

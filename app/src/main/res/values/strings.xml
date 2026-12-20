@@ -2722,4 +2722,30 @@
     <string name="host_draft_proxy_host_required">"Proxy host is required."</string>
     <string name="host_draft_proxy_host_whitespace">"Proxy host must not contain whitespace."</string>
     <string name="host_draft_proxy_port">"Proxy port: %1$s"</string>
+    <string name="cron_custom_schedule">"Custom schedule"</string>
+    <string name="cron_on_a_schedule">"On a schedule"</string>
+    <string name="cron_at">"%1$s at %2$s"</string>
+    <string name="cron_every_day_at">"Every day at %1$s"</string>
+    <string name="cron_monthly_on_day_at">"Monthly on day %1$d at %2$s"</string>
+    <string name="cron_every_hour_at_past">"Every hour at %1$s past"</string>
+    <string name="cron_every_hours_at_past">"%1$s, at %2$s past"</string>
+    <plurals name="cron_every_minutes">
+        <item quantity="one">"Every minute"</item>
+        <item quantity="other">"Every %1$d minutes"</item>
+    </plurals>
+    <plurals name="cron_every_hours">
+        <item quantity="one">"Every hour"</item>
+        <item quantity="other">"Every %1$d hours"</item>
+    </plurals>
+    <string name="cron_at_every_boot">"At every boot"</string>
+    <string name="cron_once_a_year">"Once a year, 1 January at 00:00"</string>
+    <string name="cron_every_sunday">"Every Sunday"</string>
+    <string name="cron_every_monday">"Every Monday"</string>
+    <string name="cron_every_tuesday">"Every Tuesday"</string>
+    <string name="cron_every_wednesday">"Every Wednesday"</string>
+    <string name="cron_every_thursday">"Every Thursday"</string>
+    <string name="cron_every_friday">"Every Friday"</string>
+    <string name="cron_every_saturday">"Every Saturday"</string>
+    <string name="cron_every_weekday">"Every weekday"</string>
+    <string name="cron_every_weekend_day">"Every weekend day"</string>
 </resources>

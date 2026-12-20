@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.jetsetslow.omniterm.ui.UiText
 import com.jetsetslow.omniterm.ui.broadcastIpError
 import com.jetsetslow.omniterm.ui.countError
+import com.jetsetslow.omniterm.ui.cronSummary
 import com.jetsetslow.omniterm.ui.hostDraftProblems
 import com.jetsetslow.omniterm.ui.macAddressError
 import com.jetsetslow.omniterm.ui.percentError
@@ -48,6 +49,8 @@ class UiTextResolutionTest {
         ).forEach { assertResolves(it) }
         assertResolves(portError("0"), "Must be 1-65535")
         assertResolves(countError("10", max = 9), "Must be 1-9")
+        assertResolves(broadcastIpError("nas.lan"), "Use a broadcast IPv4 address like 192.168.1.255, or the host's IPv6 address")
+        assertResolves(wolTargetError("pc", "00:11:22:33:44:55", "192.168.1.255", 9, "a1b2"), "SecureOn password must be 6 bytes (12 hex digits), or blank.")
     }
 
     @Test
@@ -77,5 +80,29 @@ class UiTextResolutionTest {
         )
         drafts.flatten().forEach { assertResolves(it.message) }
         assertResolves(drafts[2].single().message, "SSH port: Required")
+        assertResolves(drafts[3].single().message, "SSH port: Must be 1-65535")
+        assertResolves(drafts[7].single().message, "Proxy host is required.")
+    }
+
+    @Test
+    fun cronSummariesResolve() {
+        listOf(
+            "0 * * * *", "0 2 * * *", "0 2 1 * *",
+            "0 2 * * 0", "0 2 * * 1", "0 2 * * 2", "0 2 * * 3", "0 2 * * 4",
+            "0 2 * * 5", "0 2 * * 6", "0 2 * * 7", "0 2 * * 1-5", "0 2 * * 6,0",
+            "0 2 * * 0,6", "0 2 * * 9",
+            "*/5 * * * *", "*/1 * * * *", "* * * * *", "30 * * * *", "0 */6 * * *", "0 */1 * * *",
+            "@reboot", "@yearly", "@annually", "@monthly", "@weekly", "@daily", "@midnight", "@hourly",
+            "0 0 1,15 */2 3", "gibberish", "0 2 * *",
+        ).forEach { assertResolves(cronSummary(it)) }
+        assertResolves(cronSummary("*/5 * * * *"), "Every 5 minutes")
+        assertResolves(cronSummary("0 2 * * 0"), "Every Sunday at 02:00")
+        assertResolves(cronSummary("0 2 1 * *"), "Monthly on day 1 at 02:00")
+        assertResolves(cronSummary("30 * * * *"), "Every hour at 30 past")
+        assertResolves(cronSummary("0 */6 * * *"), "Every 6 hours, at 00 past")
+        assertResolves(cronSummary("30 7 * * 1-5"), "Every weekday at 07:30")
+        assertResolves(cronSummary("@reboot"), "At every boot")
+        assertResolves(cronSummary("@daily"), "Every day at 00:00")
+        assertResolves(cronSummary("@hourly"), "Every hour")
     }
 }
