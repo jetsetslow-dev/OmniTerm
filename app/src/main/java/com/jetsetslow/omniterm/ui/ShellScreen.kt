@@ -3276,8 +3276,8 @@ private fun PaneTerminalContent(
                     return@BasicTextField
                 }
                 val inserted = insertedCodePoints(prevText, newText)
-                if (terminalPasteNeedsConfirmation(inserted)) {
-                    // A paste that asks first (the same rule as the Paste from clipboard button):
+                if (terminalImeCommitNeedsConfirmation(inserted)) {
+                    // A paste that asks first (typed text with only its trailing Enter does not):
                     // hand it to the paste dialog and clear the field. The text before it has
                     // already been sent.
                     viewModel.pendingTerminalPaste = PendingTerminalPaste(
@@ -4360,6 +4360,20 @@ internal fun insertedCodePoints(old: String, new: String): String {
 /** True only for one IME Enter commit; multi-line clipboard/paste blocks stay byte-preserving. */
 internal fun isSingleTerminalEnter(text: String): Boolean =
     text == "\n" || text == "\r" || text == "\r\n"
+
+/**
+ * True for typed text plus one trailing Enter, as a keyboard commits a suggestion and Enter
+ * together ("/context\n"): the only line break is that trailing Enter. A break anywhere else,
+ * or more than one, is a paste, not typing.
+ */
+internal fun isTypedTextWithTerminalEnter(text: String): Boolean {
+    val body = when {
+        text.endsWith("\r\n") -> text.dropLast(2)
+        text.endsWith("\n") || text.endsWith("\r") -> text.dropLast(1)
+        else -> return false
+    }
+    return body.none { it == '\n' || it == '\r' }
+}
 
 private data class CursorGlyph(val text: String, val startColumn: Int, val width: Int)
 

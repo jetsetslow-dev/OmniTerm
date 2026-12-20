@@ -1265,6 +1265,18 @@ internal fun terminalPasteNeedsConfirmation(
 ): Boolean = text.codePointCount(0, text.length) > confirmThreshold ||
     (!isSingleTerminalEnter(text) && text.any { it == '\n' || it == '\r' })
 
+/**
+ * The IME-commit version of [terminalPasteNeedsConfirmation]: a keyboard committing typed text
+ * plus its trailing Enter in one edit is typing, so that Enter alone never asks. The length leg
+ * and every other line break still ask, exactly as for a paste. Clipboard actions keep using
+ * [terminalPasteNeedsConfirmation] unchanged.
+ */
+internal fun terminalImeCommitNeedsConfirmation(
+    text: String,
+    confirmThreshold: Int = TERMINAL_PASTE_CONFIRM_CHARACTERS,
+): Boolean = text.codePointCount(0, text.length) > confirmThreshold ||
+    (text.any { it == '\n' || it == '\r' } && !isTypedTextWithTerminalEnter(text))
+
 /** Policy shared by the explicit terminal paste button and its unit tests. */
 internal fun terminalClipboardPasteAction(
     text: String?,
@@ -14561,17 +14573,17 @@ class AppViewModel @JvmOverloads constructor(
      * the Enter key sends, so each line is submitted as the shell expects. Sticky Ctrl/Alt/Shift
      * modifiers are intentionally ignored for bulk paste.
      *
-     * The keyboard field calls this only with text that [terminalPasteNeedsConfirmation] already
+     * The keyboard field calls this only with text that [terminalImeCommitNeedsConfirmation] already
      * let through; a paste that asks first goes to [pendingTerminalPaste] before it gets here.
      * The typing-mode line-break check below is therefore deliberately narrower than the shared
-     * rule (no length leg, no single-Enter exemption): this entry point is pre-vetted, and the
+     * rule (no length leg): this entry point is pre-vetted, and the
      * confirmed overload's receipt/progress path is for pastes the user approved in the dialog.
      */
     fun pasteText(text: String) {
         if (terminalReadOnly) return
         val session = focusedTerminalSession ?: return
         if (text.isEmpty() || !session.isConnected) return
-        if (terminalTyping.enabled && text.any { it == '\n' || it == '\r' }) {
+        if (terminalTyping.enabled && text.any { it == '\n' || it == '\r' } && !isTypedTextWithTerminalEnter(text)) {
             pendingTerminalPaste = PendingTerminalPaste(text, captureTerminalPasteTarget(session))
             return
         }
