@@ -2455,6 +2455,7 @@ class AppViewModel @JvmOverloads constructor(
     val ansiblePlaybookEditorDrafts = KeyedEditorDraftSlot<AnsiblePlaybookDraft> { it.key }
     val terraformConfigEditorDrafts = KeyedEditorDraftSlot<TerraformConfigDraft> { it.key }
     val fleetScheduleEditorDrafts = KeyedEditorDraftSlot<FleetScheduleDraft> { it.key }
+    val alertForwardingEditorDrafts = KeyedEditorDraftSlot<AlertForwardingDraft> { it.key }
 
     /** Opens [initial]'s playbook editor draft, keeping the edits already open for it. */
     fun openAnsiblePlaybookEditor(initial: AnsiblePlaybookEntity): AnsiblePlaybookDraft =
@@ -7749,6 +7750,11 @@ class AppViewModel @JvmOverloads constructor(
         saveSetting(AlertForwarding.SETTING_TOKEN, saved.token)
         saveSetting(AlertForwarding.SETTING_RESOLVED, saved.includeResolved.toString())
     }
+
+    fun openAlertForwardingEditor(): AlertForwardingDraft =
+        alertForwardingEditorDrafts.open(AlertForwardingDraft.KEY) { AlertForwardingDraft(alertForwarding) }
+
+    fun closeAlertForwardingEditor(draft: AlertForwardingDraft) = alertForwardingEditorDrafts.close(draft)
 
     /** Sends one test alert through [config], which need not be saved yet, and reports how it went. */
     fun testAlertForwarding(config: AlertForwarding.Config, onResult: (AlertForwarding.Outcome) -> Unit) {

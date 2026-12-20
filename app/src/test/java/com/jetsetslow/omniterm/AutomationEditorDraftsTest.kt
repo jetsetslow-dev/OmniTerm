@@ -1,5 +1,6 @@
 package com.jetsetslow.omniterm
 
+import com.jetsetslow.omniterm.data.AlertForwarding
 import com.jetsetslow.omniterm.data.AnsiblePlaybookEntity
 import com.jetsetslow.omniterm.data.AnsibleTask
 import com.jetsetslow.omniterm.data.AutomationGrantEntity
@@ -10,6 +11,7 @@ import com.jetsetslow.omniterm.data.TfVariable
 import com.jetsetslow.omniterm.data.generatePlaybookYaml
 import com.jetsetslow.omniterm.data.generateVariablesTf
 import com.jetsetslow.omniterm.ui.AnsiblePlaybookDraft
+import com.jetsetslow.omniterm.ui.AlertForwardingDraft
 import com.jetsetslow.omniterm.ui.AutomationEditTokenDraft
 import com.jetsetslow.omniterm.ui.AutomationNewTokenDraft
 import com.jetsetslow.omniterm.ui.FleetScheduleDraft
@@ -91,6 +93,24 @@ class AutomationEditorDraftsTest {
         )
         assertEquals("fleet-schedule:4", fleetScheduleDraftKey(FleetScheduleEntity(id = 4, name = "s", scriptId = 1, mode = "Servers")))
         assertEquals("fleet-schedule:new", fleetScheduleDraftKey(FleetScheduleEntity(name = "s", scriptId = 1, mode = "Servers")))
+    }
+
+    @Test
+    fun alert_forwarding_draft_survives_reopen_without_showing_an_old_test_result() {
+        val slot = KeyedEditorDraftSlot<AlertForwardingDraft> { it.key }
+        val initial = AlertForwarding.Config(AlertForwarding.KIND_WEBHOOK, url = "https://first.example", token = "test")
+        val first = slot.open(AlertForwardingDraft.KEY) { AlertForwardingDraft(initial) }
+        val tested = first.config
+        first.testing = true
+
+        val reopened = slot.open(AlertForwardingDraft.KEY) { AlertForwardingDraft(initial) }
+        assertSame(first, reopened)
+        assertEquals("test", reopened.token)
+        reopened.url = "https://second.example"
+        reopened.finishTest(tested, AlertForwarding.Outcome(true, "sent"))
+
+        assertNull(reopened.visibleTestResult)
+        assertFalse(reopened.testing)
     }
 
     @Test
