@@ -208,7 +208,9 @@ class E2eBackupRestoreSettingsTest {
         composeRule.onNodeWithTag("term.newSession.hostActions.${host.id}").performScrollTo().performClick()
         composeRule.waitUntil(5_000) { composeRule.showsNode(hasText("New session in normal mode")) }
         composeRule.saveScreen("$prefix-2-host-tmux-control-mode")
-        Espresso.pressBack()
+        // The open menu is its own window, so Espresso has no focused root to press back on.
+        DeviceShell.run("input keyevent 4")
+        composeRule.waitUntil(5_000) { !composeRule.showsNode(hasText("New session in normal mode")) }
         composeRule.onNodeWithText("Cancel").performClick()
 
         // Tools: the Ping tab's count, and Host Scan's choices.

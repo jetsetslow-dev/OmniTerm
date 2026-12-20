@@ -97,7 +97,8 @@ class E2eTermScopeTest {
             val otherMode = if (vm.tmuxControlModeFor(checkNotNull(repository.getServerById(copyId)))) "New session in normal mode" else "New session in control mode"
             composeRule.waitUntil(5_000) { composeRule.showsNode(hasText(otherMode)) }
             composeRule.saveScreen("term-scope-2-one-off-mode-menu")
-            androidx.test.espresso.Espresso.pressBack()
+            // The open menu is its own window, so Espresso has no focused root to press back on.
+            DeviceShell.run("input keyevent 4")
             composeRule.waitUntil(5_000) { !composeRule.showsNode(hasText(otherMode)) }
             // Dismiss the host picker too, so the scope chips below are reachable again.
             composeRule.onNodeWithText("Cancel").performClick()
