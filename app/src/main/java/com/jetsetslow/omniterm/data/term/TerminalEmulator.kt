@@ -35,21 +35,22 @@ class TerminalEmulator(
         var dim: Boolean = false,
         var strike: Boolean = false,
         var hidden: Boolean = false,
+        var link: String? = null,
     ) {
         fun set(
             value: String, fg: Int, bg: Int, bold: Boolean, inverse: Boolean,
             italic: Boolean = false, underline: Boolean = false, dim: Boolean = false,
-            width: Int = 1, strike: Boolean = false, hidden: Boolean = false,
+            width: Int = 1, strike: Boolean = false, hidden: Boolean = false, link: String? = null,
         ) {
             text = value; this.width = width; this.fg = fg; this.bg = bg; this.bold = bold; this.inverse = inverse
             this.italic = italic; this.underline = underline; this.dim = dim
-            this.strike = strike; this.hidden = hidden
+            this.strike = strike; this.hidden = hidden; this.link = link
         }
 
         /** This cell becomes a copy of [source], with [text] and [width] in place of its own. */
         fun setFrom(source: Cell, text: String = source.text, width: Int = source.width) = set(
             text, source.fg, source.bg, source.bold, source.inverse, source.italic, source.underline,
-            source.dim, width, source.strike, source.hidden,
+            source.dim, width, source.strike, source.hidden, source.link,
         )
 
         fun blank(fg: Int = DEFAULT_FG, bg: Int = DEFAULT_BG) = set(" ", fg, bg, false, false)
@@ -90,6 +91,7 @@ class TerminalEmulator(
     private var penDim = false
     private var penStrike = false
     private var penHidden = false
+    private var penLink: String? = null
     private var cursorVisible = true
     var applicationCursorKeys = false; private set
     var bracketedPasteMode = false; private set
@@ -129,7 +131,7 @@ class TerminalEmulator(
         val row: Int, val col: Int, val wrapPending: Boolean,
         val fg: Int, val bg: Int, val bold: Boolean, val inverse: Boolean, val italic: Boolean,
         val underline: Boolean, val dim: Boolean, val strike: Boolean, val hidden: Boolean,
-        val originMode: Boolean, val charsets: List<Charset>, val shiftedSet: Int,
+        val originMode: Boolean, val charsets: List<Charset>, val shiftedSet: Int, val link: String? = null,
     )
     private var savedCursor: SavedCursor? = null
 
@@ -186,6 +188,7 @@ class TerminalEmulator(
         altActive = false
         curRow = 0; curCol = 0; wrapPending = false
         resetPen()
+        penLink = null
         cursorVisible = true; applicationCursorKeys = false; bracketedPasteMode = false
         mouseNormalTracking = false; mouseButtonEventTracking = false; mouseAnyEventTracking = false
         mouseSgrEncoding = false; alternateScrollMode = false
@@ -694,13 +697,24 @@ class TerminalEmulator(
         return oscPayload.length == 2 || oscPayload[2] == ';'
     }
 
+    /** True while the buffered OSC payload is still, or already, an OSC 8 prefix ("8", then "8;"). */
+    private fun osc8InProgress(): Boolean {
+        if (oscPayload.isEmpty() || oscPayload[0] != '8') return false
+        if (oscPayload.length == 1) return true
+        return oscPayload[1] == ';'
+    }
+
     /**
-     * How many chars this OSC may buffer before it is malformed. Only a recognisable OSC 52
-     * payload may pass [MAX_CONTROL_SEQUENCE_CHARS] (up to [MAX_OSC52_PAYLOAD_CHARS]); every
-     * other OSC — colour queries included — still malforms at the small cap, unchanged.
+     * How many chars this OSC may buffer before it is malformed. Only a recognisable OSC 52 or
+     * OSC 8 payload may pass [MAX_CONTROL_SEQUENCE_CHARS] (up to [MAX_OSC52_PAYLOAD_CHARS] or
+     * [MAX_OSC8_PAYLOAD_CHARS]); every other OSC — colour queries included — still malforms at
+     * the small cap, unchanged.
      */
-    private fun oscPayloadLimit(): Int =
-        if (osc52InProgress()) MAX_OSC52_PAYLOAD_CHARS else MAX_CONTROL_SEQUENCE_CHARS
+    private fun oscPayloadLimit(): Int = when {
+        osc52InProgress() -> MAX_OSC52_PAYLOAD_CHARS
+        osc8InProgress() -> MAX_OSC8_PAYLOAD_CHARS
+        else -> MAX_CONTROL_SEQUENCE_CHARS
+    }
 
     /** Terminator reached: hand the buffered payload to the colour and clipboard dispatchers. */
     private fun dispatchOsc() {
@@ -710,6 +724,18 @@ class TerminalEmulator(
         if (malformed) return
         dispatchOscColourQuery(payload)
         dispatchOscClipboardSet(payload)
+        dispatchOscHyperlink(payload)
+    }
+
+    /**
+     * OSC 8 hyperlink (`8;<params>;<URI>`): cells printed while a URI is current carry it, and an
+     * empty URI ends the link. Dispatched only on the complete sequence, like every other OSC.
+     */
+    private fun dispatchOscHyperlink(payload: String) {
+        if (!payload.startsWith("8;")) return
+        val paramsEnd = payload.indexOf(';', 2)
+        if (paramsEnd < 0) return
+        penLink = payload.substring(paramsEnd + 1).takeIf { it.isNotEmpty() }
     }
 
     /**
@@ -1005,7 +1031,7 @@ class TerminalEmulator(
     private fun saveCursor() {
         savedCursor = SavedCursor(
             curRow, curCol, wrapPending, penFg, penBg, penBold, penInverse, penItalic, penUnderline,
-            penDim, penStrike, penHidden, originMode, charsets.toList(), shiftedSet,
+            penDim, penStrike, penHidden, originMode, charsets.toList(), shiftedSet, penLink,
         )
     }
 
@@ -1015,13 +1041,14 @@ class TerminalEmulator(
         if (saved == null) {
             originMode = false
             resetPen()
+            penLink = null
             charsets.fill(Charset.ASCII); shiftedSet = 0
             moveCursor(0, 0)
             return
         }
         penFg = saved.fg; penBg = saved.bg; penBold = saved.bold; penInverse = saved.inverse
         penItalic = saved.italic; penUnderline = saved.underline; penDim = saved.dim
-        penStrike = saved.strike; penHidden = saved.hidden
+        penStrike = saved.strike; penHidden = saved.hidden; penLink = saved.link
         originMode = saved.originMode
         saved.charsets.forEachIndexed { i, set -> charsets[i] = set }
         shiftedSet = saved.shiftedSet
@@ -1040,6 +1067,7 @@ class TerminalEmulator(
         mouseSgrEncoding = false; alternateScrollMode = false
         scrollTop = 0; scrollBottom = rows - 1
         resetPen()
+        penLink = null
         charsets.fill(Charset.ASCII); shiftedSet = 0
         savedCursor = null
     }
@@ -1121,11 +1149,13 @@ class TerminalEmulator(
         }
         screen[curRow][curCol].set(
             value, penFg, penBg, penBold, penInverse, penItalic, penUnderline, penDim, width, penStrike, penHidden,
+            penLink,
         )
         if (width == 2) {
             clearWideGlyphAt(screen[curRow], curCol + 1)
             screen[curRow][curCol + 1].set(
                 "", penFg, penBg, penBold, penInverse, penItalic, penUnderline, penDim, 0, penStrike, penHidden,
+                penLink,
             )
         }
         val lastOccupied = curCol + width - 1
@@ -1568,12 +1598,12 @@ class TerminalEmulator(
         val glyphWidths = ArrayList<Int>()
         var fg = row[0].fg; var bg = row[0].bg; var bold = row[0].bold; var inv = row[0].inverse
         var ita = row[0].italic; var und = row[0].underline; var dim = row[0].dim
-        var strike = row[0].strike; var hidden = row[0].hidden
+        var strike = row[0].strike; var hidden = row[0].hidden; var link = row[0].link
         fun flushSpan() {
             spans.add(
                 TermSpan(
                     sb.toString(), fg, bg, bold, inv, ita, und, dim,
-                    glyphs.toList(), glyphWidths.toList(), strike, hidden,
+                    glyphs.toList(), glyphWidths.toList(), strike, hidden, link,
                 )
             )
             sb.setLength(0)
@@ -1584,12 +1614,12 @@ class TerminalEmulator(
             val cell = row[col]
             if (cell.fg != fg || cell.bg != bg || cell.bold != bold || cell.inverse != inv ||
                 cell.italic != ita || cell.underline != und || cell.dim != dim ||
-                cell.strike != strike || cell.hidden != hidden
+                cell.strike != strike || cell.hidden != hidden || cell.link != link
             ) {
                 flushSpan()
                 fg = cell.fg; bg = cell.bg; bold = cell.bold; inv = cell.inverse
                 ita = cell.italic; und = cell.underline; dim = cell.dim
-                strike = cell.strike; hidden = cell.hidden
+                strike = cell.strike; hidden = cell.hidden; link = cell.link
             }
             if (cell.width > 0) {
                 sb.append(cell.text)
@@ -1618,6 +1648,7 @@ class TerminalEmulator(
             (ASCII_FIRST + index).toChar().toString()
         }
         private const val MAX_CONTROL_SEQUENCE_CHARS = 1024
+        private const val MAX_OSC8_PAYLOAD_CHARS = 4096
 
         /**
          * OSC 52 caps for a remote-initiated clipboard set: 256,000 decoded bytes is ample
@@ -1705,6 +1736,8 @@ data class TermSpan(
     val strike: Boolean = false,
     /** SGR 8: concealed; the cells keep their text for copying but nothing is drawn. */
     val hidden: Boolean = false,
+    /** OSC 8 hyperlink URI covering these cells, or null when they are not a hyperlink. */
+    val link: String? = null,
 ) {
     /**
      * The span's glyphs and the cells each one takes. A legacy span without glyphs gets one per

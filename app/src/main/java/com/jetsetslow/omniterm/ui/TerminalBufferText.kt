@@ -67,13 +67,21 @@ fun <T> dropBoundaryDuplication(rows: List<T>, boundary: Int, text: (T) -> Strin
  * resolve a URL that wraps across visual rows: match against the logical line, tap column =
  * offset + column. Best effort — a wrap run cut off by the snapshot's edge joins only the rows
  * that are present. Returns null when [rowIdx] is out of bounds.
+ *
+ * With [cols] > 0, a row that fills the last column with a URL run and is followed by a row
+ * starting with URL characters joins too: full-screen apps hard-wrap their own output with an
+ * explicit newline, so no soft-wrap flag marks the join.
  */
-fun logicalLineAt(rows: List<com.jetsetslow.omniterm.data.term.TermRow>, rowIdx: Int): Pair<String, Int>? {
+fun logicalLineAt(
+    rows: List<com.jetsetslow.omniterm.data.term.TermRow>,
+    rowIdx: Int,
+    cols: Int = 0,
+): Pair<String, Int>? {
     if (rowIdx !in rows.indices) return null
     var start = rowIdx
-    while (start > 0 && rows[start - 1].softWrap) start--
+    while (start > 0 && (rows[start - 1].softWrap || hardJoinsUrl(rows[start - 1], rows[start], cols))) start--
     var end = rowIdx
-    while (end < rows.size - 1 && rows[end].softWrap) end++
+    while (end < rows.size - 1 && (rows[end].softWrap || hardJoinsUrl(rows[end], rows[end + 1], cols))) end++
     val sb = StringBuilder()
     var offset = 0
     for (i in start..end) {
@@ -81,6 +89,36 @@ fun logicalLineAt(rows: List<com.jetsetslow.omniterm.data.term.TermRow>, rowIdx:
         sb.append(rows[i].spans.joinToString("") { it.text })
     }
     return sb.toString() to offset
+}
+
+/** True when [previous] fills the last of [cols] columns with a URL run and [next] continues it. */
+private fun hardJoinsUrl(
+    previous: com.jetsetslow.omniterm.data.term.TermRow,
+    next: com.jetsetslow.omniterm.data.term.TermRow,
+    cols: Int,
+): Boolean {
+    if (cols <= 0) return false
+    val previousText = previous.spans.joinToString("") { it.text }
+    if (previousText.isEmpty() || previousText.endsWith(' ')) return false
+    val width = previous.spans.sumOf { span -> span.cellLayout().second.sumOf { it.coerceIn(1, 2) } }
+    if (width < cols) return false
+    val token = previousText.substringAfterLast(' ').substringAfterLast('\t')
+    if (!token.contains("://") && !token.startsWith("www.")) return false
+    val first = next.spans.joinToString("") { it.text }.firstOrNull() ?: return false
+    val urlChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#@!$&'()*+,;=%"
+    return first in urlChars
+}
+
+/** The OSC 8 URI covering terminal column [col] of [row], or null when that cell is no hyperlink. */
+fun terminalOsc8LinkAt(row: com.jetsetslow.omniterm.data.term.TermRow, col: Int): String? {
+    if (col < 0) return null
+    var column = 0
+    for (span in row.spans) {
+        val spanWidth = span.cellLayout().second.sumOf { it.coerceIn(1, 2) }
+        if (col < column + spanWidth) return span.link
+        column += spanWidth
+    }
+    return null
 }
 
 /** Map a visual terminal column to a UTF-16 text index, accounting for wide/combined glyphs. */
