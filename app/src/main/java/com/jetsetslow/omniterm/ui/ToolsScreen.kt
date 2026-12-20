@@ -3066,7 +3066,7 @@ private fun WolTab(viewModel: AppViewModel) {
                         label = { Text(stringResource(R.string.mac_address_target)) },
                         modifier = Modifier.fillMaxWidth(),
                         isError = mac.isNotEmpty() && macError != null,
-                        supportingText = macError?.takeIf { mac.isNotEmpty() }?.let { { Text(it) } },
+                        supportingText = macError?.takeIf { mac.isNotEmpty() }?.let { { Text(it.resolve()) } },
                     )
                     OutlinedTextField(
                         value = broadcastIp,
@@ -3078,7 +3078,7 @@ private fun WolTab(viewModel: AppViewModel) {
                         isError = broadcastIp.isNotEmpty() && broadcastError != null,
                         supportingText = {
                             Text(
-                                broadcastError?.takeIf { broadcastIp.isNotEmpty() }
+                                broadcastError?.takeIf { broadcastIp.isNotEmpty() }?.resolve()
                                     ?: stringResource(R.string.wol_broadcast_hint),
                             )
                         },
@@ -3092,7 +3092,7 @@ private fun WolTab(viewModel: AppViewModel) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         isError = wolPortError != null,
-                        supportingText = wolPortError?.let { { Text(it) } },
+                        supportingText = wolPortError?.let { { Text(it.resolve()) } },
                     )
                     OmniPasswordField(
                         value = secureOnPassword,
@@ -3100,7 +3100,7 @@ private fun WolTab(viewModel: AppViewModel) {
                         label = stringResource(R.string.wol_secure_on_password),
                         modifier = Modifier.fillMaxWidth(),
                         isError = secureOnFieldError != null,
-                        supportingText = secureOnFieldError?.let { error -> { Text(error) } },
+                        supportingText = secureOnFieldError?.let { error -> { Text(error.resolve()) } },
                     )
                     OutlinedTextField(value = notes, onValueChange = { viewModel.updateWolDialogDraft(draft.copy(notes = it)) }, label = { Text(stringResource(R.string.notes)) }, modifier = Modifier.fillMaxWidth(), minLines = 2)
                     saveError?.let { error ->
@@ -5863,7 +5863,7 @@ private class TierErrors(f: TierFields, isPercent: Boolean) {
         else if (w > h || h > c) "Thresholds must increase: warn <= high <= crit" else null
     }
 
-    val firstError: String? = warn ?: high ?: crit ?: warnPen ?: highPen ?: critPen ?: order
+    val firstError: UiText? = warn ?: high ?: crit ?: warnPen ?: highPen ?: critPen
 }
 
 /** Dedicated Tools section hosting the health-scoring editor. */
@@ -5906,21 +5906,23 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
             val latErrors = TierErrors(lat, isPercent = false)
             val scoringError = cpuErrors.firstError ?: memErrors.firstError
                 ?: diskErrors.firstError ?: latErrors.firstError
+            val scoringOrderError = cpuErrors.order ?: memErrors.order
+                ?: diskErrors.order ?: latErrors.order
 
             @Composable
             fun block(name: String, unit: String, f: TierFields, e: TierErrors) {
                 Text(stringResource(R.string.threshold_then_penalty, name, unit), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ScoreField("warn ≥", f.warn, error = e.warn ?: e.order) { f.warn = it }
-                    ScoreField("high ≥", f.high, error = e.high ?: e.order) { f.high = it }
-                    ScoreField("crit ≥", f.crit, error = e.crit ?: e.order) { f.crit = it }
+                    ScoreField("warn ≥", f.warn, error = e.warn?.resolve() ?: e.order) { f.warn = it }
+                    ScoreField("high ≥", f.high, error = e.high?.resolve() ?: e.order) { f.high = it }
+                    ScoreField("crit ≥", f.crit, error = e.crit?.resolve() ?: e.order) { f.crit = it }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ScoreField("-pts", f.warnPen, error = e.warnPen) { f.warnPen = it }
-                    ScoreField("-pts", f.highPen, error = e.highPen) { f.highPen = it }
-                    ScoreField("-pts", f.critPen, error = e.critPen) { f.critPen = it }
+                    ScoreField("-pts", f.warnPen, error = e.warnPen?.resolve()) { f.warnPen = it }
+                    ScoreField("-pts", f.highPen, error = e.highPen?.resolve()) { f.highPen = it }
+                    ScoreField("-pts", f.critPen, error = e.critPen?.resolve()) { f.critPen = it }
                 }
-                e.firstError?.let {
+                (e.firstError?.resolve() ?: e.order)?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 11.sp)
                 }
             }
@@ -5931,7 +5933,7 @@ private fun HealthScoringCard(viewModel: AppViewModel) {
             block("Latency", "ms", lat, latErrors)
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = scoringError == null, onClick = {
+                Button(enabled = scoringError == null && scoringOrderError == null, onClick = {
                     confirm.ask(
                         confirm.str(R.string.save_scoring_config),
                         confirm.str(R.string.replace_the_current_health_scoring_thresholds),
@@ -6413,7 +6415,7 @@ private fun TunnelEditorDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f),
                         isError = bindPortError != null,
-                        supportingText = bindPortError?.let { { Text(it) } },
+                        supportingText = bindPortError?.let { { Text(it.resolve()) } },
                     )
                 }
                 if (!isLoopbackBind(bindHost)) {
@@ -6442,7 +6444,7 @@ private fun TunnelEditorDialog(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
                             isError = destPortError != null,
-                            supportingText = destPortError?.let { { Text(it) } },
+                            supportingText = destPortError?.let { { Text(it.resolve()) } },
                         )
                     }
                 }

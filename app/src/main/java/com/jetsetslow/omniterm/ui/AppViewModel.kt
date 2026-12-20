@@ -8863,7 +8863,7 @@ class AppViewModel @JvmOverloads constructor(
                     draft.proxyType, draft.proxyHost, draft.proxyPort.toString(),
                 ).firstOrNull()
                 if (problem != null) {
-                    notAdded += "${host.alias}: ${problem.message}"
+                    notAdded += "${host.alias}: ${problem.message.resolve(getApplication())}"
                     continue
                 }
                 val existing = repository.findMatchingServer(draft)
@@ -10284,7 +10284,7 @@ class AppViewModel @JvmOverloads constructor(
         name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String,
         secureOnPassword: String = "",
     ): String? {
-        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it }
+        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it.resolve(getApplication()) }
         val tar = WolTargetEntity(
             name = name.trim(),
             macAddress = mac.trim(),
@@ -10303,7 +10303,7 @@ class AppViewModel @JvmOverloads constructor(
         target: WolTargetEntity, name: String, mac: String, broadcast: String, ip: String, port: Int, notes: String,
         secureOnPassword: String = "",
     ): String? {
-        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it }
+        wolTargetError(name, mac, broadcast, port, secureOnPassword)?.let { return it.resolve(getApplication()) }
         safeScope.launch {
             repository.insertWolTarget(
                 target.copy(

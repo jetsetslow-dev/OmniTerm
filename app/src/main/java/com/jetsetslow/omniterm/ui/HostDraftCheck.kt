@@ -14,7 +14,7 @@ internal enum class HostEditorTab(@StringRes val label: Int) {
  * Something that stops a host draft being saved: what is wrong, the tab its field is on, and whether
  * a Test of the draft could still run (it cannot without an address or with a port out of range).
  */
-internal data class HostDraftProblem(val tab: HostEditorTab, val message: String, val stopsTest: Boolean = false)
+internal data class HostDraftProblem(val tab: HostEditorTab, val message: UiText, val stopsTest: Boolean = false)
 
 /**
  * Everything wrong with a host draft, in tab order. Save refuses while any is left and opens the
@@ -35,25 +35,25 @@ internal fun hostDraftProblems(
     proxyPort: String,
 ): List<HostDraftProblem> = buildList {
     if (name.isBlank() || host.isBlank()) {
-        add(HostDraftProblem(HostEditorTab.Connection, "Name and host are required.", stopsTest = host.isBlank()))
+        add(HostDraftProblem(HostEditorTab.Connection, UiText.Res(R.string.host_draft_name_and_host), stopsTest = host.isBlank()))
     }
     if (host.isNotBlank() && host.trim().any { it.isWhitespace() }) {
-        add(HostDraftProblem(HostEditorTab.Connection, "Host must not contain whitespace.", stopsTest = true))
+        add(HostDraftProblem(HostEditorTab.Connection, UiText.Res(R.string.host_draft_host_whitespace), stopsTest = true))
     }
-    portError(port)?.let { add(HostDraftProblem(HostEditorTab.Connection, "SSH port: $it", stopsTest = true)) }
-    if (authType != "profile" && user.isBlank()) add(HostDraftProblem(HostEditorTab.Credentials, "SSH username is required."))
-    if (authType == "profile" && profileId == null) add(HostDraftProblem(HostEditorTab.Credentials, "Select a credential profile."))
-    if (authType == "key" && keyAlias.isBlank()) add(HostDraftProblem(HostEditorTab.Credentials, "Select a key."))
+    portError(port)?.let { add(HostDraftProblem(HostEditorTab.Connection, UiText.Res(R.string.host_draft_ssh_port, listOf(it)), stopsTest = true)) }
+    if (authType != "profile" && user.isBlank()) add(HostDraftProblem(HostEditorTab.Credentials, UiText.Res(R.string.host_draft_user_required)))
+    if (authType == "profile" && profileId == null) add(HostDraftProblem(HostEditorTab.Credentials, UiText.Res(R.string.host_draft_profile_required)))
+    if (authType == "key" && keyAlias.isBlank()) add(HostDraftProblem(HostEditorTab.Credentials, UiText.Res(R.string.host_draft_key_required)))
     if (proxyType != "none") {
         // A named proxy with no host or port used to save and then dial directly, silently
         // bypassing the proxy the user asked for (and Test Connection passed over the direct
         // route). Require both, as Quick Connect does.
         if (proxyHost.isBlank()) {
-            add(HostDraftProblem(HostEditorTab.Advanced, "Proxy host is required.", stopsTest = true))
+            add(HostDraftProblem(HostEditorTab.Advanced, UiText.Res(R.string.host_draft_proxy_host_required), stopsTest = true))
         } else if (proxyHost.trim().any { it.isWhitespace() }) {
-            add(HostDraftProblem(HostEditorTab.Advanced, "Proxy host must not contain whitespace.", stopsTest = true))
+            add(HostDraftProblem(HostEditorTab.Advanced, UiText.Res(R.string.host_draft_proxy_host_whitespace), stopsTest = true))
         }
-        portError(proxyPort)?.let { add(HostDraftProblem(HostEditorTab.Advanced, "Proxy port: $it", stopsTest = true)) }
+        portError(proxyPort)?.let { add(HostDraftProblem(HostEditorTab.Advanced, UiText.Res(R.string.host_draft_proxy_port, listOf(it)), stopsTest = true)) }
     }
 }
 

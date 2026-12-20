@@ -4088,8 +4088,8 @@ fun AddServerSheet(
     val problems = hostDraftProblems(name, host, port, user, authType, selectedProfileId, selectedKey, proxyType, proxyHost, proxyPort)
     var checkedTabs by remember { mutableStateOf(emptySet<Int>()) }
     // Why Test could not run; it goes once the problem is fixed.
-    var testRefusal by remember { mutableStateOf<String?>(null) }
-    val shownTestResult = testRefusal?.takeIf { refusal -> problems.any { it.message == refusal } } ?: testResultText
+    var testRefusal by remember { mutableStateOf<UiText?>(null) }
+    val shownTestResult = testRefusal?.takeIf { refusal -> problems.any { it.message == refusal } }?.resolve() ?: testResultText
     val hasChanges = rememberEditorChanges {
         listOf(
             name, host, port, user, group, tags, serverColor, authType, password, forgetPassword, selectedKey,
@@ -4362,7 +4362,7 @@ fun AddServerSheet(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                (errorText ?: problems.firstOrNull { it.tab.ordinal == activeTab && activeTab in checkedTabs }?.message)?.let {
+                (errorText ?: problems.firstOrNull { it.tab.ordinal == activeTab && activeTab in checkedTabs }?.message?.resolve())?.let {
                     Text(it, color = OmniTheme.status.error, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp).testTag("serverForm.problem"))
                 }
 
@@ -4378,7 +4378,7 @@ fun AddServerSheet(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             isError = portError(port) != null,
-                            supportingText = portError(port)?.let { { Text(it) } },
+                            supportingText = portError(port)?.let { { Text(it.resolve()) } },
                         )
 
                         // Group label: pick an existing one (prevents typo-forked labels) or type a new one.

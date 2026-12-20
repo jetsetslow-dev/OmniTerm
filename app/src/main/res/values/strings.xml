@@ -2699,4 +2699,27 @@
     <string name="tunnel_help_local">"This device listens on bind host:port and forwards to dest host:port reachable from the SSH host."</string>
     <string name="settings_security_gate_title">"Security gate app lock"</string>
     <string name="settings_security_gate_subtitle">"Require a PIN or biometrics at startup and after time away."</string>
+    <string name="validation_whole_number">"Must be a whole number"</string>
+    <string name="validation_range">"Must be %1$d-%2$d"</string>
+    <string name="validation_number">"Must be a number"</string>
+    <string name="validation_zero_or_more">"Must be 0 or more"</string>
+    <string name="validation_hundred_or_less">"Must be 100 or less"</string>
+    <string name="validation_broadcast_target">"Use a broadcast IPv4 address like 192.168.1.255, or the host\'s IPv6 address"</string>
+    <string name="validation_loopback_or_unspecified">"That address is loopback or unspecified, not a Wake-on-LAN target"</string>
+    <string name="validation_mac_form">"Use the form AA:BB:CC:DD:EE:FF"</string>
+    <string name="validation_secure_on">"Use 6 bytes: 12 hex digits, like A1B2C3D4E5F6"</string>
+    <string name="validation_wol_name">"Enter a name for this target."</string>
+    <string name="validation_wol_mac">"Use the form AA:BB:CC:DD:EE:FF for the MAC address."</string>
+    <string name="validation_wol_broadcast">"Use an IPv4 broadcast address like 192.168.1.255, or the host\'s IPv6 address."</string>
+    <string name="validation_wol_port">"UDP port must be 1-65535."</string>
+    <string name="validation_wol_secure_on">"SecureOn password must be 6 bytes (12 hex digits), or blank."</string>
+    <string name="host_draft_name_and_host">"Name and host are required."</string>
+    <string name="host_draft_host_whitespace">"Host must not contain whitespace."</string>
+    <string name="host_draft_ssh_port">"SSH port: %1$s"</string>
+    <string name="host_draft_user_required">"SSH username is required."</string>
+    <string name="host_draft_profile_required">"Select a credential profile."</string>
+    <string name="host_draft_key_required">"Select a key."</string>
+    <string name="host_draft_proxy_host_required">"Proxy host is required."</string>
+    <string name="host_draft_proxy_host_whitespace">"Proxy host must not contain whitespace."</string>
+    <string name="host_draft_proxy_port">"Proxy port: %1$s"</string>
 </resources>

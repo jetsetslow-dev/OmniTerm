@@ -1532,8 +1532,8 @@ private fun QuickConnectSheet(viewModel: AppViewModel) {
 
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    val portIssue = portError(port)
-    val proxyPortIssue = if (proxyType != "none") portError(proxyPort) else null
+    val portIssue = portError(port)?.resolve()
+    val proxyPortIssue = if (proxyType != "none") portError(proxyPort)?.resolve() else null
 
     fun dismiss() {
         viewModel.quickConnectSheetOpen = false
