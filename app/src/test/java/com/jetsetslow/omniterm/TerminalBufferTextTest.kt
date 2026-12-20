@@ -124,6 +124,15 @@ class TerminalBufferTextTest {
     }
 
     @Test
+    fun visibleRangeCopiesLongPathWithoutNewlineInsideIt() {
+        // 20-column terminal; the path wraps mid-word at the right margin ("valida" / "tion").
+        val e = TerminalEmulator(20, 4)
+        e.feed("cat /home/user/validation/report.txt".toByteArray())
+        val rows = e.snapshotRange(e.scrollbackRowCount(), 4).rows
+        assertEquals("cat /home/user/validation/report.txt", joinRowsRespectingWraps(rows))
+    }
+
+    @Test
     fun wrappedLineSurvivesScrollIntoScrollback() {
         // 3 rows tall: the wrapped line's first row scrolls into scrollback; the wrap join must
         // still work across the scrollback↔screen boundary.

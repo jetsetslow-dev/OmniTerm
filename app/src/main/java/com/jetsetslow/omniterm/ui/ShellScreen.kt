@@ -4001,6 +4001,22 @@ private fun PaneTerminalContent(
                             OutlinedButton(onClick = { dismiss() }, modifier = Modifier.weight(1f)) {
                                 Text(stringResource(R.string.close))
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    val unwrapped = unwrapCopiedTerminalText(currentSession.copyDialogText)
+                                    val tooLarge = terminalClipboardTooLargeMessage(unwrapped)
+                                    if (tooLarge != null) {
+                                        currentSession.copyCaptureError = tooLarge
+                                    } else {
+                                        copyWithConfirmation(unwrapped)
+                                        dismiss()
+                                    }
+                                },
+                                enabled = currentSession.copyDialogText.isNotBlank(),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(stringResource(R.string.copy_unwrapped))
+                            }
                             Button(
                                 onClick = {
                                     // Round-2 N5: a clipboard write past Android's Binder limit

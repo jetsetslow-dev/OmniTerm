@@ -410,6 +410,7 @@
     <string name="paste">"Paste"</string>
     <string name="drag_to_select_or_copy_all">"Drag to select, or Copy all"</string>
     <string name="copy_all">"Copy all"</string>
+    <string name="copy_unwrapped">"Copy unwrapped"</string>
     <string name="no_active_alert_incidents">"No active alert incidents."</string>
     <string name="rules_and_incident_history_are_available">"Rules and incident history are available in Tools → Alerts &amp; rules."</string>
     <string name="active_alerts">"Active alerts"</string>
