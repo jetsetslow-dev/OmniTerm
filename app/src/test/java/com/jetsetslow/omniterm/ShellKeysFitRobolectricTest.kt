@@ -1,0 +1,190 @@
+package com.jetsetslow.omniterm
+
+import android.app.Application
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.test.core.app.ApplicationProvider
+import com.jetsetslow.omniterm.data.AppDatabase
+import com.jetsetslow.omniterm.data.AppRepository
+import com.jetsetslow.omniterm.data.ServerEntity
+import com.jetsetslow.omniterm.ui.AppViewModel
+import com.jetsetslow.omniterm.ui.ShellScreen
+import com.jetsetslow.omniterm.ui.TerminalSessionManager
+import com.jetsetslow.omniterm.ui.theme.MyApplicationTheme
+import com.jetsetslow.omniterm.ui.theme.OmniSpace
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.Executors
+
+/**
+ * Every extra-key cap label shows in full at 360 dp across the app Text-size and system
+ * font-scale combinations the owner can pick (2026-12-15: after the compact caps of #215
+ * the labels truncated; the owner asked whether they should be "reserved" from the scale).
+ * The quick-shortcut icons stay at their drawn size at the largest scale too.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w360dp-h800dp")
+@OptIn(ExperimentalCoroutinesApi::class)
+class ShellKeysFitRobolectricTest {
+
+    @get:Rule val compose = createComposeRule()
+
+    @Before
+    fun skipOnAarch64() {
+        assumeFalse(
+            "Robolectric native runtime is not available on Linux aarch64 hosts.",
+            System.getProperty("os.name").equals("Linux", ignoreCase = true) &&
+                System.getProperty("os.arch").equals("aarch64", ignoreCase = true),
+        )
+    }
+
+    @Test
+    fun everyKeyLabelFitsAtEveryScaleCombination() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val store = ViewModelStore()
+        val transport = RecordingShellTransport()
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val db = AppDatabase.getDatabase(application)
+        try {
+            TerminalSessionManager.clearAll()
+            withContext(Dispatchers.IO) { db.clearAllTables() }
+            val id = AppRepository(db).insertServer(
+                ServerEntity(name = "keys-fit", host = "keys.invalid", username = "fixture"),
+            ).toInt()
+            val model = withContext(main) { AppViewModel(application, transport) }
+            store.put("keys", model)
+            waitWhileOnMain(main, 10_000) { model.servers.value.none { it.id == id && it.status == "online" } }
+            withContext(main) {
+                model.selectedServerId = id
+                model.connectTerminal()
+            }
+            withTimeout(10_000) { transport.shells.receive() }
+            waitWhileOnMain(main, 10_000) { model.currentSession?.isConnected != true }
+
+            val appScale = mutableFloatStateOf(1f)
+            val systemScale = mutableFloatStateOf(1f)
+            compose.setContent {
+                val density = LocalDensity.current
+                CompositionLocalProvider(
+                    LocalLifecycleOwner provides AnyThreadLifecycle,
+                    LocalDensity provides Density(density.density, fontScale = systemScale.floatValue),
+                ) {
+                    MyApplicationTheme(fontScale = appScale.floatValue) {
+                        Box(Modifier.width(360.dp).height(720.dp)) {
+                            ShellScreen(model)
+                        }
+                    }
+                }
+            }
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("HOME", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.waitForIdle()
+
+            val failures = StringBuilder()
+            fun checkLabels(labels: List<String>, where: String) {
+                for (label in labels) {
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    compose.onNodeWithText(label, useUnmergedTree = true)
+                        .fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult]
+                        .action?.invoke(layouts)
+                    val layout = layouts.singleOrNull()
+                    if (layout == null || layout.layoutInput.text.text != label) {
+                        failures.append("$where $label: no layout for the label node\n")
+                    } else if (
+                        layout.lineCount != 1 || layout.isLineEllipsized(0) ||
+                        layout.getLineRight(0) > layout.size.width
+                    ) {
+                        failures.append(
+                            "$where $label: ellipsized=${layout.lineCount == 1 && layout.isLineEllipsized(0)} " +
+                                "visualOverflow=${layout.hasVisualOverflow} lineRight=${layout.getLineRight(0)} " +
+                                "width=${layout.size.width} height=${layout.size.height} " +
+                                "lineBottom=${layout.getLineBottom(0)} lineTop=${layout.getLineTop(0)} " +
+                                "fontSize=${layout.layoutInput.style.fontSize} lines=${layout.lineCount}\n",
+                        )
+                    }
+                }
+            }
+
+            for (app in listOf(1f, 1.3f, 2f)) {
+                for (system in listOf(1f, 1.3f, 2f)) {
+                    compose.runOnIdle {
+                        appScale.floatValue = app
+                        systemScale.floatValue = system
+                    }
+                    compose.waitForIdle()
+                    checkLabels(DEFAULT_LABELS, "app=$app system=$system")
+                }
+            }
+
+            // The FN layer (F-keys) at the largest combination.
+            compose.runOnIdle {
+                appScale.floatValue = 2f
+                systemScale.floatValue = 2f
+            }
+            compose.waitForIdle()
+            compose.onNodeWithText("FN", useUnmergedTree = true).performClick()
+            compose.waitForIdle()
+            checkLabels(listOf("F1", "F10", "F12", "NAV"), "app=2.0 system=2.0 FN layer")
+
+            val quick = compose.onNodeWithTag("term.disconnect.quick", useUnmergedTree = true)
+                .getUnclippedBoundsInRoot()
+            assertEquals(
+                "a quick-shortcut icon keeps its drawn height at app=2.0 system=2.0",
+                OmniSpace.compactControl.value,
+                (quick.bottom - quick.top).value,
+                0.5f,
+            )
+            assertTrue("cut key labels:\n$failures", failures.isEmpty())
+        } finally {
+            try {
+                clearViewModelsAndAwaitTerminalJobs(store, main)
+                withContext(Dispatchers.IO) { db.clearAllTables() }
+            } finally {
+                Dispatchers.resetMain()
+                main.close()
+            }
+        }
+    }
+
+    private companion object {
+        val DEFAULT_LABELS = listOf(
+            "ESC", "CTRL", "HOME", "END", "PGUP", "PGDN", "TAB", "ALT", "SHFT",
+            "DEL", "SYM", "FN", "←", "↑", "↓", "→", "⌫", "↵",
+        )
+    }
+}

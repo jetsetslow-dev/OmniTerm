@@ -124,6 +124,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -4766,45 +4767,61 @@ private fun KeyCap(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        // The drawn cap: 34.dp visual height, the whole clickable above.
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 34.dp)
-                .background(
-                    when {
-                        latched -> chrome.latchedStrong
-                        active -> chrome.latched
-                        else -> chrome.keyCap
-                    },
-                    OmniShapes.key,
-                )
-                .border(
-                    if (latched) 2.dp else 1.dp,
-                    if (active || latched) chrome.latchedEdge else chrome.keyEdge,
-                    OmniShapes.key,
-                ),
-            contentAlignment = Alignment.Center,
+        // The drawn cap: 34.dp visual height, the whole clickable above. Its label stays at a
+        // fixed size (fontScale 1f): the app Text-size and system font scales must not push it
+        // past the cap, and a label that still does not fit shrinks to a 9.sp floor, never an
+        // ellipsis (owner, 2026-12-15: labels truncated after the compact caps).
+        CompositionLocalProvider(
+            LocalDensity provides Density(LocalDensity.current.density, fontScale = 1f),
         ) {
-            val fs = when (label) {
-                "↵", "-" -> 18.sp
-                else -> 12.sp
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 34.dp)
+                    .background(
+                        when {
+                            latched -> chrome.latchedStrong
+                            active -> chrome.latched
+                            else -> chrome.keyCap
+                        },
+                        OmniShapes.key,
+                    )
+                    .border(
+                        if (latched) 2.dp else 1.dp,
+                        if (active || latched) chrome.latchedEdge else chrome.keyEdge,
+                        OmniShapes.key,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                val baseFs = when (label) {
+                    "↵", "-" -> 18.sp
+                    else -> 12.sp
+                }
+                val fontWeight = if (latched) FontWeight.Bold else FontWeight.Medium
+                val style = TextStyle(fontFamily = OmniFonts.mono, fontWeight = fontWeight, fontSize = baseFs)
+                val measurer = rememberTextMeasurer()
+                val inset = 2.dp
+                val availablePx = with(LocalDensity.current) { (maxWidth - inset * 2).toPx() }
+                var fs = baseFs
+                while (fs > 9.sp && measurer.measure(label, style.copy(fontSize = fs)).size.width > availablePx) {
+                    fs = (fs.value - 1f).sp
+                }
+                Text(
+                    label,
+                    color = when {
+                        latched -> chrome.onLatchedStrong
+                        active -> chrome.onLatched
+                        else -> chrome.keyText
+                    },
+                    fontSize = fs,
+                    fontWeight = fontWeight,
+                    textDecoration = if (latched) TextDecoration.Underline else TextDecoration.None,
+                    fontFamily = OmniFonts.mono,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = inset),
+                )
             }
-            Text(
-                label,
-                color = when {
-                    latched -> chrome.onLatchedStrong
-                    active -> chrome.onLatched
-                    else -> chrome.keyText
-                },
-                fontSize = fs,
-                fontWeight = if (latched) FontWeight.Bold else FontWeight.Medium,
-                textDecoration = if (latched) TextDecoration.Underline else TextDecoration.None,
-                fontFamily = OmniFonts.mono,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 6.dp),
-            )
         }
     }
 }
